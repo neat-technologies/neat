@@ -1,6 +1,6 @@
 ---
 name: no-regression-gate
-description: The hidden `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed. Condition providers add conditions to the same verdict through one seam (section 5).
+description: The `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed. Condition providers add conditions to the same verdict through one seam (section 5).
 governs:
   - "packages/core/src/gate-cli.ts"
   - "packages/core/test/gate-cli.test.ts"
@@ -17,19 +17,18 @@ enforcement: [lint, review]
 
 The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. The verdict, its four built-in conditions and its findings are fixed by ADR-277 and the `@neat.is/types` `gate.ts` schemas; this contract governs the seam the action reaches it through, and the seam other checks add conditions through (section 5).
 
-## 1. The hidden `neat gate` verb
+## 1. The `neat gate` verb
+
+`neat gate` is public (Deniz, 2026-11-29): one verdict, one exit code. It has two forms. [`cli-surface.md`](./cli-surface.md) governs the ref form people and agents run (`neat gate [--base <ref>] [--head <ref>] ...`). This contract governs the checkout form neat-action shells to:
 
 ```
 neat gate --base <checkout> --head <checkout> \
   --max-files <N> --max-services <N> [--tests pass|fail]
 ```
 
-- **Hidden.** `gate` is an internal CI seam, the same way `assess` is ([`candidate-assessment.md`](./candidate-assessment.md)). It appears in no public help.
-  - It is not in `usage()` or in `QUERY_VERBS`, and it is not among the verbs [`cli-surface.md`](./cli-surface.md) lists. `cli-surface.md` is deliberately left unchanged.
-  - An audit test holds it out of `usage()` and `QUERY_VERBS`.
-  - A public `neat gate` verb is a separate `cli-surface.md` item and its own decision; the verb is promotable later without touching the action.
-- **Required flags.** `--base`, `--head` and the two ceilings are required; the ceilings are positive integers. `--tests` is the one optional flag: absent, the tests condition is `unknown`.
-- **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added.
+- **Which form.** When `--base` or `--head` names a directory, the verb is in the checkout form, and both must then be directories. A directory mixed with a ref is a usage error. The checkout form is byte-compatible with the hidden verb it replaces, so an action pinned to an older release keeps working.
+- **Required flags.** `--base`, `--head` and the two ceilings are required, and the ceilings are positive integers. `--tests` is the one optional flag: when it is absent, the tests condition is `unknown`. When it is present, the outcome is the caller's attestation (in CI, the workflow's test job), and the condition's detail says `(attested by caller, not run by NEAT)`. `--json` is refused here, because the output is already JSON.
+- **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added. The ref form does the same for the checkouts it writes.
 - **Usage errors.** A missing or malformed flag, or a checkout that is not a directory, exits 2.
 
 ## 2. Placement
@@ -37,7 +36,7 @@ neat gate --base <checkout> --head <checkout> \
 The code follows the layer contract ([`substrate.md`](./substrate.md), `layers.json`):
 
 - **`pr-verdict.ts` (queries).** `gateFromCheckouts` extracts the two checkouts into scratch graphs and assembles the verdict with `buildGateVerdict`, the same assembly the hosted `POST /pr-verdict` route (ADR-235) runs. The gate is computed one way for both paths.
-- **`gate-cli.ts` (surfaces).** The verb: flag parsing, producer silencing, the JSON print.
+- **`gate-cli.ts` (surfaces).** The verb: flag parsing, the two forms, turning refs into scratch checkouts (`materializeRef`, `mergeBaseOf` in `security-diff.ts`), producer silencing, and the output.
 
 ## 3. Isolation and output
 

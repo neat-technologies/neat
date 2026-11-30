@@ -467,7 +467,11 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const tests: GateCondition = {
     name: 'tests',
     status: input.gate?.tests ?? 'unknown',
-    detail: input.gate?.tests ? `test suite: ${input.gate.tests}` : 'no test outcome provided',
+    // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
+    // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
+    detail: input.gate?.tests
+      ? `test suite: ${input.gate.tests} (attested by caller, not run by NEAT)`
+      : 'no test outcome provided',
   }
   const noNewDivergence: GateCondition = {
     name: 'no-new-divergence',
@@ -544,6 +548,9 @@ export interface GateCheckoutsInput {
   // Gate providers to run after extraction. Defaults to the process-wide registry's
   // providers; pass [] to run the four built-ins alone.
   providers?: readonly GateConditionProvider[]
+  // Called with the providers' outcomes before the verdict is built, so a caller
+  // can file their evidence (gateEvidence) and tell which ones ran.
+  onEvaluated?: (evaluated: EvaluatedCondition[]) => void
   deps?: GateCheckoutsDeps
 }
 
@@ -593,6 +600,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     headGraph,
     changedPaths,
   })
+  input.onEvaluated?.(extra)
 
   return buildGateVerdict({
     introducedDivergences,
