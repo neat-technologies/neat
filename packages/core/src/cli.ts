@@ -357,8 +357,6 @@ interface ParsedArgs {
   noInstall: boolean
   noInstrument: boolean
   sourceEdit: boolean
-  open: boolean
-  noOpen: boolean
   yes: boolean
   verbose: boolean
   printConfig: boolean
@@ -411,8 +409,6 @@ function parseArgs(rest: string[]): ParsedArgs {
     noInstall: false,
     noInstrument: false,
     sourceEdit: false,
-    open: false,
-    noOpen: false,
     yes: false,
     verbose: false,
     printConfig: false,
@@ -441,8 +437,6 @@ function parseArgs(rest: string[]): ParsedArgs {
     if (arg === '--no-install') { out.noInstall = true; continue }
     if (arg === '--no-instrument') { out.noInstrument = true; continue }
     if (arg === '--source-edit') { out.sourceEdit = true; continue }
-    if (arg === '--open') { out.open = true; continue }
-    if (arg === '--no-open') { out.noOpen = true; continue }
     if (arg === '--yes' || arg === '-y') { out.yes = true; continue }
     if (arg === '--verbose') { out.verbose = true; continue }
     if (arg === '--print-config') { out.printConfig = true; continue }
@@ -558,7 +552,7 @@ function renderMachineInventory(
     const d = found?.ports ? found : undefined
     const id = r.projectId ?? style.dim('(no .neat/project.json)')
     const state = d ? styleState(d.state) : styleState(r.status === 'broken' ? 'broken' : 'registered')
-    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp} web=${d.ports.web}`) : ''
+    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp}`) : ''
     const where = d?.pid !== undefined ? `${r.path}  ${style.dim(`pid=${d.pid}`)}` : r.path
     return [r.name, id, state, ports, where]
   }
@@ -1650,8 +1644,6 @@ async function tryOrchestrator(
     projectExplicit,
     noInstrument: parsed.noInstrument,
     sourceEdit: parsed.sourceEdit,
-    open: parsed.open,
-    noOpen: parsed.noOpen,
     yes: parsed.yes,
     ...(overrides.skipBanner ? { skipBanner: true } : {}),
   })

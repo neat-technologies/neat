@@ -113,7 +113,7 @@ jobs:
           # Everything but the umbrella. `@neat.is/instrumentation-registry` is
           # NOT published here: it rides its own version line (publish.yml), and
           # a first publish under --tag nightly would leave its `latest` behind.
-          DEPS="packages/types packages/core packages/mcp packages/claude-skill packages/web packages/otel-node"
+          DEPS="packages/types packages/core packages/mcp packages/claude-skill packages/otel-node"
           for d in $DEPS; do publish_one "$d"; done
 
           echo

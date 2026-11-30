@@ -129,7 +129,6 @@ jobs:
           publish_one "packages/core"
           publish_one "packages/mcp"
           publish_one "packages/claude-skill"
-          publish_one "packages/web"
           publish_one "packages/neat.is"
 
           echo
@@ -147,11 +146,11 @@ jobs:
           echo "Smoke-testing neat.is@${version} from the registry"
 
           # ADR-064 — per-dep visibility wait. The umbrella propagates faster
-          # than its deps; the v0.3.1 smoke failed `ETARGET` on @neat.is/web
+          # than its deps; the v0.3.1 smoke failed `ETARGET` on a lockstep dep
           # because the retry loop only checked the umbrella. Every package in
           # the lockstep set must be visible at the target version before we
           # install.
-          for pkg in "@neat.is/types" "@neat.is/core" "@neat.is/mcp" "@neat.is/claude-skill" "@neat.is/web" "neat.is" "@neat.is/otel-node"; do
+          for pkg in "@neat.is/types" "@neat.is/core" "@neat.is/mcp" "@neat.is/claude-skill" "neat.is" "@neat.is/otel-node"; do
             # Two different delays land here. Read-replica lag is tens of
             # seconds — the old 10×3s (~30s) window false-failed twice (0.9.15,
             # 0.9.16) on that. npm's asynchronous *processing* is minutes: it
@@ -191,20 +190,6 @@ jobs:
           # ADR-052 #3 — bin entrypoint resolves.
           ./node_modules/.bin/neat --help > /dev/null
           echo "  neat --help exited 0"
-
-          # ADR-064 #2 — web artifact present in the installed tree. #231 ships
-          # @neat.is/web with `output: 'standalone'`. Next 14 preserves the
-          # monorepo path relative to the auto-detected tracing root, which
-          # puts the runnable entry at .next/standalone/packages/web/server.js.
-          # Absence fails the workflow.
-          web_dir="$tmp/node_modules/@neat.is/web"
-          web_entry="$web_dir/.next/standalone/packages/web/server.js"
-          if [ ! -f "$web_entry" ]; then
-            echo "::error::ADR-064 violation: @neat.is/web tarball ships without a built standalone server entry"
-            ls -la "$web_dir/.next/standalone" 2>/dev/null || echo "  .next/standalone absent entirely"
-            exit 1
-          fi
-          echo "  @neat.is/web ships .next/standalone/packages/web/server.js"
 
           # ADR-064 #4 — fixture registry. Two projects, including one named
           # `default` (so ADR-026's unprefixed legacy paths resolve), and one

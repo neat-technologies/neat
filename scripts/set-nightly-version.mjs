@@ -26,10 +26,9 @@ const LOCKSTEP_NAMES = new Set([
   '@neat.is/core',
   '@neat.is/mcp',
   '@neat.is/claude-skill',
-  '@neat.is/web',
   '@neat.is/otel-node',
 ])
-const LOCKSTEP_DIRS = ['types', 'core', 'mcp', 'claude-skill', 'web', 'neat.is', 'otel-node']
+const LOCKSTEP_DIRS = ['types', 'core', 'mcp', 'claude-skill', 'neat.is', 'otel-node']
 const DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
 
 // Base = next patch above the current release (the repo's committed version).

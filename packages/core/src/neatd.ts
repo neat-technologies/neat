@@ -20,7 +20,6 @@ import { createRequire } from 'node:module'
 import { startDaemon, reconcileDaemonRecordSync } from './daemon.js'
 import { BindAuthorityError } from './auth.js'
 import { listProjects, registryPath } from './registry.js'
-import { spawnWebUI, DEFAULT_WEB_PORT, type WebHandle } from './web-spawn.js'
 import { checkVersionSkew } from './version-skew.js'
 
 // Resolve the running @neat.is/core version from the bundled package.json.
@@ -62,18 +61,6 @@ function usage(): void {
   console.log('usage: neatd <start|stop|reload|status> [--foreground]')
 }
 
-function restPortFromEnv(): number {
-  const raw = process.env.PORT
-  return raw && raw.length > 0 ? Number.parseInt(raw, 10) : 8080
-}
-
-function webPortFromEnv(): number | undefined {
-  const raw = process.env.NEAT_WEB_PORT
-  if (!raw || raw.length === 0) return undefined
-  const n = Number.parseInt(raw, 10)
-  return Number.isFinite(n) ? n : undefined
-}
-
 // Install the daemon's ingest fault-containment handlers (daemon contract
 // §Fault containment, ADR-112). A rejected promise that escapes the ingest
 // drain loop must not dark the whole OBSERVED layer, so `unhandledRejection`
@@ -105,13 +92,13 @@ async function cmdStart(): Promise<void> {
   // into startDaemon so the daemon scopes itself to that one project and writes
   // its daemon.json self-description. A bare `neatd start` with none of these
   // set falls through to the legacy multi-project daemon. (startDaemon also
-  // reads PORT / OTEL_PORT / NEAT_WEB_PORT itself; we thread the project bits
-  // explicitly so the wiring is visible at the entrypoint.)
+  // reads PORT / OTEL_PORT itself; we thread the project bits explicitly so the
+  // wiring is visible at the entrypoint.)
   const project = process.env.NEAT_PROJECT
   const projectPath = process.env.NEAT_PROJECT_PATH
   const startOpts =
     project && project.length > 0
-      ? { project, projectPath, webPort: webPortFromEnv() }
+      ? { project, projectPath }
       : {}
 
   let handle: Awaited<ReturnType<typeof startDaemon>>
@@ -162,26 +149,6 @@ async function cmdStart(): Promise<void> {
     })
   }
 
-  // ADR-059 — bring up the web UI alongside the daemon. Failure here aborts
-  // start with the clear-error pattern from ADR-049 instead of silently
-  // running headless.
-  const skipWeb = process.env.NEAT_WEB_DISABLED === '1'
-  let web: WebHandle | null = null
-  if (!skipWeb) {
-    try {
-      web = await spawnWebUI(
-        restPortFromEnv(),
-        projectPath ? { projectRoot: projectPath, webPort: handle.daemonRecord?.ports.web } : {},
-      )
-    } catch (err) {
-      console.error((err as Error).message)
-      await handle.stop().catch(() => {})
-      process.exit(3)
-    }
-  } else {
-    console.log('neatd: web UI disabled (NEAT_WEB_DISABLED=1)')
-  }
-
   console.log('neatd: SIGHUP reloads, SIGTERM/SIGINT stops')
 
   let stopping = false
@@ -189,7 +156,7 @@ async function cmdStart(): Promise<void> {
     if (stopping) return
     stopping = true
     console.log(`neatd: ${signal} received, stopping…`)
-    void Promise.allSettled([handle.stop(), web ? web.stop() : Promise.resolve()])
+    void Promise.allSettled([handle.stop()])
       .catch((err) => console.error(`neatd: shutdown error — ${(err as Error).message}`))
       .finally(() => process.exit(0))
   }
@@ -234,10 +201,6 @@ async function cmdStatus(): Promise<void> {
   const pid = await readPid()
   console.log(`pid:      ${pid ?? '(not running)'}`)
   console.log(`registry: ${registryPath()}`)
-  const webPort = process.env.NEAT_WEB_PORT
-    ? Number.parseInt(process.env.NEAT_WEB_PORT, 10)
-    : DEFAULT_WEB_PORT
-  console.log(`web ui:   http://localhost:${webPort}`)
   const projects = await listProjects().catch(() => [])
   if (projects.length === 0) {
     console.log('projects: (none)')
