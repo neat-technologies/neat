@@ -118,7 +118,7 @@ export function IncidentsClient() {
         )}
 
         {error && (
-          <div className="page-empty" style={{ color: '#e87a7a' }}>
+          <div className="page-empty" style={{ color: 'var(--tone-bad)' }}>
             failed to load: {error}
           </div>
         )}

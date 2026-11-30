@@ -6292,3 +6292,45 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(b) No aliasing.** `prod` and `production` are two environments; only case is folded. He chose this over a built-in alias table and over a per-project alias list.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
+
+## ADR-283: The web shell's look is Figtree, rounded corners, a status colour set, black on black
+
+**Status:** Proposed. The five points under "Ruled" are Deniz's, given in the GTM session on 2026-11-30 and relayed to this work. His merge of this record is the acceptance.
+
+**Contracts:** rewrites [`design-system.md`](contracts/design-system.md) §1. Replaces decision 1 of ADR-099 (the look). The rest of ADR-099 stands: the vendored component system, React 18 / Next 14, Tailwind v4 and Base UI.
+
+### Context
+
+ADR-099 set the shell's look as DM Mono, hard corners (`--radius: 0`), and monochrome black and white with one green, `#5fcf9e`, reserved for the OBSERVED layer. The shell as built also set headings in Cormorant Garamond and body text in EB Garamond.
+
+Deniz picked a dashboard design for the shell, "NEAT on Astryx" ("neat on astryx is us"). It differs from ADR-099 on typeface, corners and colour, so each difference was put to him as a question.
+
+**Ruled (Deniz, 2026-11-30):**
+1. Figtree replaces the shell typeface.
+2. Rounded corners and pill badges are allowed.
+3. The design's colour set is adopted: a blue accent, and green, amber, red and purple for status.
+4. A gate pass may be green.
+5. One theme: "Black only". No lighter dark theme and no light theme.
+
+With one change to the design, in his words: "i dont want the grey faces i want it black on black all over."
+
+### Decision
+
+1. **Figtree** is the typeface for headings, body text and labels. Identifiers, paths, code and canvas labels use the system monospace stack, as the design does. DM Mono, Cormorant Garamond and EB Garamond are no longer loaded.
+2. **Corners are rounded:** 8px small controls, 10px buttons and inputs, 12px panels, 16px large panels, a pill for badges and chips.
+3. **Black on black.** Every surface is black on a black ground, canvas node faces included, and a border is what separates a panel from its ground. A lighter fill is an interaction state or the tint behind a status or accent colour, never a panel face. This is the design's black variant with one difference: its hairlines are white at 10% and 6%, and the shell draws them at 16% and 9%, because with no fill the border carries the whole separation.
+4. **The accent is blue, `#5aa0ff`:** the primary action, the focus ring and the selected nav item.
+5. **Status colours:** green `#37b24d`, amber `#d9a400`, red `#f0544a`, purple `#a371f7`. A status colour states a status.
+6. **One green.** The design uses its green for OBSERVED and for healthy alike, so the OBSERVED token moves from `#5fcf9e` to `#37b24d` and the same green marks a pass. ADR-099's rule that the green is reserved for the runtime layer is withdrawn.
+
+### Not part of this record
+
+The design also carries a different page set and rail (News, Incidents, Pull requests, Guardrails, Instrumentation, Agents, with an organisation switcher). Deniz ruled on that separately the same day. It changes `web-shell.md` §4, not this contract, and is recorded and built on its own.
+
+### Consequences
+
+- The shell and the design read as one product. The marketing-style serif and the monospace body are gone from the dashboard.
+- The canvas loses its one-colour rule: OBSERVED is still the only green on it, but the green is no longer unique to the runtime layer elsewhere in the shell. A reader can no longer take any green to mean "observed".
+- With no filled faces, borders do all the separating. A component added later has to bring a border, not a fill.
+- Sizes tuned for the serif faces were rescaled for Figtree across `globals.css` in one pass. Screens were compared before and after on demo data, on one browser at one width.
+

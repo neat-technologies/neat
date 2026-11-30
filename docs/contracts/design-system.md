@@ -1,13 +1,13 @@
 ---
 name: design-system
-description: "packages/web adopts the vendored jedorini component system — neatified shadcn / Base UI: DM Mono, hard corners (--radius: 0), monochrome black/white plus the one OBSERVED green #5fcf9e reserved for the runtime layer. React 18 / Next 14 stay. The dashboard migrates Tailwind v3 → v4 (a full-dashboard migration with a visual-regression pass) and stays on @base-ui/react (now ^1.6.0), the package the vendored jedorini source also uses — any 1.x API deltas handled in a compat pass (ADR-101)."
+description: "packages/web adopts the vendored jedorini component system (neatified shadcn / Base UI), skinned with the look ADR-283 sets: Figtree, rounded corners, black on black with panels told apart by their borders, a blue accent and a status colour set whose green is also the OBSERVED colour. React 18 / Next 14 stay. The dashboard migrates Tailwind v3 → v4 (a full-dashboard migration with a visual-regression pass) and stays on @base-ui/react (now ^1.6.0), the package the vendored jedorini source also uses — any 1.x API deltas handled in a compat pass (ADR-101)."
 governs:
   - "packages/web/package.json"
   - "packages/web/tailwind.config.ts"
   - "packages/web/postcss.config.js"
   - "packages/web/app/globals.css"
   - "packages/web/app/components/ui/**"
-adr: [ADR-099, ADR-062, ADR-101]
+adr: [ADR-099, ADR-062, ADR-101, ADR-283]
 enforcement: [lint, review]
 ---
 
@@ -17,12 +17,16 @@ The GUI redo adopts a single vendored component system across `packages/web`: **
 
 ## 1. The jedorini system
 
-`packages/web` adopts jedorini's vendored components. The visual identity:
+`packages/web` adopts jedorini's vendored components. The visual identity (ADR-283, which replaces the look ADR-099 set):
 
-- **DM Mono** as the typeface.
-- **Hard corners** — `--radius: 0`. No rounded corners.
-- **Monochrome** — black and white.
-- **One accent: the OBSERVED green `#5fcf9e`.** It is the runtime layer's color and is **reserved for it** — the green reads as "this is observed / live" across the canvas and the list pages. It is a system token, not a free-floating accent applied for decoration.
+- **Figtree** is the typeface, for headings, body text and labels. Identifiers, paths, code and the canvas labels are set in the system monospace stack.
+- **Rounded corners.** 8px for small controls, 10px for buttons and inputs, 12px for panels, 16px for large panels, and a pill for badges and chips.
+- **Black on black.** Every surface has a black face on a black ground: the page, the rail, panels, popovers, and node faces on the canvas. A panel is told apart from its ground by its border, never by a lighter fill. A fill lighter than black is allowed only as an interaction state (hover, pressed, selected), or as the tint behind a status or accent colour.
+- **A blue accent, `#5aa0ff`**, for the primary action, the focus ring, and the selected item in the nav.
+- **A status colour set:** green `#37b24d` (good), amber `#d9a400` (warning), red `#f0544a` (bad) and purple `#a371f7` (agent). A status colour states a status. It is not decoration.
+- **The green is also the OBSERVED colour.** The runtime layer on the canvas and in the lists, a healthy state and a passing check all use `#37b24d`. A gate condition may be green only when its status is `pass`.
+
+The dashboard has one theme, black. There is no light theme and no lighter dark theme.
 
 The components are vendored into `packages/web` (shadcn-style, copied into the tree under `app/components/ui/**`), not pulled as an external dependency.
 
@@ -40,7 +44,7 @@ jedorini is built on Tailwind v4; `packages/web` is on Tailwind v3. The migratio
 - It is the **heaviest step** of the redo and is **sequenced first**, so the rest of the redo builds on a stable foundation.
 - If the cutover gets hairy, a fallback is vendoring jedorini's tokens/components in a way that coexists with v3 first, then doing the v4 cutover as its own step. Plan for it being real work either way.
 
-The OBSERVED green, hard corners (`--radius: 0`), and DM Mono are expressed as Tailwind v4 theme tokens / CSS variables so the system is single-sourced.
+The typeface, the radii, the accent and the status colours are expressed as Tailwind v4 theme tokens / CSS variables so the system is single-sourced.
 
 ## 4. Base UI stays on `@base-ui/react` (`^1.6.0`), shared with jedorini
 
@@ -50,8 +54,8 @@ Base UI's API moved across its `1.x` line (component names, prop shapes), so hol
 
 ## What this contract does not cover
 
-- **Per-component visual spec** — this contract locks the system (typeface, corners, palette, the one green) and the two migrations, not the pixel design of any individual screen.
-- **The canvas node/edge vocabulary** — shapes and provenance styles live with the canvas ([`canvas-layout.md`](./canvas-layout.md) and the graph rendering), though they draw from the same palette and reserve the green for OBSERVED.
+- **Per-component visual spec** — this contract locks the system (typeface, corners, surfaces, accent and status colours) and the two migrations, not the pixel design of any individual screen.
+- **The canvas node/edge vocabulary** — shapes and provenance styles live with the canvas ([`canvas-layout.md`](./canvas-layout.md) and the graph rendering), though they draw from the same palette and use its green for OBSERVED.
 - **The platform jump** — React 19 / Next 15 are explicitly out of scope (§2); revisiting them is a separate ADR.
 
 ## Authority
@@ -67,7 +71,8 @@ Base UI's API moved across its `1.x` line (component names, prop shapes), so hol
 - `packages/web` is on Tailwind v4 (assert the v4 dependency + CSS-first config shape).
 - React stays 18 and Next stays 14 (assert the pinned majors; no React 19 / Next 15).
 - Base UI imports under `packages/web/` resolve to `@base-ui/react` (`^1.6.0`); no `@base-ui-components/react` import is introduced.
-- The design tokens — `--radius: 0`, DM Mono, the OBSERVED green `#5fcf9e` — are single-sourced as theme tokens / CSS variables, not scattered literals.
+- The design tokens (Figtree, the radii, the accent `#5aa0ff`, the status colours and the OBSERVED green `#37b24d`) are single-sourced as theme tokens / CSS variables, not scattered literals.
+- No panel, popover, rail or canvas node face is filled lighter than black (ADR-283).
 - Vendored `ui/**` components carry no `use()` / server-action usage (React-18-safety regex scan).
 
-Full rationale: [ADR-099](../decisions.md#adr-099--design-system-adoption-the-jedorini-component-system).
+Full rationale: [ADR-099](../decisions.md#adr-099--design-system-adoption-the-jedorini-component-system) for the component system and the migrations, and ADR-283 for the look.

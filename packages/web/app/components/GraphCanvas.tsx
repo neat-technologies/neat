@@ -113,7 +113,7 @@ export function GraphCanvas({
     const fg = cssVar('--fg') || '#fff'
     const muted = cssVar('--fg-muted') || '#888'
     const rule = cssVar('--rule') || '#333'
-    const observed = cssVar('--prov-observed') || '#5fcf9e'
+    const observed = cssVar('--prov-observed') || '#37b24d'
 
     return [
       // platform badge on the service rollup — the real brand logo, keyed off
@@ -146,7 +146,7 @@ export function GraphCanvas({
           height: 'data(_size)',
           shape: 'ellipse',
           label: '',
-          'font-family': 'DM Mono, monospace',
+          'font-family': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           'font-size': 8,
           color: muted,
           'text-valign': 'bottom',
@@ -214,7 +214,7 @@ export function GraphCanvas({
       {
         selector: 'node.cy-expand-collapse-collapsed-node',
         style: {
-          'background-color': '#0a0a0a',
+          'background-color': '#000',
           'background-opacity': 1,
           'border-color': muted,
           shape: 'round-rectangle',

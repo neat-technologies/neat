@@ -167,7 +167,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
           <button type="button" className="inspect-tab disabled" role="tab" aria-selected={false} disabled title="History — coming in v0.3.x" style={{ opacity: 0.4, cursor: 'not-allowed' }}>History</button>
         </div>
         <div className="insp-section" style={{ paddingTop: 40 }}>
-          <div style={{ fontFamily: 'var(--font-body)', fontStyle: 'italic', color: 'var(--fg-muted)', textAlign: 'center', fontSize: '1rem' }}>
+          <div style={{ fontFamily: 'var(--font-body)', color: 'var(--fg-muted)', textAlign: 'center', fontSize: '1rem' }}>
             select a node to inspect
           </div>
         </div>
@@ -317,7 +317,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
                       )}
                     </li>
                   )) : (
-                    <li style={{ borderBottom: 'none' }}><span style={{ color: 'var(--fg-muted)', fontStyle: 'italic', fontFamily: 'var(--font-body)' }}>no calls originate from this file</span></li>
+                    <li style={{ borderBottom: 'none' }}><span style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-body)' }}>no calls originate from this file</span></li>
                   )}
                 </ul>
               </section>
@@ -351,7 +351,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
                       )}
                     </li>
                   )) : (
-                    <li style={{ borderBottom: 'none' }}><span style={{ color: 'var(--fg-muted)', fontStyle: 'italic', fontFamily: 'var(--font-body)' }}>no imports originate from this file</span></li>
+                    <li style={{ borderBottom: 'none' }}><span style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-body)' }}>no imports originate from this file</span></li>
                   )}
                 </ul>
               </section>
@@ -376,7 +376,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
                       </button>
                     </li>
                   )) : (
-                    <li style={{ cursor: 'default' }}><span className="fpath" style={{ color: 'var(--fg-muted)', fontStyle: 'italic', fontFamily: 'var(--font-body)' }}>no files attributed to this service</span></li>
+                    <li style={{ cursor: 'default' }}><span className="fpath" style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-body)' }}>no files attributed to this service</span></li>
                   )}
                 </ul>
               </section>
@@ -390,7 +390,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
                   <div className="metric"><div className="lbl">err %</div><div className={`val${errBad ? ' bad' : ''}`}>{errDisplay}</div></div>
                 </div>
                 {!hasObservedSignal && (
-                  <div className="insp-sub" style={{ marginTop: 12, fontStyle: 'italic', fontFamily: 'var(--font-body)' }}>
+                  <div className="insp-sub" style={{ marginTop: 12, fontFamily: 'var(--font-body)' }}>
                     no observed signal — drive traffic to populate
                   </div>
                 )}
@@ -430,7 +430,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
               </div>
               {traversal &&
                 (traversal.rows.length === 0 ? (
-                  <div className="insp-sub" style={{ fontStyle: 'italic', fontFamily: 'var(--font-body)', marginTop: 8 }}>
+                  <div className="insp-sub" style={{ fontFamily: 'var(--font-body)', marginTop: 8 }}>
                     {traversal.mode === 'blast' ? 'nothing depends on this node' : 'this node depends on nothing'}
                   </div>
                 ) : (
@@ -545,7 +545,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
                   <span className="conf">{typeof e.conf === 'number' ? e.conf.toFixed(2) : '—'}</span>
                 </li>
               )) : (
-                <li><span style={{ color: 'var(--fg-muted)', fontStyle: 'italic', fontFamily: 'var(--font-body)' }}>no edges</span></li>
+                <li><span style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-body)' }}>no edges</span></li>
               )}
             </ul>
           </section>
@@ -557,7 +557,7 @@ export function Inspector({ project, selectedNodeId, graphData, onNodeSelect, on
             {owner ? (
               <dl className="kv"><dt>owner</dt><dd>{owner}</dd></dl>
             ) : (
-              <div style={{ color: 'var(--fg-muted)', fontStyle: 'italic', fontFamily: 'var(--font-body)', fontSize: '0.92rem' }}>
+              <div style={{ color: 'var(--fg-muted)', fontFamily: 'var(--font-body)', fontSize: '0.92rem' }}>
                 no owner declared in package.json or pyproject.toml (ADR-054)
               </div>
             )}

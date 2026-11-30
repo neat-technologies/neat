@@ -130,7 +130,7 @@ export function LogoAnimation() {
           display: flex;
           align-items: center;
           justify-content: center;
-          font-family: 'Cormorant Garamond', Georgia, serif;
+          font-family: 'Figtree', system-ui, sans-serif;
           font-size: 86px;
           font-weight: 300;
           color: #fff;
@@ -183,7 +183,7 @@ export function LogoAnimation() {
           bottom: -48px;
           left: 50%;
           transform: translateX(-50%);
-          font-family: 'Cormorant Garamond', Georgia, serif;
+          font-family: 'Figtree', system-ui, sans-serif;
           font-size: 10px;
           font-weight: 400;
           letter-spacing: 0.38em;

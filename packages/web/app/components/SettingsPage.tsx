@@ -149,13 +149,13 @@ export function SettingsPage({ project, profiles, onSelectProfile }: SettingsPag
 
   const connColor: Record<ConnState, string> = {
     ok: 'var(--prov-observed)',
-    slow: '#d3a847',
-    down: '#e87a7a',
+    slow: 'var(--tone-warn)',
+    down: 'var(--tone-bad)',
   }
   const sseColor: Record<SseState, string> = {
     connected: 'var(--prov-observed)',
-    reconnecting: '#d3a847',
-    disconnected: '#e87a7a',
+    reconnecting: 'var(--tone-warn)',
+    disconnected: 'var(--tone-bad)',
   }
 
   return (
@@ -286,7 +286,7 @@ export function SettingsPage({ project, profiles, onSelectProfile }: SettingsPag
               )}
             </form>
             {tokenForm.kind === 'error' && (
-              <div role="alert" className="page-empty" style={{ color: '#e87a7a' }}>
+              <div role="alert" className="page-empty" style={{ color: 'var(--tone-bad)' }}>
                 {tokenForm.message}
               </div>
             )}

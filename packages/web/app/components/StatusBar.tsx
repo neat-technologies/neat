@@ -284,13 +284,13 @@ export function StatusBar({ project, graphData }: StatusBarProps) {
   // test asserts. The colour classes follow.
   const connColor: Record<ConnState, string> = {
     ok: 'var(--prov-observed)',
-    slow: '#d3a847',
-    down: '#e87a7a',
+    slow: 'var(--tone-warn)',
+    down: 'var(--tone-bad)',
   }
   const sseColor: Record<SseState, string> = {
     connected: 'var(--prov-observed)',
-    reconnecting: '#d3a847',
-    disconnected: '#e87a7a',
+    reconnecting: 'var(--tone-warn)',
+    disconnected: 'var(--tone-bad)',
   }
 
   // Suppress unused-var warnings for buses imported above so we keep the
@@ -332,7 +332,7 @@ export function StatusBar({ project, graphData }: StatusBarProps) {
       </div>
       {healthy === false && (
         <div className="st-item">
-          <span className="k" style={{ color: '#e87a7a' }}>core offline</span>
+          <span className="k" style={{ color: 'var(--tone-bad)' }}>core offline</span>
         </div>
       )}
 
