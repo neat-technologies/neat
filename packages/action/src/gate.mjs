@@ -1,6 +1,6 @@
 // The pre-merge no-regression gate on a pull request (ADR-277,
 // docs/contracts/no-regression-gate.md). Pure rendering and input mapping;
-// gate-step.mjs runs the engine's hidden `gate` verb and posts the comment.
+// gate-step.mjs runs the engine's `neat gate` verb in its checkout form and posts the comment.
 //
 // The verdict is a NoRegressionGateVerdict from @neat.is/types: four tri-state
 // conditions (blast-radius, tests, no-new-divergence, security) and a parallel

@@ -182,6 +182,13 @@ export function usage(): void {
   console.log('                 neat-out/, policy.json, or any user file.')
   console.log('  prune          Drop registry entries whose path is gone from disk.')
   console.log('                 Flags: --json   emit the removed list as JSON')
+  console.log('  gate           One pass/fail verdict for a change: blast radius bounded, tests')
+  console.log('                 green, no new divergence, no known vulnerability introduced.')
+  console.log('                 A check that could not run fails. In-process, no daemon.')
+  console.log('                 Flags: --base <ref> (default: the fork point with the default')
+  console.log('                 branch), --head <ref> (default: the working tree), --tests')
+  console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
+  console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
   console.log('  security       Scan for known-vulnerability findings, or diff what a')
   console.log('                 change introduced — the engine in-process, no daemon, for CI.')
   console.log('                 Subcommands:')
@@ -1040,10 +1047,10 @@ export async function main(): Promise<void> {
     return
   }
 
-  // Internal pre-merge no-regression gate seam (docs/contracts/no-regression-gate.md,
-  // ADR-277). neat-action shells to it in CI to score a pull request; kept out of
-  // usage(), QUERY_VERBS and the user-facing CLI contract, like `assess`. Its flags
-  // are fixed, so it runs before the help check. Exit 1 carries a failing verdict.
+  // `neat gate`: one pass/fail verdict for a change (docs/contracts/no-regression-gate.md,
+  // ADR-277). Not a query verb, so it parses its own argv (and its own --help) and runs
+  // before the help check. neat-action shells to its checkout form in CI. Exit 1
+  // carries a failing verdict.
   if (cmd0 === 'gate') {
     const code = await runGateCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
