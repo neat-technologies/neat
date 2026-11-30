@@ -1,0 +1,218 @@
+import { randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  appArgs,
+  buildImage,
+  createInternalNetwork,
+  dockerAvailable,
+  removeContainer,
+  removeImage,
+  removeNetwork,
+  type Exec,
+  type SandboxLimits,
+} from './docker.js'
+import { readQaConfig } from './qa-config.js'
+import { planImage, type PlanOptions } from './runtime.js'
+
+// Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
+// with no route out and nothing published to the host, so it cannot reach anything and nothing
+// outside can reach it. Requests come from a second container on the same network. Everything
+// is removed afterwards: both containers, the network and the image.
+
+export interface AppRequest {
+  method: string
+  path: string
+}
+
+// The HTTP status the app answered with, or null when it did not answer at all.
+export type AppStatus = number | null
+
+export interface BootedApp {
+  // One status per request, in order, or null when the calls could not be made.
+  call(requests: AppRequest[]): Promise<AppStatus[] | null>
+  bootMs: number
+}
+
+export type BootFailure =
+  | 'no-docker'
+  | 'bad-qa-config'
+  | 'no-plan'
+  | 'no-start-command'
+  | 'build-failed'
+  | 'build-timed-out'
+  | 'start-failed'
+  | 'not-ready'
+
+export type AppRunResult<T> = { ok: true; value: T } | { ok: false; failure: BootFailure; detail: string }
+
+export interface AppOptions extends PlanOptions {
+  exec: Exec
+  limits: SandboxLimits
+}
+
+// The container that makes the requests. Node is used for its built-in fetch; the app's own
+// image may have no HTTP client at all.
+export const DRIVER_IMAGE = 'node:20-slim'
+
+// Calls each request in turn and prints one status per request. Redirects are reported, not
+// followed, so a redirect to an outside host is never chased.
+const DRIVER_SCRIPT = `
+const [base, json] = process.argv.slice(1)
+const out = []
+const main = async () => {
+  for (const r of JSON.parse(json)) {
+    try {
+      const res = await fetch(base + r.path, { method: r.method, redirect: 'manual', signal: AbortSignal.timeout(10000) })
+      out.push(res.status)
+    } catch { out.push(null) }
+  }
+  console.log(JSON.stringify(out))
+}
+main()
+`
+
+const DEFAULT_PORT = 3000
+const DEFAULT_READY_SECONDS = 60
+const READY_POLL_MS = 500
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function exposedPort(dockerfile: string): Promise<number | null> {
+  const text = await fs.readFile(dockerfile, 'utf8').catch(() => '')
+  const match = text.match(/^\s*EXPOSE\s+(\d{1,5})/im)
+  return match ? Number(match[1]) : null
+}
+
+/**
+ * Build the checkout at `dir`, start its app, wait until it answers, hand it to `use`, and
+ * clean up. How the app starts comes from `.neat/qa.json` first, then the package's start
+ * script, then the repo's own Dockerfile. With none of those there is nothing to boot.
+ */
+export async function withSandboxedApp<T>(
+  dir: string,
+  options: AppOptions,
+  use: (app: BootedApp) => Promise<T>,
+): Promise<AppRunResult<T>> {
+  const { exec, limits } = options
+  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail })
+
+  if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
+  const qa = await readQaConfig(dir)
+  if (!qa.ok) return fail('bad-qa-config', qa.reason)
+  const appConfig = qa.config.app ?? {}
+
+  const planned = await planImage(dir, options)
+  const repoDockerfile = path.join(dir, 'Dockerfile')
+  const hasRepoDockerfile = await fs.access(repoDockerfile).then(
+    () => true,
+    () => false,
+  )
+
+  // null means "run the image's own command", which only the repo's Dockerfile has.
+  let command: string[] | null
+  let useRepoDockerfile = false
+  if (appConfig.start) {
+    if (!planned.ok) return fail('no-plan', planned.reason)
+    command = ['sh', '-c', appConfig.start]
+  } else if (planned.ok && planned.plan.startCommand) {
+    command = planned.plan.startCommand
+  } else if (hasRepoDockerfile) {
+    command = null
+    useRepoDockerfile = true
+  } else {
+    return fail('no-start-command', 'no start command was found (.neat/qa.json, a start script, or a Dockerfile)')
+  }
+
+  const port = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null) ?? DEFAULT_PORT
+  const readyPath = appConfig.ready?.path ?? '/'
+  const readyMs = (appConfig.ready?.timeoutSeconds ?? DEFAULT_READY_SECONDS) * 1000
+
+  const id = randomBytes(6).toString('hex')
+  const image = `neat-sandbox-${id}`
+  const network = `neat-sandbox-net-${id}`
+  const appName = `neat-sandbox-app-${id}`
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+  let driverRuns = 0
+
+  const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppStatus[] | null> => {
+    const name = `neat-sandbox-driver-${id}-${driverRuns++}`
+    try {
+      const result = await exec(
+        'docker',
+        [
+          'run',
+          '--name',
+          name,
+          '--network',
+          network,
+          '--memory',
+          '256m',
+          '--cap-drop',
+          'ALL',
+          '--security-opt',
+          'no-new-privileges',
+          DRIVER_IMAGE,
+          'node',
+          '-e',
+          DRIVER_SCRIPT,
+          `http://${appName}:${port}`,
+          JSON.stringify(requests),
+        ],
+        { timeoutMs },
+      )
+      if (result.code !== 0 || result.timedOut) return null
+      const statuses: unknown = JSON.parse(result.stdout.trim().split('\n').pop() ?? '')
+      if (!Array.isArray(statuses) || statuses.length !== requests.length) return null
+      return statuses.map((s) => (typeof s === 'number' ? s : null))
+    } catch {
+      return null
+    } finally {
+      await removeContainer(exec, name)
+    }
+  }
+
+  try {
+    let dockerfile = repoDockerfile
+    if (!useRepoDockerfile && planned.ok) {
+      dockerfile = path.join(scratch, 'Dockerfile')
+      await fs.writeFile(dockerfile, planned.plan.dockerfile)
+      await fs.writeFile(`${dockerfile}.dockerignore`, planned.plan.dockerignore)
+    }
+    const build = await buildImage(exec, { contextDir: dir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
+    if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
+    if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
+
+    if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
+    const env = { PORT: String(port), ...(appConfig.env ?? {}) }
+    const started = Date.now()
+    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits }), {
+      timeoutMs: 60_000,
+    })
+    if (start.code !== 0) return fail('start-failed', 'the app container did not start')
+
+    let ready = false
+    while (Date.now() - started < readyMs) {
+      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 })
+      if (running.stdout.trim() !== 'true') return fail('start-failed', 'the app exited before it answered')
+      const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
+      if (probe && probe[0] !== null) {
+        ready = true
+        break
+      }
+      await sleep(READY_POLL_MS)
+    }
+    if (!ready) {
+      return fail('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
+    }
+
+    const app: BootedApp = { call: (requests) => drive(requests, limits.runTimeoutMs), bootMs: Date.now() - started }
+    return { ok: true, value: await use(app) }
+  } finally {
+    await removeContainer(exec, appName)
+    await removeNetwork(exec, network)
+    await removeImage(exec, image)
+    await fs.rm(scratch, { recursive: true, force: true })
+  }
+}

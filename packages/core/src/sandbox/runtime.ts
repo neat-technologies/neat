@@ -7,6 +7,18 @@ import path from 'node:path'
 
 export type SandboxRuntime = 'node' | 'python'
 
+// An image built from the checkout with its dependencies installed, and what the checkout
+// says about testing and starting itself. Either command is null when the checkout names none.
+export interface SandboxImagePlan {
+  runtime: SandboxRuntime
+  dockerfile: string
+  dockerignore: string
+  testCommand: string[] | null
+  // Why there is no test command, for the condition's detail.
+  noTestsReason: string | null
+  startCommand: string[] | null
+}
+
 export interface SandboxPlan {
   runtime: SandboxRuntime
   dockerfile: string
@@ -15,6 +27,7 @@ export interface SandboxPlan {
 }
 
 export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; reason: string }
+export type SandboxImagePlanResult = { ok: true; plan: SandboxImagePlan } | { ok: false; reason: string }
 
 export interface PlanOptions {
   // Whether dependency install scripts run during the image build. On by default (ruled by
@@ -67,7 +80,7 @@ function nodeMajor(nvmrc: string | null, engines: unknown): number {
   return DEFAULT_NODE_MAJOR
 }
 
-async function planNode(dir: string, opts: PlanOptions): Promise<SandboxPlanResult | null> {
+async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePlanResult | null> {
   const raw = await readText(path.join(dir, 'package.json'))
   if (raw === null) return null
   let pkg: { scripts?: Record<string, unknown>; engines?: { node?: unknown } }
@@ -77,9 +90,9 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxPlanResu
     return { ok: false, reason: 'package.json could not be read' }
   }
   const test = pkg.scripts?.test
-  if (typeof test !== 'string' || test.trim() === '' || test.includes('no test specified')) {
-    return { ok: false, reason: 'package.json has no test script' }
-  }
+  const hasTests = typeof test === 'string' && test.trim() !== '' && !test.includes('no test specified')
+  const start = pkg.scripts?.start
+  const hasStart = typeof start === 'string' && start.trim() !== ''
   if ((await exists(path.join(dir, 'bun.lockb'))) || (await exists(path.join(dir, 'bun.lock')))) {
     return { ok: false, reason: 'Bun projects are not supported yet' }
   }
@@ -110,7 +123,17 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxPlanResu
     `RUN ${install}`,
     '',
   ].join('\n')
-  return { ok: true, plan: { runtime: 'node', dockerfile, dockerignore: DOCKERIGNORE, testCommand: [pm, 'test'] } }
+  return {
+    ok: true,
+    plan: {
+      runtime: 'node',
+      dockerfile,
+      dockerignore: DOCKERIGNORE,
+      testCommand: hasTests ? [pm, 'test'] : null,
+      noTestsReason: hasTests ? null : 'package.json has no test script',
+      startCommand: hasStart ? [pm, 'start'] : null,
+    },
+  }
 }
 
 const PYTHON_REQUIREMENTS = ['requirements.txt', 'requirements-dev.txt', 'requirements-test.txt', 'dev-requirements.txt']
@@ -121,7 +144,7 @@ async function hasPythonTests(dir: string): Promise<boolean> {
   return entries.some((name) => /^test_.*\.py$|_test\.py$/.test(name))
 }
 
-async function planPython(dir: string): Promise<SandboxPlanResult | null> {
+async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
   const pyproject = await readText(path.join(dir, 'pyproject.toml'))
   const hasSetup = await exists(path.join(dir, 'setup.py'))
   const requirements: string[] = []
@@ -129,7 +152,7 @@ async function planPython(dir: string): Promise<SandboxPlanResult | null> {
     if (await exists(path.join(dir, name))) requirements.push(name)
   }
   if (pyproject === null && !hasSetup && requirements.length === 0) return null
-  if (!(await hasPythonTests(dir))) return { ok: false, reason: 'no Python tests were found' }
+  const hasTests = await hasPythonTests(dir)
 
   const pinned = (await readText(path.join(dir, '.python-version')))?.match(/^3\.(\d{1,2})/)
   const version = pinned ? `3.${pinned[1]}` : DEFAULT_PYTHON
@@ -155,17 +178,37 @@ async function planPython(dir: string): Promise<SandboxPlanResult | null> {
     '',
   ].join('\n')
   const testCommand = mentionsPytest ? ['python', '-m', 'pytest', '-q'] : ['python', '-m', 'unittest', 'discover']
-  return { ok: true, plan: { runtime: 'python', dockerfile, dockerignore: DOCKERIGNORE, testCommand } }
+  return {
+    ok: true,
+    plan: {
+      runtime: 'python',
+      dockerfile,
+      dockerignore: DOCKERIGNORE,
+      testCommand: hasTests ? testCommand : null,
+      noTestsReason: hasTests ? null : 'no Python tests were found',
+      // A Python checkout does not name a start command anywhere NEAT can read it.
+      startCommand: null,
+    },
+  }
 }
 
 /**
- * Plan a test run for the checkout at `dir`. A checkout with a package.json is read as Node,
+ * Plan an image for the checkout at `dir`. A checkout with a package.json is read as Node,
  * otherwise as Python when it has a Python manifest. Anything else has no plan, and the caller
  * reports that as a check it could not run.
  */
-export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
+export async function planImage(dir: string, opts: PlanOptions = {}): Promise<SandboxImagePlanResult> {
   return (
     (await planNode(dir, opts)) ??
     (await planPython(dir)) ?? { ok: false, reason: 'no supported runtime was found (Node and Python are supported)' }
   )
+}
+
+/** Plan a test run: the image plan, when the checkout has tests to run. */
+export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
+  const image = await planImage(dir, opts)
+  if (!image.ok) return image
+  const { runtime, dockerfile, dockerignore, testCommand, noTestsReason } = image.plan
+  if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found' }
+  return { ok: true, plan: { runtime, dockerfile, dockerignore, testCommand } }
 }

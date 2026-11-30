@@ -143,3 +143,56 @@ export async function runInSandbox(
 export async function removeImage(exec: Exec, tag: string): Promise<void> {
   await exec('docker', ['rmi', '--force', tag], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
 }
+
+// A network with no route out. Containers on it reach each other and nothing else, and
+// nothing is published to the host, so the only way to call the app is from a second
+// container on the same network.
+export async function createInternalNetwork(exec: Exec, name: string): Promise<boolean> {
+  const result = await exec('docker', ['network', 'create', '--internal', name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  return result.code === 0
+}
+
+export async function removeNetwork(exec: Exec, name: string): Promise<void> {
+  await exec('docker', ['network', 'rm', name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+}
+
+export async function removeContainer(exec: Exec, name: string): Promise<void> {
+  await exec('docker', ['rm', '--force', '--volumes', name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+}
+
+// The flags for the app under test: the same caps as a test run, on the internal network
+// rather than none, started in the background. `env` is what the repo's own QA file declares,
+// never the host's environment.
+export function appArgs(opts: {
+  image: string
+  name: string
+  network: string
+  command: string[] | null
+  env: Record<string, string>
+  limits: SandboxLimits
+}): string[] {
+  const { limits } = opts
+  return [
+    'run',
+    '--detach',
+    '--name',
+    opts.name,
+    '--network',
+    opts.network,
+    '--memory',
+    `${limits.memoryMb}m`,
+    '--memory-swap',
+    `${limits.memoryMb}m`,
+    '--cpus',
+    String(limits.cpus),
+    '--pids-limit',
+    String(limits.pids),
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges',
+    ...Object.entries(opts.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
+    opts.image,
+    ...(opts.command ?? []),
+  ]
+}
