@@ -38,6 +38,9 @@ describe('source and cache', () => {
           JSON.stringify({ results: body.queries.map((q) => ({ vulns: (byName[q.package.name] ?? []).map((id) => ({ id })) })) }),
         )
       }
+      // Anything else (a registry or a fix-commit URL) is a plain miss: a 404 is a
+      // final answer, so it doesn't make the cache rebuild fix-diffs next read.
+      if (!url.includes('/v1/vulns/')) return new Response('not found', { status: 404 })
       const id = decodeURIComponent(url.split('/v1/vulns/')[1] ?? '')
       return new Response(JSON.stringify(rec(id)))
     }) as typeof fetch

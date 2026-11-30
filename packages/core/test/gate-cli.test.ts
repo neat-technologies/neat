@@ -39,9 +39,11 @@ describe('neat gate is public', () => {
     const cli = await fs.readFile(path.join(__dirname, '..', 'src', 'cli.ts'), 'utf8')
     const usageBody = cli.match(/function usage\(\)[\s\S]*?\n\}/)?.[0] ?? ''
     expect(usageBody).toMatch(/console\.log\('\s*gate\b/)
+    // Importing cli.ts cold loads the whole CLI. That takes 2-3 s alone and can pass
+    // the default 5 s under a full parallel run, so this test gets more room.
     const { QUERY_VERBS } = await import('../src/cli.js')
     expect([...QUERY_VERBS]).not.toContain('gate')
-  })
+  }, 30_000)
 
   it('is documented in cli-surface.md', async () => {
     const surface = await fs.readFile(

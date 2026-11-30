@@ -45,10 +45,10 @@ const fixDiff: FixDiff = {
 
 // A fresh advisory cache entry for lodash 4.17.15 carrying the real OSV record
 // with that fix-diff, so the scan reads it and fetches nothing.
-async function seededHome(): Promise<NodeJS.ProcessEnv> {
+async function seededHome(diff: FixDiff = fixDiff): Promise<NodeJS.ProcessEnv> {
   const home = await tmp('neat-oneshot-home-')
   const rec = JSON.parse(readFileSync(path.join(FIX, `${ADVISORY}.json`), 'utf8')) as OsvRecord
-  const entry = { fetchedAt: new Date().toISOString(), advisories: [{ ...normalizeOsv(rec), fixDiff }] }
+  const entry = { fetchedAt: new Date().toISOString(), advisories: [{ ...normalizeOsv(rec), fixDiff: diff }] }
   const file = path.join(home, 'advisories', 'npm', 'lodash@4.17.15.json')
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(file, JSON.stringify(entry))
@@ -106,11 +106,11 @@ async function project(app: string, opts: { installed: boolean }): Promise<strin
   return root
 }
 
-async function scanCard(root: string): Promise<SecurityCard> {
+async function scanCard(root: string, diff?: FixDiff): Promise<SecurityCard> {
   const out: string[] = []
   const err: string[] = []
   const code = await runSecurityCommand(['scan', root, '--json'], {
-    env: await seededHome(),
+    env: await seededHome(diff),
     fetchImpl: noNetwork,
     out: (l) => out.push(l),
     err: (l) => err.push(l),
@@ -165,5 +165,46 @@ describe('one-shot scan grades through installed dependency code', () => {
     expect(e.after!.reachability.level).toBe('reachable-static')
     expect(e.before!.reachability.level).toBe('imported')
     expect(e.before!.reachability.limits[0]).toMatch(/^No installed copy of lodash 4\.17\.15/)
+  })
+})
+
+// #1796, the true positive that must stay: lodash 4.17.21 fixed GHSA-35jh
+// (template) and GHSA-29mw (trim) in one release, so the release diff holds both.
+// `import _ from 'lodash'` then `_.template()` reaches template, and only the
+// advisory whose fix commit touched template may grade reachable from it.
+describe('one-shot scan, fix-commit scoping on lodash (security-card.md §2c)', () => {
+  const APP = "import _ from 'lodash'\nexport function render(a, b) { return _.template(a)(b) }\n"
+  const release: FixDiff = {
+    ...fixDiff,
+    changed: [...fixDiff.changed, { file: 'lodash.js', symbol: 'trim', kind: 'function', status: 'modified', namedInAdvisory: false }],
+  }
+  const scoped = (touched: string): FixDiff => ({
+    ...release,
+    fixScope: 'fix-commit',
+    fixCommits: ['https://github.com/lodash/lodash/commit/3469357cff396a26c363f8c1b5a91dde28ba4b1c'],
+    changed: release.changed.map((c) => ({ ...c, inFixCommit: c.symbol === touched })),
+  })
+
+  it('stays reachable-static when the fix commit touches the function the app calls', async () => {
+    const card = await scanCard(await project(APP, { installed: true }), scoped('template'))
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.fixScope).toBe('fix-commit')
+    expect(card.headline).toContain("changed by the advisory's fix commit")
+  })
+
+  it('stays reachable-static on the release answer when the referenced fix commit could not be read', async () => {
+    // The OSV record names the commit, but the fetch failed: release scope, and
+    // template is named in the advisory, so the grade holds.
+    const card = await scanCard(await project(APP, { installed: true }), { ...release, fixScope: 'release' })
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.grainSource).toBe('fix-diff')
+    expect(card.headline).not.toContain('not yet analysed')
+  })
+
+  it('drops to imported when the fix commit only touched code the app never calls', async () => {
+    const card = await scanCard(await project(APP, { installed: true }), scoped('trim'))
+    expect(card.reachability.level).toBe('imported')
+    expect(card.reachability.grainSource).toBe('fix-diff')
+    expect(card.headline).toContain('no call path to code changed in the fix was found')
   })
 })

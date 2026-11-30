@@ -100,7 +100,7 @@ export function gateFlagPath(): string {
 
 interface PreToolUseEntry {
   matcher?: string
-  hooks?: Array<{ type?: string; command?: string }>
+  hooks?: Array<{ type?: string; command?: string; timeout?: number }>
 }
 
 // True when this settings entry is our search-nudge — keyed on the script
@@ -198,6 +198,86 @@ export async function applyHooks(opts: { gate?: boolean } = {}): Promise<HookApp
   }
 
   return { scriptPath, settingsFile, guidePath, gate: !!opts.gate, alreadyPresent }
+}
+
+// ── the ship gate (no-regression-gate.md, Deniz 2026-11-29) ───────────────────
+//
+// A second PreToolUse hook, on Bash. When the agent runs `git push` or
+// `gh pr merge`, it runs `neat gate --json` and, on anything but a pass, tells the
+// agent forcefully not to ship. A nudge by default; `--block-ship` makes it deny.
+
+export const SHIP_HOOK_FILENAME = 'neat-ship-gate.mjs'
+export const SHIP_HOOK_MATCHER = 'Bash'
+// Seconds Claude Code gives the hook: the gate extracts the base and the head.
+export const SHIP_HOOK_TIMEOUT_S = 600
+
+export function shipBlockFlagPath(): string {
+  return path.join(neatHome(), 'hooks', 'ship-block-enabled')
+}
+
+function shipGateConfigPath(): string {
+  return path.join(neatHome(), 'hooks', 'ship-gate.json')
+}
+
+function isNeatShipEntry(entry: PreToolUseEntry): boolean {
+  return (entry.hooks ?? []).some((h) => typeof h.command === 'string' && h.command.includes(SHIP_HOOK_FILENAME))
+}
+
+function shipHookEntry(command: string): PreToolUseEntry {
+  return { matcher: SHIP_HOOK_MATCHER, hooks: [{ type: 'command', command, timeout: SHIP_HOOK_TIMEOUT_S }] }
+}
+
+export interface ShipGateApplyReport {
+  scriptPath: string
+  settingsFile: string
+  block: boolean
+  alreadyPresent: boolean
+}
+
+/**
+ * Install the ship-gate hook: materialise the script, record which `neat` CLI it should run (the one
+ * doing the install, so the hook never depends on PATH), merge its PreToolUse entry into
+ * ~/.claude/settings.json beside the user's other hooks, and set the mode. Idempotent: a re-run
+ * refreshes the entry in place. `block` writes the flag that turns the nudge into a deny; without it
+ * the flag is removed, so the mode always matches the flags given.
+ */
+export async function applyShipGate(opts: { block?: boolean; cli?: string } = {}): Promise<ShipGateApplyReport> {
+  const script = await readSkillAsset(`hooks/${SHIP_HOOK_FILENAME}`)
+  const scriptPath = path.join(neatHome(), 'hooks', SHIP_HOOK_FILENAME)
+  await fs.mkdir(path.dirname(scriptPath), { recursive: true })
+  await fs.writeFile(scriptPath, script, { mode: 0o755 })
+
+  const cli = opts.cli ?? process.argv[1]
+  if (cli && (await fs.stat(cli).then((s) => s.isFile(), () => false))) {
+    await fs.writeFile(shipGateConfigPath(), JSON.stringify({ cli: path.resolve(cli) }, null, 2) + '\n', 'utf8')
+  } else {
+    await fs.rm(shipGateConfigPath(), { force: true })
+  }
+
+  const settingsFile = claudeSettingsPath()
+  let settings: Record<string, unknown> = {}
+  try {
+    settings = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`failed to read ${settingsFile}: ${(err as Error).message}`)
+    }
+  }
+  const hooks = (settings.hooks ?? {}) as Record<string, unknown>
+  const preToolUse = Array.isArray(hooks.PreToolUse) ? [...(hooks.PreToolUse as PreToolUseEntry[])] : []
+  const entry = shipHookEntry(hookCommand(scriptPath))
+  const existingIdx = preToolUse.findIndex(isNeatShipEntry)
+  const alreadyPresent = existingIdx >= 0
+  if (alreadyPresent) preToolUse[existingIdx] = entry
+  else preToolUse.push(entry)
+  await fs.mkdir(path.dirname(settingsFile), { recursive: true })
+  await fs.writeFile(settingsFile, JSON.stringify({ ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }, null, 2) + '\n', 'utf8')
+
+  const flag = shipBlockFlagPath()
+  if (opts.block) await fs.writeFile(flag, '1\n', 'utf8')
+  else await fs.rm(flag, { force: true })
+
+  return { scriptPath, settingsFile, block: !!opts.block, alreadyPresent }
 }
 
 export async function runHooks(opts: HooksOptions): Promise<{ exitCode: number }> {

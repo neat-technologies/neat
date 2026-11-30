@@ -29,5 +29,65 @@ jobs:
 
       - run: npx turbo typecheck
 
+  # The Lean proof library (ADR-281): build every proof, refuse any that rests on a
+  # non-standard axiom, regenerate the gate verdict table the TS conformance test
+  # reads and fail on a difference, then run the Lean-backed proof tests.
+  lean:
+    runs-on: ubuntu-latest
+    env:
+      ELAN_HOME: ${{ github.workspace }}/.elan
+      NEAT_LEAN_ELAN_HOME: ${{ github.workspace }}/.elan
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - uses: actions/cache@v4
+        with:
+          path: .elan
+          key: elan-v4.4.0-${{ hashFiles('packages/core/lean/lean-toolchain') }}
+
+      # The same pinned elan and sha256 as packages/core/src/formal/lean.ts.
+      - name: Install elan and the pinned Lean toolchain
+        run: |
+          if [ ! -x "$ELAN_HOME/bin/elan" ]; then
+            curl -sSfL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+            echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  /tmp/elan.tgz" | sha256sum -c -
+            tar -xzf /tmp/elan.tgz -C /tmp
+            /tmp/elan-init -y --no-modify-path --default-toolchain none
+          fi
+          "$ELAN_HOME/bin/elan" toolchain install "$(cat packages/core/lean/lean-toolchain)"
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Build the proofs
+        working-directory: packages/core/lean
+        run: lake build
+
+      - name: Every headline theorem rests on standard axioms only
+        working-directory: packages/core/lean
+        run: |
+          lake env lean Audit.lean | tee /tmp/axioms.txt
+          test "$(grep -c 'depends on axioms' /tmp/axioms.txt)" -eq "$(grep -c '^#print axioms' Audit.lean)"
+          ! grep -E 'sorryAx|ofReduceBool|ofReduceNat' /tmp/axioms.txt
+
+      - name: The gate verdict table matches the Lean model
+        working-directory: packages/core/lean
+        run: |
+          lake env lean Golden.lean > /tmp/golden.json
+          diff /tmp/golden.json ../test/fixtures/formal/gate-verdict.golden.json
+
+      - run: node scripts/sync-lean-sources.mjs --check
+
+      - run: npm ci
+
+      - run: npx turbo build --filter=@neat.is/core^...
+
+      - name: Proofs checked by Lean
+        working-directory: packages/core
+        run: NEAT_HOME="$RUNNER_TEMP/neat-home" npx vitest run test/formal-
+
   neat-otel:
     uses: ./.github/workflows/neat-otel-test.yml

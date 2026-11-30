@@ -8,6 +8,8 @@ governs:
   - "packages/core/test/gate-providers.test.ts"
   - "packages/action/src/gate.mjs"
   - "packages/action/src/gate-step.mjs"
+  - "packages/action/src/github.mjs"
+  - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
 adr: [ADR-277, ADR-235]
 enforcement: [lint, review]
@@ -58,6 +60,18 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 
 In both `report` and `fail`, the comment shows all four conditions, so a repo sees the answers before it opts in to blocking. `tests-result` carries the workflow's test-job outcome (`success` is green, `failure` is red, anything else leaves the condition unknown), and `gate-max-files` / `gate-max-services` set the blast-radius ceiling. A full checkout (`fetch-depth: 0`) lets the action read the base commit; without it the gate is unevaluable and fails closed when it blocks.
 
+### The named check and merge on pass
+
+The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub check, and as an agent hook. On the GitHub side:
+
+- **The `NEAT gate` check.** When the gate runs and the token can write checks (`checks: write`), the action creates a completed check run named `NEAT gate` on the PR's head commit, so branch protection can require the gate by name, apart from whatever else the workflow job does. It concludes `success` only on a verdict that passed. A verdict that did not pass, or no verdict at all, concludes `failure` in `fail` mode and `neutral` in `report` mode. The summary is the same table as the comment. A token that can't write checks still gets the comment, and in `fail` mode the job's own result still carries the gate.
+- **`merge-on-pass`** (`off` by default, or `auto`). Merging on a passing gate is allowed by three routes: GitHub auto-merge, neat-action, or the agent (Deniz, 2026-11-29). With `auto`, a verdict that passed merges by the first route that applies:
+  1. **GitHub auto-merge** (squash). The action turns it on, and GitHub merges once every required check is green.
+  2. **neat-action, directly.** When GitHub refuses auto-merge because the pull request can already be merged (`clean status`, nothing pending), the action calls the merge API with squash, pinned to the head sha the gate checked. GitHub refuses that merge if the head has moved, so a newer commit can't ride the pass.
+
+  The log names the route that merged. Any other verdict, including none, turns auto-merge off and never reaches the merge API, so a later commit that doesn't pass can't merge on an earlier enable. Any other refusal from GitHub merges nothing and is logged. The route needs the repository to allow auto-merge (for route 1) and a token with `pull-requests: write` and `contents: write`.
+- NEAT never merges on a gate that failed or did not run. [`direction.md`](../direction.md) item 5 states the rule. The agent route is the agent's own merge command after the ship-gate hook has cleared it.
+
 ## 5. Condition providers
 
 A check that needs more than the two graphs (running the repo's tests, booting the app, reading runtime data) adds its condition to the same verdict as a **condition provider** (`packages/core/src/gate-providers.ts`, queries layer). This amends ADR-277's "four conditions": the four built-ins are always present, and providers may add more. The workstream ADR records the amendment.
@@ -70,6 +84,6 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 - **Not required.** A non-required provider's condition is listed and never affects `passed`.
 - **Fail closed on a throw.** A provider that throws becomes an `unknown` condition, so a required one fails the verdict. The other providers still run. The detail says the check errored and leaves out the error's message, because the verdict is posted on public pull requests and a message can quote source or a path.
 - **Replacing a built-in.** A provider named after a built-in (`tests`, say) replaces that condition in place, and always counts toward `passed`, whatever its `required` says. This is how the test run feeds the tests condition. With no provider registered, the verdict is the same four conditions it was before this section.
-- **One name, one provider.** The registry refuses to register a name twice, and a run refuses a list that names one provider twice.
+- **One name, one provider.** The registry refuses to register a name twice, a run refuses a list that names one provider twice, and `buildGateVerdict` refuses `extra` conditions that share a name, a built-in's included. Every entry point holds one condition per name, so a direct caller can't build a verdict the gate's proof model doesn't describe.
 - **Evidence.** A provider that declares a `section` (`sandbox`, `proofs` or `sessions`) and returns `evidence` has the blob filed under that section, keyed by provider name (`gateEvidence`). Evidence never affects the verdict. It is what a stored gate run (`GateRunRecord` in `gate.ts`, `{ verdict, baseSha?, headSha?, computedAt?, sandbox?, proofs?, sessions? }`) carries next to the verdict. A provider that throws files no evidence.
 - **Open: coverage notes.** A check that ran but couldn't fully evaluate is ruled as not a fail (Deniz, 2026-11-29), and there is no field for it yet. Until there is, a provider returns `pass` and says what it couldn't cover in `detail`. The proposal is an optional `coverage` note on `GateCondition`, which is shown and never affects `passed`. That waits for the workstream ADR.
