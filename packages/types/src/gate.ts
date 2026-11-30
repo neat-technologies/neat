@@ -96,5 +96,9 @@ export const GateRunRecordSchema = z.object({
   sandbox: z.record(z.string(), z.unknown()).optional(),
   proofs: z.record(z.string(), z.unknown()).optional(),
   sessions: z.record(z.string(), z.unknown()).optional(),
+  // Where the tests condition's outcome came from: 'provider' when a `tests` gate
+  // provider ran the suite, 'attested' when the caller handed the outcome in
+  // (`neat gate --tests`). Absent when neither did, and the condition is unknown.
+  testsSource: z.enum(['attested', 'provider']).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>
