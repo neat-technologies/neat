@@ -8,6 +8,7 @@ governs:
   - "packages/web/app/components/CommandPalette.tsx"
   - "packages/web/app/components/Inspector.tsx"
   - "packages/web/app/components/DivergencesPage.tsx"
+  - "packages/web/app/components/GatePage.tsx"
   - "packages/web/app/components/PoliciesPage.tsx"
   - "packages/web/app/components/LogsPage.tsx"
   - "packages/web/app/components/SettingsPage.tsx"
@@ -61,6 +62,7 @@ The switcher is client-side aggregation over independent per-daemon endpoints; n
 Each sidebar page maps to a shipped capability. No page promises a feature that is not there (#26).
 
 - **Graph** — the spatial canvas (governed by [`canvas-layout.md`](./canvas-layout.md) and [`file-awareness.md`](./file-awareness.md)). The spine.
+- **Gate** (the latest gate verdict, read-only, over `GET /gate/verdict`). It lists every condition with its status and detail, the findings with locus and provenance, and the sandbox QA, proof and agent-session blocks the run attached. Only a `pass` the daemon stated is drawn as a pass: an unknown condition is drawn as unknown, a block the answer leaves out is drawn as "not run", and a daemon that has run no gate gets an empty state, not an empty verdict. The page runs and overrules nothing.
 - **Divergences** — a list/table over `get_divergences`, a peer query view (§6). A row focuses that pair on the graph.
 - **Incidents** — the OTel error-events table that exists today. A thin surface earns a top-level slot only if it carries enough real data to justify one; otherwise it folds into a graph filter/panel rather than shipping half-empty (#26).
 - **Policies** — the rule list plus the violation view live and the enforcement layer as preview (§7).
@@ -108,13 +110,14 @@ The runtime-led core — the canvas, the two-mode observed-overlay ([`canvas-lay
 - **Page nav:** `packages/web/app/components/Sidebar.tsx`
 - **Project switcher + ⌘K + env/account:** `packages/web/app/components/TopBar.tsx`, `packages/web/app/components/CommandPalette.tsx`
 - **Node-scoped query actions + provenance:** `packages/web/app/components/Inspector.tsx`
-- **Pages:** `packages/web/app/page.tsx` (graph, standalone route), `packages/web/app/incidents/**` (standalone route); `packages/web/app/components/{DivergencesPage,PoliciesPage,LogsPage,SettingsPage,ConnectorsPage}.tsx` (AppShell-embedded, switched by `activePage`)
+- **Pages:** `packages/web/app/page.tsx` (graph, standalone route), `packages/web/app/incidents/**` (standalone route); `packages/web/app/components/{GatePage,DivergencesPage,PoliciesPage,LogsPage,SettingsPage,ConnectorsPage}.tsx` (AppShell-embedded, switched by `activePage`)
 
 ## Enforcement
 
 `it.todo` block in `contracts.test.ts` for ADR-097, layered on the existing web-shell checks:
 
 - The sidebar renders the page set; every entry routes to a shipped page or is explicitly disabled with affordance (no empty handler, #26).
+- The Gate page draws a pass only for a condition whose status is `pass`, shows an absent sandbox, proof or session block as "not run", and shows its empty state on a 404 from `/gate/verdict` (`packages/web/test/gate-page.test.tsx`).
 - No nav page named or routed for blast-radius, dependencies, or root-cause — they are inspector actions that focus the canvas.
 - AppShell resolves the active **profile** via URL → localStorage → daemon discovery → `null`, with no `default` literal (inherits #27 as amended under ADR-101); the switcher lists profiles discovered from `~/.neat/daemons/*.json` (local) / the platform list (hosted) and targets each profile's `endpoint` at the daemon root (no `/projects/:name`); `stopped` / unreachable profiles are shown but never auto-selected (#419).
 - The Policies page wires the violation view to `check_policies` / `evaluateAllPolicies`, and renders the gate / block / approve-reject / would-violate / block-on-promotion surfaces as `disabled` / `preview` (regex-check for the preview affordance on the acting controls; assert none carry a live POST handler).

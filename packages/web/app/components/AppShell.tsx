@@ -13,6 +13,7 @@ import { Toaster } from './Toaster'
 import { CommandPalette } from './CommandPalette'
 import { PoliciesPage } from './PoliciesPage'
 import { DivergencesPage } from './DivergencesPage'
+import { GatePage } from './GatePage'
 import { ConnectorsPage } from './ConnectorsPage'
 import { LogsPage } from './LogsPage'
 import { FindPage } from './FindPage'
@@ -239,6 +240,12 @@ export function AppShell() {
                 </div>
               ) : activePage === 'policies' ? (
                 <PoliciesPage
+                  project={project}
+                  onNodeSelect={setSelectedNodeId}
+                  onNavigateGraph={() => setActivePage('graph')}
+                />
+              ) : activePage === 'gate' ? (
+                <GatePage
                   project={project}
                   onNodeSelect={setSelectedNodeId}
                   onNavigateGraph={() => setActivePage('graph')}

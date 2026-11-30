@@ -333,6 +333,34 @@ html, body {
   color: var(--fg-muted);
 }
 
+/* Gate page: the verdict line, and the facts a detail block carries */
+.gate-verdict {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px;
+  border: 1px solid var(--rule); border-left-width: 3px;
+  padding: 18px 20px;
+}
+.gate-verdict.is-pass { border-left-color: var(--prov-observed); }
+.gate-verdict.is-stop { border-left-color: var(--fg); }
+.gate-verdict-word { font-family: var(--font-heading); font-size: 1.5rem; color: var(--fg); }
+.gate-verdict.is-pass .gate-verdict-word { color: var(--prov-observed); }
+.gate-verdict-why { font-family: var(--font-body); color: var(--fg); max-width: 70ch; }
+.gate-verdict-meta { font-family: var(--font-mono); font-size: 0.7rem; color: var(--fg-muted); margin-left: auto; }
+.gate-status.gate-pass { color: var(--prov-observed); }
+.gate-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px 28px; margin: 0 0 22px; }
+.gate-facts dt {
+  font-family: var(--font-mono); font-size: var(--label-size); letter-spacing: var(--label-track);
+  text-transform: uppercase; color: var(--fg-muted);
+}
+.gate-facts dd { font-family: var(--font-mono); font-size: 0.8rem; color: var(--fg); margin: 4px 0 0; overflow-wrap: anywhere; }
+.gate-provider h3 { font-family: var(--font-mono); font-size: 0.8rem; font-weight: 400; color: var(--fg); margin: 0 0 14px; }
+.gate-provider + .gate-provider { margin-top: 28px; }
+.gate-part-table { margin-bottom: 22px; }
+.gate-part-table caption {
+  caption-side: top; text-align: left; padding-bottom: 8px;
+  font-family: var(--font-mono); font-size: var(--label-size); letter-spacing: var(--label-track);
+  text-transform: uppercase; color: var(--fg-muted);
+}
+
 /* type-filter chips (Divergences) — monochrome, hard corners, green when on */
 .filter-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
 .filter-chips .chip {

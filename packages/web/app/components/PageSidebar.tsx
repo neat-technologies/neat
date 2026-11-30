@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation'
 import {
   GitBranchIcon,
+  ShieldCheckIcon,
   ShieldIcon,
   TriangleAlertIcon,
   SearchIcon,
@@ -34,6 +35,7 @@ import { NAV_GROUPS, NAV_ROUTES, type NavId } from '../../lib/nav'
 
 const ICONS: Record<NavId, React.ComponentType<{ className?: string }>> = {
   graph: GitBranchIcon,
+  gate: ShieldCheckIcon,
   divergences: ShuffleIcon,
   policies: ShieldIcon,
   incidents: TriangleAlertIcon,

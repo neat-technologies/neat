@@ -16,6 +16,7 @@
 
 export type NavId =
   | 'graph'
+  | 'gate'
   | 'divergences'
   | 'policies'
   | 'incidents'
@@ -50,6 +51,12 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: 'Queries',
     items: [
+      {
+        id: 'gate',
+        label: 'Gate',
+        hint: 'The latest verdict on a change, check by check',
+        kind: 'page',
+      },
       {
         id: 'divergences',
         label: 'Divergences',

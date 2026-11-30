@@ -320,6 +320,31 @@ export const FIXTURE_DIVERGENCES = {
   computedAt: new Date().toISOString(),
 }
 
+// A gate answer (`GET /gate/verdict`) for the offline demo: one condition
+// failed, one could not be checked, and the run attached no sandbox QA, proofs
+// or agent sessions, so the page shows each of those as not run.
+export const FIXTURE_GATE = {
+  verdict: {
+    conditions: [
+      { name: 'blast-radius', status: 'pass' as const, detail: '2 files, 1 service within ceiling 50/10' },
+      { name: 'tests', status: 'unknown' as const, detail: 'no test result was supplied' },
+      { name: 'no-new-divergence', status: 'fail' as const, detail: '1 new divergence' },
+      { name: 'security', status: 'pass' as const, detail: 'no new reachable advisories' },
+    ],
+    findings: [
+      {
+        findingId: '3f6c1b8e0a4d72955be1c0f3a9d84e6217b0c5d9e2a47f1368bd05c9e7a1f42b',
+        kind: 'divergence' as const,
+        affectedNode: 'file:checkout:src/notify.ts',
+        locus: { file: 'src/notify.ts', line: 22 },
+        provenance: 'EXTRACTED' as const,
+      },
+    ],
+    passed: false,
+  },
+  computedAt: new Date().toISOString(),
+}
+
 // A node's searchable / display name. FileNodes carry `path` rather than
 // `name`, so fall back to it (then to the id) — keeps search file-aware.
 function fixtureNodeLabel(n: { name?: string; path?: string; id: string }): string {
