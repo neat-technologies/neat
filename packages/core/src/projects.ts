@@ -21,6 +21,9 @@ export interface ProjectPaths {
   // The findings ledger (ADR-279, finding-triggers.md §3). Optional so a
   // hand-built ProjectPaths without one reads as "no findings ledger".
   findingsPath?: string
+  // The gate-runs ledger (persistence.md, ADR-282 decision 8): the `neat gate` runs
+  // posted to this daemon. Optional so a hand-built ProjectPaths reads as none.
+  gateRunsPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -34,6 +37,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       embeddingsCachePath: path.join(baseDir, 'embeddings.json'),
       policyViolationsPath: path.join(baseDir, 'policy-violations.ndjson'),
       findingsPath: path.join(baseDir, 'findings.ndjson'),
+      gateRunsPath: path.join(baseDir, 'gate-runs.ndjson'),
     }
   }
   return {
@@ -43,6 +47,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     embeddingsCachePath: path.join(baseDir, `embeddings.${project}.json`),
     policyViolationsPath: path.join(baseDir, `policy-violations.${project}.ndjson`),
     findingsPath: path.join(baseDir, `findings.${project}.ndjson`),
+    gateRunsPath: path.join(baseDir, `gate-runs.${project}.ndjson`),
   }
 }
 
