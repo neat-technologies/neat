@@ -1,0 +1,178 @@
+name: Finish release
+
+# Finishes a release whose publish run stopped after npm: builds and pushes the
+# container image for an existing tag, runs the same auth smoke the publish
+# workflow runs, and lists the MCP server in the MCP Registry. It publishes
+# nothing to npm and creates no tag or Release. Run it by hand with the tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, for example v0.12.0'
+        required: true
+        type: string
+      image:
+        description: 'Build and push the container image'
+        type: boolean
+        default: true
+      registry:
+        description: 'Publish server.json to the MCP Registry'
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: inputs.image
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check the tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::not a release tag: $TAG"; exit 1 ;; esac
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" > /dev/null
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The arm64 half builds under emulation and its install step alone has
+      # taken 18 minutes, so this step gets a longer cap than the publish
+      # workflow gives it.
+      - name: Build and push container image
+        timeout-minutes: 120
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/neat-technologies/neat:${{ inputs.tag }}
+            ghcr.io/neat-technologies/neat:latest
+
+      - name: Container auth smoke (ADR-073 §3)
+        run: |
+          set -euo pipefail
+          image="ghcr.io/neat-technologies/neat:${{ inputs.tag }}"
+          token="ci-smoke-$(openssl rand -hex 8)"
+          cid=$(docker run --rm -d -e NEAT_AUTH_TOKEN="$token" -p 18080:8080 "$image")
+          echo "  container started, id=$cid"
+
+          # Wait up to 30s for the REST surface to bind. The image ships a
+          # default project pointed at /workspace so `neatd start` reaches
+          # 'active' immediately on a bare `docker run` - no volume mount,
+          # no NEAT_HOME, no registry seeding. /health is bearer-gated when
+          # NEAT_AUTH_TOKEN is set, so the probe carries the bearer too.
+          ready=
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            if curl -sf -o /dev/null --max-time 2 \
+              -H "Authorization: Bearer $token" \
+              http://localhost:18080/health; then
+              ready=yes
+              echo "  REST :8080 reachable after ~$((i * 2))s"
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::container REST surface never bound on :8080 within 30s"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          unauth=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/graph)
+          if [ "$unauth" != "401" ]; then
+            echo "::error::ADR-073 §3 violation: /graph returned $unauth without bearer (expected 401)"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          auth=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://localhost:18080/graph)
+          if [ "$auth" != "200" ]; then
+            echo "::error::ADR-073 §3 violation: /graph returned $auth with bearer (expected 200)"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          echo "Container auth smoke passed - 401 without bearer, 200 with bearer."
+          docker kill "$cid" >/dev/null 2>&1 || true
+
+  mcp_registry:
+    if: inputs.registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write # OIDC proves control of the io.github.neat-technologies namespace
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install mcp-publisher
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.0/mcp-publisher_linux_amd64.tar.gz" \
+            | tar xz mcp-publisher
+          ./mcp-publisher --help > /dev/null
+
+      - name: Skip if this version is already listed
+        id: listed
+        run: |
+          set -euo pipefail
+          name=$(node -p "require('./server.json').name")
+          version=$(node -p "require('./server.json').version")
+          # Best-effort idempotency, mirroring the npm `npm view` skip in the
+          # publish job - a same-version re-run after a partial failure should
+          # not hard-fail on a duplicate publish. Any parse trouble falls through
+          # to publish (which fails loudly on a genuine problem).
+          hit=$(curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=${name}" 2>/dev/null | node -e "
+            let s=''; process.stdin.on('data',d=>s+=d).on('end',()=>{
+              const [n,v]=process.argv.slice(1)
+              try {
+                const j=JSON.parse(s)
+                const rows=(j.servers||[]).map(x=>x.server||x)
+                process.stdout.write(rows.some(r=>r.name===n && r.version===v)?'yes':'no')
+              } catch { process.stdout.write('no') }
+            })
+          " "$name" "$version" || echo no)
+          echo "already=$hit" >> "$GITHUB_OUTPUT"
+          echo "  ${name}@${version} already listed: ${hit}"
+
+      - name: Authenticate with the MCP Registry (GitHub OIDC)
+        if: steps.listed.outputs.already != 'yes'
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json to the MCP Registry
+        if: steps.listed.outputs.already != 'yes'
+        run: ./mcp-publisher publish

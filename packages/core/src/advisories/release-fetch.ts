@@ -7,6 +7,7 @@ import {
   isPackageSource,
   nameInAdvisory,
   releaseSymbols,
+  scopeToFixCommits,
   type FixDiff,
   type ReleaseSymbols,
   type UnnamedChange,
@@ -40,6 +41,16 @@ const GO_PROXY = 'https://proxy.golang.org'
 // are checked against this before any request, and redirects are refused, so
 // neither can send a request anywhere else.
 const ALLOWED_HOSTS = new Set(['registry.npmjs.org', 'files.pythonhosted.org', 'pypi.org', 'proxy.golang.org'])
+
+// One narrow allowance beyond the registries: a fix commit's patch on github.com,
+// `https://github.com/<owner>/<repo>/commit/<sha>.patch`, and nothing else on that
+// host. The URL comes from the advisory's own references, the commit is public,
+// and GitHub serves the patch without a redirect, so the same no-redirect rule and
+// byte cap hold (advisory-cache.md §4).
+const COMMIT_PATCH_PATH = /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/commit\/[0-9a-f]{7,40}\.patch$/
+const MAX_PATCH = 4 * 1024 * 1024
+// At most this many fix commits are read per advisory.
+const MAX_FIX_COMMITS = 5
 
 const FETCH_TIMEOUT_MS = 30_000
 const MAX_DOWNLOAD = 32 * 1024 * 1024 // archive bytes off the wire
@@ -103,20 +114,35 @@ function allowedUrl(url: string): boolean {
   } catch {
     return false
   }
-  return u.protocol === 'https:' && ALLOWED_HOSTS.has(u.hostname)
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false
+  if (ALLOWED_HOSTS.has(u.hostname)) return true
+  return u.hostname === 'github.com' && !u.search && COMMIT_PATCH_PATH.test(u.pathname)
 }
 
 // Fetch an allowlisted URL with redirects refused (an allowlisted host can't
 // bounce a request to a host that isn't), and read the body with a hard byte cap
 // applied as it streams, so an oversized response raises before it is buffered.
+// A failure the next attempt may not hit: the network, a timeout, a rate limit or
+// a server error. A fix-diff that failed this way is not cached as final, so the
+// next read builds it again (advisory-cache.md §4).
+export class TransientFetchError extends Error {}
+
 async function fetchCapped(fetchImpl: typeof fetch, url: string, accept: string, max: number): Promise<Uint8Array> {
   if (!allowedUrl(url)) throw new Error(`disallowed fetch url: ${url}`)
-  const res = await fetchImpl(url, {
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    redirect: 'error',
-    headers: { accept },
-  })
-  if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+  let res: Response
+  try {
+    res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      redirect: 'error',
+      headers: { accept },
+    })
+  } catch (err) {
+    throw new TransientFetchError(`fetch failed: ${(err as Error).message}`)
+  }
+  if (!res.ok) {
+    const msg = `fetch failed: ${res.status}`
+    throw res.status === 429 || res.status >= 500 ? new TransientFetchError(msg) : new Error(msg)
+  }
   const declared = Number(res.headers.get('content-length') ?? '')
   if (Number.isFinite(declared) && declared > max) throw new Error('response too large')
   const body = res.body
@@ -368,26 +394,69 @@ export async function buildFixDiff(
   pkg: { ecosystem: string; name: string },
   opts: { fetchImpl?: typeof fetch; session?: FixDiffSession } = {},
 ): Promise<FixDiff | undefined> {
+  return (await buildFixDiffOutcome(advisory, pkg, opts)).diff
+}
+
+/**
+ * buildFixDiff, saying also whether a missing fix-diff was a transient failure
+ * (network, timeout, rate limit, server error) rather than a final answer, so the
+ * cache doesn't keep the miss for a day (advisory-cache.md §4). The fix-commit
+ * step can never cost the fix-diff: if anything in it fails, the release-scoped
+ * diff is returned (security-card.md §2c).
+ */
+export async function buildFixDiffOutcome(
+  advisory: Advisory,
+  pkg: { ecosystem: string; name: string },
+  opts: { fetchImpl?: typeof fetch; session?: FixDiffSession } = {},
+): Promise<{ diff?: FixDiff; transient: boolean }> {
+  const session =
+    opts.session && opts.session.ecosystem === pkg.ecosystem && opts.session.name === pkg.name
+      ? opts.session
+      : new FixDiffSession(pkg.ecosystem, pkg.name, opts.fetchImpl ?? fetch)
   try {
-    const session =
-      opts.session && opts.session.ecosystem === pkg.ecosystem && opts.session.name === pkg.name
-        ? opts.session
-        : new FixDiffSession(pkg.ecosystem, pkg.name, opts.fetchImpl ?? fetch)
-    const affected = advisory.affected.filter((p) => p.ecosystem === pkg.ecosystem && sameName(pkg.ecosystem, p.name, pkg.name))
-    if (affected.length === 0) return undefined
-    const fix = earliestFix(affected, pkg.ecosystem)
-    if (!fix) return undefined
-    const source = await session.source()
-    if (!source) return undefined
-    const fixed = pkg.ecosystem === 'Go' ? ensureV(fix.fixed) : fix.fixed
-    const pair = fixDiffPair(pkg.ecosystem, source.versions, fixed, fix.introduced)
-    if (!pair) return undefined
-    const changed = await session.changed(pair.from, pair.to)
-    if (!changed) return undefined
-    return nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
-  } catch {
-    return undefined
+    const diff = await releaseFixDiff(advisory, pkg, session)
+    if (!diff) return { transient: false }
+    return { diff: await scopeDiff(advisory, diff, session), transient: false }
+  } catch (err) {
+    return { transient: err instanceof TransientFetchError }
   }
+}
+
+// Narrow to the advisory's own fix commits where it names any (advisory-cache.md
+// §4). A commit that can't be read is skipped; none read, or any failure here,
+// leaves the release scope.
+async function scopeDiff(advisory: Advisory, diff: FixDiff, session: FixDiffSession): Promise<FixDiff> {
+  try {
+    const patches: Array<{ url: string; patch: string }> = []
+    for (const url of (advisory.fixCommits ?? []).slice(0, MAX_FIX_COMMITS)) {
+      const patch = await session.commitPatch(url)
+      if (patch !== null) patches.push({ url, patch })
+    }
+    return scopeToFixCommits(diff, patches)
+  } catch {
+    return { ...diff, fixScope: 'release' }
+  }
+}
+
+// The release-scoped fix-diff, or undefined when there's nothing to diff. Throws
+// on a fetch or archive failure.
+async function releaseFixDiff(
+  advisory: Advisory,
+  pkg: { ecosystem: string; name: string },
+  session: FixDiffSession,
+): Promise<FixDiff | undefined> {
+  const affected = advisory.affected.filter((p) => p.ecosystem === pkg.ecosystem && sameName(pkg.ecosystem, p.name, pkg.name))
+  if (affected.length === 0) return undefined
+  const fix = earliestFix(affected, pkg.ecosystem)
+  if (!fix) return undefined
+  const source = await session.source()
+  if (!source) return undefined
+  const fixed = pkg.ecosystem === 'Go' ? ensureV(fix.fixed) : fix.fixed
+  const pair = fixDiffPair(pkg.ecosystem, source.versions, fixed, fix.introduced)
+  if (!pair) return undefined
+  const changed = await session.changed(pair.from, pair.to)
+  if (!changed) return undefined
+  return nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
 }
 
 /**
@@ -405,6 +474,7 @@ export class FixDiffSession {
   private sourceP: Promise<ReleaseSource | null> | undefined
   private readonly releases = new Map<string, Promise<{ symbols: ReleaseSymbols; files: number }>>()
   private readonly diffs = new Map<string, Promise<UnnamedChange[] | null>>()
+  private readonly patches = new Map<string, Promise<string | null>>()
 
   constructor(
     readonly ecosystem: string,
@@ -426,6 +496,21 @@ export class FixDiffSession {
         return { symbols: releaseSymbols(files), files: files.size }
       })
       this.releases.set(version, p)
+    }
+    return p
+  }
+
+  /**
+   * A fix commit's patch text, or null when it can't be fetched. Several advisories
+   * often reference one commit, so it's read once per session. Never rejects.
+   */
+  commitPatch(commitUrl: string): Promise<string | null> {
+    let p = this.patches.get(commitUrl)
+    if (!p) {
+      p = fetchCapped(this.fetchImpl, `${commitUrl}.patch`, 'text/plain', MAX_PATCH)
+        .then((b) => Buffer.from(b).toString('utf8'))
+        .catch(() => null)
+      this.patches.set(commitUrl, p)
     }
     return p
   }

@@ -11,6 +11,7 @@ import { navigationTools } from './tools/navigation.js'
 import { policyTools } from './tools/policy.js'
 import { instrumentationTools } from './tools/instrumentation.js'
 import { securityTools } from './tools/security.js'
+import { gateTools } from './tools/gate.js'
 import { connectTools } from './tools/connect.js'
 import { opsTools } from './tools/ops.js'
 import type { ToolDef } from './tools/registry.js'
@@ -24,6 +25,7 @@ export * from './tools/navigation.js'
 export * from './tools/policy.js'
 export * from './tools/instrumentation.js'
 export * from './tools/security.js'
+export * from './tools/gate.js'
 export * from './tools/connect.js'
 export * from './tools/ops.js'
 
@@ -36,6 +38,7 @@ export const allTools: ToolDef[] = [
   ...policyTools,
   ...instrumentationTools,
   ...securityTools,
+  ...gateTools,
   ...connectTools,
   ...opsTools,
 ]
