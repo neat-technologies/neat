@@ -6293,7 +6293,7 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
 
-## ADR-285 — Python dependency reachability is function-level: a first-party call resolves into a package, and the package's own call graph is walked
+## ADR-285: Python dependency reachability is function-level
 
 ### Context
 
