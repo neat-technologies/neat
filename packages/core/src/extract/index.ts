@@ -17,6 +17,7 @@ import type { NeatGraph } from '../graph.js'
 import { DEFAULT_PROJECT } from '../graph.js'
 import { promoteFrontierNodes } from '../ingest.js'
 import { ensureCompatLoaded } from '../compat.js'
+import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
@@ -167,6 +168,22 @@ async function runExtractionPass(
   liveGraph: NeatGraph,
   scanPath: string,
   opts: ExtractOptions,
+): Promise<ExtractResult> {
+  // What this pass removes, for extraction-complete. Counted on the live graph,
+  // where every write lands, and always detached, even when the pass throws.
+  const drops = countGraphDrops(liveGraph)
+  try {
+    return await runCountedExtractionPass(liveGraph, scanPath, opts, drops)
+  } finally {
+    drops.stop()
+  }
+}
+
+async function runCountedExtractionPass(
+  liveGraph: NeatGraph,
+  scanPath: string,
+  opts: ExtractOptions,
+  drops: DropCounter,
 ): Promise<ExtractResult> {
   // Every producer writes through the pass's declaring handle, so whatever it
   // declares is stamped with this pass's source before the sweep reads it
@@ -411,6 +428,7 @@ async function runExtractionPass(
   // extraction-complete (ADR-051). fileCount is the number of services
   // discovered — the closest proxy we have for "how much source did this
   // pass touch" without a per-phase file accountant.
+  const removed = drops.stop()
   if (opts.announce !== false) emitNeatEvent({
     type: 'extraction-complete',
     project: opts.project ?? DEFAULT_PROJECT,
@@ -419,6 +437,8 @@ async function runExtractionPass(
       fileCount: services.length,
       nodesAdded: result.nodesAdded,
       edgesAdded: result.edgesAdded,
+      nodesRemoved: removed.nodesRemoved,
+      edgesRemoved: removed.edgesRemoved,
     },
   })
 
