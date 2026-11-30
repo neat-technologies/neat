@@ -1278,7 +1278,6 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     timeoutMs,
     onProgress: (event) => console.log(`neat: ${daemonProgressLine(currentProjectName, event)}`),
   })
-  const allocated: AllocatedPorts | null = 'ports' in outcome ? outcome.ports : null
   switch (outcome.status) {
     case 'already-running':
       result.steps.daemon = 'already-running'
