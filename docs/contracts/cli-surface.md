@@ -361,6 +361,29 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 | `1` | the gate did not pass, including when the verdict could not be built |
 | `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
 
+
+### The scan guard: crash isolation, the time budget and `coverage` (#1821, #1822)
+
+`neat security scan`, `neat security diff` and `neat gate` run under the scan guard. `neat security fix` doesn't, because it writes files.
+
+- **Crash isolation.** The command runs as a worker process under a supervisor (`scan-supervisor.ts`). A native parser can abort the whole process with an assert in its C scanner, and no `try/catch` can catch that. Before a producer can hand a file to a parser, the worker records the file's content hash and path, synchronously (`scan-guard.ts`, through `loadSourceFiles`). If the worker dies on a signal (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE), the supervisor adds the last recorded file's content hash to a skip list and starts the worker again, up to 5 restarts.
+  - A file is skipped by its content, so the same file in a diff's base and head, or in a fresh temp checkout, is skipped too.
+  - The worker's stdout is passed through only from an attempt that exited normally.
+  - A worker that crashes with no file recorded, crashes again on a file already skipped, or passes the restart limit fails closed: stderr names what happened, and the exit code is `1`.
+  - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
+  - A crashed attempt can leave its temp checkout behind, because the abort skips its cleanup.
+  - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
+- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds**, a default proposed for Deniz to rule on.
+  - The deadline is fixed once, when the command starts, so restarts share it.
+  - Past it, `loadSourceFiles` hands the remaining phases no files, so the command finishes with what it has rather than running unbounded. The first phase cut short is recorded.
+  - Phases that don't read source through `loadSourceFiles` (the dependency inventory among them) still run.
+  - A malformed `--budget` is a usage error, exit `2`.
+- **`coverage`** (`ScanCoverage`, `@neat.is/types` `coverage.ts`) is on the scan result, the diff result and the gate verdict: `{ complete, skippedFiles?: [{ path, reason: 'native-abort' }], budget?: { limitMs, stoppedInPhase } }`.
+  - `complete` is false when a file was skipped or the budget ran out.
+  - A path is repo-relative.
+  - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
+  - It is a note: it never changes a scan's or diff's exit code, and never changes a gate's `passed` (ADR-282 decision 3).
+
 ## No demo-name hardcoding
 
 Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape ids (`service:<name>`, `database:<engine>:<host>`) without committing to specific demo names.

@@ -6331,6 +6331,15 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
 - Open: the coverage-note field (decision 3).
 
+### Amendment (2026-11-30): the coverage note is a `coverage` field
+
+Decision 3 left the coverage note open. It is now a `coverage` field (`ScanCoverage`) on the gate verdict, and on the security scan and diff results. It reports whether every source file was read, which files were skipped after crashing a native parser, and whether the time budget ran out (cli-surface.md, the scan guard). As decision 3 ruled, it is a note: it never changes `passed`. It lives on the verdict rather than on each condition, because what limits coverage (a skipped file, a budget) limits every condition at once.
+
+Evidence:
+- A Ruby file with a heredoc word over 255 characters aborts tree-sitter-ruby's native scanner.
+- Under the guard, `neat security scan` and `neat gate` skip that file, finish, and report `coverage: { complete: false, skippedFiles: [{ path, reason: 'native-abort' }] }`. Without the guard, the process exits 134.
+- With `--budget 5`, a hoppscotch scan finishes with `budget: { limitMs: 5000, stoppedInPhase: 'addSymbols' }`.
+
 ## ADR-285: Python dependency reachability is function-level
 
 ### Context
