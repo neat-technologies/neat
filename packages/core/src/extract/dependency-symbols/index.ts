@@ -145,7 +145,7 @@ export async function extractDependencyCode(
         kindOf: (sid) => kinds.get(sid) ?? null,
       })
     } else if (dep.ecosystem === 'PyPI') {
-      const { scope, topLevels } = pythonPackageScope(dep, built.nodes)
+      const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)
       for (const top of topLevels) pyScopes.set(top, scope)
     }
   }

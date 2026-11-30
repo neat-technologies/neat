@@ -22,7 +22,8 @@ A normalized OSV record:
   cwe[], published, modified,
   affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[] }],
   fixRefs[],
-  fixDiff?: { from, to, changed: [{ symbol, file, kind, namedInAdvisory }] }
+  fixCommits?: string[],   // GitHub commit URLs from any reference
+  fixDiff?: { from, to, changed: [{ symbol, file, kind, namedInAdvisory, inFixCommit? }], fixScope?: 'fix-commit' | 'release', fixCommits?: string[] }
 }
 ```
 
@@ -58,7 +59,12 @@ For each (advisory, package) with a known fixed version, where some service's ow
 2. Fetch both releases from the registry (npm tarball, PyPI wheel with an sdist fallback, Go module zip) and read their package source into import-rooted paths: a wheel is already import-rooted, an sdist's `<name>-<version>/` wrapper and a `src/` layout are stripped, and the npm `package/` and Go `<module>@<version>/` prefixes are stripped, so a changed symbol's file lines up with the dependency's SymbolNode. Archives are read in memory, size- and time-bounded, and never executed.
 3. Run NEAT's symbol-grain producers (ADR-158) over both.
 4. A symbol is in `changed` when its own tokens differ (excluding nested symbols, comments, docstrings and type annotations), or when it's new in or removed by `to` (a deleted vulnerable function still shipped in the affected version). Class-kind symbols are excluded; their methods carry the change.
-5. `namedInAdvisory` is true when the symbol's name appears in the advisory's summary or details. It is a ranking hint only, never a filter.
+5. `namedInAdvisory` is true when the symbol's name appears in the advisory's summary or details. It never removes a symbol from `changed`; the security card uses it to grade (security-card.md §2c).
+6. **Scope to the fix commit.** `fixCommits` holds every reference URL shaped like `https://github.com/<owner>/<repo>/commit/<sha>`, whatever its OSV type (sources file fix commits under FIX or WEB). For up to five of them, NEAT fetches `https://github.com/<owner>/<repo>/commit/<sha>.patch` and reads it file by file, skipping the commit message. A changed symbol is `inFixCommit` when the commit touches its file (the repository path equals the package-relative file or ends with it, so `src/jinja2/utils.py` is `jinja2/utils.py`) and the symbol's base name appears in that file's hunks, headers included. When a touched file's hunks name none of its changed symbols, all of them count. A commit only narrows: it never adds a symbol the release diff doesn't hold. When at least one symbol is marked, `fixScope` is `'fix-commit'` and `fixCommits` lists the commits that matched; otherwise (no commit, none readable, none touching a changed file) `fixScope` is `'release'`. An entry cached before this step has no `fixScope`, read as `'release'`.
+
+   The patch fetch is the one allowance beyond the package registries: host `github.com`, path exactly `/<owner>/<repo>/commit/<hex sha>.patch`, no query, no credentials, no port, https only, redirects refused, the body capped at 4 MiB and time-bounded like every other fetch. The commit URL comes from the advisory, which the user already fetched, and names a public commit, so it discloses nothing about the project. A failed fetch falls open to `'release'`, and nothing in this step can remove the release fix-diff it narrows.
+
+- **Transient misses aren't cached.** When the release fetch itself fails in a way the next attempt may not (a network error, a timeout, HTTP 429 or a 5xx), the cache entry is written as `fixDiffsSkipped`, so the next read builds the fix-diff again rather than serving package grain for the rest of the TTL. A final miss (no fixed version, no release pair, a 404, an archive that can't be read) is cached as before.
 
 The fix-diff is computed once per (advisory, package, from, to) and shared through the cache like the advisory itself. It is deterministic: the same two releases always give the same set.
 

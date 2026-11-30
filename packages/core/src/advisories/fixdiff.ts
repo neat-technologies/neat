@@ -30,12 +30,21 @@ export interface ChangedSymbol {
   // The symbol's name appears in the advisory's summary or details. A ranking
   // hint only, never a filter (advisory-cache.md §4).
   namedInAdvisory: boolean
+  // A fix commit the advisory references touches this symbol (advisory-cache.md
+  // §4). Set only when `fixScope` is 'fix-commit'.
+  inFixCommit?: boolean
 }
 
 export interface FixDiff {
   from: string
   to: string
   changed: ChangedSymbol[]
+  // 'fix-commit' when a referenced fix commit was read and matched part of the
+  // changed set, so `inFixCommit` marks the advisory's own change; 'release' (or
+  // absent, on an entry cached before this field) when the whole release counts.
+  fixScope?: 'fix-commit' | 'release'
+  // The fix commits that matched, when `fixScope` is 'fix-commit'.
+  fixCommits?: string[]
 }
 
 // What counts as the package's own source: no tests, examples, docs, vendored
@@ -287,4 +296,109 @@ function pep440Cmp(a: string, b: string): number | null {
 function isStablePep440(v: string): boolean {
   const p = parsePep440(v)
   return !!p && p.pre === null && p.dev === null
+}
+
+// ── scoping the release diff to the advisory's fix commit ─────────────────────
+
+/** One file a commit patch touches, with the text of its hunks (headers included). */
+export interface PatchFile {
+  path: string
+  hunks: string
+}
+
+/**
+ * A `git format-patch` / GitHub `.patch` body, read file by file. Each file keeps
+ * its new path (the old one on a deletion, from the `diff --git` header) and the
+ * text of its hunks: the `@@ ... @@ <enclosing definition>` headers and every
+ * context, added and removed line. Everything before the first `diff --git` (the
+ * mail header and commit message) is skipped, so a message can't name a symbol in.
+ */
+export function parseCommitPatch(patch: string): PatchFile[] {
+  const files: PatchFile[] = []
+  let cur: { path: string; lines: string[] } | null = null
+  let inHunk = false
+  const flush = () => {
+    if (cur) files.push({ path: cur.path, hunks: cur.lines.join('\n') })
+  }
+  for (const line of patch.split('\n')) {
+    const head = /^diff --git a\/(\S+) b\/(\S+)/.exec(line)
+    if (head) {
+      flush()
+      cur = { path: head[2]!, lines: [] }
+      inHunk = false
+      continue
+    }
+    if (!cur) continue
+    if (line.startsWith('@@')) {
+      inHunk = true
+      cur.lines.push(line)
+      continue
+    }
+    // format-patch's closing `-- ` signature. The `--- a/x` / `+++ b/x` file
+    // headers come before the first hunk, where nothing is collected anyway.
+    if (line === '-- ') {
+      inHunk = false
+      continue
+    }
+    if (inHunk && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-'))) cur.lines.push(line)
+  }
+  flush()
+  return files
+}
+
+// A repository path matches a package-relative file when it is that file or ends
+// with it at a directory boundary: `src/jinja2/utils.py` is `jinja2/utils.py`.
+function samePath(repoPath: string, file: string): boolean {
+  return repoPath === file || repoPath.endsWith(`/${file}`)
+}
+
+function nameInText(name: string, text: string): boolean {
+  if (!name) return false
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^A-Za-z0-9_$])${escaped}([^A-Za-z0-9_$]|$)`, 'm').test(text)
+}
+
+function symbolBaseName(qualname: string): string {
+  return qualname.replace(/~\d+$/, '').split('.').pop() ?? qualname
+}
+
+/**
+ * Narrow a fix-diff to the advisory's own fix commits (advisory-cache.md §4). A
+ * changed symbol is in a fix commit when the commit touches its file and the
+ * symbol's base name appears in that file's hunks (a hunk header names the
+ * enclosing definition). When a commit touches a changed file but names none of
+ * its changed symbols, every changed symbol of that file counts, so the commit
+ * still narrows to file grain. Only symbols the release diff already holds can be
+ * marked: a commit never adds a target, it only takes the release's unrelated
+ * changes away. When no patch lands on any changed symbol (a commit on another
+ * branch with other paths, or one that touches only tests and docs), the diff
+ * comes back with `fixScope: 'release'`. Pure and deterministic.
+ */
+export function scopeToFixCommits(diff: FixDiff, patches: Array<{ url: string; patch: string }>): FixDiff {
+  const inCommit = new Set<number>()
+  const matched: string[] = []
+  for (const { url, patch } of patches) {
+    let hit = false
+    for (const pf of parseCommitPatch(patch)) {
+      const idx: number[] = []
+      diff.changed.forEach((c, i) => {
+        if (samePath(pf.path, c.file)) idx.push(i)
+      })
+      if (idx.length === 0) continue
+      const named = idx.filter((i) => nameInText(symbolBaseName(diff.changed[i]!.symbol), pf.hunks))
+      for (const i of named.length > 0 ? named : idx) inCommit.add(i)
+      hit = true
+    }
+    if (hit) matched.push(url)
+  }
+  if (inCommit.size === 0) {
+    const { fixCommits: _drop, ...rest } = diff
+    return { ...rest, fixScope: 'release', changed: diff.changed.map(({ inFixCommit: _x, ...c }) => c) }
+  }
+  return {
+    ...diff,
+    fixScope: 'fix-commit',
+    fixCommits: matched,
+    changed: diff.changed.map((c, i) => ({ ...c, inFixCommit: inCommit.has(i) })),
+  }
 }

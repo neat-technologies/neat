@@ -16,7 +16,7 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 ## 1. What qualifies
 
 - **A divergence:** every type `computeDivergences` returns.
-- **A vulnerability:** a security card whose reachability level is `reachable-static` or `reachable-observed`. `imported` and `present` do not qualify.
+- **A vulnerability:** a security card whose reachability level is `reachable-static`, `reachable-release-change` or `reachable-observed` (security-card.md §2c). `imported` and `present` do not qualify.
 
 ## 2. Identity
 
@@ -62,7 +62,7 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 - At the bound the oldest commits' rows are dropped and the stream still serves.
 - The same finding at a new commit is recorded once more.
 - No `ready` baseline: nothing is recorded, and it is recorded once the baseline is ready.
-- A vulnerability at `imported` is not recorded, and is recorded when it becomes `reachable-static`.
+- A vulnerability at `imported` is not recorded, and is recorded when it becomes `reachable-release-change` or `reachable-static`.
 - The gate's `findingId` for a divergence equals the ledger's for the same divergence.
 - A row carries only the listed fields.
 - The stream replays after a cursor, refuses an unknown one, and never carries an incident.

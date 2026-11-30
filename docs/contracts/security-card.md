@@ -1,6 +1,6 @@
 ---
 name: security-card
-description: The security card is the work order for one vulnerability in one service, parallel to the incident card. One card per (advisory, dependency version, service), composed purely from the graph and an advisory snapshot. Reachability is a four-step ladder (present, imported, reachable-static, reachable-observed), each step with its evidence and provenance. Grain is the finest the evidence supports (symbol from the fix-diff or curated data, else package). Findings rank by exposure, then severity, then direct before transitive; present is context, never a finding. Observed coverage is stated on every card.
+description: The security card is the work order for one vulnerability in one service, parallel to the incident card. One card per (advisory, dependency version, service), composed purely from the graph and an advisory snapshot. Reachability is a five-step ladder (present, imported, reachable-release-change, reachable-static, reachable-observed), each step with its evidence and provenance. Grain is the finest the evidence supports (symbol from the fix-diff or curated data, else package). Findings rank by exposure, then severity, then direct before transitive; present is context, never a finding. Observed coverage is stated on every card.
 governs:
   - "packages/core/src/security-card.ts"
   - "packages/types/src/security-card.ts"
@@ -24,7 +24,8 @@ Each card has exactly one `level`, the highest step its evidence supports:
 |---|---|---|
 | `present` | The service resolves the vulnerable version (a `DEPENDS_ON` edge) | EXTRACTED |
 | `imported` | At least one non-test first-party file imports the package (`IMPORTS` edge) | EXTRACTED |
-| `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's changed set (fix-diff or curated) | EXTRACTED |
+| `reachable-release-change` | The same EXTRACTED CALLS path, ending on a symbol the fix release changed that no fix commit ties to this advisory and the advisory doesn't name (§2c) | EXTRACTED |
+| `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's own change: one its fix commit touches, or, with no fix commit, one the advisory names (§2c) | EXTRACTED |
 | `reachable-observed` | Runtime evidence that the package's own code executed (§2a) | OBSERVED |
 
 **2a. What counts as observed.** Two sources, both deterministic:
@@ -34,6 +35,14 @@ Each card has exactly one `level`, the highest step its evidence supports:
 A frame that lands on a changed-set symbol is recorded as such; it's the strongest evidence a card can carry.
 
 **2b. The changed set on the installed version.** The fix-diff is taken between the last affected and first fixed releases (advisory-cache.md §4), and the installed version can be older than both, with its code laid out and named differently. A changed symbol is a target in the installed version when a SymbolNode with its exact file and qualname (disambiguator included) exists there. If there is no exact match and the symbol is named in the advisory, it still resolves by name: every installed symbol in the same file whose base name matches it is a target, where the base name drops the `~N` disambiguator and any `obj.` qualifier (`template~0` and `_.template` are both `template`). The fallback is for advisory-named symbols only, so a release that restructured a package doesn't turn its whole changed set into targets. Symbols new in the fixed release are never targets.
+
+**2c. The advisory's own change, not the whole release.** A fix release often carries changes unrelated to the advisory (#1796). A call that lands on one of those is not evidence that the advisory's code is reached, so the card splits the changed set by how sure it can be:
+- **A fix commit was read.** Where the advisory references GitHub commits and one of them matches the release diff (advisory-cache.md §4, `fixScope: 'fix-commit'`), only the changed symbols that commit touches (`inFixCommit`) are targets. A path to one grades `reachable-static`, and the headline says the code was "changed by the advisory's fix commit". The rest of the release is dropped: a path that only reaches it stays `imported`.
+- **No fix commit.** With none referenced, none readable, or none matching the release (`fixScope: 'release'`), the symbols the advisory names are the strong targets and a path to one grades `reachable-static`. A path that lands only on a changed symbol the advisory doesn't name grades `reachable-release-change`. Its headline says the service "calls code changed in the fix release, fix commit unknown", and `limits` says the release also carries changes unrelated to the advisory.
+
+A fix commit never costs the card its fix-diff. A referenced commit that can't be fetched, parsed or matched leaves the release-scoped answer in place: advisory-named symbols still grade `reachable-static` and the rest `reachable-release-change`. The card never drops to package grain ("not yet analysed") because of a fix commit. Package grain means the release itself couldn't be diffed (advisory-cache.md §4).
+
+A path to a strong target always wins over one to a weak target. The by-name fallback of §2b applies to strong targets only (an in-commit symbol, or an advisory-named one). `reachable-release-change` is a finding everywhere `reachable-static` is (finding-triggers.md, the no-regression gate), ranked below it (§5).
 
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
@@ -46,7 +55,7 @@ A frame that lands on a changed-set symbol is recorded as such; it's the stronge
 - `'curated'`: symbols published with the advisory (Go)
 - `'package'`: neither was available
 
-`changedInFix` lists the changed symbols with `namedInAdvisory`. When one release fixes several advisories, the card says "changed in the fix release" and never names a single symbol as "the vulnerable function".
+`changedInFix` lists the changed symbols with `namedInAdvisory`, and with `inFixCommit` when a fix commit scoped the set. `fixScope` says which scope the card used (§2c). Card copy never calls a reached symbol "the vulnerable function": with a fix commit it says "changed by the advisory's fix commit", without one "changed in the fix release", and a `reachable-release-change` card adds "fix commit unknown".
 
 ## 4. Shape
 
@@ -62,7 +71,8 @@ A frame that lands on a changed-set symbol is recorded as such; it's the stronge
   fix:        { fixedIn: string[] | null },
   reachability: {
     level, grain, grainSource,
-    changedInFix: [{ symbol, file, namedInAdvisory }],
+    changedInFix: [{ symbol, file, namedInAdvisory, inFixCommit? }],
+    fixScope?: 'fix-commit' | 'release',   // absent without a fix-diff
     importers:    [{ file, symbol?, line, provenance: 'EXTRACTED' }],
     path:         [{ from, to, provenance }] | null,
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
@@ -82,7 +92,7 @@ Every claim on the card carries its provenance.
 ## 5. Ranking
 
 A list surface orders cards by:
-1. `level`: `reachable-observed` > `reachable-static` > `imported`. `present` cards are context and are never ranked as findings.
+1. `level`: `reachable-observed` > `reachable-static` > `reachable-release-change` > `imported`. `present` cards are context and are never ranked as findings.
 2. then `advisory.severity`;
 3. then `scope`: direct before transitive.
 

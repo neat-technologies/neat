@@ -27,6 +27,8 @@ describe('daemon findings loop', () => {
     while (cleanups.length > 0) await cleanups.pop()!().catch(() => {})
   })
 
+  // Starts a real daemon slot and waits on its loop: ~9 s alone, and past 30 s under a
+  // full parallel run.
   it('records a finding that appears on a running slot, emits it, and stops with the slot', async () => {
     const saved = new Map<string, string | undefined>()
     for (const key of ['NEAT_HOME', 'PORT', 'OTEL_PORT', 'HOST', 'NEAT_AUTH_TOKEN', 'NEAT_ADVISORIES', 'NEAT_INCIDENT_DURABLE_TOKEN']) saved.set(key, process.env[key])
@@ -112,5 +114,5 @@ describe('daemon findings loop', () => {
     eventBus.off(EVENT_BUS_CHANNEL, listener)
     await handle.stop()
     expect(eventBus.listenerCount(EVENT_BUS_CHANNEL)).toBe(listenersBefore)
-  }, 30_000)
+  }, 60_000)
 })
