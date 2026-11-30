@@ -1,5 +1,5 @@
 // The no-regression gate step (ADR-277). Off by default. When a repo opts in
-// (no-regression-gate: report | fail), it runs the engine's hidden `gate` verb
+// (no-regression-gate: report | fail), it runs the engine's `neat gate` verb in its checkout form
 // over the PR's base and head checkouts, posts the four conditions as a sticky
 // comment, and (only in `fail` mode) fails the check when the verdict does not
 // pass. Runs on its own, like the security step; a shallow checkout that hides
