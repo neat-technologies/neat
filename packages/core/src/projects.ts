@@ -24,6 +24,9 @@ export interface ProjectPaths {
   // The extractions ledger (persistence.md): one row per extraction pass, for the
   // project feed. Optional so a hand-built ProjectPaths without one reads as none.
   extractionsPath?: string
+  // The gate-runs ledger (persistence.md, ADR-282 decision 8): the `neat gate` runs
+  // posted to this daemon. Optional so a hand-built ProjectPaths reads as none.
+  gateRunsPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -38,6 +41,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       policyViolationsPath: path.join(baseDir, 'policy-violations.ndjson'),
       findingsPath: path.join(baseDir, 'findings.ndjson'),
       extractionsPath: path.join(baseDir, 'extractions.ndjson'),
+      gateRunsPath: path.join(baseDir, 'gate-runs.ndjson'),
     }
   }
   return {
@@ -48,6 +52,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     policyViolationsPath: path.join(baseDir, `policy-violations.${project}.ndjson`),
     findingsPath: path.join(baseDir, `findings.${project}.ndjson`),
     extractionsPath: path.join(baseDir, `extractions.${project}.ndjson`),
+    gateRunsPath: path.join(baseDir, `gate-runs.${project}.ndjson`),
   }
 }
 

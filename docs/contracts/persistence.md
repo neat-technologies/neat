@@ -5,6 +5,7 @@ governs:
   - "packages/core/src/persist.ts"
   - "packages/core/src/healthy-baseline.ts"
   - "packages/core/src/extraction-ledger.ts"
+  - "packages/core/src/gate-runs.ts"
 adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
 enforcement: [lint, review]
 ---
@@ -60,6 +61,7 @@ Nothing else reads `graph.json` per Rule 6.
 - `policy-violations.ndjson` — policy violations (v0.2.4).
 - `findings.ndjson`: the first time a qualifying finding is present at a commit, and when it clears (ADR-279, [`finding-triggers.md`](./finding-triggers.md)). Bounded: at 16 MiB or 10,000 rows the rows of the oldest commits are dropped.
 - `extractions.ndjson`: one row per extraction pass, `{ at, project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`, written by the daemon slot from its project's `extraction-complete` events (`extraction-ledger.ts`), so the project feed (`GET /feed`) has pass history on a cold load. Counts only. Bounded: past 1,000 rows the oldest are dropped, through a temp file and a rename. A reader refuses a ledger over 1 MiB or with a row the schema rejects.
+- `gate-runs.ndjson`: one `GateRunRecord` per `neat gate` run posted to the daemon (`POST /gate/runs`, ADR-282 decision 8), so `GET /gate/verdict` can serve the latest (`gate-runs.ts`). A row holds the verdict, the base and head shas, when it ran, and the gate providers' evidence. Bounded: a row past 256 KiB is refused, and past 1,000 rows the oldest are dropped through a temp file and a rename. The latest row is read from the ledger's tail.
 
 All append-only. No rewrites, no deletions, no rotation. External archival is fine.
 

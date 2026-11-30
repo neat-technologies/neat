@@ -25,7 +25,8 @@ import {
   RefBuildBodySchema,
 } from '@neat.is/types'
 import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
-import type { DivergenceType } from '@neat.is/types'
+import type { DivergenceType, GateRunRecord } from '@neat.is/types'
+import { GateRunRecordSchema } from '@neat.is/types'
 import {
   applyExtension,
   describeProjectInstrumentation,
@@ -55,6 +56,7 @@ import { RefRegistry } from './ref-registry.js'
 import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.js'
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
+import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
 import {
   expandNode,
   getBlastRadius,
@@ -125,6 +127,9 @@ export interface BuildApiOptions {
   // The extractions ledger the project feed reads (persistence.md). Absent leaves
   // extraction passes out of the legacy single project's feed.
   extractionsPath?: string
+  // The gate-runs ledger behind POST /gate/runs and GET /gate/verdict (ADR-282).
+  // Absent leaves both unavailable for the legacy single project.
+  gateRunsPath?: string
   searchIndex?: SearchIndex
 
   // ADR-073 §3 — bearer token required on `/api/*` and `/events`. Undefined
@@ -308,6 +313,7 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
       policyViolationsPath: paths.policyViolationsPath,
       ...(opts.findingsPath !== undefined ? { findingsPath: opts.findingsPath } : {}),
       ...(opts.extractionsPath !== undefined ? { extractionsPath: opts.extractionsPath } : {}),
+      ...(opts.gateRunsPath !== undefined ? { gateRunsPath: opts.gateRunsPath } : {}),
     },
     searchIndex: opts.searchIndex,
   })
@@ -1407,6 +1413,44 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // same key shares it. With a `cloneUrl` the commit is cloned (hosted); without
   // one it is read from git at the project's scan path (local). Layers are
   // memory only. The read routes above take `?ref=<key>` once one is built.
+  // The stored gate run (ADR-282 decision 8, persistence.md gate-runs.ndjson).
+  // `neat gate` posts each run here, best-effort; the daemon appends it to the
+  // project's gate-runs ledger and never writes the graph. GET /gate/verdict serves
+  // the latest run to an agent (the gate_verdict MCP tool) or the hosted dashboard.
+  scope.post<{ Params: { project?: string } }>(
+    '/gate/runs',
+    { bodyLimit: GATE_RUN_MAX_BYTES + 1024 },
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      const ledger = proj.paths.gateRunsPath
+      if (!ledger) return reply.code(503).send({ error: 'gate runs unavailable', project: proj.name })
+      const parsed = GateRunRecordSchema.safeParse(req.body)
+      if (!parsed.success) return reply.code(400).send({ error: 'invalid gate run', project: proj.name })
+      try {
+        await appendGateRun(ledger, parsed.data)
+      } catch (err) {
+        if (err instanceof GateRunTooLargeError) return reply.code(413).send({ error: 'gate run too large', project: proj.name })
+        return reply.code(500).send({ error: 'gate run not stored', project: proj.name })
+      }
+      return reply.code(201).send({ stored: true, project: proj.name })
+    },
+  )
+
+  scope.get<{ Params: { project?: string } }>('/gate/verdict', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const ledger = proj.paths.gateRunsPath
+    let latest: GateRunRecord | null = null
+    try {
+      latest = ledger ? readLatestGateRun(ledger) : null
+    } catch {
+      return reply.code(503).send({ error: 'gate runs unavailable', project: proj.name })
+    }
+    if (!latest) return reply.code(404).send({ error: 'no gate has run', project: proj.name })
+    return reply.send(latest)
+  })
+
   scope.post<{ Params: { project?: string } }>('/refs', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
