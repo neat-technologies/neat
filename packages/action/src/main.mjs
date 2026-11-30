@@ -49,7 +49,7 @@ async function main() {
 
   // The no-regression gate runs last and only when a repo opts in. Like the
   // security gate, it posts its own comment and can fail the check on its own.
-  await noRegressionGateStep(owner, repo, pr.number, baseSha)
+  await noRegressionGateStep(owner, repo, pr, baseSha)
 }
 
 // Run only as the action entrypoint; importable (for tests/harness) without side effects.

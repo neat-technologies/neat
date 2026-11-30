@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { renderGate, mapTestsResult, GATE_MARKER } from '../src/gate.mjs'
+import { renderGate, mapTestsResult, gateOutcome, GATE_MARKER } from '../src/gate.mjs'
 
 // The no-regression gate comment and input mapping (ADR-277,
 // docs/contracts/no-regression-gate.md). renderGate and mapTestsResult are pure;
@@ -77,4 +77,36 @@ test('a null verdict in report mode still renders but the step will not block', 
   assert.match(r.body, /could not evaluate/)
   // renderGate reports blocks=true, but noRegressionGateStep only fails in 'fail' mode.
   assert.equal(r.blocks, true)
+})
+
+test('gateOutcome: a passing verdict is a success check and turns auto-merge on', () => {
+  const o = gateOutcome(verdict(), 'fail', 'auto')
+  assert.equal(o.conclusion, 'success')
+  assert.equal(o.title, 'Passed')
+  assert.equal(o.merge, 'enable')
+  assert.ok(!o.summary.includes(GATE_MARKER))
+})
+
+test('gateOutcome: a verdict that did not pass fails the check when blocking and turns auto-merge off', () => {
+  const failing = verdict({
+    passed: false,
+    conditions: [{ name: 'tests', status: 'unknown', detail: 'no test outcome provided' }],
+  })
+  const o = gateOutcome(failing, 'fail', 'auto')
+  assert.equal(o.conclusion, 'failure')
+  assert.match(o.title, /Did not pass: 1 condition/)
+  assert.equal(o.merge, 'disable')
+  // Reporting only: the check is neutral, never a failure.
+  assert.equal(gateOutcome(failing, 'report', 'off').conclusion, 'neutral')
+})
+
+test('gateOutcome: no verdict at all fails closed and never merges', () => {
+  const o = gateOutcome(null, 'fail', 'auto')
+  assert.equal(o.conclusion, 'failure')
+  assert.equal(o.title, 'Could not evaluate')
+  assert.equal(o.merge, 'disable')
+})
+
+test('gateOutcome: merge-on-pass off leaves auto-merge alone', () => {
+  assert.equal(gateOutcome(verdict(), 'fail', 'off').merge, 'none')
 })
