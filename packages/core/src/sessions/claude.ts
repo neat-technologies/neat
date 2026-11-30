@@ -79,7 +79,7 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
     }
   }
 
-  const id = sessionId || fallbackSessionId
+  const id = redactSecretValues(sessionId || fallbackSessionId)
   if (!id) return null
 
   // Resolve each raw path to absolute against the session's cwd, then merge any
@@ -98,8 +98,7 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
   return {
     agent: 'claude-code',
     sessionId: id,
-    ...(cwd ? { cwd } : {}),
-    ...(gitBranch ? { gitBranch } : {}),
+    ...(gitBranch ? { gitBranch: redactSecretValues(gitBranch) } : {}),
     ...(title ? { title: redactSecretValues(title) } : {}),
     ...(minTs ? { startedAt: minTs } : {}),
     ...(maxTs ? { endedAt: maxTs } : {}),

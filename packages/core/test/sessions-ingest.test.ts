@@ -34,7 +34,6 @@ function graphWithFile(rel: string) {
 const session: ParsedSession = {
   agent: 'claude-code',
   sessionId: 's1',
-  cwd: '/repo/app',
   gitBranch: 'main',
   title: 'work',
   startedAt: '2026-11-30T10:00:00.000Z',
@@ -123,6 +122,17 @@ describe('recordAgentSessions opt-in gate', () => {
     const g = makeGraph()
     const res = await recordAgentSessions(g, { services, enabled: false, deps: { readdir, readFile } })
     expect(res).toEqual({ enabled: false, read: false, ingested: 0, expired: 0 })
+    expect(readdir).not.toHaveBeenCalled()
+    expect(readFile).not.toHaveBeenCalled()
+  })
+
+  it('does not read when NEAT_RECORD_SESSIONS is unset (env default is off)', async () => {
+    const readdir = vi.fn()
+    const readFile = vi.fn()
+    const g = makeGraph()
+    // No `enabled`, and an env without the flag: the default-off gate must hold.
+    const res = await recordAgentSessions(g, { services, env: {}, deps: { readdir, readFile } })
+    expect(res.read).toBe(false)
     expect(readdir).not.toHaveBeenCalled()
     expect(readFile).not.toHaveBeenCalled()
   })

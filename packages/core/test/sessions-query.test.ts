@@ -20,7 +20,6 @@ function graphWithFile(rel: string) {
 const session: ParsedSession = {
   agent: 'claude-code',
   sessionId: 's1',
-  cwd: '/repo/app',
   title: 'fix the parser',
   endedAt: '2026-11-30T10:05:00.000Z',
   touches: [{ absPath: '/repo/app/src/order.ts', counts: { read: 2, edited: 1 } }],

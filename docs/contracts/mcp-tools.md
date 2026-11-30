@@ -125,7 +125,7 @@ They map 1:1 onto the control plane's connect-broker routes (INFRA-ADR-009/010):
 
 ## Agent session tools (ADR-287)
 
-Two tools surface the agent-session layer ([`agent-sessions.md`](./agent-sessions.md)). A read tool answers "which agent sessions touched this file, and what did they do" over a REST GET, read-only like the rest of the graph surface. A submit tool lets any agent POST its own session to the daemon, which scrubs and ingests it behind the opt-in gate. The submit tool writes session-layer data in core over REST, the documented sibling of the connector tools' control-plane writes above: the MCP server itself calls no graph mutation method, so the no-graph-mutation invariant below still holds. Both join an opt-in `sessions` family, off the default surface, and route through `formatToolResponse`.
+Two tools (both landing in PR 2) surface the agent-session layer ([`agent-sessions.md`](./agent-sessions.md)). A read tool answers "which agent sessions touched this file, and what did they do" over a REST GET, read-only like the rest of the graph surface. A submit tool lets any agent POST its own session to the daemon, which scrubs and ingests it behind the opt-in gate. The submit tool writes session-layer data in core over REST, the documented sibling of the connector tools' control-plane writes above: the MCP server itself calls no graph mutation method, so the no-graph-mutation invariant below still holds. Both join an opt-in `sessions` family, off the default surface, and route through `formatToolResponse`.
 
 ## Stdio only
 

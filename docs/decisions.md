@@ -6320,13 +6320,13 @@ The transcripts already exist locally, in two shapes reproduced before this reco
 
 ### Mechanism
 
-1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `cwd`, `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`.
+1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`; no absolute path (the working directory) is stored.
 2. **A touch is an edge.** `session ──TOUCHED──▶ file`, EXTRACTED (read deterministically from the transcript), with the per-file read / edited / wrote counts in `evidence.agentActions`. A touch links only to a FileNode already in the graph; a touch to a file extraction never saw is counted on the node, never an edge, so the layer fabricates no FileNode.
-3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`. Divergences, root cause, blast radius, policies and incidents answer exactly as before, which the layer-isolation test asserts.
+3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`, including the healthy-baseline hop distance. Divergences, root cause, blast radius, policies and incidents answer exactly as before. The layer-isolation test asserts this by running blast radius and root cause over a graph before and after a session is ingested, and by checking that neither a session nor a shared dependency bridges two services in the hop distance.
 4. **Opt-in at read time.** The ingest reads the enable flag before it opens `~/.claude` or `~/.codex`; with recording off, nothing is read.
 5. **Scrub and `.env`.** Every stored string passes the credential scrub. The model stores paths and action counts, never file contents, so an `.env` read is a path-only touch.
 6. **Retention and local-only.** A session past the window is not ingested; an existing session node past it is expired. NEAT expires its own nodes only and never deletes a transcript it read. Session nodes and edges are local only.
-7. **Surface.** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
+7. **Surface (lands in PR 2).** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
 
 ### Flagged for Deniz
 
@@ -6338,4 +6338,5 @@ The transcripts already exist locally, in two shapes reproduced before this reco
 - The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
 - Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): additive, no persist migration.
 - Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
-- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the MCP submit and read surface follow; the Codex adapter follows.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.

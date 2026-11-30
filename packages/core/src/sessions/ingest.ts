@@ -74,7 +74,6 @@ export function ingestSession(graph: NeatGraph, session: ParsedSession, services
     type: NodeType.AgentSessionNode,
     agent: session.agent,
     sessionId: session.sessionId,
-    ...(session.cwd ? { cwd: session.cwd } : {}),
     ...(session.gitBranch ? { gitBranch: session.gitBranch } : {}),
     ...(session.title ? { title: session.title } : {}),
     ...(session.startedAt ? { startedAt: session.startedAt } : {}),

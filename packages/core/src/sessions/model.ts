@@ -12,9 +12,9 @@ import type { AgentKind } from '@neat.is/types'
 export type TouchAction = 'read' | 'edited' | 'wrote'
 
 // One file an agent session touched, as an absolute path on the machine the
-// session ran on, with a per-action tool-call count. The absolute path is
-// resolved to a FileNode at ingest and then discarded; it is never stored on a
-// node or an edge.
+// session ran on, with a per-action tool-call count. The absolute path is used
+// only to resolve the FileNode at ingest: only the service-relative path reaches
+// the edge, and no absolute path is stored on a node or an edge.
 export interface FileTouch {
   absPath: string
   counts: Partial<Record<TouchAction, number>>
@@ -27,7 +27,6 @@ export interface FileTouch {
 export interface ParsedSession {
   agent: AgentKind
   sessionId: string
-  cwd?: string
   gitBranch?: string
   title?: string
   startedAt?: string

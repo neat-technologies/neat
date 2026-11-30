@@ -24,9 +24,11 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 - Transcripts stay local only.
 - Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default, not a ruling.
 
+**What this PR builds, and what follows.** This PR builds the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. Storing the full scrubbed transcript locally under retention lands in PR 2; the read and submit surface (REST and MCP) lands in PR 2; the Codex reader lands in PR 3. Each is marked below.
+
 ## 2. The node and its edges
 
-A recorded session is one `AgentSessionNode`, `session:<agent>:<sessionId>`, built via `agentSessionId(agent, sessionId)`. `agent` is `claude-code`, `codex`, or `mcp`. The node carries the session's `cwd`, `gitBranch`, a credential-scrubbed `title`, `startedAt` / `endedAt`, `messageCount`, and `touchesOutsideGraph`. Ids are constructed only through the `@neat.is/types/identity` helpers, never literals (identity.md).
+A recorded session is one `AgentSessionNode`, `session:<agent>:<sessionId>`, built via `agentSessionId(agent, sessionId)`. `agent` is `claude-code`, `codex`, or `mcp`. The node carries the session's `gitBranch` and `title` (both credential-scrubbed), `startedAt` / `endedAt`, `messageCount`, and `touchesOutsideGraph`. No absolute path is stored: the working directory the session ran in is used only to resolve touches and is not kept on the node. Ids are constructed only through the `@neat.is/types/identity` helpers, never literals (identity.md).
 
 A file the session touched is a `session ──TOUCHED──▶ file` edge, EXTRACTED (the edge is read deterministically from a local transcript), keyed by `extractedEdgeId`. The per-file breakdown rides in `evidence.agentActions`: which of `read` / `edited` / `wrote`, each with its tool-call count. `evidence.file` is the touched file's service-relative path; `callCount` is the total.
 
@@ -36,7 +38,7 @@ This release records file grain. Symbol-grain touches (an edit's line range reso
 
 ## 3. A skipped layer
 
-The agent-session layer sits outside every first-party query, exactly as the dependency layer does (ADR-274). `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId` (traversal, policy evaluation, incident reachability, the retire sweep), so divergences, root cause, blast radius, policies and incidents answer exactly as they did before the layer existed. Adding the layer moves no existing answer; the ingest adds only session nodes and TOUCHED edges and mutates nothing first-party.
+The agent-session layer sits outside every first-party query, exactly as the dependency layer does (ADR-274). `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId` (traversal, policy evaluation, incident reachability, the retire sweep, and the healthy-baseline hop distance), so divergences, root cause, blast radius, policies and incidents answer exactly as they did before the layer existed. Adding the layer moves no existing answer; the ingest adds only session nodes and TOUCHED edges and mutates nothing first-party.
 
 ## 4. Opt-in is enforced at read time
 
@@ -44,21 +46,21 @@ Recording is off unless the user enables it (`sessionRecordingEnabled`, fail-clo
 
 ## 5. Scrub and `.env`
 
-Every stored string passes the credential scrub (`redactSecretValues` / `scrubRecord`, credential-scrub.ts). NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
+Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
 
 ## 6. Retention and local-only
 
-A session whose last activity is older than the retention window is not ingested, and an existing session node past the window is expired (its node and edges are dropped; `expireOldSessions`). NEAT expires its own session nodes only; it never deletes a transcript under `~/.claude` or `~/.codex`, which belong to the agent. Session nodes and edges are local only and are excluded from any hosted snapshot push.
+A session whose last activity is older than the retention window is not ingested, and an existing session node past the window is expired (its node and edges are dropped; `expireOldSessions`). NEAT expires its own session nodes only; it never deletes a transcript under `~/.claude` or `~/.codex`, which belong to the agent. Session nodes and edges are local only. Excluding them from any hosted snapshot push is a precondition the daemon-wiring and hosted-sync PR must meet before that path carries them; this PR touches no push path.
 
 ## 7. Sources
 
 - Claude Code: one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), resolved against the line's `cwd`.
-- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `rollout-*.jsonl`. The adapter handles both.
-- MCP: an agent submits its own session through the submit tool.
+- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `rollout-*.jsonl`. The adapter that reads both lands in PR 3; this PR reads Claude Code only.
+- MCP: an agent submits its own session through the submit tool (lands in PR 2).
 
 Fixtures are synthetic, hand-written in the real shapes. A real session is never copied, trimmed or anonymised into the repo.
 
-## 8. The read and submit surface
+## 8. The read and submit surface (lands in PR 2)
 
-- Read: "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool, served from `sessionsTouchingFile` / `filesTouchedBySession`.
+- Read: "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool, served from `sessionsTouchingFile` / `filesTouchedBySession` (the queries land in this PR; the surface over them lands in PR 2).
 - Submit: an MCP tool through which any agent submits its session. It POSTs the session to the daemon over REST; the daemon scrubs and ingests it. The MCP server calls no graph mutation method, so the no-graph-mutation invariant (mcp-tools.md) holds; the write is a session-layer write in core, the documented sibling of the connector tools' control-plane writes.

@@ -19,7 +19,6 @@ describe('parseClaudeSession', () => {
     expect(s).not.toBeNull()
     expect(s!.agent).toBe('claude-code')
     expect(s!.sessionId).toBe('sess-1')
-    expect(s!.cwd).toBe('/repo/app')
     expect(s!.gitBranch).toBe('main')
     expect(s!.title).toBe('Fix the order parser')
     expect(s!.startedAt).toBe('2026-11-30T10:00:00.000Z')

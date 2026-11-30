@@ -12,7 +12,6 @@ export interface SessionTouchSummary {
   agent: string
   sessionId: string
   title?: string
-  cwd?: string
   gitBranch?: string
   startedAt?: string
   endedAt?: string
@@ -35,7 +34,6 @@ export function sessionsTouchingFile(graph: NeatGraph, fileNodeId: string): Sess
       agent: node.agent,
       sessionId: node.sessionId,
       ...(node.title ? { title: node.title } : {}),
-      ...(node.cwd ? { cwd: node.cwd } : {}),
       ...(node.gitBranch ? { gitBranch: node.gitBranch } : {}),
       ...(node.startedAt ? { startedAt: node.startedAt } : {}),
       ...(node.endedAt ? { endedAt: node.endedAt } : {}),

@@ -615,9 +615,6 @@ export const AgentSessionNodeSchema = z.object({
   agent: AgentKindSchema,
   // The agent's own id for the session (a UUID for Claude Code and Codex).
   sessionId: z.string(),
-  // The working directory the session ran in, the project root its file touches
-  // resolve against. Local only, like the rest of the layer.
-  cwd: z.string().optional(),
   gitBranch: z.string().optional(),
   // A short, credential-scrubbed label (Claude Code's ai-title, Codex's
   // thread_name) when the transcript carried one. Absent otherwise.
