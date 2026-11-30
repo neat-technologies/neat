@@ -5,9 +5,14 @@ import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
-// every route NEAT extracted from it. A route that answers 5xx, or does not answer, fails the
-// condition. A 4xx is an answer: most routes called with no credentials and a made-up id say
+// every route NEAT extracted from it. A route that answers 5xx, or does not answer, is an
+// error. A 4xx is an answer: most routes called with no credentials and a made-up id say
 // 401 or 404, and that is the app working.
+//
+// An erroring route only fails the condition when it is a regression. When head has errors,
+// the base checkout is booted the same way and asked the same calls. A route that errors on
+// both was already broken and is counted, not failed. If base cannot be booted there is
+// nothing to compare against, and the condition is unknown.
 //
 // Only safe methods are called unless the caller opts in to more, and only ever against the
 // app inside the sandbox. There is no URL to configure, so there is no live system to hit.
@@ -24,14 +29,32 @@ export interface SandboxRoutesOptions {
 
 export interface RouteCall extends AppRequest {
   pathTemplate: string
+  // True when the path had parameters and was called with stand-in values.
+  standIn: boolean
+}
+
+export interface ErroredRoute {
+  method: string
+  pathTemplate: string
+  status: number | null
+  // What the same call answered on base.
+  baseStatus: number | null
+  standIn: boolean
 }
 
 export interface SandboxRoutesEvidence {
-  outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | BootFailure
   called: number
-  // The routes that errored, by template. Capped, so one broken app cannot fill a verdict.
-  errored: Array<{ method: string; pathTemplate: string; status: number | null }>
+  // How many of those calls used stand-in values for path parameters.
+  calledWithStandIns: number
+  // The routes that error on head and did not on base, by template. Capped, so one broken
+  // app cannot fill a verdict.
+  errored: ErroredRoute[]
+  // How many routes error on head and on base alike.
+  alreadyErroring: number
   bootMs: number | null
+  // Why base could not be booted, when that is the outcome.
+  baseFailure?: BootFailure
 }
 
 const ERRORED_CAP = 50
@@ -43,6 +66,13 @@ export function fillPathTemplate(template: string): string {
     .replace(/\[\.\.\.[^\]]+\]|\*+/g, 'x')
     .replace(/:[A-Za-z_][A-Za-z0-9_]*\??|\{[^}]+\}|\[[^\]]+\]|<[^>]+>/g, '1')
   return filled.startsWith('/') ? filled : `/${filled}`
+}
+
+const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)
+
+/** Whether a graph has any route the check would call. With none, the check does not apply. */
+export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): boolean {
+  return routeCalls(graph, methods).length > 0
 }
 
 /** The calls to make for a graph: one per distinct method and path, for the allowed methods. */
@@ -59,7 +89,7 @@ export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_M
     const key = `${method} ${path}`
     if (seen.has(key)) return
     seen.add(key)
-    calls.push({ method, path, pathTemplate: route.pathTemplate })
+    calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate) })
   })
   return calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
 }
@@ -79,15 +109,18 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     section: 'sandbox',
     async run(ctx) {
       const calls = routeCalls(ctx.headGraph, options.methods)
-      const none = { called: 0, errored: [], bootMs: null }
+      const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
       if (calls.length === 0) {
         return result('unknown', 'no routes were extracted, so there was nothing to call', { ...none, outcome: 'no-routes' })
       }
-      const ran = await withSandboxedApp(
-        ctx.headDir,
-        { exec, limits, installScripts: options.installScripts },
-        async (app) => ({ statuses: await app.call(calls), bootMs: app.bootMs }),
-      )
+      const appOptions = { exec, limits, installScripts: options.installScripts }
+      const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+      const isError = (status: number | null): boolean => status === null || status >= 500
+
+      const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
+        statuses: await app.call(wire(calls)),
+        bootMs: app.bootMs,
+      }))
       if (!ran.ok) {
         return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
       }
@@ -99,15 +132,55 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           outcome: 'calls-failed',
         })
       }
-      const errored = calls
-        .map((call, i) => ({ method: call.method, pathTemplate: call.pathTemplate, status: statuses[i] ?? null }))
-        .filter((call) => call.status === null || call.status >= 500)
-      const evidence = { called: calls.length, errored: errored.slice(0, ERRORED_CAP), bootMs }
-      if (errored.length === 0) {
-        const noun = calls.length === 1 ? 'route' : 'routes'
-        return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, { ...evidence, outcome: 'passed' })
+      const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs }
+      const noun = calls.length === 1 ? 'route' : 'routes'
+      const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+      if (onHead.length === 0) {
+        return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+          ...counts,
+          errored: [],
+          alreadyErroring: 0,
+          outcome: 'passed',
+        })
       }
-      return result('fail', `${errored.length} of ${calls.length} routes errored in the sandbox (5xx or no answer)`, {
+
+      // Something errors on head. Ask base the same calls to see which of them are new.
+      const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => app.call(wire(onHead.map((r) => r.call))))
+      if (!base.ok) {
+        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
+          ...counts,
+          errored: [],
+          alreadyErroring: 0,
+          outcome: 'base-not-bootable',
+          baseFailure: base.failure,
+        })
+      }
+      const baseStatuses = base.value
+      if (baseStatuses === null) {
+        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
+          ...counts,
+          errored: [],
+          alreadyErroring: 0,
+          outcome: 'base-calls-failed',
+        })
+      }
+      const compared = onHead.map(({ call, status }, i) => ({
+        method: call.method,
+        pathTemplate: call.pathTemplate,
+        status,
+        baseStatus: baseStatuses[i] ?? null,
+        standIn: call.standIn,
+      }))
+      const errored = compared.filter((r) => !isError(r.baseStatus))
+      const alreadyErroring = compared.length - errored.length
+      const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
+      if (errored.length === 0) {
+        return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+          ...evidence,
+          outcome: 'passed',
+        })
+      }
+      return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`, {
         ...evidence,
         outcome: 'failed',
       })

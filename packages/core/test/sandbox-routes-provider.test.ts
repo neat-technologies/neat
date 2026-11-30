@@ -10,6 +10,7 @@ import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
   routeCalls,
+  routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
 } from '../src/sandbox/routes-provider.js'
@@ -19,16 +20,29 @@ import {
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 
-function fakeDocker(opts: { statusFor?: (path: string) => number | null; running?: boolean; fail?: string[] } = {}) {
+// `statusFor` is told which checkout is running: the fake remembers the last one built.
+function fakeDocker(
+  opts: {
+    statusFor?: (path: string, side: 'base' | 'head') => number | null
+    running?: boolean
+    fail?: string[]
+    failBaseBuild?: boolean
+  } = {},
+) {
   const calls: string[][] = []
+  let side: 'base' | 'head' = 'head'
   const exec: Exec = async (cmd, args) => {
     calls.push([cmd, ...args])
+    if (args[0] === 'build') {
+      side = args.includes(baseDir) ? 'base' : 'head'
+      if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
+    }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
     if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}\n` })
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      return ok({ stdout: JSON.stringify(requests.map((r) => (opts.statusFor ?? (() => 200))(r.path))) + '\n' })
+      return ok({ stdout: JSON.stringify(requests.map((r) => (opts.statusFor ?? (() => 200))(r.path, side))) + '\n' })
     }
     return ok()
   }
@@ -49,21 +63,27 @@ function graphOf(routes: Array<[string, string]>): NeatGraph {
 }
 
 let dir: string
+let baseDir: string
 const ctx = (routes: Array<[string, string]>): GateContext => ({
-  baseDir: dir,
+  baseDir,
   headDir: dir,
   baseGraph: makeGraph(),
   headGraph: graphOf(routes),
   changedPaths: [],
 })
-const startable = (): Promise<void> =>
-  fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+const startable = async (): Promise<void> => {
+  for (const d of [dir, baseDir]) {
+    await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+  }
+}
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-'))
+  baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-base-'))
 })
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(baseDir, { recursive: true, force: true })
 })
 
 describe('the sandboxed routes provider', () => {
@@ -75,15 +95,52 @@ describe('the sandboxed routes provider', () => {
     expect((r.evidence as SandboxRoutesEvidence).called).toBe(2)
   })
 
-  it('fails on a 5xx or a route that does not answer, and names the routes by template', async () => {
+  it('fails on a route that errors on head and answered on base, and names it by template', async () => {
     await startable()
-    const docker = fakeDocker({ statusFor: (p) => (p === '/boom' ? 500 : p === '/hang' ? null : 200) })
-    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/boom'], ['GET', '/hang']]))
+    const docker = fakeDocker({
+      statusFor: (p, side) => (side === 'base' ? (p === '/new' ? 404 : 200) : p === '/boom' ? 500 : p === '/hang' ? null : p === '/new' ? 500 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/boom'], ['GET', '/hang'], ['GET', '/new']]))
     expect(r.status).toBe('fail')
     expect((r.evidence as SandboxRoutesEvidence).errored).toEqual([
-      { method: 'GET', pathTemplate: '/boom', status: 500 },
-      { method: 'GET', pathTemplate: '/hang', status: null },
+      { method: 'GET', pathTemplate: '/boom', status: 500, baseStatus: 200, standIn: false },
+      { method: 'GET', pathTemplate: '/hang', status: null, baseStatus: 200, standIn: false },
+      { method: 'GET', pathTemplate: '/new', status: 500, baseStatus: 404, standIn: false },
     ])
+  })
+
+  it('passes when the only erroring routes already errored on base, and counts them', async () => {
+    await startable()
+    const docker = fakeDocker({ statusFor: (p) => (p === '/boom' ? 500 : 200) })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/boom']]))
+    expect(r.status).toBe('pass')
+    expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ errored: [], alreadyErroring: 1, outcome: 'passed' })
+  })
+
+  it('boots base only when head has an erroring route, and asks it only those calls', async () => {
+    await startable()
+    const clean = fakeDocker()
+    await sandboxRoutesProvider({ exec: clean.exec }).run(ctx([['GET', '/'], ['GET', '/a']]))
+    expect(clean.calls.filter((c) => c[1] === 'build')).toHaveLength(1)
+    const broken = fakeDocker({ statusFor: (p, side) => (side === 'head' && p === '/a' ? 500 : 200) })
+    await sandboxRoutesProvider({ exec: broken.exec }).run(ctx([['GET', '/'], ['GET', '/a']]))
+    expect(broken.calls.filter((c) => c[1] === 'build')).toHaveLength(2)
+    expect(broken.driven().slice(-1)).toEqual(['GET /a'])
+  })
+
+  it('is unknown when head has an erroring route and base cannot be booted', async () => {
+    await startable()
+    const docker = fakeDocker({ statusFor: (p) => (p === '/boom' ? 500 : 200), failBaseBuild: true })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/boom']]))
+    expect(r.status).toBe('unknown')
+    expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ outcome: 'base-not-bootable', baseFailure: 'build-failed' })
+  })
+
+  it('marks the calls made with stand-in path parameters', async () => {
+    await startable()
+    const docker = fakeDocker({ statusFor: (p, side) => (side === 'head' && p === '/users/1' ? 500 : 200) })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/'], ['GET', '/users/:id']]))
+    expect(r.evidence as SandboxRoutesEvidence).toMatchObject({ calledWithStandIns: 1, errored: [{ pathTemplate: '/users/:id', standIn: true }] })
   })
 
   it('calls only GET and HEAD unless other methods are asked for', async () => {
@@ -167,6 +224,12 @@ describe('turning extracted routes into calls', () => {
   it('calls each distinct method and path once', () => {
     const calls = routeCalls(graphOf([['GET', '/users/:id'], ['GET', '/users/{id}'], ['get', '/']]))
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /', 'GET /users/1'])
+  })
+
+  it('does not apply to a graph with no route it would call', () => {
+    expect(routesApplicable(graphOf([]))).toBe(false)
+    expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
+    expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
   })
 })
 
