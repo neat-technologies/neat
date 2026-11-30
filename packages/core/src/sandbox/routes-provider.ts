@@ -111,7 +111,9 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
       const calls = routeCalls(ctx.headGraph, options.methods)
       const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
       if (calls.length === 0) {
-        return result('unknown', 'no routes were extracted, so there was nothing to call', { ...none, outcome: 'no-routes' })
+        // Nothing to call is not a failure: a library has no server. The contract has no
+        // "not applicable" status yet, so this is a pass that says so in its detail.
+        return result('pass', 'none extracted, not applicable', { ...none, outcome: 'no-routes' })
       }
       const appOptions = { exec, limits, installScripts: options.installScripts }
       const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))

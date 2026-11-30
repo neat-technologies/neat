@@ -76,6 +76,13 @@ export const QaConfigSchema = z
       })
       .strict()
       .optional(),
+    routes: z
+      .object({
+        // The HTTP methods the route calls may use. Without it, GET and HEAD only.
+        methods: z.array(z.string().regex(/^[A-Za-z]+$/)).min(1).optional(),
+      })
+      .strict()
+      .optional(),
     steps: z.array(QaStepSchema).max(STEPS_LIMIT).optional(),
   })
   .passthrough()

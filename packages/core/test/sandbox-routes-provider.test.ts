@@ -154,11 +154,12 @@ describe('the sandboxed routes provider', () => {
     expect(all.driven()).toContain('POST /a')
   })
 
-  it('is unknown with no routes, and boots nothing', async () => {
+  it('does not apply with no routes: it passes, says so, and boots nothing', async () => {
     await startable()
     const docker = fakeDocker()
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([]))
-    expect(r.status).toBe('unknown')
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe('none extracted, not applicable')
     expect(docker.calls).toEqual([])
   })
 
