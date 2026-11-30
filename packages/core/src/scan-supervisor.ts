@@ -112,10 +112,8 @@ export async function runSupervised(argv: string[], opts: SuperviseOptions = {})
 }
 
 // The time budget (#1822). `--budget <seconds>` on the command, else
-// NEAT_SCAN_BUDGET_SECONDS, else the default. 0 means no budget. The default is a
-// proposal for Deniz to rule on: long enough for a large monorepo's security scan
-// (twenty finishes in about 400 s), short enough that an agent hook or a CI job
-// gets an answer rather than hanging.
+// NEAT_SCAN_BUDGET_SECONDS, else the default: 15 minutes, as Deniz ruled on
+// 2026-11-30. 0 means no budget.
 export const DEFAULT_SCAN_BUDGET_SECONDS = 900
 
 export class ScanBudgetUsageError extends Error {}

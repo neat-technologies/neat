@@ -373,7 +373,7 @@ The locked query allowlist is unchanged — `security` grows the config-command 
   - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
   - A crashed attempt can leave its temp checkout behind, because the abort skips its cleanup.
   - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
-- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds**, a default proposed for Deniz to rule on.
+- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds (15 minutes)**, the default Deniz ruled on 2026-11-30.
   - The deadline is fixed once, when the command starts, so restarts share it.
   - Past it, `loadSourceFiles` hands the remaining phases no files, so the command finishes with what it has rather than running unbounded. The first phase cut short is recorded.
   - Phases that don't read source through `loadSourceFiles` (the dependency inventory among them) still run.
@@ -382,7 +382,7 @@ The locked query allowlist is unchanged — `security` grows the config-command 
   - `complete` is false when a file was skipped or the budget ran out.
   - A path is repo-relative.
   - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
-  - It is a note: it never changes a scan's or diff's exit code, and never changes a gate's `passed` (ADR-282 decision 3).
+  - It is a note: it never changes a scan's or diff's exit code, and never changes a gate's `passed` (ADR-282 decision 3). A gate the budget cut short decides `passed` from what it read (Deniz, 2026-11-30).
 
 ## No demo-name hardcoding
 
