@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runProveCommand } from './prove-cli.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -1053,6 +1054,13 @@ export async function main(): Promise<void> {
   // carries a failing verdict.
   if (cmd0 === 'gate') {
     const code = await runGateCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // Formal proofs over NEAT's graph (ADR-281). Hidden like `gate`; prints JSON.
+  if (cmd0 === 'prove') {
+    const code = await runProveCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
     return
   }
