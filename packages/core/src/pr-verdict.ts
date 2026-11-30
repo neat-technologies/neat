@@ -467,7 +467,11 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const tests: GateCondition = {
     name: 'tests',
     status: input.gate?.tests ?? 'unknown',
-    detail: input.gate?.tests ? `test suite: ${input.gate.tests}` : 'no test outcome provided',
+    // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
+    // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
+    detail: input.gate?.tests
+      ? `test suite: ${input.gate.tests} (attested by caller, not run by NEAT)`
+      : 'no test outcome provided',
   }
   const noNewDivergence: GateCondition = {
     name: 'no-new-divergence',

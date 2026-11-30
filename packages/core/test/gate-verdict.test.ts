@@ -79,6 +79,11 @@ describe('buildGateVerdict (ADR-277)', () => {
     expect(v.passed).toBe(true)
   })
 
+  it('a test outcome handed in by the caller says it was attested, not run by NEAT', () => {
+    const v = buildGateVerdict(input())
+    expect(v.conditions.find((c) => c.name === 'tests')!.detail).toBe('test suite: pass (attested by caller, not run by NEAT)')
+  })
+
   it('an absent test outcome is unknown and fails closed', () => {
     const v = buildGateVerdict(input({ gate: {} }))
     expect(v.conditions.find((c) => c.name === 'tests')!.status).toBe('unknown')
