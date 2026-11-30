@@ -833,6 +833,7 @@ describe('findings ledger: the queries stay pure', () => {
 const hex = (n: number, width: number) => n.toString(16).padStart(width, '0')
 
 describe('findings ledger: the bound', () => {
+  // Builds, parses and rewrites a 10,000-row ledger: seconds of CPU that passed the 5 s default under a full parallel CI run.
   it("drops the oldest commits' rows at the bound, keeps what is present now, and the stream still serves", async () => {
     const f = await started()
     try {
@@ -878,7 +879,7 @@ describe('findings ledger: the bound', () => {
     } finally {
       f.stop()
     }
-  })
+  }, 30_000)
 
   it('refuses to replay a ledger above the bound', async () => {
     const dir = await tmp()

@@ -1,0 +1,202 @@
+name: Container image
+
+# The generic `neat` container image (ADR-073 container-publish), as a reusable
+# workflow. publish.yml calls it after the npm publish on a tag push, and
+# release-finish.yml can call it to (re)build the image for an existing tag.
+# It checks out `tag`, builds each architecture natively, merges the digests
+# into one manifest tagged `tag` (and `latest` when asked), and runs the
+# ADR-073 section 3 auth smoke against it.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'The git tag to build, e.g. v0.12.0. Also the image tag.'
+        required: true
+        type: string
+      latest:
+        description: 'Also tag the manifest as latest.'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  # ADR-073 container-publish: build and push the generic `neat` image to
+  # ghcr.io alongside the npm release, then smoke the bearer path against the
+  # pushed image. Tag `latest` and the exact version so deploy consumers can pin
+  # either way. arm64 ships alongside amd64 so `docker run` works on Apple
+  # Silicon (#821).
+  #
+  # Each architecture builds natively on its own runner (arm64 on
+  # ubuntu-24.04-arm) and pushes by digest; the `manifest` job then stitches the
+  # digests into one multi-arch manifest under the tag (and `latest`). Building arm64 under
+  # QEMU on the amd64 runner took 18 minutes for `npm ci` alone and timed out
+  # the v0.12.0 publish, so emulation is gone. Layers cache per architecture in
+  # the GitHub Actions cache.
+  image_build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ inputs.tag }}
+      LATEST: ${{ inputs.latest }}
+    steps:
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag must look like vX.Y.Z, got: $TAG"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.arch }} by digest
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/neat-technologies/neat,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+          echo "  ${{ matrix.arch }} digest: ${DIGEST}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Stitch the per-architecture digests into one manifest list tagged with the
+  # release tag (and `latest` when asked), then run the auth smoke against it.
+  # In publish.yml the GitHub Release only runs once this job is green.
+  manifest:
+    needs: image_build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ inputs.tag }}
+      LATEST: ${{ inputs.latest }}
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          image="ghcr.io/neat-technologies/neat"
+          count=$(ls | wc -l | tr -d ' ')
+          if [ "$count" != "2" ]; then
+            echo "::error::expected 2 architecture digests (amd64 + arm64), found $count"
+            exit 1
+          fi
+          tags=(-t "${image}:${TAG}")
+          if [ "${LATEST}" = "true" ]; then
+            tags+=(-t "${image}:latest")
+          fi
+          # shellcheck disable=SC2046
+          docker buildx imagetools create "${tags[@]}" \
+            $(printf "${image}@sha256:%s " *)
+          docker buildx imagetools inspect "${image}:${TAG}"
+
+      - name: Container auth smoke (ADR-073 §3)
+        run: |
+          set -euo pipefail
+          image="ghcr.io/neat-technologies/neat:${TAG}"
+          token="ci-smoke-$(openssl rand -hex 8)"
+          cid=$(docker run --rm -d -e NEAT_AUTH_TOKEN="$token" -p 18080:8080 "$image")
+          echo "  container started, id=$cid"
+
+          # Wait up to 30s for the REST surface to bind. The image ships a
+          # default project pointed at /workspace so `neatd start` reaches
+          # 'active' immediately on a bare `docker run`, no volume mount,
+          # no NEAT_HOME, no registry seeding. /health is bearer-gated when
+          # NEAT_AUTH_TOKEN is set, so the probe carries the bearer too.
+          ready=
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            if curl -sf -o /dev/null --max-time 2 \
+              -H "Authorization: Bearer $token" \
+              http://localhost:18080/health; then
+              ready=yes
+              echo "  REST :8080 reachable after ~$((i * 2))s"
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::container REST surface never bound on :8080 within 30s"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          unauth=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/graph)
+          if [ "$unauth" != "401" ]; then
+            echo "::error::ADR-073 §3 violation: /graph returned $unauth without bearer (expected 401)"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          auth=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://localhost:18080/graph)
+          if [ "$auth" != "200" ]; then
+            echo "::error::ADR-073 §3 violation: /graph returned $auth with bearer (expected 200)"
+            docker logs "$cid" || true
+            docker kill "$cid" >/dev/null 2>&1 || true
+            exit 1
+          fi
+
+          echo "Container auth smoke passed, 401 without bearer, 200 with bearer."
+          docker kill "$cid" >/dev/null 2>&1 || true

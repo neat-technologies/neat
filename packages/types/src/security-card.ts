@@ -6,8 +6,18 @@ import { z } from 'zod'
 // an advisory snapshot. Every claim carries its provenance.
 
 // The reachability ladder (security-card.md §2): the highest step the evidence
-// supports. `present` is context, never a finding.
-export const ReachabilityLevelSchema = z.enum(['present', 'imported', 'reachable-static', 'reachable-observed'])
+// supports. `present` is context, never a finding. `reachable-release-change` sits
+// below `reachable-static`: a call path reaches code the fix release changed, but no
+// fix commit narrowed the release to the advisory's own change, and the advisory
+// doesn't name the symbol reached, so the release's unrelated changes can't be
+// ruled out.
+export const ReachabilityLevelSchema = z.enum([
+  'present',
+  'imported',
+  'reachable-release-change',
+  'reachable-static',
+  'reachable-observed',
+])
 export type ReachabilityLevel = z.infer<typeof ReachabilityLevelSchema>
 
 export const SecuritySeverityLabelSchema = z.enum(['critical', 'high', 'moderate', 'low', 'unknown'])
@@ -49,7 +59,20 @@ export const SecurityReachabilitySchema = z.object({
   level: ReachabilityLevelSchema,
   grain: z.enum(['symbol', 'file', 'package']),
   grainSource: z.enum(['fix-diff', 'curated', 'package']),
-  changedInFix: z.array(z.object({ symbol: z.string(), file: z.string(), namedInAdvisory: z.boolean() })),
+  changedInFix: z.array(
+    z.object({
+      symbol: z.string(),
+      file: z.string(),
+      namedInAdvisory: z.boolean(),
+      // The advisory's fix commit touches this symbol (security-card.md §2c). Set
+      // only when `fixScope` is 'fix-commit'.
+      inFixCommit: z.boolean().optional(),
+    }),
+  ),
+  // What the changed set is scoped to (security-card.md §2c): 'fix-commit' when a
+  // fix commit the advisory references was read and narrowed the release diff,
+  // 'release' when the whole fix release counts. Absent without a fix-diff.
+  fixScope: z.enum(['fix-commit', 'release']).optional(),
   importers: z.array(SecurityImporterSchema),
   path: z
     .array(z.object({ from: z.string(), to: z.string(), provenance: z.enum(['EXTRACTED', 'OBSERVED', 'INFERRED']) }))

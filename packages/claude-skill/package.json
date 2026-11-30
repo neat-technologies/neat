@@ -20,7 +20,8 @@
     "SKILL.md",
     "GRAPH_FIRST.md",
     "claude_code_config.json",
-    "hooks/neat-search-nudge.mjs"
+    "hooks/neat-search-nudge.mjs",
+    "hooks/neat-ship-gate.mjs"
   ],
   "scripts": {
     "test": "vitest run --passWithNoTests",

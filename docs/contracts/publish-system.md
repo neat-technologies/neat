@@ -112,7 +112,18 @@ Every publishable package and the umbrella. Older Node fails at install, not at 
 
 - **Name matches the ownership marker.** `server.json`'s `name` equals the `mcpName` field in `packages/mcp/package.json`, and both start with `io.github.` (the GitHub-verifiable namespace form the OIDC publish authenticates). The registry proves package ownership by fetching the published `@neat.is/mcp` and matching `mcpName` against the server name — a mismatch fails the publish.
 - **Version lockstep.** `server.json`'s `version` and its `packages[0].version` carry the same `X.Y.Z` as the six publishable packages. Bumping a release bumps `server.json` too; a half-bumped manifest on `main` is a contract violation, caught by the same test that guards package lockstep.
-- **Additive publish, not a release gate.** The registry publish is a separate `mcp_registry` job in `publish.yml` that `needs: publish` and runs only on a real tag release, after the npm publish + smoke gate (the registry validates against the live package, so it must already be on npm). It authenticates with `mcp-publisher login github-oidc` and `publish`. A failure isolates to this job; it never unpublishes the npm / ghcr / Release trio, and the release does not depend on it.
+- **Additive publish, not a release gate.** The registry publish is a separate `mcp_registry` job in `publish.yml` that `needs: release` and runs only on a real tag release, after the npm publish, the container image and the GitHub Release (the registry validates against the live package, so it must already be on npm). It authenticates with `mcp-publisher login github-oidc` and `publish`. A failure isolates to this job; it never unpublishes the npm / ghcr / Release trio, and the release does not depend on it.
+
+## Job order: npm, then image, then Release (ADR-073, #336)
+
+`publish.yml` runs the trio as a chain of jobs, each `needs:` the one before, so a later surface never lands without the earlier one:
+
+1. **`publish`**: build, test, lint, the lockstep check, the npm publish in dependency order, and the umbrella tarball smoke gate.
+2. **`image`**: calls the reusable `container-image.yml` with the tag. Its `image_build` matrix builds the image natively per architecture, `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm`. No QEMU emulation: building arm64 under emulation timed out the v0.12.0 publish. Each leg pushes to `ghcr.io/neat-technologies/neat` by digest and caches its layers in the GitHub Actions cache, scoped per architecture. Its `manifest` job stitches the two digests into one multi-arch manifest tagged `vX.Y.Z` and `latest` (`docker buildx imagetools create`), then runs the ADR-073 §3 container auth smoke against that tag.
+3. **`release`**: creates the GitHub Release, only on a tag ref and only once `image` is green.
+4. **`mcp_registry`**: calls the reusable `mcp-registry.yml` with the tag. Additive, above.
+
+`container-image.yml` and `mcp-registry.yml` take a `tag` input (`workflow_call`), check out that tag, and validate it as `vX.Y.Z`, so a recovery workflow can rebuild the image or list the registry entry for an existing tag without re-running the npm half. A dry run (`workflow_dispatch` with `dry_run: true`) runs `publish` in dry-run mode and skips every job after it.
 
 ## Repo-hosted plugin + marketplace (ADR-159)
 
@@ -131,7 +142,7 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Bin wrappers**: `packages/neat.is/bin/{neat,neatd,neat-mcp}`
 - **Package metadata**: each publishable `package.json`
 - **MCP Registry manifest**: `server.json` + the `mcpName` marker in `packages/mcp/package.json`
-- **CI publish**: `.github/workflows/publish.yml`
+- **CI publish**: `.github/workflows/publish.yml`, calling `.github/workflows/container-image.yml` and `.github/workflows/mcp-registry.yml`
 - **Local fallback**: `scripts/publish.sh`
 - **Process docs**: `docs/runbook-publish.md`
 
@@ -149,7 +160,8 @@ If the plugin ever needs a tagged release independent of `main`, `claude plugin 
 - **Smoke-test gate (ADR-064 fixture registry)** — workflow seeds a fixture with a `default` project and at least one nested-`node_modules` project.
 - **Registry manifest name ↔ marker (ADR-153)** — `server.json` `name` equals `packages/mcp/package.json` `mcpName`, and both start with `io.github.`.
 - **Registry manifest lockstep (ADR-153)** — `server.json` `version` and `packages[0].version` match the six-package lockstep version, and `packages[0].identifier` is `@neat.is/mcp`.
-- **Registry publish is additive + OIDC (ADR-153)** — `publish.yml` carries an `mcp_registry` job that `needs` the publish job and uses `mcp-publisher login github-oidc` + `publish`.
+- **Registry publish is additive + OIDC (ADR-153)**: `publish.yml` carries an `mcp_registry` job that `needs` the release job and uses `mcp-publisher login github-oidc` + `publish`.
+- **Native per-arch image, then Release**: `container-image.yml` is a `workflow_call` workflow that builds on `ubuntu-24.04-arm` and `ubuntu-latest` without QEMU and merges the digests with `docker buildx imagetools create`; `publish.yml` calls it, and its `release` job `needs: image`.
 
 Documented invariants without mechanized tests (policy, not code):
 

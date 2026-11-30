@@ -2922,6 +2922,7 @@ describe('Policy contracts (ADRs 042-045)', () => {
     expect(a[0]!.id).toBe('must-connect:service:lonely')
   })
 
+  // Drives ingest, extract and a stale transition through the policy trigger; passed the 5 s default under a full parallel run.
   it('post-ingest, post-extract, post-stale-transition all trigger evaluateAllPolicies (ADR-043)', async () => {
     const { handleSpan, markStaleEdges, startStalenessLoop } = await import('../../src/ingest.js')
     const { extractFromDirectory } = await import('../../src/extract/index.js')
@@ -2974,7 +2975,7 @@ describe('Policy contracts (ADRs 042-045)', () => {
     expect(calls).toContain('ingest')
     expect(calls).toContain('extract')
     expect(calls).toContain('stale')
-  })
+  }, 30_000)
 
   it('log action appends to ndjson with no MCP notification (ADR-044)', async () => {
     const { PolicyViolationsLog } = await import('../../src/policy.js')
@@ -7777,15 +7778,42 @@ describe('Publish system contract (ADR-052)', () => {
 
   it('publish workflow builds + pushes the container image to ghcr.io on tag (ADR-073 container-publish)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
-    // docker/build-push-action drives the build; ghcr.io path matches the
-    // org slug. `latest` + the tag version both publish.
-    expect(yml).toMatch(/docker\/build-push-action@v5/)
-    expect(yml).toMatch(/ghcr\.io\/neat-technologies\/neat/)
+    const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
+    // The tag push calls the reusable image workflow; docker/build-push-action
+    // drives the build there, and the ghcr.io path matches the org slug.
+    expect(yml).toMatch(/uses:\s*\.\/\.github\/workflows\/container-image\.yml/)
+    expect(img).toMatch(/docker\/build-push-action@v5/)
+    expect(img).toMatch(/ghcr\.io\/neat-technologies\/neat/)
     expect(yml).toMatch(/packages:\s*write/)
   })
 
-  it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {
+  it('the image builds natively per arch, merges, smokes, and the Release waits on it (ADR-073, #336)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const img = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
+    // arm64 under QEMU timed out the v0.12.0 publish: each arch builds on its
+    // own runner, pushes by digest, and one job stitches the manifest list.
+    expect(img).toMatch(/workflow_call:/)
+    expect(img).not.toMatch(/setup-qemu-action/)
+    expect(img).toMatch(/runner:\s*ubuntu-24\.04-arm/)
+    expect(img).toMatch(/push-by-digest=true/)
+    expect(img).toMatch(/cache-to:\s*type=gha/)
+    expect(img).toMatch(/docker buildx imagetools create/)
+    const job = (src: string, name: string): string => {
+      const start = src.indexOf(`\n  ${name}:\n`)
+      expect(start, `${name} job missing`).toBeGreaterThan(-1)
+      const rest = src.slice(start + 1)
+      const next = rest.slice(1).search(/\n {2}[a-z_]+:\n/)
+      return next === -1 ? rest : rest.slice(0, next + 1)
+    }
+    expect(job(img, 'manifest')).toMatch(/needs:\s*image_build/)
+    expect(job(img, 'manifest')).toMatch(/Container auth smoke/)
+    expect(job(yml, 'image')).toMatch(/needs:\s*publish/)
+    expect(job(yml, 'release')).toMatch(/needs:\s*image/)
+    expect(job(yml, 'release')).toMatch(/gh release create/)
+  })
+
+  it('publish workflow runs an auth smoke against the published image (ADR-073 §3 + container-publish)', () => {
+    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // The container smoke must boot the image with NEAT_AUTH_TOKEN set and
     // verify the 401 / 200 pair against /graph so a regression in the auth
     // wiring fails the publish job.
@@ -7811,7 +7839,7 @@ describe('Publish system contract (ADR-052)', () => {
   })
 
   it('container smoke probe carries the bearer when waiting for /health (refs #335)', () => {
-    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/container-image.yml'), 'utf8')
     // /health is bearer-gated when NEAT_AUTH_TOKEN is set, so the wait loop
     // probe must carry the bearer or it polls a 401 forever and the gate
     // misses regressions where the listener never actually binds.
@@ -7870,9 +7898,13 @@ describe('Publish system contract (ADR-052)', () => {
     // OIDC, and publishes the manifest. A failure isolates to this job and
     // never unpublishes the npm/ghcr/Release trio.
     expect(yml).toMatch(/mcp_registry:/)
-    expect(yml).toMatch(/needs:\s*publish/)
-    expect(yml).toMatch(/mcp-publisher login github-oidc/)
-    expect(yml).toMatch(/mcp-publisher publish/)
+    const registryJob = yml.slice(yml.indexOf('  mcp_registry:'))
+    expect(registryJob).toMatch(/needs:\s*release/)
+    expect(registryJob).toMatch(/uses:\s*\.\/\.github\/workflows\/mcp-registry\.yml/)
+    const reg = readFileSync(join(REPO_ROOT, '.github/workflows/mcp-registry.yml'), 'utf8')
+    expect(reg).toMatch(/workflow_call:/)
+    expect(reg).toMatch(/mcp-publisher login github-oidc/)
+    expect(reg).toMatch(/mcp-publisher publish/)
   })
 })
 

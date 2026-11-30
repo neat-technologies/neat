@@ -30,6 +30,11 @@ export interface Advisory {
   modified: string
   affected: AffectedPackage[]
   fixRefs: string[]
+  // GitHub commits the advisory references, as `https://github.com/<owner>/<repo>/commit/<sha>`
+  // (advisory-cache.md §4). OSV files a fix commit under FIX or WEB depending on
+  // the source, so any reference shaped like a commit counts. Absent on entries
+  // cached before this field existed.
+  fixCommits?: string[]
   // What the fix release changed, at symbol grain (advisory-cache.md §4). NEAT's
   // own derived data, absent until computed.
   fixDiff?: FixDiff
@@ -52,6 +57,15 @@ export interface OsvRecord {
     ecosystem_specific?: { imports?: Array<{ path?: string; symbols?: string[] }> }
   }>
   references?: Array<{ type?: string; url?: string }>
+}
+
+// A GitHub commit URL, normalized to its canonical form, or null. Only a full
+// or abbreviated hex sha on github.com counts: a pull request, a tag or a blob
+// link names no single change.
+const COMMIT_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/commit\/([0-9a-f]{7,40})(?:[/?#].*)?$/i
+export function githubCommitUrl(url: string): string | null {
+  const m = COMMIT_URL.exec(url.trim())
+  return m ? `https://github.com/${m[1]}/${m[2]}/commit/${m[3]!.toLowerCase()}` : null
 }
 
 function severityLabel(raw: string | undefined): SeverityLabel {
@@ -98,6 +112,9 @@ export function normalizeOsv(rec: OsvRecord): Advisory {
         }
       }),
     fixRefs: (rec.references ?? []).filter((r) => r.type === 'FIX' && r.url).map((r) => r.url!),
+    fixCommits: [
+      ...new Set((rec.references ?? []).map((r) => (r.url ? githubCommitUrl(r.url) : null)).filter((u): u is string => u !== null)),
+    ],
   }
 }
 
@@ -162,6 +179,7 @@ export function foldAliases(advisories: Advisory[]): Advisory[] {
       cwe: [...new Set(group.flatMap((a) => a.cwe))].sort(),
       affected,
       fixRefs: [...new Set(group.flatMap((a) => a.fixRefs))],
+      fixCommits: [...new Set(group.flatMap((a) => a.fixCommits ?? []))],
       modified: group.map((a) => a.modified).sort().at(-1)!,
     })
   }
