@@ -1,0 +1,145 @@
+import { spawn } from 'node:child_process'
+
+// The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
+// so a test can stand in for the docker binary; the runtime path always spawns the real
+// one. Nothing here reads a container's output into a verdict: callers get exit codes and
+// timings, and decide what to report.
+
+export interface ExecResult {
+  // The process exit code, or null when it could not be spawned or was killed.
+  code: number | null
+  // True when the time cap ran out and the process was killed.
+  timedOut: boolean
+  stdout: string
+  stderr: string
+  durationMs: number
+}
+
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number }) => Promise<ExecResult>
+
+// Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
+const OUTPUT_CAP = 64 * 1024
+
+export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
+  new Promise((resolve) => {
+    const started = Date.now()
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let settled = false
+    const finish = (code: number | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
+    }
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, timeoutMs)
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
+    })
+    child.on('error', () => finish(null))
+    child.on('close', (code) => finish(code))
+  })
+
+export interface SandboxLimits {
+  memoryMb: number
+  cpus: number
+  pids: number
+  // Docker has no time cap of its own, so these are enforced by killing the client and
+  // then removing the container.
+  buildTimeoutMs: number
+  runTimeoutMs: number
+}
+
+export const DEFAULT_LIMITS: SandboxLimits = {
+  memoryMb: 2048,
+  cpus: 2,
+  pids: 512,
+  buildTimeoutMs: 10 * 60_000,
+  runTimeoutMs: 10 * 60_000,
+}
+
+const HOUSEKEEPING_TIMEOUT_MS = 30_000
+
+export async function dockerAvailable(exec: Exec): Promise<boolean> {
+  // Asking for the server version fails when the CLI is installed but the daemon is down.
+  const result = await exec('docker', ['version', '--format', '{{.Server.Version}}'], { timeoutMs: 10_000 })
+  return result.code === 0 && !result.timedOut
+}
+
+export function buildImage(
+  exec: Exec,
+  opts: { contextDir: string; dockerfile: string; tag: string; timeoutMs: number },
+): Promise<ExecResult> {
+  return exec('docker', ['build', '--quiet', '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir], {
+    timeoutMs: opts.timeoutMs,
+  })
+}
+
+// The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
+// host environment: the container sees the image and nothing else. The file system stays
+// writable because test runners write caches and snapshots; it is thrown away with the
+// container.
+export function runArgs(opts: { image: string; name: string; command: string[]; limits: SandboxLimits }): string[] {
+  const { limits } = opts
+  return [
+    'run',
+    '--name',
+    opts.name,
+    '--network',
+    'none',
+    '--memory',
+    `${limits.memoryMb}m`,
+    '--memory-swap',
+    `${limits.memoryMb}m`,
+    '--cpus',
+    String(limits.cpus),
+    '--pids-limit',
+    String(limits.pids),
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges',
+    opts.image,
+    ...opts.command,
+  ]
+}
+
+export interface SandboxRunResult extends ExecResult {
+  // True when the kernel killed the container at its memory cap.
+  outOfMemory: boolean
+}
+
+/**
+ * Run a command in a fresh container and remove the container afterwards, whatever happened.
+ * Killing the docker client on timeout leaves the container running, so the removal is forced.
+ */
+export async function runInSandbox(
+  exec: Exec,
+  opts: { image: string; name: string; command: string[]; limits: SandboxLimits },
+): Promise<SandboxRunResult> {
+  try {
+    const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs })
+    let outOfMemory = false
+    if (!result.timedOut) {
+      const inspect = await exec('docker', ['inspect', '--format', '{{.State.OOMKilled}}', opts.name], {
+        timeoutMs: HOUSEKEEPING_TIMEOUT_MS,
+      })
+      outOfMemory = inspect.code === 0 && inspect.stdout.trim() === 'true'
+    }
+    return { ...result, outOfMemory }
+  } finally {
+    await exec('docker', ['rm', '--force', '--volumes', opts.name], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+  }
+}
+
+export async function removeImage(exec: Exec, tag: string): Promise<void> {
+  await exec('docker', ['rmi', '--force', tag], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+}
