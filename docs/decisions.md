@@ -6293,6 +6293,43 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
 
+## ADR-281: Lean is in the toolchain, and gate properties are proven over NEAT's graph
+
+**Status:** Proposed. The rulings it records are Deniz's, given directly on 2026-11-29: "lean as a language can now be a language within the toolchain"; NEAT installs Lean itself; the formal checks are the gate logic, policies over the graph, reachability, and the agent's code change; for the agent's change, "agent states, diff sandboxed, formal proof, compared vs heuristics in policies"; NEAT's own automation proves first, then the user's agent may; anything unproven fails closed. #1784.
+
+**Contracts:** adds [`formal-proofs.md`](contracts/formal-proofs.md). Amends CLAUDE.md's "Node 20.x and TypeScript only" rule to allow Lean for proofs. Builds on the gate's condition-provider seam (#1775) and ADR-277.
+
+### Context
+
+The gate (ADR-277, #1775) answers "may this change merge" from heuristics: a blast-radius count, a divergence diff, an advisory scan, a test outcome. Each is useful and each can be wrong in ways nobody can check after the fact. Four of the gate's claims are about finite structures NEAT already holds: the verdict function itself, and three questions about the graph of a change. A finite question is decidable, so a proof checker can settle it and leave a certificate anyone can re-check.
+
+### Decision
+
+1. **Lean is a toolchain language for proofs.** The proof library lives in `packages/core/lean` (a Lake project, no Mathlib). The extractor, the daemon and every surface stay TypeScript. The library is embedded in the CLI by `scripts/sync-lean-sources.mjs` so the published package carries the exact sources it builds; a test fails when the copy is stale.
+2. **NEAT installs Lean on demand into NEAT_HOME.** elan `v4.4.0` is downloaded from its GitHub release, checked against the release's published sha256 for the platform, and run with `ELAN_HOME=$NEAT_HOME/lean/elan --no-modify-path`. It installs the pinned toolchain `leanprover/lean4:v4.35.0`. The library is written to `$NEAT_HOME/lean/proofs/<hash of its sources>` and built once. The user's own elan and PATH are never touched. A machine that can't install Lean gets `unproven`, which fails closed.
+3. **Four properties, each decided by Lean's kernel.** NEAT writes the question as a Lean file over its encoded graph (node ids, types, edge types, provenances and fields interned to numbers; node sets as bitmasks) and checks it with `decide +kernel`:
+   - **Gate verdict (target 1).** `Gate.lean` models the verdict: required conditions by name, each pass, fail or unknown, non-required ones beside them. Proven: a passing verdict means every required condition ran and passed; a required condition that failed, came back unknown or never ran makes it fail; a non-required condition never changes it. A conformance test checks the shipped `buildGateVerdict` against a table Lean generates from the model, on 5000 generated inputs reaching all 36 status combinations the code can emit. CI regenerates the table and fails on a difference.
+   - **No new policy violation (target 2).** `Policy.lean` encodes structural, provenance and ownership rules over the base and head graphs of a change. `check_sound` proves that a passing check means every violation in head was already one in base, stated plainly as `policy.ts` evaluates it. On failure Lean prints each new violation and a second kernel run confirms each one; NEAT reports it as the violating node, or the violating edge as a path. Field-guard, blast-radius and compatibility rules are not encoded, and the result names them as outside the proof.
+   - **No call path (target 3).** `Graph.lean` proves that a closed node set holding the start and not the target means no path over the followed edge types. NEAT computes the set and Lean checks it; the set is the certificate. When a path exists, Lean checks the path instead and NEAT reports it as the counterexample.
+   - **Stated conditions (target 4).** The agent states conditions in a small language: `no-path`, `no-new-edge` (an edge pattern), `keeps-edge`, `no-new-node-of-type`. `Conditions.lean` decides each over the base and head graphs of the sandboxed change and proves each decision means what it says. The result is set beside the repo's policy check on the same change, and the change passes only when both are clean.
+4. **NEAT proves first; the agent may then supply a proof.** For a stated condition NEAT's automation didn't prove, the agent may supply a Lean proof term. NEAT inserts it under NEAT's own theorem statement and refuses terms using `sorry`, `axiom`, `native_decide`, attributes, commands or imports. Lean then checks it, and the proof counts only when `#print axioms` shows Lean's three standard axioms and nothing else. A condition Lean shows false is refuted, whatever proof is offered.
+5. **The claim is about NEAT's graph, never the code.** Every proof is a property of the graph NEAT extracted. A call made through dynamic dispatch, reflection, `eval`, a computed import or a framework convention extraction doesn't model is not in the graph, so a no-path proof says nothing about it. The encoding itself is TypeScript and trusted: it interns the graph faithfully, and it drops edges of types the property ignores. Every output and every doc line says "proven over NEAT's graph" and never "proven safe".
+
+### Evidence
+
+Evidence reproducible on PR #1810 (the code, its `lean` CI job and the commands in its description). Reproduced on 2026-11-29 on an arm64 Mac:
+- elan `v4.4.0` for `aarch64-apple-darwin` matches its published digest `27af24ed…`. Installing it and Lean `v4.35.0` into an empty directory took 28 s and 2.8 GB. From an empty NEAT_HOME, `neat prove gate` installs, builds the library and proves in 40 s.
+- The library builds with no `sorry`. `#print axioms` on the eight headline theorems shows `propext` and `Quot.sound` only (`lake env lean Audit.lean`).
+- A no-path certificate over 5000 nodes and 20000 edges checks with `decide +kernel` in 14 s, resting on `propext` only. Without `maxRecDepth` and `maxHeartbeats` raised, the edge list literal alone fails to elaborate.
+- The gate conformance test agrees with the Lean model on all 5000 generated inputs.
+- On the repo's `demo/`, `neat prove no-path` proves no CALLS path from `file:service-b:index.js` to `service:service-a`, and refutes one from `file:service-a:index.js` to `route:service-b:GET /query`, returning the one-hop path.
+
+### Consequences
+
+- The gate can carry claims with checkable certificates next to its heuristics, and an unproven claim fails closed like any other required condition.
+- A first proof on a machine downloads the Lean toolchain: about 550 MB compressed, 2.8 GB unpacked, the toolchain alone (2.7 GB of it is Lean's compiled library, which `import` loads). Lean publishes no smaller toolchain. Deleting the native-build files (`*.a`, `*.ir`, `*.c`, `src`, `include`) would save 0.7 GB, but the library then no longer builds, so NEAT keeps the toolchain whole. The CLI prints one line on stderr before it installs, naming the size and `$NEAT_HOME/lean`, and nothing installs unless a proof is asked for: the gate registers its proof conditions only when the head has a `policy.json` or conditions were stated. CI caches the toolchain.
+- Proof time grows with graph size. The edge-list literal is the cost; a packed encoding is the next step if real graphs need it.
+- The policy proof covers three of six rule types. The others stay heuristic and are named as such in every result.
 ## ADR-282: `neat gate` is one public verdict, run locally, as a GitHub check and as an agent hook, and a pass may merge
 
 **Status:** Proposed. Records Deniz's rulings of 2026-11-29 for the gate workstream, relayed by the orchestrator. Their implementation is #1776 (condition providers), #1781 (the public verb), #1783 (the GitHub check and merge on pass), #1788 (the agent hook) and #1815 (the stored run, `GET /gate/verdict` and `gate_verdict`). **Amends** ADR-277. **Contracts:** [`no-regression-gate.md`](contracts/no-regression-gate.md) (sections 1, 4 and 5), [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`, `neat skill`, the ship gate), and [`direction.md`](direction.md) item 5.
@@ -6330,3 +6367,36 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 - Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
 - Open: the coverage-note field (decision 3).
+
+## ADR-285: Python dependency reachability is function-level
+
+### Context
+
+A security card grades a finding on a reachability ladder (ADR-274, security-card.md §2): `present`, `imported`, `reachable-static`, `reachable-observed`. `reachable-static` needs an EXTRACTED CALLS path from first-party code into the package and on to a symbol changed in the fix release. JS/TS builds that path in two steps: a first-party call resolves onto a package's exported symbol (`dependency-symbols/calls-into.ts`), and the package's own call graph is walked (`dependency-symbols/extract.ts` over `symbol-edges.ts`). Python had the dependency symbols and the `imported` grade, but neither step, so a Python finding never reached `reachable-static` however the package was used.
+
+Most of the surrounding machinery was already language-neutral: `advisories/release-fetch.ts` fetches PyPI wheels and sdists, `advisories/fixdiff.ts` `packageSymbols` parses `.py` so dependency `SymbolNode`s mint, `security/fix-diff-targets.ts` resolves the changed set, `extract/imports.ts` emits the first-party `IMPORTS` edges, and `security/reachability.ts` grades over the resulting edges. The two missing pieces were the Python call resolution.
+
+### Decision
+
+Python reaches `reachable-static` at function grain, by the two steps the JS/TS path uses, both holding the never-guess discipline (ADR-158 §3).
+
+1. **First-party into the package (#1793).** A call on a name a file imported from a package resolves onto the package's symbol, keyed by the distribution's import root so `yaml` resolves to PyYAML: `pkg.mod.fn()` after `import pkg`, `fn()` after `from pkg.mod import fn`, and the aliased and attribute-chain forms. One level of `__init__` re-export is followed, so `pkg.entry` resolves when `pkg/__init__.py` does `from .core import entry` (the requests and jinja2 shape). The edge and its grading are the same shape the JS/TS path produces.
+2. **The package's own call graph (#1798).** Among a dependency package's own `.py` files, a `CALLS` edge is emitted when a call resolves without a guess: a bare `fn()` to a same-file module-level function or one imported `from .mod import fn`, and `mod.fn()` to a function in an imported module. A name an enclosing function rebinds (a parameter, a local, a nested def) names the local, not the module-level or imported symbol, so it is left unresolved; a def nested in a function neither resolves a bare call nor blocks the module-level function of the same name (#1798 review). `reachPath` then walks from the function an app calls into the package on to a changed module-level function.
+3. **Method and MRO dispatch are unresolved, by design.** A method or selector call on a value or `self` (`obj.fn()`, `self.fn()`) resolves to nothing: its target needs the receiver's type, and resolving it through a class's method-resolution order is a larger, lower-precision analysis that would trade away the determinism the graph sells. It is out of scope here and would be its own ruling. So a chain that dispatches through methods is not connected, and an `imported`, "no path to code changed in the fix was found" grade over such code is a limit of static resolution, never a proof the code is unreachable; the card's limits line says so. The JS/TS path has the same floor.
+
+### Open precision issue (#1796)
+
+The changed set a reach path aims at is every symbol changed in the fix **release**, which can include changes unrelated to the advisory. So a path can grade `reachable` through an unrelated change in the same release, and the evidence is worded "a path to code changed in the fix release", not "to the vulnerable code". Narrowing the set to the fix commit's symbols where known, with a weaker grade otherwise, is in progress (#1796) and amends security-card.md §2; ADR-285 leaves §2 to it.
+
+### Evidence (reproduced)
+
+- **jinja2 2.11.2, `jinja2.utils.urlize` (real, single-hop).** Before (main): `imported`. After: `reachable`, "render_links (app.py) calls urlize (jinja2/utils.py), changed in the fix release." GHSA-g3rq-g295-4j3m (the urlize ReDoS) is the clean true positive; GHSA-q2x7-8rv6-6q7h also grades reachable through `urlize`, which is the #1796 over-credit (urlize changed in that advisory's fix release for an unrelated reason).
+- **PyYAML 5.3.1, `yaml.load` (real, negative control).** Stays `imported`: the chain `load -> loader.get_single_data() -> ... -> self.resolve()` is method dispatch through multiple inheritance, which decision 3 leaves unresolved. The honest grade, not a claim of safety.
+- **A multi-hop fixture.** A package whose `entry` calls `process` calls `sanitize`, with an app that calls `pkg.entry`: `reachPath` returns the chain into the changed symbol. A `self.method()` call in the same package resolves to nothing.
+
+### Consequences
+
+- A Python app that calls a vulnerable function in an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
+- A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
+- `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
+
