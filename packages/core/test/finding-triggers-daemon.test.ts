@@ -58,7 +58,8 @@ describe('daemon findings loop', () => {
     await handle.initialBootstrap
     const slot = handle.slots.get('fnd')!
     expect(slot.status).toBe('active')
-    expect(eventBus.listenerCount(EVENT_BUS_CHANNEL)).toBe(listenersBefore + 1)
+    // Two listeners per slot: the findings loop, and the extractions ledger (persistence.md).
+    expect(eventBus.listenerCount(EVENT_BUS_CHANNEL)).toBe(listenersBefore + 2)
     const file = slot.paths.findingsPath!
     expect(path.dirname(file)).toBe(path.join(dir, 'neat-out'))
 
@@ -79,6 +80,10 @@ describe('daemon findings loop', () => {
     announce()
     expect(await waitFor(() => existsSync(file), 5000)).toBe(true)
     expect(readFileSync(file, 'utf8')).toBe('')
+    // The same event is one extraction pass in the slot's extractions ledger.
+    const passes = slot.paths.extractionsPath!
+    expect(await waitFor(() => existsSync(passes), 5000)).toBe(true)
+    expect(JSON.parse(readFileSync(passes, 'utf8').split('\n')[0]!)).toMatchObject({ project: 'fnd', fileCount: 1, nodesRemoved: 0, edgesRemoved: 0 })
 
     const findings: NeatEventEnvelope[] = []
     const listener = (e: NeatEventEnvelope): void => {

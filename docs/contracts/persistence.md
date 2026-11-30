@@ -4,6 +4,7 @@ description: Snapshot at <projectDir>/neat-out/graph.json. SCHEMA_VERSION bumps 
 governs:
   - "packages/core/src/persist.ts"
   - "packages/core/src/healthy-baseline.ts"
+  - "packages/core/src/extraction-ledger.ts"
 adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
 enforcement: [lint, review]
 ---
@@ -58,6 +59,7 @@ Nothing else reads `graph.json` per Rule 6.
 - `stale-events.ndjson` — STALE transitions per ADR-024.
 - `policy-violations.ndjson` — policy violations (v0.2.4).
 - `findings.ndjson`: the first time a qualifying finding is present at a commit, and when it clears (ADR-279, [`finding-triggers.md`](./finding-triggers.md)). Bounded: at 16 MiB or 10,000 rows the rows of the oldest commits are dropped.
+- `extractions.ndjson`: one row per extraction pass, `{ at, project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`, written by the daemon slot from its project's `extraction-complete` events (`extraction-ledger.ts`), so the project feed (`GET /feed`) has pass history on a cold load. Counts only. Bounded: past 1,000 rows the oldest are dropped, through a temp file and a rename. A reader refuses a ledger over 1 MiB or with a row the schema rejects.
 
 All append-only. No rewrites, no deletions, no rotation. External archival is fine.
 

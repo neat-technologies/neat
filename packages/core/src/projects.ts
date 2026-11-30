@@ -21,6 +21,9 @@ export interface ProjectPaths {
   // The findings ledger (ADR-279, finding-triggers.md §3). Optional so a
   // hand-built ProjectPaths without one reads as "no findings ledger".
   findingsPath?: string
+  // The extractions ledger (persistence.md): one row per extraction pass, for the
+  // project feed. Optional so a hand-built ProjectPaths without one reads as none.
+  extractionsPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -34,6 +37,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       embeddingsCachePath: path.join(baseDir, 'embeddings.json'),
       policyViolationsPath: path.join(baseDir, 'policy-violations.ndjson'),
       findingsPath: path.join(baseDir, 'findings.ndjson'),
+      extractionsPath: path.join(baseDir, 'extractions.ndjson'),
     }
   }
   return {
@@ -43,6 +47,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     embeddingsCachePath: path.join(baseDir, `embeddings.${project}.json`),
     policyViolationsPath: path.join(baseDir, `policy-violations.${project}.ndjson`),
     findingsPath: path.join(baseDir, `findings.${project}.ndjson`),
+    extractionsPath: path.join(baseDir, `extractions.${project}.ndjson`),
   }
 }
 

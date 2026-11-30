@@ -51,7 +51,7 @@ Ten event types. New types still require a successor ADR: the taxonomy held at e
 | `node-removed` | `{ id: string }` | retire path in extract |
 | `edge-added` | `{ edge: GraphEdge }` | any provenance |
 | `edge-removed` | `{ id: string }` | retire / promotion rewire |
-| `extraction-complete` | `{ project, fileCount, nodesAdded, edgesAdded }` | watch.ts re-extract finishes |
+| `extraction-complete` | `{ project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`. The removal counts are the nodes and edges the pass dropped, counted from the graph's own drop events | an extraction pass finishes (extract/index.ts full pass, watch.ts re-extract) |
 | `policy-violation` | `{ violation: PolicyViolation }` | evaluator emits a new violation |
 | `stale-transition` | `{ edgeId, from: 'OBSERVED', to: 'STALE' }` | staleness loop tick |
 | `incident` | `{ incidentId, affectedNode, service, incidentKind, at }` | ingest.ts appends an ErrorEvent (ADR-221) |
