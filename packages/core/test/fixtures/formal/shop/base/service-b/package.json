@@ -2,7 +2,7 @@
   "name": "service-b",
   "version": "1.0.0",
   "private": true,
-  "description": "Demo service. Talks to payments-db (PostgreSQL 15) using pg 7.4.0 — the canonical incompatibility for the root-cause demo.",
+  "description": "Demo service. Talks to payments-db (PostgreSQL 15) using pg 7.4.0, the canonical incompatibility for the root-cause demo.",
   "main": "index.js",
   "scripts": {
     "start": "node -r ./otel.js index.js"

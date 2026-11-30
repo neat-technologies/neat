@@ -8,7 +8,7 @@ const port = Number(process.env.PORT ?? 3001)
 // PGPASSWORD, PGDATABASE, PGPORT) which pg reads automatically.
 //
 // connectionTimeoutMillis: pg 7.4.0 has no SCRAM-SHA-256 path, so against
-// PG 15 the auth handshake never completes — pool.query would hang
+// PG 15 the auth handshake never completes, so pool.query would hang
 // indefinitely instead of throwing. The 4s ceiling forces a real error
 // up to the catch block so the span can close and export.
 const pool = new Pool({ connectionTimeoutMillis: 4000 })
