@@ -10,6 +10,7 @@ import {
 } from '@neat.is/types'
 import { SYMBOL_GRAMMAR_BY_EXT, collectSymbolDefsForExt, disambiguate, parseSource } from '../symbols.js'
 import { snippet } from '../calls/shared.js'
+import { functionScopeNames } from './python-scope.js'
 
 // First-party Python calls into a package's symbols (dependency-inventory.md §5),
 // the Python sibling of calls-into.ts. A call resolves when its callee is a name
@@ -70,12 +71,76 @@ function modulePathOf(relPath: string): string | null {
   return segs.length ? segs.join('.') : null
 }
 
+// The absolute package module a `from <level><dotted> import …` in `initRelPath`
+// names. `from .core import x` in `pkg/__init__.py` resolves against `pkg`.
+function reExportModule(level: number, dotted: string, initRelPath: string): string | null {
+  if (level === 0) return dotted || null
+  const pkg = modulePathOf(initRelPath)
+  let segs = pkg ? pkg.split('.') : []
+  const up = level - 1
+  if (up > segs.length) return null
+  if (up > 0) segs = segs.slice(0, segs.length - up)
+  const tail = dotted ? dotted.split('.') : []
+  const joined = [...segs, ...tail].join('.')
+  return joined || null
+}
+
+// The names a package `__init__` re-exports from its own submodules, one level:
+// `from .core import entry [as e]` -> { local, targetModule: 'pkg.core', name }.
+function packageReExports(root: Parser.SyntaxNode, initRelPath: string): Array<{ local: string; targetModule: string; name: string }> {
+  const out: Array<{ local: string; targetModule: string; name: string }> = []
+  const visit = (node: Parser.SyntaxNode): void => {
+    if (node.type === 'import_from_statement') {
+      let dotted = ''
+      let level = 0
+      let pastImport = false
+      const items: { name: string; local: string }[] = []
+      for (let i = 0; i < node.childCount; i++) {
+        const c = node.child(i)
+        if (!c) continue
+        if (c.type === 'relative_import') {
+          for (let j = 0; j < c.childCount; j++) {
+            const rc = c.child(j)
+            if (rc?.type === 'import_prefix') {
+              for (let k = 0; k < rc.childCount; k++) if (rc.child(k)?.type === '.') level++
+            } else if (rc?.type === 'dotted_name') dotted = rc.text
+          }
+          continue
+        }
+        if (!pastImport) {
+          if (c.type === 'import') pastImport = true
+          else if (c.type === 'dotted_name') dotted = c.text
+          continue
+        }
+        if (c.type === 'dotted_name' || c.type === 'identifier') items.push({ name: c.text, local: c.text })
+        else if (c.type === 'aliased_import') {
+          const nm = c.childForFieldName('name')
+          const al = c.childForFieldName('alias')
+          if (nm && al) items.push({ name: nm.text, local: al.text })
+        }
+      }
+      const target = reExportModule(level, dotted, initRelPath)
+      if (target) for (const it of items) out.push({ local: it.local, targetModule: target, name: it.name })
+      return
+    }
+    for (const c of node.namedChildren) visit(c)
+  }
+  visit(root)
+  return out
+}
+
 /**
  * The module table and import roots for one PyPI dependency, from the SymbolNodes
  * extract.ts minted for its installed source. One scope covers every module the
- * distribution ships, and it is registered under each of its import roots.
+ * distribution ships, and it is registered under each of its import roots. One
+ * level of `__init__` re-export is followed, so `pkg.entry` resolves when
+ * `pkg/__init__.py` does `from .core import entry` (the requests / jinja2 shape).
  */
-export function pythonPackageScope(dep: DependencyNode, nodes: SymbolNode[]): { scope: PythonPackageScope; topLevels: string[] } {
+export function pythonPackageScope(
+  dep: DependencyNode,
+  nodes: SymbolNode[],
+  files: ReadonlyMap<string, string> = new Map(),
+): { scope: PythonPackageScope; topLevels: string[] } {
   const modules = new Map<string, Map<string, { sid: string; kind: SymbolKind }>>()
   const topLevels = new Set<string>()
   for (const node of nodes) {
@@ -92,6 +157,30 @@ export function pythonPackageScope(dep: DependencyNode, nodes: SymbolNode[]): { 
     // definition stands; it never invents a target the call didn't name.
     if (!syms.has(node.qualname)) syms.set(node.qualname, { sid: node.id, kind: node.kind })
   }
+
+  // Follow one level of re-export from each package `__init__`.
+  for (const [relPath, source] of files) {
+    if (!relPath.endsWith('/__init__.py') && relPath !== '__init__.py') continue
+    const pkgModule = modulePathOf(relPath)
+    if (pkgModule === null) continue
+    let root: Parser.SyntaxNode
+    try {
+      root = parseSource(pythonParser(), source).rootNode
+    } catch {
+      continue
+    }
+    for (const { local, targetModule, name } of packageReExports(root, relPath)) {
+      const sym = modules.get(targetModule)?.get(name)
+      if (!sym) continue
+      let syms = modules.get(pkgModule)
+      if (!syms) {
+        syms = new Map()
+        modules.set(pkgModule, syms)
+      }
+      if (!syms.has(local)) syms.set(local, sym)
+    }
+  }
+
   return { scope: { dep, modules }, topLevels: [...topLevels].sort() }
 }
 
@@ -250,11 +339,24 @@ export function pythonCallsIntoPackages(
     })
   }
 
-  const walk = (node: Parser.SyntaxNode): void => {
+  // A call resolves only when its base name is not rebound by an enclosing
+  // function. A parameter or local that shadows an imported name makes the call
+  // name the local, not the package, so resolving it would be a guess (#1798
+  // review). `shadowed` is the union of every enclosing function's bound names.
+  const walk = (node: Parser.SyntaxNode, shadowed: ReadonlySet<string>): void => {
+    let childScope = shadowed
+    if (node.type === 'function_definition' || node.type === 'lambda') {
+      const own = functionScopeNames(node)
+      if (own.size > 0) {
+        const merged = new Set(shadowed)
+        for (const n of own) merged.add(n)
+        childScope = merged
+      }
+    }
     if (node.type === 'call') {
       const callee = node.childForFieldName('function')
       const flat = callee ? flattenCallee(callee) : null
-      const b = flat ? bindings.get(flat.local) : undefined
+      const b = flat && !shadowed.has(flat.local) ? bindings.get(flat.local) : undefined
       if (flat && b) {
         const target = resolveCall(b, flat.members, scopes.get(b.topLevel)!)
         if (target) {
@@ -263,9 +365,9 @@ export function pythonCallsIntoPackages(
         }
       }
     }
-    for (const c of node.namedChildren) walk(c)
+    for (const c of node.namedChildren) walk(c, childScope)
   }
-  walk(root)
+  walk(root, new Set())
   return edges
 }
 

@@ -19,7 +19,7 @@ import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
 import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
 import type { FixDiff } from '../src/advisories/fixdiff.js'
-import { buildSecurityCard } from '../src/security-card.js'
+import { buildSecurityCard, rankSecurityCards } from '../src/security-card.js'
 import { isReachable } from '../src/security-scan.js'
 
 // security-card.md §2: `reachable-static` is an EXTRACTED CALLS path from the
@@ -107,7 +107,14 @@ const match = { advisoryId: 'GHSA-test-0001', dependencyId: DEP, fixedIn: ['1.0.
 const diff = (...changed: Array<[string, string, 'modified' | 'new' | 'removed']>): FixDiff => ({
   from: '1.0.0',
   to: '1.0.1',
-  changed: changed.map(([file, symbol, status]) => ({ file, symbol, kind: 'function', status, namedInAdvisory: symbol === 'parseComparator' })),
+  changed: changed.map(([file, symbol, status]) => ({ file, symbol, kind: 'function', status, namedInAdvisory: symbol.split('.').pop() === 'parseComparator' })),
+})
+// The same diff, scoped to a fix commit that touches only `touched` (security-card.md §2c).
+const inCommit = (d: FixDiff, ...touched: string[]): FixDiff => ({
+  ...d,
+  fixScope: 'fix-commit',
+  fixCommits: ['https://github.com/acme/semverish/commit/abc1234'],
+  changed: d.changed.map((c) => ({ ...c, inFixCommit: touched.includes(`${c.file}#${c.symbol}`) })),
 })
 
 describe('reachable-static (security-card.md §2)', () => {
@@ -124,7 +131,8 @@ describe('reachable-static (security-card.md §2)', () => {
       [dsym('range.js', 'Range.constructor'), dsym('parse.js', 'exports.parseComparator')],
     ])
     expect(card.reachability.path!.every((h) => h.provenance === 'EXTRACTED')).toBe(true)
-    expect(card.reachability.changedInFix).toEqual([{ symbol: 'exports.parseComparator', file: 'parse.js', namedInAdvisory: false }])
+    expect(card.reachability.changedInFix).toEqual([{ symbol: 'exports.parseComparator', file: 'parse.js', namedInAdvisory: true }])
+    expect(card.reachability.fixScope).toBe('release')
     expect(card.reachability.limits).toEqual([])
     expect(card.headline).toContain('is reachable from shop: check (app.js) calls satisfies (satisfies.js), which reaches exports.parseComparator (parse.js), changed in the fix release')
   })
@@ -166,7 +174,7 @@ describe('reachable-static (security-card.md §2)', () => {
 
   it('a call at module level is a path from the file', async () => {
     const { g } = await setup("const { clean } = require('semverish')\nclean(' 1.0.0 ')\n")
-    const card = buildSecurityCard(g, match, snapshot(diff(['clean.js', 'clean', 'modified'])), serviceId('shop'))!
+    const card = buildSecurityCard(g, match, snapshot(inCommit(diff(['clean.js', 'clean', 'modified']), 'clean.js#clean')), serviceId('shop'))!
     expect(card.reachability.level).toBe('reachable-static')
     expect(card.reachability.path!.map((h) => [h.from, h.to])).toEqual([[fileId('shop', 'app.js'), dsym('clean.js', 'clean')]])
   })
@@ -208,5 +216,64 @@ describe('is_reachable at symbol grain', () => {
     const r = await isReachable(g, { package: 'semverish', symbol: 'parseComparator' }, offline)
     expect(r).toMatchObject({ grain: 'symbol', reachable: false })
     expect(r.limits![0]).toContain('is not in the graph')
+  })
+})
+
+describe('the changed set, scoped to the fix commit (security-card.md §2c)', () => {
+  it('a call into release code the fix commit did not touch is not reachable-static', async () => {
+    // The release changed parseComparator and clean; the fix commit touched only clean.
+    const { g } = await setup(APP)
+    const d = inCommit(diff(['parse.js', 'exports.parseComparator', 'modified'], ['clean.js', 'clean', 'modified']), 'clean.js#clean')
+    const card = buildSecurityCard(g, match, snapshot(d), serviceId('shop'))!
+    expect(SecurityCardSchema.parse(card)).toEqual(card)
+    expect(card.reachability.level).toBe('imported')
+    expect(card.reachability.path).toBeNull()
+    expect(card.reachability.fixScope).toBe('fix-commit')
+    expect(card.reachability.changedInFix).toEqual([
+      { symbol: 'exports.parseComparator', file: 'parse.js', namedInAdvisory: true, inFixCommit: false },
+      { symbol: 'clean', file: 'clean.js', namedInAdvisory: false, inFixCommit: true },
+    ])
+  })
+
+  it('a call into code the fix commit touched is reachable-static, and the headline says it is the fix commit', async () => {
+    const { g } = await setup("const { clean } = require('semverish')\nfunction tidy(v) { return clean(v) }\nmodule.exports = tidy\n")
+    const d = inCommit(diff(['parse.js', 'exports.parseComparator', 'modified'], ['clean.js', 'clean', 'modified']), 'clean.js#clean')
+    const card = buildSecurityCard(g, match, snapshot(d), serviceId('shop'))!
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.headline).toContain("calls clean (clean.js), changed by the advisory's fix commit")
+    expect(card.headline).not.toContain('vulnerable function')
+  })
+
+  it('with no fix commit, a path that lands only on code the advisory does not name grades reachable-release-change', async () => {
+    // Range.constructor is on the path from check, changed in the release, and not named.
+    const { g } = await setup(APP)
+    const card = buildSecurityCard(g, match, snapshot(diff(['range.js', 'Range.constructor', 'modified'])), serviceId('shop'))!
+    expect(SecurityCardSchema.parse(card)).toEqual(card)
+    expect(card.reachability.level).toBe('reachable-release-change')
+    expect(card.reachability.fixScope).toBe('release')
+    expect(card.reachability.path!.at(-1)!.to).toBe(dsym('range.js', 'Range.constructor'))
+    expect(card.reachability.limits[0]).toContain('names no fix commit')
+    expect(card.headline).toContain('into code changed in the fix release, fix commit unknown')
+    expect(card.headline).not.toContain('vulnerable function')
+  })
+
+  it('prefers a path to the advisory-named change over one to an unnamed change', async () => {
+    const { g } = await setup(APP)
+    const d = diff(['range.js', 'Range.constructor', 'modified'], ['parse.js', 'exports.parseComparator', 'modified'])
+    const card = buildSecurityCard(g, match, snapshot(d), serviceId('shop'))!
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.path!.at(-1)!.to).toBe(dsym('parse.js', 'exports.parseComparator'))
+  })
+
+  it('ranks reachable-release-change between imported and reachable-static', async () => {
+    const { g } = await setup(APP)
+    const weak = buildSecurityCard(g, match, snapshot(diff(['range.js', 'Range.constructor', 'modified'])), serviceId('shop'))!
+    const strong = buildSecurityCard(g, match, snapshot(diff(['parse.js', 'exports.parseComparator', 'modified'])), serviceId('shop'))!
+    const imported = buildSecurityCard(g, match, snapshot(diff(['range.js', 'Range.test', 'modified'])), serviceId('shop'))!
+    expect(rankSecurityCards([imported, weak, strong]).map((c) => c.reachability.level)).toEqual([
+      'reachable-static',
+      'reachable-release-change',
+      'imported',
+    ])
   })
 })

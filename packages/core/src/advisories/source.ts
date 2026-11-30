@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { foldAliases, normalizeOsv, type Advisory, type OsvRecord } from './normalize.js'
 import type { AdvisorySnapshot, InventoryItem } from './match.js'
-import { buildFixDiff, FixDiffSession } from './release-fetch.js'
+import { buildFixDiffOutcome, FixDiffSession } from './release-fetch.js'
 import type { FixDiff } from './fixdiff.js'
 
 // How many advisory records, or packages' fix-diffs, a refresh works on at once.
@@ -202,7 +202,7 @@ interface CacheJob {
  * share one FixDiffSession, so each release is fetched and extracted once
  * however many advisories it fixes or precedes. Packages are worked a few at a
  * time; each item's entry is written as soon as its package is done, so an
- * interrupted refresh keeps what it finished. buildFixDiff never throws, so a
+ * interrupted refresh keeps what it finished. buildFixDiffOutcome never throws, so a
  * registry miss can't stale a refresh.
  */
 async function writeEntries(dir: string, jobs: CacheJob[], fetchImpl: typeof fetch): Promise<Map<InventoryItem, Advisory[]>> {
@@ -215,25 +215,31 @@ async function writeEntries(dir: string, jobs: CacheJob[], fetchImpl: typeof fet
   await inPool([...byPackage.values()], POOL, async (pkgJobs) => {
     const { ecosystem, name } = pkgJobs[0]!.item
     const session = pkgJobs.some((j) => j.diff) ? new FixDiffSession(ecosystem, name, fetchImpl) : null
-    const fixDiffs = new Map<string, FixDiff | undefined>()
+    const fixDiffs = new Map<string, { diff?: FixDiff; transient: boolean }>()
     for (const job of pkgJobs) {
       const advisories: Advisory[] = []
+      // A fix-diff that failed on the network, a rate limit or a server error is
+      // not a final answer: the entry is written as if its fix-diffs were skipped,
+      // so the next read builds them again instead of serving package grain for a
+      // day (advisory-cache.md §4).
+      let transient = false
       for (const adv of job.base) {
         if (!job.diff || !session) {
           advisories.push(adv)
           continue
         }
-        if (!fixDiffs.has(adv.id)) fixDiffs.set(adv.id, await buildFixDiff(adv, { ecosystem, name }, { fetchImpl, session }))
-        const fixDiff = fixDiffs.get(adv.id)
+        if (!fixDiffs.has(adv.id)) fixDiffs.set(adv.id, await buildFixDiffOutcome(adv, { ecosystem, name }, { fetchImpl, session }))
+        const outcome = fixDiffs.get(adv.id)!
+        if (outcome.transient) transient = true
         // A fresh object, so one package's fix-diff never lands on the record
         // shared with another package in the same refresh.
-        advisories.push(fixDiff ? { ...adv, fixDiff } : adv)
+        advisories.push(outcome.diff ? { ...adv, fixDiff: outcome.diff } : adv)
       }
       results.set(job.item, advisories)
       await writeCache(cacheFile(dir, job.item), {
         fetchedAt: job.fetchedAt,
         advisories,
-        ...(job.diff ? {} : { fixDiffsSkipped: true as const }),
+        ...(job.diff && !transient ? {} : { fixDiffsSkipped: true as const }),
       })
     }
   })

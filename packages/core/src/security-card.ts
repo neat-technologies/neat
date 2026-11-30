@@ -3,7 +3,7 @@ import { EdgeType, NodeType, Provenance, SecurityCardSchema, isDependencySymbolI
 import type { NeatGraph } from './graph.js'
 import type { AdvisoryMatch, AdvisorySnapshot } from './advisories/match.js'
 import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js'
-import { changedTargets } from './security/fix-diff-targets.js'
+import { changedTargetSets } from './security/fix-diff-targets.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
 
@@ -55,10 +55,29 @@ export function buildSecurityCard(
   const importers = importersOf(graph, serviceName, match.dependencyId)
   const fixDiff = advisory.fixDiff
   const codeInGraph = graph.outNeighbors(match.dependencyId).some(isDependencySymbolId)
-  const targets = fixDiff && codeInGraph ? changedTargets(graph, depNode, fixDiff) : new Set<string>()
-  const hops = importers.length > 0 && targets.size > 0 ? reachPath(graph, serviceName, match.dependencyId, targets) : null
-  const level = hops ? 'reachable-static' : importers.length > 0 ? 'imported' : 'present'
+  const sets = fixDiff && codeInGraph ? changedTargetSets(graph, depNode, fixDiff) : { strong: new Set<string>(), weak: new Set<string>() }
+  const targets = new Set([...sets.strong, ...sets.weak])
+  // A path to the advisory's own change (a fix-commit symbol, or one the advisory
+  // names) first; only without one, a path to the rest of the release's changes,
+  // which grades lower because it may be an unrelated change (§2c).
+  const strongHops = importers.length > 0 && sets.strong.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.strong) : null
+  const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
+  const hops = strongHops ?? weakHops
+  const level = strongHops
+    ? 'reachable-static'
+    : weakHops
+      ? 'reachable-release-change'
+      : importers.length > 0
+        ? 'imported'
+        : 'present'
   const limits: string[] = []
+  if (level === 'reachable-release-change') {
+    limits.push(
+      fixDiff?.fixScope === 'release' && (advisory.fixCommits?.length ?? 0) > 0
+        ? "The advisory's fix commit could not be read or matched to the release, and the advisory does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about."
+        : 'The advisory names no fix commit and does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about.',
+    )
+  }
   if (level === 'imported') {
     if (!fixDiff) limits.push('The fix release has not been diffed, so there is no changed code to reach; reachability past the import is unknown.')
     else if (!codeInGraph && context.notInstalled?.has(match.dependencyId)) {
@@ -123,7 +142,13 @@ export function buildSecurityCard(
       level,
       grain: fixDiff ? 'symbol' : 'package',
       grainSource: fixDiff ? 'fix-diff' : 'package',
-      changedInFix: (fixDiff?.changed ?? []).map((c) => ({ symbol: c.symbol, file: c.file, namedInAdvisory: c.namedInAdvisory })),
+      changedInFix: (fixDiff?.changed ?? []).map((c) => ({
+        symbol: c.symbol,
+        file: c.file,
+        namedInAdvisory: c.namedInAdvisory,
+        ...(fixDiff?.fixScope === 'fix-commit' ? { inFixCommit: c.inFixCommit === true } : {}),
+      })),
+      ...(fixDiff ? { fixScope: fixDiff.fixScope ?? 'release' } : {}),
       importers,
       path,
       observed: [],

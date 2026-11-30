@@ -4,6 +4,7 @@ description: Snapshot at <projectDir>/neat-out/graph.json. SCHEMA_VERSION bumps 
 governs:
   - "packages/core/src/persist.ts"
   - "packages/core/src/healthy-baseline.ts"
+  - "packages/core/src/gate-runs.ts"
 adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
 enforcement: [lint, review]
 ---
@@ -58,8 +59,9 @@ Nothing else reads `graph.json` per Rule 6.
 - `stale-events.ndjson` — STALE transitions per ADR-024.
 - `policy-violations.ndjson` — policy violations (v0.2.4).
 - `findings.ndjson`: the first time a qualifying finding is present at a commit, and when it clears (ADR-279, [`finding-triggers.md`](./finding-triggers.md)). Bounded: at 16 MiB or 10,000 rows the rows of the oldest commits are dropped.
+- `gate-runs.ndjson`: one `GateRunRecord` per `neat gate` run posted to the daemon (`POST /gate/runs`, ADR-282 decision 8), so `GET /gate/verdict` can serve the latest (`gate-runs.ts`). A row holds the verdict, the base and head shas, when it ran, and the gate providers' evidence. Bounded: a row past 256 KiB is refused. Appends to one ledger are serialized in the daemon, and an append never re-reads the ledger. Once the ledger is past 1,000 rows plus 100 rows of slack, or past 32 MiB, it is trimmed to the newest rows within both bounds. The latest row is read from the ledger's tail.
 
-All append-only. No rewrites, no deletions, no rotation. External archival is fine.
+Every sidecar is written append-only: a writer adds rows and never edits one in place. Most are never trimmed: `errors.ndjson`, `stale-events.ndjson` and `policy-violations.ndjson` have no rewrite, deletion or rotation. Two are bounded, and drop their oldest rows when past the bound, always through a temp file and a rename so a crash leaves the previous ledger whole: `findings.ndjson` and `gate-runs.ndjson`, each as its entry above describes. External archival is fine.
 
 ## Healthy baselines (ADR-270)
 

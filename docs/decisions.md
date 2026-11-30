@@ -6293,7 +6293,75 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
 
----
+## ADR-282: `neat gate` is one public verdict, run locally, as a GitHub check and as an agent hook, and a pass may merge
+
+**Status:** Proposed. Records Deniz's rulings of 2026-11-29 for the gate workstream, relayed by the orchestrator. Their implementation is #1776 (condition providers), #1781 (the public verb), #1783 (the GitHub check and merge on pass), #1788 (the agent hook) and #1815 (the stored run, `GET /gate/verdict` and `gate_verdict`). **Amends** ADR-277. **Contracts:** [`no-regression-gate.md`](contracts/no-regression-gate.md) (sections 1, 4 and 5), [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`, `neat skill`, the ship gate), and [`direction.md`](direction.md) item 5.
+
+### Context
+
+ADR-277 made the pre-merge no-regression gate: four tri-state conditions (blast radius bounded, tests green, no new divergence, security clear), fail-closed, opt-in in neat-action. It reached people only through the action's comment, through a hidden `neat gate` verb that took two checkouts and printed JSON for the action, and through the hosted verdict. An agent working locally had no way to ask whether its change would pass, and nothing in its loop stopped it from shipping one that would not. A passing gate also changed nothing: direction.md item 5 said NEAT never merges a pull request it authored.
+
+The checks that come next need more than the two graphs: running the repo's tests, booting the app, reading runtime data, checking proofs. ADR-277 fixed the verdict at four conditions with no way to add one.
+
+### Decision
+
+1. **`neat gate` is a public verb: one verdict, one exit code.** `neat gate [--base <ref>] [--head <ref>]` compares the fork point with the default branch against the working tree by default. It exits 0 on a pass, 1 otherwise (including when the verdict cannot be built), and 2 on misuse. The checkout form neat-action already called is unchanged.
+2. **The gate runs three ways:** as that local command, as a GitHub check (a `NEAT gate` check run from neat-action), and as an agent hook (installed by `neat skill --apply`).
+3. **Fail-closed means a check that did not run fails the gate.** A check that errored, could not run, or had nothing to run against is not passed. That includes a repo with no tests, an app that will not boot, and no runtime data. A check that ran but could not fully evaluate is not a fail: it is reported as a coverage note. The note has no field yet. Until it does, such a check passes with the gap stated in its detail. The proposal is an optional `coverage` note on a condition, shown and never counted. That is open.
+4. **Conditions beyond ADR-277's four come from condition providers.** A provider has a name, says whether it is required, and runs against both checkouts, both graphs and the changed paths. The four built-ins are always present, and providers add conditions after them. A required provider must pass. One that throws or comes back unknown fails the verdict. A non-required one is reported and never decides. A provider named after a built-in replaces it in place and always counts; this is how a test run feeds the tests condition. One name, one provider.
+5. **A test outcome handed in is an attestation, not a run.** `--tests pass|fail` is the CI path, where neat-action passes the outcome of the workflow's own test job. The verdict says such an outcome was attested by the caller, not run by NEAT, and `--json` says `testsSource: 'attested'`. A `tests` provider that runs the suite replaces the condition, so the flag cannot override it.
+6. **A pass may merge, by three routes: GitHub auto-merge, neat-action, or the agent.** A gate that failed or did not run never merges. neat-action's `merge-on-pass: auto` turns on GitHub auto-merge for a passing PR, and turns it off for any other verdict. When GitHub refuses auto-merge because the PR can already be merged, the action merges directly, pinned to the head commit the gate checked. This replaces direction.md item 5's "Locally, NEAT never merges a pull request it authored".
+7. **The agent hook nudges by default, and the nudge is strong. Blocking is opt-in.** Deniz: "for hook default YES and REALLY STRONG". Before `git push` or `gh pr merge`, the hook runs `neat gate`. On anything but a pass, its note leads with the fail, lists each condition not passing, tells the agent not to push or merge until the gate passes, and names the opt-in. `neat skill --apply --block-ship` makes it deny instead. This is ruled, not open.
+8. **The last gate run is kept by the daemon.** `neat gate` posts its run (`GateRunRecord`: the verdict, the base and head shas, when it ran, and the providers' evidence) to the daemon this directory resolves to. Posting is best-effort: an unreachable daemon changes neither the verdict nor the exit code. The daemon appends each run to a `gate-runs.ndjson` sidecar beside the project's `graph.json`, the persistence contract's append-only sidecar shape. It is bounded like `findings.ndjson`. `GET /gate/verdict` serves the latest run, and answers 404 when no gate has run. **Not built yet.** This decision lands with #1815, which also adds the read-only `gate_verdict` MCP tool. Until it merges, `neat gate` stores nothing and there is no `GET /gate/verdict`.
+
+### Evidence
+
+Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small TypeScript repository:
+
+- `neat gate --base HEAD~1 --head HEAD` with advisories off: tests and security `unknown`, "did not pass", exit 1. With `--tests pass` and the defaults (fork point, working tree) and advisories on: all four pass, exit 0. `--base nope`: exit 2.
+- The ship-gate hook driving that built `neat gate` before `git push`: the note began `NEAT GATE DID NOT PASS. Do not push this change.` and listed `tests: not run` and `security: not run`, without denying. With `NEAT_SHIP_BLOCK=1`, the same note is a deny (tested).
+- Providers: a required provider that throws or returns unknown fails the verdict, a non-required failing one does not, and a `tests` provider replaces the built-in in place. With nothing registered, the verdict is the same four conditions as before (58 gate tests).
+- neat-action: the check concludes success only on a pass. Merge on pass enables auto-merge on a pass, disables it otherwise, falls back to a merge pinned to the checked sha on a `clean status` refusal, and never reaches the merge API on a failing verdict (74 action tests).
+
+### Consequences
+
+- An agent can gate its own change before it ships, and is told plainly not to ship one that fails. A team that wants a hard stop opts in to blocking.
+- A repo that turns on merge on pass merges a passing PR without review. That is the point. Every route merges only on a pass, and the direct route is pinned to the checked commit.
+- Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
+- ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
+- Open: the coverage-note field (decision 3).
+
+## ADR-285: Python dependency reachability is function-level
+
+### Context
+
+A security card grades a finding on a reachability ladder (ADR-274, security-card.md §2): `present`, `imported`, `reachable-static`, `reachable-observed`. `reachable-static` needs an EXTRACTED CALLS path from first-party code into the package and on to a symbol changed in the fix release. JS/TS builds that path in two steps: a first-party call resolves onto a package's exported symbol (`dependency-symbols/calls-into.ts`), and the package's own call graph is walked (`dependency-symbols/extract.ts` over `symbol-edges.ts`). Python had the dependency symbols and the `imported` grade, but neither step, so a Python finding never reached `reachable-static` however the package was used.
+
+Most of the surrounding machinery was already language-neutral: `advisories/release-fetch.ts` fetches PyPI wheels and sdists, `advisories/fixdiff.ts` `packageSymbols` parses `.py` so dependency `SymbolNode`s mint, `security/fix-diff-targets.ts` resolves the changed set, `extract/imports.ts` emits the first-party `IMPORTS` edges, and `security/reachability.ts` grades over the resulting edges. The two missing pieces were the Python call resolution.
+
+### Decision
+
+Python reaches `reachable-static` at function grain, by the two steps the JS/TS path uses, both holding the never-guess discipline (ADR-158 §3).
+
+1. **First-party into the package (#1793).** A call on a name a file imported from a package resolves onto the package's symbol, keyed by the distribution's import root so `yaml` resolves to PyYAML: `pkg.mod.fn()` after `import pkg`, `fn()` after `from pkg.mod import fn`, and the aliased and attribute-chain forms. One level of `__init__` re-export is followed, so `pkg.entry` resolves when `pkg/__init__.py` does `from .core import entry` (the requests and jinja2 shape). The edge and its grading are the same shape the JS/TS path produces.
+2. **The package's own call graph (#1798).** Among a dependency package's own `.py` files, a `CALLS` edge is emitted when a call resolves without a guess: a bare `fn()` to a same-file module-level function or one imported `from .mod import fn`, and `mod.fn()` to a function in an imported module. A name an enclosing function rebinds (a parameter, a local, a nested def) names the local, not the module-level or imported symbol, so it is left unresolved; a def nested in a function neither resolves a bare call nor blocks the module-level function of the same name (#1798 review). `reachPath` then walks from the function an app calls into the package on to a changed module-level function.
+3. **Method and MRO dispatch are unresolved, by design.** A method or selector call on a value or `self` (`obj.fn()`, `self.fn()`) resolves to nothing: its target needs the receiver's type, and resolving it through a class's method-resolution order is a larger, lower-precision analysis that would trade away the determinism the graph sells. It is out of scope here and would be its own ruling. So a chain that dispatches through methods is not connected, and an `imported`, "no path to code changed in the fix was found" grade over such code is a limit of static resolution, never a proof the code is unreachable; the card's limits line says so. The JS/TS path has the same floor.
+
+### Open precision issue (#1796)
+
+The changed set a reach path aims at is every symbol changed in the fix **release**, which can include changes unrelated to the advisory. So a path can grade `reachable` through an unrelated change in the same release, and the evidence is worded "a path to code changed in the fix release", not "to the vulnerable code". Narrowing the set to the fix commit's symbols where known, with a weaker grade otherwise, is in progress (#1796) and amends security-card.md §2; ADR-285 leaves §2 to it.
+
+### Evidence (reproduced)
+
+- **jinja2 2.11.2, `jinja2.utils.urlize` (real, single-hop).** Before (main): `imported`. After: `reachable`, "render_links (app.py) calls urlize (jinja2/utils.py), changed in the fix release." GHSA-g3rq-g295-4j3m (the urlize ReDoS) is the clean true positive; GHSA-q2x7-8rv6-6q7h also grades reachable through `urlize`, which is the #1796 over-credit (urlize changed in that advisory's fix release for an unrelated reason).
+- **PyYAML 5.3.1, `yaml.load` (real, negative control).** Stays `imported`: the chain `load -> loader.get_single_data() -> ... -> self.resolve()` is method dispatch through multiple inheritance, which decision 3 leaves unresolved. The honest grade, not a claim of safety.
+- **A multi-hop fixture.** A package whose `entry` calls `process` calls `sanitize`, with an app that calls `pkg.entry`: `reachPath` returns the chain into the changed symbol. A `self.method()` call in the same package resolves to nothing.
+
+### Consequences
+
+- A Python app that calls a vulnerable function in an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
+- A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
+- `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
 
 ## ADR-287 - Agent sessions as a graph source
 
