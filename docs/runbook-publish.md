@@ -230,6 +230,26 @@ git push origin vscode-v0.1.0
 
 The job runs `npm ci`, builds/tests/lints the extension, packages `neat-vscode.vsix`, and publishes that one artifact to Open VSX (`ovsx publish`) then the Marketplace (`vsce publish --packagePath`).
 
+## Finishing a release that stopped after npm
+
+If the publish run puts the packages on npm and then fails in a later step (the container build has timed out this way), the release is half out: npm has the version, ghcr and the MCP Registry do not. Re-running the same run repeats the failure, because a re-run uses the workflow file at the tag.
+
+Finish it with the `Finish release` workflow, which runs for a tag that already exists:
+
+```bash
+gh workflow run release-finish.yml -R neat-technologies/neat -f tag=vX.Y.Z
+```
+
+It builds and pushes the image for that tag, runs the same auth smoke as the publish workflow, and publishes `server.json` to the MCP Registry. It publishes nothing to npm and creates no tag or Release. Use `-f image=false` or `-f registry=false` to run only one half.
+
+If the GitHub Release is also missing, create it from the curated notes:
+
+```bash
+gh release create vX.Y.Z -R neat-technologies/neat \
+  --title "$(head -n 1 docs/releases/vX.Y.Z.md)" \
+  --notes-file <(tail -n +2 docs/releases/vX.Y.Z.md) --verify-tag --latest
+```
+
 ## When this runbook is wrong
 
 - npm changes their token UI or 2FA flow — update the "One-time setup" section.

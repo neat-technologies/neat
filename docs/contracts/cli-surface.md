@@ -329,6 +329,25 @@ The single new seam is that per-client server entry on the descriptor; the merge
 
 The locked query allowlist is unchanged — `security` grows the config-command family, not the query surface. Reaching a running daemon's graph stays the REST-only query path above; this is the CI-time, daemon-less complement.
 
+## `neat gate`: one verdict for a change (ADR-277)
+
+`neat gate [--base <ref>] [--head <ref>] [--tests pass|fail] [--max-files <N>] [--max-services <N>] [--json]` is the no-regression gate as one pass or fail verdict with one exit code (Deniz, 2026-11-29). Like `security`, it is a config-style command, not a query verb: it parses its own argv, stays off the locked allowlist, and runs in-process, with no daemon and no REST round-trip. [`no-regression-gate.md`](./no-regression-gate.md) governs the verdict, the conditions and the CI seam.
+
+- **The base** defaults to the fork point: the merge base of the head and the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that resolves. **The head** defaults to the working tree, uncommitted changes included, so an agent can gate what it is about to commit. Both take a ref name, a sha, or either with `~N` / `^`.
+- **Fail-closed.** A condition that could not be evaluated fails the gate, and so does a verdict that could not be built. With nothing supplying a test outcome, the tests condition is `unknown` and the gate fails.
+- **`--tests` is an attestation.** It is the CI path, where neat-action passes the real outcome of a workflow's test job. An outcome from the flag is the caller's claim, not a test run NEAT made, so the condition's detail says `(attested by caller, not run by NEAT)` and `--json` carries `testsSource: 'attested'`. When a `tests` gate provider runs the suite ([`no-regression-gate.md`](./no-regression-gate.md) section 5), its outcome replaces the built-in condition, so the flag cannot override it, and `testsSource` is `'provider'`.
+- **Output.** Without `--json`: a short human summary on stdout, one line per condition, then `passed.` or `did not pass`. With `--json`: one JSON object, the `GateRunRecord` `{ verdict, baseSha, headSha?, computedAt, sandbox?, proofs?, sessions?, testsSource? }`. `headSha` is absent when the head is the working tree, and the evidence sections carry what gate providers returned. Diagnostics go to stderr.
+- **The run is stored** (ADR-282 decision 8). After printing, the ref form posts the run to the daemon this directory resolves to (`POST /gate/runs`, with the bearer that endpoint was resolved with), so `GET /gate/verdict` and the `gate_verdict` MCP tool can serve it. Posting is best-effort with a three-second timeout. A directory with no project, a daemon that isn't running, or a refusal prints one `run not stored` line on stderr and changes neither the output nor the exit code. The checkout form, the CI seam, posts nothing.
+- **The checkout form.** When `--base` and `--head` name directories, the verb is neat-action's CI seam ([`no-regression-gate.md`](./no-regression-gate.md) section 1): both ceilings required, the bare verdict printed as JSON.
+
+**Exit codes are its own.** It reaches no daemon, so it never exits `3`:
+
+| Code | Meaning |
+|---|---|
+| `0` | the gate passed |
+| `1` | the gate did not pass, including when the verdict could not be built |
+| `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
+
 ## No demo-name hardcoding
 
 Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape ids (`service:<name>`, `database:<engine>:<host>`) without committing to specific demo names.
