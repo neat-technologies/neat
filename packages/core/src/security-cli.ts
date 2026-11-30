@@ -106,7 +106,7 @@ function toScanOpts(o: SecurityEngineOptions): ScanOptions {
 
 const realScan: SecurityScanFn = async (target, opts) => {
   const graph = makeGraph()
-  await extractFromDirectory(graph, target, { announce: false })
+  await extractFromDirectory(graph, target, { announce: false, scope: 'security' })
   // The scratch graph is this run's own, so it loads the matched dependencies'
   // code itself, the step the daemon's dependency-code loop runs, and grades as
   // far as the daemon does (dependency-inventory.md §5).
