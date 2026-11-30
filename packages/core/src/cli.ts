@@ -4,6 +4,7 @@ import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
 import { runProveCommand } from './prove-cli.js'
 import { runGoAttach } from './installers/go-attach.js'
+import { goAttachMessage } from './installers/go.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -660,7 +661,7 @@ async function buildPatchSections(
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented
     // end-to-end and drop out.
-    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined) continue
+    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) continue
     sections.push({ installer: installer.name, plan })
   }
   return sections
@@ -777,6 +778,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       let libOnly = 0
       let browserBundle = 0
       let reactNative = 0
+      let goAttach = 0
+      const goAttachPrinted = new Set<string>()
       for (const section of sections) {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
@@ -794,6 +797,14 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         } else if (outcome.outcome === 'react-native') {
           reactNative++
           console.log(`skipping ${section.plan.serviceDir}: React Native target; browser-OTel support lands in a future release.`)
+        } else if (outcome.outcome === 'go-attach') {
+          // ADR-290: a Go module attached by eBPF. Only .env.neat was written.
+          goAttach++
+          for (const f of outcome.writtenFiles) written.push(f)
+          if (!goAttachPrinted.has(section.plan.serviceDir)) {
+            goAttachPrinted.add(section.plan.serviceDir)
+            console.log(goAttachMessage(section.plan.serviceDir, section.plan.attachDirs ?? [section.plan.serviceDir]))
+          }
         }
       }
       if (sections.length > 0) {
@@ -805,6 +816,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         ]
         if (browserBundle > 0) parts.push(`browser-bundle ${browserBundle}`)
         if (reactNative > 0) parts.push(`react-native ${reactNative}`)
+        if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
         console.log(`apply: ${parts.join(', ')}`)
         console.log('Run `npm install` (or your language equivalent) to refresh lockfiles.')
       }

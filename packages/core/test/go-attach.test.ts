@@ -4,7 +4,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { goInstaller } from '../src/installers/go.js'
+import { goAttachMessage, goInstaller } from '../src/installers/go.js'
 import { wrapGoSource } from '../src/installers/go-source-edit.js'
 import { parseEnvNeat, runGoAttach } from '../src/installers/go-attach.js'
 import { GoAttachUnavailableError, ensureGoAuto } from '../src/installers/go-ebpf.js'
@@ -428,4 +428,16 @@ describe.runIf(Boolean(process.env.NEAT_GO_BIN))('a --source-edit service builds
     await execFileAsync(go, ['build', '-o', 'shop', '.'], { cwd: dir, env, timeout: 300_000 })
     expect((await fs.stat(path.join(dir, 'shop'))).isFile()).toBe(true)
   }, 600_000)
+})
+
+describe('the attach message', () => {
+  it('names one quoted command per binary on Linux, and why not elsewhere', () => {
+    const linux = goAttachMessage('/srv/shop', ['/srv/shop/cmd/api', "/srv/my shop/cmd/worker"], 'linux')
+    expect(linux).toContain('sudo neat attach go --exe <the binary it runs as> --service /srv/shop/cmd/api')
+    expect(linux).toContain("--service '/srv/my shop/cmd/worker'")
+    const mac = goAttachMessage('/srv/shop', ['/srv/shop'], 'darwin')
+    expect(mac).toContain('needs Linux')
+    expect(mac).toContain('--source-edit')
+    expect(mac).not.toContain('sudo')
+  })
 })

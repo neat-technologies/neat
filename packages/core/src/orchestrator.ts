@@ -50,7 +50,7 @@ import {
   type InstallPlan,
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
-import { shellQuote } from './installers/go.js'
+import { goAttachMessage } from './installers/go.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -388,14 +388,7 @@ export async function applyInstallersOver(
       // command is printed once per module, one line per binary it runs as.
       if (!goAttachPrinted.has(svc.dir)) {
         goAttachPrinted.add(svc.dir)
-        const dirs = plan.attachDirs ?? [svc.dir]
-        console.log(
-          process.platform === 'linux'
-            ? `neat: ${svc.dir} is Go. Attach with no source edit (needs root), once the service is built and running:\n` +
-                dirs.map((d) => `    sudo neat attach go --exe <the binary it runs as> --service ${shellQuote(d)}`).join('\n')
-            : `neat: ${svc.dir} is Go. Go runtime attach uses eBPF, which needs Linux.\n` +
-                `  On this machine, \`neat --source-edit\` instruments it in its source instead.`,
-        )
+        console.log(goAttachMessage(svc.dir, plan.attachDirs ?? [svc.dir]))
       }
     }
 

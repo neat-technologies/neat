@@ -351,3 +351,15 @@ async function rollback(serviceDir: string, originals: Map<string, string>, crea
 }
 
 export const goInstaller: Installer = { name: 'go', detect, plan, apply }
+
+/**
+ * What the bare run and `neat init --apply` print for a Go module attached by eBPF
+ * (ADR-290): the command per binary on Linux, or why it can't attach here.
+ */
+export function goAttachMessage(moduleDir: string, attachDirs: readonly string[], platform: NodeJS.Platform = process.platform): string {
+  return platform === 'linux'
+    ? `neat: ${moduleDir} is Go. Attach with no source edit (needs root), once the service is built and running:\n` +
+        attachDirs.map((d) => `    sudo neat attach go --exe <the binary it runs as> --service ${shellQuote(d)}`).join('\n')
+    : `neat: ${moduleDir} is Go. Go runtime attach uses eBPF, which needs Linux.\n` +
+        `  On this machine, \`neat --source-edit\` instruments it in its source instead.`
+}
