@@ -6,6 +6,8 @@ governs:
   - "packages/core/test/gate-cli.test.ts"
   - "packages/action/src/gate.mjs"
   - "packages/action/src/gate-step.mjs"
+  - "packages/action/src/github.mjs"
+  - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
 adr: [ADR-277, ADR-235]
 enforcement: [lint, review]
@@ -56,3 +58,11 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **`fail`.** The gate runs, posts the four conditions, and fails the check when the verdict does not pass. A condition NEAT cannot evaluate counts as not passed (fail-closed), so a missing input never reads as a pass.
 
 In both `report` and `fail`, the comment shows all four conditions, so a repo sees the answers before it opts in to blocking. `tests-result` carries the workflow's test-job outcome (`success` is green, `failure` is red, anything else leaves the condition unknown), and `gate-max-files` / `gate-max-services` set the blast-radius ceiling. A full checkout (`fetch-depth: 0`) lets the action read the base commit; without it the gate is unevaluable and fails closed when it blocks.
+
+### The named check and merge on pass
+
+The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub check, and as an agent hook. On the GitHub side:
+
+- **The `NEAT gate` check.** When the gate runs and the token can write checks (`checks: write`), the action creates a completed check run named `NEAT gate` on the PR's head commit, so branch protection can require the gate by name, apart from whatever else the workflow job does. It concludes `success` only on a verdict that passed. A verdict that did not pass, or no verdict at all, concludes `failure` in `fail` mode and `neutral` in `report` mode. The summary is the same table as the comment. A token that can't write checks still gets the comment, and in `fail` mode the job's own result still carries the gate.
+- **`merge-on-pass`** (`off` by default, or `auto`). Merging on a passing gate is allowed (Deniz, 2026-11-29). With `auto`, a verdict that passed turns on GitHub auto-merge (squash) for the pull request, so GitHub merges once every required check is green. Any other verdict, including none, turns auto-merge off, so a later commit that doesn't pass can't merge on an earlier enable. The action itself never calls a merge. It needs the repository to allow auto-merge and a token with `pull-requests: write` and `contents: write`. A failure to change auto-merge is logged and never merges anything.
+- This lifts the rule in [`direction.md`](../direction.md) item 5 that NEAT never merges a pull request it authored, for a gate that passed. The workstream ADR records that.

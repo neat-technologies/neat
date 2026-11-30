@@ -34,3 +34,39 @@ export async function postSticky(owner, repo, prNumber, marker, bodyText) {
     })
   }
 }
+
+// The gate as its own named check on the head commit, so branch protection can
+// require "NEAT gate" by name, apart from whatever else the workflow job does.
+export const GATE_CHECK_NAME = 'NEAT gate'
+
+export async function createCheckRun(owner, repo, headSha, { conclusion, title, summary }) {
+  await githubApi('POST', `/repos/${owner}/${repo}/check-runs`, {
+    name: GATE_CHECK_NAME,
+    head_sha: headSha,
+    status: 'completed',
+    conclusion,
+    output: { title, summary },
+  })
+}
+
+async function githubGraphql(query, variables) {
+  const res = await githubApi('POST', '/graphql', { query, variables })
+  if (res.errors?.length) throw new Error(`GitHub GraphQL: ${res.errors.map((e) => e.message).join('; ')}`)
+  return res.data
+}
+
+/** Turn on GitHub auto-merge (squash) for a pull request. GitHub merges once every required check passes. */
+export async function enableAutoMerge(pullRequestNodeId) {
+  await githubGraphql(
+    'mutation($id: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) { clientMutationId } }',
+    { id: pullRequestNodeId },
+  )
+}
+
+/** Turn auto-merge off again, so a commit that no longer passes the gate can't ride an earlier enable. */
+export async function disableAutoMerge(pullRequestNodeId) {
+  await githubGraphql(
+    'mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }',
+    { id: pullRequestNodeId },
+  )
+}
