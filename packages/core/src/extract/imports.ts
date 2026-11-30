@@ -1,4 +1,5 @@
 import { readGoModule } from './go.js'
+import { GRAMMAR_BY_EXT } from './symbols.js'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import Parser from 'tree-sitter'
@@ -718,6 +719,9 @@ export async function addImports(
         continue
       }
 
+      // JS/TS only. C#, Java, Kotlin, Rust and C++ files read their imports
+      // elsewhere and are not parsed as JavaScript (#1821).
+      if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) continue
       let jsImports: RawImport[] = []
       try {
         const tree = parseSource(jsParser, file.content)
