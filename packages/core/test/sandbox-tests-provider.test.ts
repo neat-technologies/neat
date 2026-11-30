@@ -171,17 +171,17 @@ describe('planning a test run', () => {
     const r = await planTests(dir)
     expect(r.ok && r.plan.runtime).toBe('node')
     expect(r.ok && r.plan.dockerfile).toContain('FROM node:22-slim')
-    expect(r.ok && r.plan.dockerfile).toContain('pnpm install --frozen-lockfile --ignore-scripts')
+    expect(r.ok && r.plan.dockerfile).toContain('RUN pnpm install --frozen-lockfile\n')
     expect(r.ok && r.plan.testCommand).toEqual(['pnpm', 'test'])
   })
 
-  it('runs install scripts only when asked', async () => {
+  it('runs install scripts unless they are turned off', async () => {
     await nodeApp()
     await write('package-lock.json', '{}')
-    const off = await planTests(dir)
-    const on = await planTests(dir, { installScripts: true })
-    expect(off.ok && off.plan.dockerfile).toContain('npm ci --no-audit --no-fund --ignore-scripts')
+    const on = await planTests(dir)
+    const off = await planTests(dir, { installScripts: false })
     expect(on.ok && on.plan.dockerfile).not.toContain('--ignore-scripts')
+    expect(off.ok && off.plan.dockerfile).toContain('npm ci --no-audit --no-fund --ignore-scripts')
   })
 
   it('plans pytest for a Python checkout that names it', async () => {

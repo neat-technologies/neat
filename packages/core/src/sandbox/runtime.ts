@@ -17,8 +17,9 @@ export interface SandboxPlan {
 export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; reason: string }
 
 export interface PlanOptions {
-  // Whether dependency install scripts run during the image build. Off by default: the build
-  // is the one step with network access, and install scripts are code from the dependency tree.
+  // Whether dependency install scripts run during the image build. On by default (ruled by
+  // Deniz 2026-11-30): packages that compile on install need them, and they only ever run in
+  // the build container, which has no host mounts and no host environment and is thrown away.
   installScripts?: boolean
 }
 
@@ -82,7 +83,7 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxPlanResu
   if ((await exists(path.join(dir, 'bun.lockb'))) || (await exists(path.join(dir, 'bun.lock')))) {
     return { ok: false, reason: 'Bun projects are not supported yet' }
   }
-  const noScripts = opts.installScripts ? '' : ' --ignore-scripts'
+  const noScripts = opts.installScripts === false ? ' --ignore-scripts' : ''
   let pm = 'npm'
   let install = `npm install --no-audit --no-fund${noScripts}`
   let corepack = false
