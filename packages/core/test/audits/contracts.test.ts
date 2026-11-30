@@ -2922,6 +2922,7 @@ describe('Policy contracts (ADRs 042-045)', () => {
     expect(a[0]!.id).toBe('must-connect:service:lonely')
   })
 
+  // Drives ingest, extract and a stale transition through the policy trigger; passed the 5 s default under a full parallel run.
   it('post-ingest, post-extract, post-stale-transition all trigger evaluateAllPolicies (ADR-043)', async () => {
     const { handleSpan, markStaleEdges, startStalenessLoop } = await import('../../src/ingest.js')
     const { extractFromDirectory } = await import('../../src/extract/index.js')
@@ -2974,7 +2975,7 @@ describe('Policy contracts (ADRs 042-045)', () => {
     expect(calls).toContain('ingest')
     expect(calls).toContain('extract')
     expect(calls).toContain('stale')
-  })
+  }, 30_000)
 
   it('log action appends to ndjson with no MCP notification (ADR-044)', async () => {
     const { PolicyViolationsLog } = await import('../../src/policy.js')

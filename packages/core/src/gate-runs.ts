@@ -1,11 +1,12 @@
+import { randomBytes } from 'node:crypto'
 import { promises as fs, closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import path from 'node:path'
 import { GateRunRecordSchema, type GateRunRecord } from '@neat.is/types'
 
 // The gate-runs ledger (persistence.md, gate-runs.ndjson; ADR-282 decision 8): one
 // row per `neat gate` run posted to the daemon, so GET /gate/verdict can serve the
-// latest. Append-only and bounded: past GATE_RUNS_MAX_ROWS the oldest rows are
-// dropped through a temp file and a rename, the findings ledger's shape. A row is a
+// latest. Bounded: once past GATE_RUNS_MAX_ROWS plus slack, or GATE_RUNS_MAX_BYTES,
+// the oldest rows are dropped through a temp file and a rename. A row is a
 // GateRunRecord: the verdict, the shas, when it ran, and the providers' evidence.
 
 export const GATE_RUNS_MAX_ROWS = 1000
@@ -17,25 +18,87 @@ const LATEST_TAIL_BYTES = GATE_RUN_MAX_BYTES + 2
 
 export class GateRunTooLargeError extends Error {}
 
-/** Append one run, dropping the oldest rows past the bound. Throws GateRunTooLargeError past the size cap. */
-export async function appendGateRun(ledgerPath: string, record: GateRunRecord): Promise<void> {
-  const line = JSON.stringify(GateRunRecordSchema.parse(record))
-  if (Buffer.byteLength(line, 'utf8') > GATE_RUN_MAX_BYTES) throw new GateRunTooLargeError('gate run too large')
-  await fs.mkdir(path.dirname(ledgerPath), { recursive: true })
-  let existing: string[] = []
+// Trimming is amortised: an append is one appendFile, and the ledger is rewritten
+// only once it is past GATE_RUNS_MAX_ROWS by TRIM_SLACK_ROWS rows, or past
+// GATE_RUNS_MAX_BYTES. A trim keeps the newest rows that fit both bounds. So the
+// ledger holds at most MAX_ROWS + TRIM_SLACK_ROWS rows between trims.
+export const GATE_RUNS_TRIM_SLACK_ROWS = 100
+export const GATE_RUNS_MAX_BYTES = 32 * 1024 * 1024
+
+// One queue per ledger path: appends and trims to a ledger run one at a time in this
+// process, so two concurrent POSTs can't both rewrite it and lose a row.
+const queues = new Map<string, Promise<unknown>>()
+// Rows per ledger, counted once on first use and kept in step with each append.
+const rowCounts = new Map<string, number>()
+
+function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve()
+  const next = prev.then(fn, fn)
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  queues.set(key, settled)
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key)
+  })
+  return next
+}
+
+async function countRows(ledgerPath: string): Promise<number> {
   try {
-    existing = (await fs.readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean)
+    return (await fs.readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean).length
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 0
+    throw err
   }
-  if (existing.length + 1 <= GATE_RUNS_MAX_ROWS) {
-    await fs.appendFile(ledgerPath, line + '\n', 'utf8')
-    return
+}
+
+// Keep the newest rows within both bounds, rewritten through a temp file unique to
+// this trim and a rename, so a crash leaves the old ledger whole.
+async function trim(ledgerPath: string): Promise<number> {
+  const rows = (await fs.readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean)
+  const keep: string[] = []
+  let bytes = 0
+  for (let i = rows.length - 1; i >= 0 && keep.length < GATE_RUNS_MAX_ROWS; i--) {
+    const size = Buffer.byteLength(rows[i]!, 'utf8') + 1
+    if (keep.length > 0 && bytes + size > GATE_RUNS_MAX_BYTES) break
+    keep.push(rows[i]!)
+    bytes += size
   }
-  const keep = [...existing.slice(existing.length + 1 - GATE_RUNS_MAX_ROWS), line]
-  const tmp = `${ledgerPath}.${process.pid}.tmp`
+  keep.reverse()
+  const tmp = `${ledgerPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   await fs.writeFile(tmp, keep.join('\n') + '\n', 'utf8')
   await fs.rename(tmp, ledgerPath)
+  return keep.length
+}
+
+/**
+ * Append one run. Appends to one ledger are serialized in this process, an append never re-reads the
+ * ledger, and the oldest rows are trimmed only past the row bound plus slack or past the byte cap.
+ * Throws GateRunTooLargeError past the per-run size cap.
+ */
+export function appendGateRun(ledgerPath: string, record: GateRunRecord): Promise<void> {
+  const line = JSON.stringify(GateRunRecordSchema.parse(record))
+  if (Buffer.byteLength(line, 'utf8') > GATE_RUN_MAX_BYTES) {
+    return Promise.reject(new GateRunTooLargeError('gate run too large'))
+  }
+  const key = path.resolve(ledgerPath)
+  return serialized(key, async () => {
+    await fs.mkdir(path.dirname(key), { recursive: true })
+    let count = rowCounts.get(key)
+    if (count === undefined) count = await countRows(key)
+    await fs.appendFile(key, line + '\n', 'utf8')
+    count += 1
+    const size = (await fs.stat(key)).size
+    if (count > GATE_RUNS_MAX_ROWS + GATE_RUNS_TRIM_SLACK_ROWS || size > GATE_RUNS_MAX_BYTES) count = await trim(key)
+    rowCounts.set(key, count)
+  })
+}
+
+/** Forget the cached row counts. For tests that write a ledger behind the appender's back. */
+export function resetGateRunCounts(): void {
+  rowCounts.clear()
 }
 
 /**
