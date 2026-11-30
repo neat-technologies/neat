@@ -3,12 +3,58 @@ import path from 'node:path'
 import { z } from 'zod'
 
 // The repo's own QA file, `.neat/qa.json` (#1777). It is how a repo tells the sandbox what
-// NEAT cannot read from the code: how the app starts, where it listens, when it is ready.
-// Every field is optional; what is missing falls back to what the checkout itself declares.
+// NEAT cannot read from the code: how the app starts, where it listens, when it is ready,
+// and the steps to run against it. Every field is optional; what is missing falls back to
+// what the checkout itself declares.
 
 export const QA_CONFIG_PATH = '.neat/qa.json'
 
 const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+
+const HttpStatus = z.number().int().min(100).max(599)
+const BODY_LIMIT = 8000
+export const STEPS_LIMIT = 100
+
+// One QA step: a request to the sandboxed app and what a passing answer looks like. Steps run
+// in order against one running app, so a later step can read what an earlier one wrote.
+export const QaStepSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    request: z
+      .object({
+        // Any method is allowed here. The request only ever goes to the app in the sandbox.
+        method: z
+          .string()
+          .regex(/^[A-Za-z]+$/)
+          .optional(),
+        path: z.string().startsWith('/'),
+        headers: z.record(z.string(), z.string()).optional(),
+        // A string is sent as it is. Anything else is sent as JSON.
+        body: z.unknown().optional(),
+      })
+      .strict(),
+    expect: z
+      .object({
+        // One status or a list of them. Without it, any status below 400 passes.
+        status: z.union([HttpStatus, z.array(HttpStatus).min(1)]).optional(),
+        bodyContains: z.string().min(1).max(1000).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .superRefine((step, ctx) => {
+    const { method = 'GET', body } = step.request
+    if (body === undefined) return
+    if (['GET', 'HEAD'].includes(method.toUpperCase())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a GET or HEAD step cannot carry a body' })
+    }
+    if ((typeof body === 'string' ? body : JSON.stringify(body)).length > BODY_LIMIT) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `a step body is limited to ${BODY_LIMIT} characters` })
+    }
+  })
+
+export type QaStep = z.infer<typeof QaStepSchema>
 
 export const QaConfigSchema = z
   .object({
@@ -30,6 +76,7 @@ export const QaConfigSchema = z
       })
       .strict()
       .optional(),
+    steps: z.array(QaStepSchema).max(STEPS_LIMIT).optional(),
   })
   .passthrough()
 

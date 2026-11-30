@@ -24,14 +24,27 @@ import { planImage, type PlanOptions } from './runtime.js'
 export interface AppRequest {
   method: string
   path: string
+  headers?: Record<string, string>
+  body?: string
+  // When set, the response body is read inside the sandbox and checked for this text. The
+  // body itself never leaves the sandbox.
+  contains?: string
 }
 
 // The HTTP status the app answered with, or null when it did not answer at all.
 export type AppStatus = number | null
 
+export interface AppResponse {
+  status: AppStatus
+  // Whether the body held the text the request asked about. null when it did not ask.
+  contains: boolean | null
+}
+
 export interface BootedApp {
   // One status per request, in order, or null when the calls could not be made.
   call(requests: AppRequest[]): Promise<AppStatus[] | null>
+  // The same calls, with the answer to each request's `contains` question.
+  send(requests: AppRequest[]): Promise<AppResponse[] | null>
   bootMs: number
 }
 
@@ -56,7 +69,7 @@ export interface AppOptions extends PlanOptions {
 // image may have no HTTP client at all.
 export const DRIVER_IMAGE = 'node:20-slim'
 
-// Calls each request in turn and prints one status per request. Redirects are reported, not
+// Calls each request in turn and prints one result per request. Redirects are reported, not
 // followed, so a redirect to an outside host is never chased.
 const DRIVER_SCRIPT = `
 const [base, json] = process.argv.slice(1)
@@ -64,8 +77,9 @@ const out = []
 const main = async () => {
   for (const r of JSON.parse(json)) {
     try {
-      const res = await fetch(base + r.path, { method: r.method, redirect: 'manual', signal: AbortSignal.timeout(10000) })
-      out.push(res.status)
+      const res = await fetch(base + r.path, { method: r.method, headers: r.headers, body: r.body, redirect: 'manual', signal: AbortSignal.timeout(10000) })
+      if (r.contains === undefined) out.push(res.status)
+      else out.push({ status: res.status, contains: (await res.text()).includes(r.contains) })
     } catch { out.push(null) }
   }
   console.log(JSON.stringify(out))
@@ -136,7 +150,7 @@ export async function withSandboxedApp<T>(
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
   let driverRuns = 0
 
-  const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppStatus[] | null> => {
+  const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
     try {
       const result = await exec(
@@ -163,9 +177,16 @@ export async function withSandboxedApp<T>(
         { timeoutMs },
       )
       if (result.code !== 0 || result.timedOut) return null
-      const statuses: unknown = JSON.parse(result.stdout.trim().split('\n').pop() ?? '')
-      if (!Array.isArray(statuses) || statuses.length !== requests.length) return null
-      return statuses.map((s) => (typeof s === 'number' ? s : null))
+      const answers: unknown = JSON.parse(result.stdout.trim().split('\n').pop() ?? '')
+      if (!Array.isArray(answers) || answers.length !== requests.length) return null
+      return answers.map((answer: unknown): AppResponse => {
+        if (typeof answer === 'number') return { status: answer, contains: null }
+        if (answer && typeof answer === 'object') {
+          const { status, contains } = answer as { status?: unknown; contains?: unknown }
+          if (typeof status === 'number') return { status, contains: typeof contains === 'boolean' ? contains : null }
+        }
+        return { status: null, contains: null }
+      })
     } catch {
       return null
     } finally {
@@ -197,7 +218,7 @@ export async function withSandboxedApp<T>(
       const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 })
       if (running.stdout.trim() !== 'true') return fail('start-failed', 'the app exited before it answered')
       const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
-      if (probe && probe[0] !== null) {
+      if (probe && probe[0] && probe[0].status !== null) {
         ready = true
         break
       }
@@ -207,7 +228,12 @@ export async function withSandboxedApp<T>(
       return fail('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
     }
 
-    const app: BootedApp = { call: (requests) => drive(requests, limits.runTimeoutMs), bootMs: Date.now() - started }
+    const send = (requests: AppRequest[]): Promise<AppResponse[] | null> => drive(requests, limits.runTimeoutMs)
+    const app: BootedApp = {
+      send,
+      call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
+      bootMs: Date.now() - started,
+    }
     return { ok: true, value: await use(app) }
   } finally {
     await removeContainer(exec, appName)
