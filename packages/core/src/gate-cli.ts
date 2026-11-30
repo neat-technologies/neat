@@ -30,7 +30,8 @@ const USAGE = [
   '  --base <ref>        what to compare against (default: where this branch forked',
   '                      from the default branch)',
   '  --head <ref>        the change (default: the working tree, uncommitted changes included)',
-  '  --tests pass|fail   the test suite outcome, if your CI already ran it',
+  '  --tests pass|fail   the outcome of a test run your CI already made. Recorded as',
+  '                      attested by the caller, not run by NEAT',
   '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
   '  --json              print the gate run as one JSON object',
@@ -51,6 +52,10 @@ export interface GateRun {
   // Absent when the head is the working tree.
   headSha?: string
   computedAt: string
+  // Where the tests condition's outcome came from: 'attested' when the caller passed
+  // --tests (NEAT did not run anything), 'provider' when a gate provider ran the suite.
+  // Absent when neither, and the condition is unknown.
+  testsSource?: 'attested' | 'provider'
 }
 
 export interface GateCommandDeps {
@@ -242,6 +247,7 @@ async function runRefForm(a: {
     baseSha,
     ...(headSha ? { headSha } : {}),
     computedAt: (a.deps.now ?? (() => new Date()))().toISOString(),
+    ...(a.gateInput.tests ? { testsSource: 'attested' as const } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
   return verdict.passed ? 0 : 1

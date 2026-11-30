@@ -210,6 +210,7 @@ describe('runGateCommand, the ref form', () => {
     expect(run.baseSha).toBe(sh(['rev-parse', 'main']))
     expect(run.headSha).toBeUndefined()
     expect(run.computedAt).toBe('2026-11-29T00:00:00.000Z')
+    expect(run.testsSource).toBeUndefined()
     expect(run.verdict.passed).toBe(true)
     // The scratch checkout is gone afterwards.
     expect(await fs.readdir(tmpRoot)).toEqual([])
@@ -217,7 +218,7 @@ describe('runGateCommand, the ref form', () => {
 
   it('materializes an explicit --head ref and records its sha', async () => {
     const out: string[] = []
-    const code = await runGateCommand(['--base', 'main', '--head', 'feature', '--json'], {
+    const code = await runGateCommand(['--base', 'main', '--head', 'feature', '--tests', 'pass', '--json'], {
       cwd: repo,
       tmpRoot,
       out: (s) => out.push(s),
@@ -230,7 +231,10 @@ describe('runGateCommand, the ref form', () => {
       },
     })
     expect(code).toBe(0)
-    expect(JSON.parse(out.join('')).headSha).toBe(sh(['rev-parse', 'feature']))
+    const run = JSON.parse(out.join(''))
+    expect(run.headSha).toBe(sh(['rev-parse', 'feature']))
+    // A --tests outcome is the caller's claim, and the run says so.
+    expect(run.testsSource).toBe('attested')
   })
 
   it('exits 1 with a human summary when the verdict does not pass', async () => {
