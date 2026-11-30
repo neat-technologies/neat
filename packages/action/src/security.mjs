@@ -16,6 +16,7 @@ const SEVERITY_ORDER = ['critical', 'high', 'moderate', 'low', 'unknown']
 const LEVEL_TEXT = {
   'reachable-observed': 'called in production',
   'reachable-static': 'reachable from your code',
+  'reachable-release-change': 'your code calls code changed in the fix release (fix commit unknown)',
   imported: 'imported by your code',
   present: 'in the lockfile only',
 }

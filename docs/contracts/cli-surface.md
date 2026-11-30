@@ -9,6 +9,8 @@ governs:
   - "packages/core/src/editors-cli.ts"
   - "packages/core/src/doctor-cli.ts"
   - "packages/core/src/welcome.ts"
+  - "packages/claude-skill/hooks/neat-ship-gate.mjs"
+  - "packages/core/test/hook-ship-gate.test.ts"
 adr: [ADR-050, ADR-039, ADR-026, ADR-060, ADR-102, ADR-130, ADR-132, ADR-159, ADR-162, ADR-163, ADR-164, ADR-172, ADR-176, ADR-198, ADR-261]
 enforcement: [lint, review]
 ---
@@ -48,13 +50,14 @@ neat ask "<question>"                                 ← ask
 
 A config command family (alongside `neat hooks` / `neat codex`), **not** a query verb, so it stays off the locked allowlist above and parses its own argv. `install` writes a `## neat` section carrying the query-first directive into the project's local `CLAUDE.md` (which loads every session, so the directive is always in front of the agent with no manual trigger); `uninstall` removes it; `print` emits the block for a manual paste. The write is **idempotent**: `install` appends the section or replaces the one already there — never a duplicate — preserving the user's own content around it, and a re-run writes byte-identical bytes. The target file is overridable via `NEAT_CLAUDE_MD` so tests never touch a real one. `neat claude` installs the directive on its own, for an agent that wants it without the MCP server or the hook; `neat skill --apply` installs the same directive alongside the server and the hook by default (below).
 
-## `neat skill [--apply | --mcp-only | --print-config]`: wire NEAT into Claude Code (ADR-145, ADR-259)
+## `neat skill [--apply [--block-ship] | --mcp-only | --print-config]`: wire NEAT into Claude Code (ADR-145, ADR-259)
 
-A config command family alongside `neat claude` / `neat hooks`, **not** a query verb, so it stays off the locked allowlist above and parses its own argv. It is the one-step install. `--apply` writes all three legs of the Claude Code integration, each idempotent and each merging into the user's own files without overwriting them:
+A config command family alongside `neat claude` / `neat hooks`, **not** a query verb, so it stays off the locked allowlist above and parses its own argv. It is the one-step install. `--apply` writes all four legs of the Claude Code integration, each idempotent and each merging into the user's own files without overwriting them:
 
 1. `mcpServers.neat` in `~/.claude.json` (the MCP server, at the daemon address this directory resolves to per [`client-profiles.md`](./client-profiles.md) ADR-259),
 2. the `## neat` graph-first directive in the project's `CLAUDE.md` (the same section `neat claude install` writes, ADR-198), and
-3. the PreToolUse search-nudge hook in `~/.claude/settings.json`, with its script and guidance under `~/.neat/` (the same hook `neat hooks --apply` installs).
+3. the PreToolUse search-nudge hook in `~/.claude/settings.json`, with its script and guidance under `~/.neat/` (the same hook `neat hooks --apply` installs), and
+4. the PreToolUse ship-gate hook in `~/.claude/settings.json` (matcher `Bash`, a 600-second timeout), with its script and the path of the `neat` CLI that installed it under `~/.neat/hooks/`.
 
 The directive and the hook are installed **by default** so the push to the graph does not depend on a second command (the ruling behind #1705). The hook is a **nudge, never a gate**: `neat skill --apply` never installs the hard-gate mode; that stays opt-in behind `neat hooks --apply --gate`. **`--mcp-only`** (with `--apply`) writes only leg 1, for a user who wants the server without the directive or the hook. **`--print-config`** prints the MCP JSON snippet and writes nothing. With no flag, `neat skill` is **plan-only**: it prints the three targets it would write and changes nothing, matching the `neat init` plan-by-default discipline (ADR-046). A re-run of `--apply` is byte-stable on the directive and refreshes its own hook entry in place rather than duplicating it. The writers behind each leg (`applyDirective`, `applyHooks`) are shared with `neat claude` and `neat hooks`, so the three commands can never diverge on what they write. All three target files are overridable (`NEAT_CLAUDE_CONFIG`, `NEAT_CLAUDE_MD`, `NEAT_CLAUDE_SETTINGS`) so tests never touch a real one.
 
@@ -261,6 +264,16 @@ Plan by default: with no flag it prints what it would change and writes nothing;
 
 Codex has no equivalent of the Claude Code PreToolUse hook, so the search-nudge is not part of this command; the guidance block is how a Codex agent learns to reach for the graph first. `--print-config` / `--print-guide` print the two artifacts for a manual install.
 
+### The ship gate (`neat skill --apply`)
+
+The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local command, a GitHub check and an agent hook). When the agent runs a Bash command that contains `git push` or `gh pr merge`, the hook runs `neat gate --json` in the agent's working directory. That is the fork point against the working tree, as the `neat gate` section defines it.
+
+- **A pass** gets a one-line note that the gate passed, and the command runs.
+- **Anything else, including a gate that could not run or gave no readable verdict** (fail-closed), gets the default: a nudge, and a strong one (Deniz, 2026-11-29: "for hook default YES and REALLY STRONG"). The note leads with `NEAT GATE DID NOT PASS. Do not push this change.` (or `merge`, or `COULD NOT RUN`). It lists each condition that is not passing (`not run` for `unknown`) with its detail, tells the agent to ship only when `neat gate` says passed, and names the opt-in that turns the nudge into a block. The command still runs.
+- **Block (opt-in).** `neat skill --apply --block-ship` writes `~/.neat/hooks/ship-block-enabled`, and the same note then denies the push or merge. A plain `--apply` removes the flag. `NEAT_SHIP_BLOCK=1` or `0` overrides it at run time, and `NEAT_SHIP_GATE=0` turns the hook off.
+- **Which `neat`.** `NEAT_GATE_CLI` first, then the CLI path `neat skill --apply` recorded in `~/.neat/hooks/ship-gate.json`, then `neat` on PATH.
+- Silent on every other command and tool. The hook only reads: the gate it runs writes nothing.
+
 ### The search hook (`neat hooks`, the plugin)
 
 The PreToolUse hook (`neat-search-nudge.mjs`, matcher `Grep|Glob|Bash|mcp__neat__.*`) steers an agent to the graph before it reaches past it. It never slows a session by more than one bounded GET and never errors: an unreadable payload, an unreachable daemon or a failed write is silence.
@@ -336,7 +349,8 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 - **The base** defaults to the fork point: the merge base of the head and the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that resolves. **The head** defaults to the working tree, uncommitted changes included, so an agent can gate what it is about to commit. Both take a ref name, a sha, or either with `~N` / `^`.
 - **Fail-closed.** A condition that could not be evaluated fails the gate, and so does a verdict that could not be built. With nothing supplying a test outcome, the tests condition is `unknown` and the gate fails.
 - **`--tests` is an attestation.** It is the CI path, where neat-action passes the real outcome of a workflow's test job. An outcome from the flag is the caller's claim, not a test run NEAT made, so the condition's detail says `(attested by caller, not run by NEAT)` and `--json` carries `testsSource: 'attested'`. When a `tests` gate provider runs the suite ([`no-regression-gate.md`](./no-regression-gate.md) section 5), its outcome replaces the built-in condition, so the flag cannot override it, and `testsSource` is `'provider'`.
-- **Output.** Without `--json`: a short human summary on stdout, one line per condition, then `passed.` or `did not pass`. With `--json`: one JSON object `{ verdict, baseSha, headSha?, computedAt, testsSource? }`, the stored gate run's shape. `headSha` is absent when the head is the working tree. Diagnostics go to stderr.
+- **Output.** Without `--json`: a short human summary on stdout, one line per condition, then `passed.` or `did not pass`. With `--json`: one JSON object, the `GateRunRecord` `{ verdict, baseSha, headSha?, computedAt, sandbox?, proofs?, sessions?, testsSource? }`. `headSha` is absent when the head is the working tree, and the evidence sections carry what gate providers returned. Diagnostics go to stderr.
+- **The run is stored** (ADR-282 decision 8). After printing, the ref form posts the run to the daemon this directory resolves to (`POST /gate/runs`, with the bearer that endpoint was resolved with), so `GET /gate/verdict` and the `gate_verdict` MCP tool can serve it. Posting is best-effort with a three-second timeout. A directory with no project, a daemon that isn't running, or a refusal prints one `run not stored` line on stderr and changes neither the output nor the exit code. The checkout form, the CI seam, posts nothing.
 - **The checkout form.** When `--base` and `--head` name directories, the verb is neat-action's CI seam ([`no-regression-gate.md`](./no-regression-gate.md) section 1): both ceilings required, the bare verdict printed as JSON.
 
 **Exit codes are its own.** It reaches no daemon, so it never exits `3`:

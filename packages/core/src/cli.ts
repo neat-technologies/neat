@@ -66,14 +66,14 @@ import { runDoctorCommand } from './doctor-cli.js'
 import { runUpCommand } from './up-cli.js'
 import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
-import { runHooksCommand, applyHooks } from './hooks-cli.js'
+import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
 import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
 import { runMonitor } from './monitor.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
-import { DivergenceTypeSchema, type DivergenceType } from '@neat.is/types'
+import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
 import {
   createHttpClient,
   exitCodeForError,
@@ -202,7 +202,10 @@ export function usage(): void {
   console.log('  skill          Install or print the Claude Code MCP drop-in.')
   console.log('                 Flags:')
   console.log('                   --print-config   print the JSON snippet to stdout')
-  console.log('                   --apply          merge mcpServers.neat into ~/.claude.json')
+  console.log('                   --apply          merge mcpServers.neat into ~/.claude.json, plus')
+  console.log('                                    the directive, the search hook and the ship gate')
+  console.log('                   --block-ship     with --apply, deny a push or merge until')
+  console.log('                                    `neat gate` passes (default: a strong nudge)')
   console.log('  hooks          Wire NEAT into your agent so it queries the graph before')
   console.log('                 grepping. Installs a Claude Code search hook (nudge by default,')
   console.log('                 or a hard gate) and agent-agnostic graph-first guidance.')
@@ -371,6 +374,7 @@ interface ParsedArgs {
   verbose: boolean
   printConfig: boolean
   mcpOnly: boolean
+  blockShip: boolean
   json: boolean
   depth: number | null
   limit: number | null
@@ -425,6 +429,7 @@ function parseArgs(rest: string[]): ParsedArgs {
     verbose: false,
     printConfig: false,
     mcpOnly: false,
+    blockShip: false,
     json: false,
     depth: null,
     limit: null,
@@ -455,6 +460,7 @@ function parseArgs(rest: string[]): ParsedArgs {
     if (arg === '--verbose') { out.verbose = true; continue }
     if (arg === '--print-config') { out.printConfig = true; continue }
     if (arg === '--mcp-only') { out.mcpOnly = true; continue }
+    if (arg === '--block-ship') { out.blockShip = true; continue }
     if (arg === '--json') { out.json = true; continue }
 
     // String/number flags via the shared table.
@@ -932,6 +938,9 @@ export interface SkillOptions {
   apply: boolean
   printConfig: boolean
   mcpOnly: boolean
+  // With --apply: the ship gate denies a push or merge that hasn't passed `neat gate`,
+  // instead of the default (forceful) nudge.
+  blockShip?: boolean
 }
 
 export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }> {
@@ -954,7 +963,7 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
     console.log(`neat skill: wrote mcpServers.neat to ${written.target}, ${describeMcpEnv(written.env)}`)
 
     if (opts.mcpOnly) {
-      console.log('(--mcp-only) left the graph-first directive and the search-nudge hook alone.')
+      console.log('(--mcp-only) left the graph-first directive, the search-nudge hook and the ship gate alone.')
       console.log('restart Claude Code to pick up the new MCP server.')
       return { exitCode: 0 }
     }
@@ -975,6 +984,12 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
       console.log(`  hook script: ${hook.scriptPath}`)
       console.log(`  settings:    ${hook.settingsFile} (merged; your other hooks left intact)`)
       console.log(`  guidance:    ${hook.guidePath}`)
+      const ship = await applyShipGate({ block: opts.blockShip })
+      console.log(
+        `neat skill: ${ship.alreadyPresent ? 'refreshed' : 'added'} the ship-gate hook, which runs \`neat gate\` before a git push or gh pr merge ` +
+          (ship.block ? '(blocking: a push or merge that has not passed is denied)' : '(a strong nudge: it tells the agent not to ship until the gate passes)'),
+      )
+      console.log(`  hook script: ${ship.scriptPath}`)
     } catch (err) {
       console.error(
         `neat skill: wrote the MCP server, but the directive/hook step failed: ${(err as Error).message}`,
@@ -986,20 +1001,26 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
     console.log('restart Claude Code to pick up the MCP server, the directive and the hook.')
     console.log('The hook nudges the agent to query NEAT before grepping; it never blocks. For a')
     console.log('hard gate run `neat hooks --apply --gate`; for the MCP server alone, --mcp-only.')
+    if (!opts.blockShip) {
+      console.log('The ship gate nudges; to deny a push or merge until `neat gate` passes, re-run with --block-ship.')
+    }
     return { exitCode: 0 }
   }
 
   // No --apply: print the plan, change nothing.
   console.log('neat skill: wire NEAT into Claude Code (MCP server, graph-first directive, search-nudge hook)')
   console.log('')
-  console.log('--apply writes all three, idempotently, without overwriting your own content:')
+  console.log('--apply writes all four, idempotently, without overwriting your own content:')
   console.log(`  1. mcpServers.neat in ${claudeConfigPath()} (the MCP server)`)
   console.log(`  2. a \`## neat\` section in ${claudeMdPath()} (the graph-first directive)`)
   console.log('  3. the PreToolUse search-nudge hook in ~/.claude/settings.json, with its script')
   console.log('     and guidance under ~/.neat/ (merged, leaving your other hooks intact)')
+  console.log('  4. the PreToolUse ship-gate hook, which runs `neat gate` before a git push or')
+  console.log('     gh pr merge and tells the agent not to ship until it passes')
   console.log('')
-  console.log('  --apply          write all three (restart Claude Code afterward)')
+  console.log('  --apply          write all four (restart Claude Code afterward)')
   console.log('  --mcp-only       with --apply, write only the MCP server')
+  console.log('  --block-ship     with --apply, deny a push or merge until `neat gate` passes')
   console.log('  --print-config   print the MCP JSON snippet to stdout')
   console.log('')
   console.log('The hook is a nudge, never a gate (`neat hooks --apply --gate` for a hard gate).')
@@ -1053,7 +1074,7 @@ export async function main(): Promise<void> {
   // before the help check. neat-action shells to its checkout form in CI. Exit 1
   // carries a failing verdict.
   if (cmd0 === 'gate') {
-    const code = await runGateCommand(argv.slice(1))
+    const code = await runGateCommand(argv.slice(1), { post: postGateRun })
     if (code !== 0) process.exit(code)
     return
   }
@@ -1491,7 +1512,7 @@ export async function main(): Promise<void> {
   }
 
   if (cmd === 'skill') {
-    const result = await runSkill({ apply: parsed.apply, printConfig: parsed.printConfig, mcpOnly: parsed.mcpOnly })
+    const result = await runSkill({ apply: parsed.apply, printConfig: parsed.printConfig, mcpOnly: parsed.mcpOnly, blockShip: parsed.blockShip })
     if (result.exitCode !== 0) process.exit(result.exitCode)
     return
   }
@@ -2025,6 +2046,35 @@ function reportTarget(target: ClientTarget): void {
 
 // The endpoint half of `resolveClientTarget`, kept for callers and tests that
 // only need the URL. Precedence lives in one place — this delegates.
+// Post a `neat gate` run to the daemon this directory resolves to (ADR-282 decision
+// 8), for GET /gate/verdict. Best-effort and short: a directory with no project, a
+// daemon that isn't running, or a refusal only means the run isn't stored. The
+// bearer rides with the endpoint it was resolved with, as for every verb.
+async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: boolean; reason?: string }> {
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({ cwd })
+  } catch {
+    return { stored: false, reason: 'no daemon for this directory' }
+  }
+  const project = target.daemonProject
+  const url = `${target.endpoint.replace(/\/$/, '')}${project ? `/projects/${encodeURIComponent(project)}` : ''}/gate/runs`
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(target.authToken ? { authorization: `Bearer ${target.authToken}` } : {}),
+      },
+      body: JSON.stringify(run),
+      signal: AbortSignal.timeout(3000),
+    })
+    return res.ok ? { stored: true } : { stored: false, reason: `the daemon answered ${res.status}` }
+  } catch {
+    return { stored: false, reason: 'the daemon could not be reached' }
+  }
+}
+
 export async function resolveDaemonUrl(project?: string, profile?: string): Promise<string> {
   return (await resolveClientTarget({ project, profile })).endpoint
 }

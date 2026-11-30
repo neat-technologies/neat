@@ -61,18 +61,22 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
   const how = d.scope === 'direct' ? 'direct' : `transitive via ${d.introducedBy.join(', ') || 'an unknown parent'}`
   const dev = d.dev ? ', dev only' : ''
   let exposure: string
-  if (r.level === 'reachable-static' && r.path?.length) {
+  if ((r.level === 'reachable-static' || r.level === 'reachable-release-change') && r.path?.length) {
     const first = r.path[0]!
     const last = r.path[r.path.length - 1]!
+    const chain = `${shortName(first.from)} calls ${shortName(first.to)}` + (r.path.length > 1 ? `, which reaches ${shortName(last.to)}` : '')
+    const calls = `${plural(r.path.length, 'call', 'calls')}, no dataflow claimed`
+    // The weaker step says what it is: the call lands on code the fix release
+    // changed, with no fix commit to tie that code to this advisory (§2c).
     exposure =
-      `reachable from ${card.service}: ${shortName(first.from)} calls ${shortName(first.to)}` +
-      (r.path.length > 1 ? `, which reaches ${shortName(last.to)}` : '') +
-      `, changed in the fix release (${plural(r.path.length, 'call', 'calls')}, no dataflow claimed)`
+      r.level === 'reachable-release-change'
+        ? `called from ${card.service} into code changed in the fix release, fix commit unknown: ${chain} (${calls}; the release also carries changes unrelated to this advisory)`
+        : `reachable from ${card.service}: ${chain}, ${r.fixScope === 'fix-commit' ? "changed by the advisory's fix commit" : 'changed in the fix release'} (${calls})`
   } else if (r.level === 'imported') {
     exposure =
       r.grainSource === 'fix-diff'
         ? `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}, but no call path to code changed in the fix was found`
-        : `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}; whether the vulnerable code is called is not yet analysed`
+        : `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}; whether code the fix changed is called is not yet analysed`
   } else exposure = `in ${card.service}'s dependencies (${how}${dev}) but no first-party file imports it`
   const fixed = fix.fixedIn?.length ? `Fixed in ${fix.fixedIn.join(', ')}.` : 'No fixed release.'
   const runtime = coverage.instrumented === 'no' ? ' The service is not instrumented, so runtime use is unknown.' : ''
@@ -80,8 +84,9 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
 }
 
 const LEVEL_RANK: Record<SecurityCard['reachability']['level'], number> = {
-  'reachable-observed': 3,
-  'reachable-static': 2,
+  'reachable-observed': 4,
+  'reachable-static': 3,
+  'reachable-release-change': 2,
   imported: 1,
   present: 0,
 }

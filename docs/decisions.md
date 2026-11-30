@@ -6292,3 +6292,41 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(b) No aliasing.** `prod` and `production` are two environments; only case is folded. He chose this over a built-in alias table and over a per-project alias list.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
+
+## ADR-282: `neat gate` is one public verdict, run locally, as a GitHub check and as an agent hook, and a pass may merge
+
+**Status:** Proposed. Records Deniz's rulings of 2026-11-29 for the gate workstream, relayed by the orchestrator. Their implementation is #1776 (condition providers), #1781 (the public verb), #1783 (the GitHub check and merge on pass), #1788 (the agent hook) and #1815 (the stored run, `GET /gate/verdict` and `gate_verdict`). **Amends** ADR-277. **Contracts:** [`no-regression-gate.md`](contracts/no-regression-gate.md) (sections 1, 4 and 5), [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`, `neat skill`, the ship gate), and [`direction.md`](direction.md) item 5.
+
+### Context
+
+ADR-277 made the pre-merge no-regression gate: four tri-state conditions (blast radius bounded, tests green, no new divergence, security clear), fail-closed, opt-in in neat-action. It reached people only through the action's comment, through a hidden `neat gate` verb that took two checkouts and printed JSON for the action, and through the hosted verdict. An agent working locally had no way to ask whether its change would pass, and nothing in its loop stopped it from shipping one that would not. A passing gate also changed nothing: direction.md item 5 said NEAT never merges a pull request it authored.
+
+The checks that come next need more than the two graphs: running the repo's tests, booting the app, reading runtime data, checking proofs. ADR-277 fixed the verdict at four conditions with no way to add one.
+
+### Decision
+
+1. **`neat gate` is a public verb: one verdict, one exit code.** `neat gate [--base <ref>] [--head <ref>]` compares the fork point with the default branch against the working tree by default. It exits 0 on a pass, 1 otherwise (including when the verdict cannot be built), and 2 on misuse. The checkout form neat-action already called is unchanged.
+2. **The gate runs three ways:** as that local command, as a GitHub check (a `NEAT gate` check run from neat-action), and as an agent hook (installed by `neat skill --apply`).
+3. **Fail-closed means a check that did not run fails the gate.** A check that errored, could not run, or had nothing to run against is not passed. That includes a repo with no tests, an app that will not boot, and no runtime data. A check that ran but could not fully evaluate is not a fail: it is reported as a coverage note. The note has no field yet. Until it does, such a check passes with the gap stated in its detail. The proposal is an optional `coverage` note on a condition, shown and never counted. That is open.
+4. **Conditions beyond ADR-277's four come from condition providers.** A provider has a name, says whether it is required, and runs against both checkouts, both graphs and the changed paths. The four built-ins are always present, and providers add conditions after them. A required provider must pass. One that throws or comes back unknown fails the verdict. A non-required one is reported and never decides. A provider named after a built-in replaces it in place and always counts; this is how a test run feeds the tests condition. One name, one provider.
+5. **A test outcome handed in is an attestation, not a run.** `--tests pass|fail` is the CI path, where neat-action passes the outcome of the workflow's own test job. The verdict says such an outcome was attested by the caller, not run by NEAT, and `--json` says `testsSource: 'attested'`. A `tests` provider that runs the suite replaces the condition, so the flag cannot override it.
+6. **A pass may merge, by three routes: GitHub auto-merge, neat-action, or the agent.** A gate that failed or did not run never merges. neat-action's `merge-on-pass: auto` turns on GitHub auto-merge for a passing PR, and turns it off for any other verdict. When GitHub refuses auto-merge because the PR can already be merged, the action merges directly, pinned to the head commit the gate checked. This replaces direction.md item 5's "Locally, NEAT never merges a pull request it authored".
+7. **The agent hook nudges by default, and the nudge is strong. Blocking is opt-in.** Deniz: "for hook default YES and REALLY STRONG". Before `git push` or `gh pr merge`, the hook runs `neat gate`. On anything but a pass, its note leads with the fail, lists each condition not passing, tells the agent not to push or merge until the gate passes, and names the opt-in. `neat skill --apply --block-ship` makes it deny instead. This is ruled, not open.
+8. **The last gate run is kept by the daemon.** `neat gate` posts its run (`GateRunRecord`: the verdict, the base and head shas, when it ran, and the providers' evidence) to the daemon this directory resolves to. Posting is best-effort: an unreachable daemon changes neither the verdict nor the exit code. The daemon appends each run to a `gate-runs.ndjson` sidecar beside the project's `graph.json`, the persistence contract's append-only sidecar shape. It is bounded like `findings.ndjson`. `GET /gate/verdict` serves the latest run, and answers 404 when no gate has run. **Not built yet.** This decision lands with #1815, which also adds the read-only `gate_verdict` MCP tool. Until it merges, `neat gate` stores nothing and there is no `GET /gate/verdict`.
+
+### Evidence
+
+Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small TypeScript repository:
+
+- `neat gate --base HEAD~1 --head HEAD` with advisories off: tests and security `unknown`, "did not pass", exit 1. With `--tests pass` and the defaults (fork point, working tree) and advisories on: all four pass, exit 0. `--base nope`: exit 2.
+- The ship-gate hook driving that built `neat gate` before `git push`: the note began `NEAT GATE DID NOT PASS. Do not push this change.` and listed `tests: not run` and `security: not run`, without denying. With `NEAT_SHIP_BLOCK=1`, the same note is a deny (tested).
+- Providers: a required provider that throws or returns unknown fails the verdict, a non-required failing one does not, and a `tests` provider replaces the built-in in place. With nothing registered, the verdict is the same four conditions as before (58 gate tests).
+- neat-action: the check concludes success only on a pass. Merge on pass enables auto-merge on a pass, disables it otherwise, falls back to a merge pinned to the checked sha on a `clean status` refusal, and never reaches the merge API on a failing verdict (74 action tests).
+
+### Consequences
+
+- An agent can gate its own change before it ships, and is told plainly not to ship one that fails. A team that wants a hard stop opts in to blocking.
+- A repo that turns on merge on pass merges a passing PR without review. That is the point. Every route merges only on a pass, and the direct route is pinned to the checked commit.
+- Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
+- ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
+- Open: the coverage-note field (decision 3).
