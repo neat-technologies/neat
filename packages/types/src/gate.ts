@@ -10,6 +10,8 @@
 import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
 
+// The four built-in conditions. A condition provider (core's gate-providers.ts) can add
+// conditions under other names, so a condition's `name` is any non-empty string.
 export const GateConditionNameSchema = z.enum(['blast-radius', 'tests', 'no-new-divergence', 'security'])
 export type GateConditionName = z.infer<typeof GateConditionNameSchema>
 
@@ -17,7 +19,7 @@ export const GateStatusSchema = z.enum(['pass', 'fail', 'unknown'])
 export type GateStatus = z.infer<typeof GateStatusSchema>
 
 export const GateConditionSchema = z.object({
-  name: GateConditionNameSchema,
+  name: z.string().min(1),
   status: GateStatusSchema,
   // One line of human-facing evidence for the status (e.g. "2 new divergences",
   // "advisories disabled", "4 files, 1 service within ceiling 50/10").
@@ -55,13 +57,13 @@ export const GateFindingSchema = z.object({
 export type GateFinding = z.infer<typeof GateFindingSchema>
 
 export const NoRegressionGateVerdictSchema = z.object({
-  // The four conditions, always all present.
+  // The four built-in conditions, always all present, then any provider conditions.
   conditions: z.array(GateConditionSchema),
   // Targetable findings, parallel to the conditions. observed-break entries ride here but
   // never affect `passed`.
   findings: z.array(GateFindingSchema),
-  // True only when every condition is `pass`; any unknown or fail makes it false
-  // (fail-closed). Whether a false verdict blocks a merge is the action's opt-in (G4).
+  // True only when every built-in and every required provider condition is `pass`; any
+  // unknown or fail among them makes it false (fail-closed). Whether a false verdict blocks a merge is the action's opt-in (G4).
   passed: z.boolean(),
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
@@ -76,3 +78,23 @@ export const GateInputSchema = z.object({
     .optional(),
 })
 export type GateInput = z.infer<typeof GateInputSchema>
+
+// Where a gate provider's evidence lands in a stored gate run: the sandbox the app was
+// booted in, the proofs a check produced, or the agent sessions it read.
+export const GateEvidenceSectionSchema = z.enum(['sandbox', 'proofs', 'sessions'])
+export type GateEvidenceSection = z.infer<typeof GateEvidenceSectionSchema>
+
+// The latest stored gate run, as GET /gate/verdict serves it (404 when no gate has run).
+// The verdict is always there; the rest is present when the run knew it. Each evidence
+// section is keyed by the name of the provider that produced it.
+export const GateRunRecordSchema = z.object({
+  verdict: NoRegressionGateVerdictSchema,
+  baseSha: z.string().optional(),
+  headSha: z.string().optional(),
+  // ISO-8601, when the verdict was computed.
+  computedAt: z.string().optional(),
+  sandbox: z.record(z.string(), z.unknown()).optional(),
+  proofs: z.record(z.string(), z.unknown()).optional(),
+  sessions: z.record(z.string(), z.unknown()).optional(),
+})
+export type GateRunRecord = z.infer<typeof GateRunRecordSchema>

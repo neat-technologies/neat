@@ -59,6 +59,7 @@ import { scanDiffGraphs } from './security-diff.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { getObservedDependencies } from './traverse.js'
+import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
@@ -442,6 +443,10 @@ export interface GateVerdictInput {
   affectedFiles: number
   affectedServices: number
   gate?: GateInput
+  // Conditions from gate providers (gate-providers.ts). One named after a built-in
+  // replaces it in place and always counts; the rest follow the four, and only the
+  // required ones count toward `passed`.
+  extra?: EvaluatedCondition[]
 }
 
 /**
@@ -487,13 +492,20 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
     }
   }
 
-  const conditions = [blastRadius, tests, noNewDivergence, security]
+  const builtins = [blastRadius, tests, noNewDivergence, security]
+  const extra = input.extra ?? []
+  const byName = new Map(extra.map((e) => [e.condition.name, e]))
+  const conditions = builtins.map((c) => byName.get(c.name)?.condition ?? c)
+  const builtinNames = new Set(builtins.map((c) => c.name))
+  const added = extra.filter((e) => !builtinNames.has(e.condition.name))
+  conditions.push(...added.map((e) => e.condition))
+  const counting = [...conditions.slice(0, builtins.length), ...added.filter((e) => e.required).map((e) => e.condition)]
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
     ...input.observedBreaks.map(observedBreakFinding),
   ]
-  return { conditions, findings, passed: conditions.every((c) => c.status === 'pass') }
+  return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
 }
 
 // ── the no-regression gate over two checkouts, for the CI path (ADR-277) ──────
@@ -520,6 +532,9 @@ export interface GateCheckoutsInput {
   // What the gate can't read from the two graphs: the test outcome (absent => the
   // tests condition is unknown) and the blast-radius ceiling.
   gate?: GateInput
+  // Gate providers to run after extraction. Defaults to the process-wide registry's
+  // providers; pass [] to run the four built-ins alone.
+  providers?: readonly GateConditionProvider[]
   deps?: GateCheckoutsDeps
 }
 
@@ -561,6 +576,15 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     securityDiff = null
   }
 
+  const providers = input.providers ?? gateProviders.list()
+  const extra = await runGateProviders(providers, {
+    baseDir: input.baseDir,
+    headDir: input.headDir,
+    baseGraph,
+    headGraph,
+    changedPaths,
+  })
+
   return buildGateVerdict({
     introducedDivergences,
     securityDiff,
@@ -568,5 +592,6 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     affectedFiles: changedFiles.length,
     affectedServices,
     gate: input.gate,
+    extra,
   })
 }
