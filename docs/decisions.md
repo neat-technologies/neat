@@ -6372,7 +6372,8 @@ Measured on 2026-11-30:
 - OSV: `stdlib` at Go 1.22.0 returns 83 advisories. `GO-2024-2598` names `crypto/x509` with symbols `Certificate.Verify` and `Certificate.buildChains`.
 - On main, `installers/go.ts`'s `plan(serviceDir)` has no options parameter, and `go-mod.ts` skips the stdlib with a comment saying it won't guess the toolchain.
 
-Pending before this merges: the time from launch to the first exported span, measured on Linux in #1826's CI job.
+- Attach, measured three times in a privileged Linux container (kernel 6.12, arm64) against a running `net/http` server: the instrumenter found the process and loaded its probes 2.2 to 2.5 s after launch, most of it the instrumenter's 2 s process poll. The first span batch reached a stub OTLP receiver 7.1 to 7.4 s after launch, behind the exporter's 5 s batch delay, and a batch followed every 5 s after that.
+- A target binary on a host directory shared into a Docker Desktop VM can't take uprobes: probe creation fails with an I/O error. The same binary copied into the container's own filesystem attaches. `neat attach go` passes the instrumenter's own error through, so this case is visible.
 
 ### Consequences
 
