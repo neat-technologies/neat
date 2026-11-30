@@ -37,6 +37,8 @@ export const MCP_TOOL_NAMES = [
   // that fixes it or why it cannot be auto-fixed. Read-only; applying stays in the
   // CLI (`neat security fix`).
   'security_fix_plan',
+  // The last neat gate run the daemon stored (ADR-282 decision 8). Read-only.
+  'gate_verdict',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',

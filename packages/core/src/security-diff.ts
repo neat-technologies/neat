@@ -193,6 +193,17 @@ export async function resolveRevision(repoRoot: string, rev: string): Promise<st
   return resolveIn(await openRepo(repoRoot), rev)
 }
 
+/**
+ * The best common ancestor of two revisions (the commit a branch forked from), or null when
+ * they share no history.
+ */
+export async function mergeBaseOf(repoRoot: string, a: string, b: string): Promise<string | null> {
+  const repo = await openRepo(repoRoot)
+  const oids = [await resolveIn(repo, a), await resolveIn(repo, b)]
+  const bases = await git.findMergeBase({ fs, gitdir: repo.gitdir, oids })
+  return bases[0] ?? null
+}
+
 async function resolveIn(repo: Repo, rev: string): Promise<string> {
   const m = /^(.*?)((?:~\d*|\^)*)$/.exec(rev.trim())!
   const name = m[1]!

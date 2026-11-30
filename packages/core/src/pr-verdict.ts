@@ -467,7 +467,11 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const tests: GateCondition = {
     name: 'tests',
     status: input.gate?.tests ?? 'unknown',
-    detail: input.gate?.tests ? `test suite: ${input.gate.tests}` : 'no test outcome provided',
+    // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
+    // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
+    detail: input.gate?.tests
+      ? `test suite: ${input.gate.tests} (attested by caller, not run by NEAT)`
+      : 'no test outcome provided',
   }
   const noNewDivergence: GateCondition = {
     name: 'no-new-divergence',
@@ -494,6 +498,15 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
 
   const builtins = [blastRadius, tests, noNewDivergence, security]
   const extra = input.extra ?? []
+  // One name, one condition (no-regression-gate.md section 5), whichever entry point
+  // built `extra`: runGateProviders refuses duplicates, and so does this, so a direct
+  // caller can't have two conditions under one name decide the verdict differently.
+  // A built-in's name may appear once, to replace it.
+  const names = new Set<string>()
+  for (const e of extra) {
+    if (names.has(e.condition.name)) throw new Error(`gate verdict: condition "${e.condition.name}" given more than once`)
+    names.add(e.condition.name)
+  }
   const byName = new Map(extra.map((e) => [e.condition.name, e]))
   const conditions = builtins.map((c) => byName.get(c.name)?.condition ?? c)
   const builtinNames = new Set(builtins.map((c) => c.name))
@@ -535,6 +548,9 @@ export interface GateCheckoutsInput {
   // Gate providers to run after extraction. Defaults to the process-wide registry's
   // providers; pass [] to run the four built-ins alone.
   providers?: readonly GateConditionProvider[]
+  // Called with the providers' outcomes before the verdict is built, so a caller
+  // can file their evidence (gateEvidence) and tell which ones ran.
+  onEvaluated?: (evaluated: EvaluatedCondition[]) => void
   deps?: GateCheckoutsDeps
 }
 
@@ -584,6 +600,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     headGraph,
     changedPaths,
   })
+  input.onEvaluated?.(extra)
 
   return buildGateVerdict({
     introducedDivergences,
