@@ -1,9 +1,11 @@
 ---
 name: no-regression-gate
-description: The `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed.
+description: The `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed. Condition providers add conditions to the same verdict through one seam (section 5).
 governs:
   - "packages/core/src/gate-cli.ts"
   - "packages/core/test/gate-cli.test.ts"
+  - "packages/core/src/gate-providers.ts"
+  - "packages/core/test/gate-providers.test.ts"
   - "packages/action/src/gate.mjs"
   - "packages/action/src/gate-step.mjs"
   - "packages/action/action.yml"
@@ -13,7 +15,7 @@ enforcement: [lint, review]
 
 # No-regression gate contract
 
-The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. The verdict, its four conditions and its findings are fixed by ADR-277 and the `@neat.is/types` `gate.ts` schemas; this contract governs the seam the action reaches it through.
+The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. The verdict, its four built-in conditions and its findings are fixed by ADR-277 and the `@neat.is/types` `gate.ts` schemas; this contract governs the seam the action reaches it through, and the seam other checks add conditions through (section 5).
 
 ## 1. The `neat gate` verb
 
@@ -55,3 +57,19 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **`fail`.** The gate runs, posts the four conditions, and fails the check when the verdict does not pass. A condition NEAT cannot evaluate counts as not passed (fail-closed), so a missing input never reads as a pass.
 
 In both `report` and `fail`, the comment shows all four conditions, so a repo sees the answers before it opts in to blocking. `tests-result` carries the workflow's test-job outcome (`success` is green, `failure` is red, anything else leaves the condition unknown), and `gate-max-files` / `gate-max-services` set the blast-radius ceiling. A full checkout (`fetch-depth: 0`) lets the action read the base commit; without it the gate is unevaluable and fails closed when it blocks.
+
+## 5. Condition providers
+
+A check that needs more than the two graphs (running the repo's tests, booting the app, reading runtime data) adds its condition to the same verdict as a **condition provider** (`packages/core/src/gate-providers.ts`, queries layer). This amends ADR-277's "four conditions": the four built-ins are always present, and providers may add more. The workstream ADR records the amendment.
+
+- **The shape.** `GateConditionProvider { name, required, section?, run(ctx) }`. `run` gets a `GateContext { baseDir, headDir, baseGraph, headGraph, changedPaths }`, reads it only, and returns a `GateCondition` plus an optional `evidence` blob. The condition carries the provider's `name`, whatever name `run` returned.
+- **Where providers come from.** `gateFromCheckouts` runs the providers in the process-wide registry (`gateProviders`) unless the caller passes a `providers` list, after extraction, one at a time, in order. `buildGateVerdict` takes the outcomes as `extra`. The hosted `POST /pr-verdict` path passes none.
+- **`GateCondition.name`** is any non-empty string. `GateConditionNameSchema` keeps naming the four built-ins.
+- **Order.** The four built-ins come first, in their fixed order, then the added conditions in provider order.
+- **Required.** A required provider's condition must be `pass` for the verdict to pass. One that comes back `unknown` or `fail` fails the verdict.
+- **Not required.** A non-required provider's condition is listed and never affects `passed`.
+- **Fail closed on a throw.** A provider that throws becomes an `unknown` condition, so a required one fails the verdict. The other providers still run. The detail says the check errored and leaves out the error's message, because the verdict is posted on public pull requests and a message can quote source or a path.
+- **Replacing a built-in.** A provider named after a built-in (`tests`, say) replaces that condition in place, and always counts toward `passed`, whatever its `required` says. This is how the test run feeds the tests condition. With no provider registered, the verdict is the same four conditions it was before this section.
+- **One name, one provider.** The registry refuses to register a name twice, and a run refuses a list that names one provider twice.
+- **Evidence.** A provider that declares a `section` (`sandbox`, `proofs` or `sessions`) and returns `evidence` has the blob filed under that section, keyed by provider name (`gateEvidence`). Evidence never affects the verdict. It is what a stored gate run (`GateRunRecord` in `gate.ts`, `{ verdict, baseSha?, headSha?, computedAt?, sandbox?, proofs?, sessions? }`) carries next to the verdict. A provider that throws files no evidence.
+- **Open: coverage notes.** A check that ran but couldn't fully evaluate is ruled as not a fail (Deniz, 2026-11-29), and there is no field for it yet. Until there is, a provider returns `pass` and says what it couldn't cover in `detail`. The proposal is an optional `coverage` note on `GateCondition`, which is shown and never affects `passed`. That waits for the workstream ADR.
