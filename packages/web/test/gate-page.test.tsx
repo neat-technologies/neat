@@ -54,7 +54,7 @@ describe('Gate page: conditions and findings', () => {
     for (const c of FIXTURE_GATE.verdict.conditions) {
       expect(screen.getByText(c.detail)).toBeInTheDocument()
     }
-    const testsRow = screen.getByText('Tests').closest('tr')!
+    const testsRow = screen.getByText('Tests').closest('li')!
     expect(within(testsRow).getByText('unknown')).toBeInTheDocument()
     expect(screen.getByText(/1 failed, 1 could not be checked of 4 conditions/)).toBeInTheDocument()
   })
@@ -76,7 +76,8 @@ describe('Gate page: conditions and findings', () => {
     renderPage()
     expect(await screen.findByText('Passed')).toBeInTheDocument()
     expect(screen.getByText('All 4 conditions passed.')).toBeInTheDocument()
-    expect(screen.getByText('aaaaaaa to bbbbbbb')).toBeInTheDocument()
+    expect(screen.getByText('aaaaaaa')).toBeInTheDocument()
+    expect(screen.getByText('bbbbbbb')).toBeInTheDocument()
   })
 })
 

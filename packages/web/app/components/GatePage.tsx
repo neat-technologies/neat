@@ -74,19 +74,20 @@ function summary(view: GateView): string {
 
 function PartSection({ title, part, notRun }: { title: string; part: GatePart; notRun: string }) {
   return (
-    <section className="page-section">
-      <div className="page-section-head">
+    <section className="page-section gate-card">
+      <div className="gate-ch">
+        <span className={`gate-dot ${part.state === 'not-run' ? 'gate-dot-unknown' : 'gate-dot-neutral'}`} aria-hidden="true" />
         <h2>{title}</h2>
         {part.state === 'not-run' && (
-          <Badge variant="outline" className="ml-2">
+          <Badge variant="outline" className="gate-ch-end">
             not run
           </Badge>
         )}
       </div>
-      {part.state === 'not-run' && <div className="page-empty">{notRun}</div>}
+      {part.state === 'not-run' && <div className="gate-cb gate-quiet">{notRun}</div>}
       {part.state === 'present' &&
         part.providers.map((block) => (
-          <div key={block.provider} className="gate-provider">
+          <div key={block.provider} className="gate-cb gate-provider">
             <h3>{block.provider}</h3>
             {block.facts.length === 0 && block.tables.length === 0 && (
               <div className="page-empty">This check returned nothing.</div>
@@ -197,99 +198,96 @@ export function GatePage({ project, onNodeSelect, onNavigateGraph }: GatePagePro
 
       {view && (
         <>
-          <section className="page-section">
-            <div className={`gate-verdict ${view.passed ? 'is-pass' : 'is-stop'}`} role="status">
-              <span className="gate-verdict-word">{view.passed ? 'Passed' : 'Not passed'}</span>
-              <span className="gate-verdict-why">{summary(view)}</span>
-              {(view.headSha || view.baseSha || view.computedAt) && (
-                <span className="gate-verdict-meta">
-                  {view.baseSha && view.headSha
-                    ? `${shortSha(view.baseSha)} to ${shortSha(view.headSha)}`
-                    : view.headSha
-                      ? shortSha(view.headSha)
-                      : ''}
-                  {view.computedAt ? `${view.headSha ? ', ' : ''}${view.computedAt}` : ''}
-                </span>
-              )}
+          <section className={`page-section gate-card gate-verdict ${view.passed ? 'is-pass' : 'is-stop'}`} role="status">
+            <div className="gate-cb">
+              <div className="gate-verdict-label">Verdict</div>
+              <div className="gate-verdict-word">{view.passed ? 'Passed' : 'Not passed'}</div>
+              <p className="gate-verdict-why">{summary(view)}</p>
             </div>
-          </section>
-
-          <section className="page-section">
-            <div className="page-section-head">
-              <h2>Conditions</h2>
-              <span className="page-count">{view.conditions.length} checked</span>
-            </div>
-            {view.conditions.length === 0 ? (
-              <div className="page-empty">The verdict lists no conditions.</div>
-            ) : (
-              <table className="page-table">
-                <thead>
-                  <tr>
-                    <th>Condition</th>
-                    <th>Status</th>
-                    <th>Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {view.conditions.map((c) => (
-                    <tr key={c.name}>
-                      <td>{label(c.name)}</td>
-                      <td>
-                        <Badge variant={STATUS_VARIANT[c.status]} className={`gate-status gate-${c.status}`}>
-                          {STATUS_LABEL[c.status]}
-                        </Badge>
-                      </td>
-                      <td className="td-msg">{c.detail || 'no detail given'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {(view.headSha || view.baseSha || view.computedAt) && (
+              <dl className="gate-kv gate-cb">
+                {view.baseSha && (
+                  <>
+                    <dt>Base</dt>
+                    <dd>{shortSha(view.baseSha)}</dd>
+                  </>
+                )}
+                {view.headSha && (
+                  <>
+                    <dt>Head</dt>
+                    <dd>{shortSha(view.headSha)}</dd>
+                  </>
+                )}
+                {view.computedAt && (
+                  <>
+                    <dt>Checked</dt>
+                    <dd>{view.computedAt}</dd>
+                  </>
+                )}
+              </dl>
             )}
           </section>
 
-          <section className="page-section">
-            <div className="page-section-head">
+          <section className="page-section gate-card">
+            <div className="gate-ch">
+              <h2>Conditions</h2>
+              <span className="gate-ch-end gate-sub">{view.conditions.length} checked</span>
+            </div>
+            {view.conditions.length === 0 ? (
+              <div className="gate-cb gate-quiet">The verdict lists no conditions.</div>
+            ) : (
+              <ul className="gate-list">
+                {view.conditions.map((c) => (
+                  <li key={c.name} className="gate-li">
+                    <span className={`gate-dot gate-dot-${c.status}`} aria-hidden="true" />
+                    <div className="gate-li-main">
+                      <div className="gate-li-t">{label(c.name)}</div>
+                      <div className="gate-li-m">{c.detail || 'no detail given'}</div>
+                    </div>
+                    <Badge variant={STATUS_VARIANT[c.status]} className="gate-li-end">
+                      {STATUS_LABEL[c.status]}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="page-section gate-card">
+            <div className="gate-ch">
               <h2>Findings</h2>
-              <span className="page-count">{view.findings.length} found</span>
+              <span className="gate-ch-end gate-sub">{view.findings.length} found</span>
             </div>
             {view.findings.length === 0 ? (
-              <div className="page-empty">The verdict carries no findings.</div>
+              <div className="gate-cb gate-quiet">The verdict carries no findings.</div>
             ) : (
-              <table className="page-table">
-                <thead>
-                  <tr>
-                    <th>Kind</th>
-                    <th>Where</th>
-                    <th>Locus</th>
-                    <th>Provenance</th>
-                    <th>Advisory</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {view.findings.map((f) => (
-                    <tr key={f.findingId}>
-                      <td>
-                        <Badge variant="outline">{f.kind}</Badge>
-                      </td>
-                      <td>
+              <ul className="gate-list">
+                {view.findings.map((f) => (
+                  <li key={f.findingId} className="gate-li">
+                    <span className="gate-dot gate-dot-fail" aria-hidden="true" />
+                    <div className="gate-li-main">
+                      <div className="gate-li-t">
                         <button
-                          className="td-link"
+                          className="gate-link"
                           onClick={() => focus(f.affectedNode)}
                           title="Focus this node on the graph"
                         >
                           {f.affectedNode}
                         </button>
-                      </td>
-                      <td className="td-mono">{f.locus ?? 'no locus known'}</td>
-                      <td className="td-mono">{f.provenance}</td>
-                      <td className="td-mono">
-                        {f.advisoryId ?? ''}
-                        {f.fixedIn ? ` (fixed in ${f.fixedIn})` : ''}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+                      <div className="gate-li-m">
+                        <span className="gate-mono">{f.locus ?? 'no locus known'}</span>
+                        {f.advisoryId && <span className="gate-mono">{f.advisoryId}</span>}
+                        {f.fixedIn && <span>fixed in {f.fixedIn}</span>}
+                        <span className="gate-prov">{f.provenance}</span>
+                      </div>
+                    </div>
+                    <Badge variant="outline" className="gate-li-end">
+                      {f.kind}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
             )}
           </section>
 

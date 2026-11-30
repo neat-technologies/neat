@@ -333,32 +333,78 @@ html, body {
   color: var(--fg-muted);
 }
 
-/* Gate page: the verdict line, and the facts a detail block carries */
-.gate-verdict {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px;
-  border: 1px solid var(--rule); border-left-width: 3px;
-  padding: 18px 20px;
+/* Gate page: bordered panels with a head row, list rows led by a status mark.
+   Status is carried by the mark's shape (filled, crossed, hollow) and its badge,
+   so it reads without colour. */
+.gate-card { border: 1px solid var(--rule); background: var(--card); margin-top: 16px; }
+.gate-card:first-of-type { margin-top: 32px; }
+.gate-ch { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--rule); }
+.gate-ch h2 {
+  font-family: var(--font-mono); font-size: 0.8rem; font-weight: 500; color: var(--fg); margin: 0;
 }
-.gate-verdict.is-pass { border-left-color: var(--prov-observed); }
-.gate-verdict.is-stop { border-left-color: var(--fg); }
-.gate-verdict-word { font-family: var(--font-heading); font-size: 1.5rem; color: var(--fg); }
-.gate-verdict.is-pass .gate-verdict-word { color: var(--prov-observed); }
-.gate-verdict-why { font-family: var(--font-body); color: var(--fg); max-width: 70ch; }
-.gate-verdict-meta { font-family: var(--font-mono); font-size: 0.7rem; color: var(--fg-muted); margin-left: auto; }
-.gate-status.gate-pass { color: var(--prov-observed); }
-.gate-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px 28px; margin: 0 0 22px; }
+.gate-ch-end { margin-left: auto; }
+.gate-sub { font-family: var(--font-mono); font-size: 0.7rem; color: var(--fg-muted); }
+.gate-cb { padding: 16px; }
+.gate-cb + .gate-cb { border-top: 1px solid var(--rule); }
+.gate-quiet { font-family: var(--font-body); color: var(--fg-muted); max-width: 70ch; }
+.gate-card:has(> .gate-quiet) > .gate-ch { border-bottom-color: var(--rule-soft); }
+
+.gate-verdict { border-left-width: 3px; border-left-color: var(--fg-muted); }
+.gate-verdict.is-pass { border-left-color: var(--fg); }
+.gate-verdict-label {
+  font-family: var(--font-mono); font-size: var(--label-size); letter-spacing: var(--label-track);
+  text-transform: uppercase; color: var(--fg-muted);
+}
+.gate-verdict-word { font-family: var(--font-heading); font-size: 2rem; line-height: 1.1; color: var(--fg); margin-top: 6px; }
+.gate-verdict-why { font-family: var(--font-body); color: var(--fg); max-width: 70ch; margin: 8px 0 0; }
+.gate-kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 14px; margin: 0; font-family: var(--font-mono); font-size: 0.76rem; }
+.gate-kv dt { color: var(--fg-muted); }
+.gate-kv dd { margin: 0; color: var(--fg); overflow-wrap: anywhere; }
+
+.gate-list { list-style: none; margin: 0; padding: 0; }
+.gate-li { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--rule-soft); min-width: 0; }
+.gate-li:first-child { border-top: 0; }
+.gate-li-main { min-width: 0; flex: 1 1 auto; }
+.gate-li-t { font-family: var(--font-body); font-size: 1rem; color: var(--fg); overflow-wrap: anywhere; }
+.gate-li-m {
+  display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 2px;
+  font-family: var(--font-body); font-size: 0.9rem; color: var(--fg-muted); overflow-wrap: anywhere;
+}
+.gate-li-end { flex: 0 0 auto; }
+.gate-mono { font-family: var(--font-mono); font-size: 0.74rem; }
+.gate-prov { font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.gate-link {
+  font-family: var(--font-mono); font-size: 0.8rem; color: var(--fg); text-align: left;
+  background: none; border: 0; border-bottom: 1px solid var(--rule); padding: 0; cursor: pointer;
+}
+.gate-link:hover { border-color: var(--fg); }
+.gate-link:focus-visible { outline: 1px solid var(--fg); outline-offset: 3px; }
+
+.gate-dot { width: 9px; height: 9px; flex: 0 0 auto; border: 1px solid var(--fg); }
+.gate-dot-pass { background: var(--fg); }
+.gate-dot-fail {
+  border-color: var(--destructive);
+  background: linear-gradient(45deg, transparent 42%, var(--destructive) 42%, var(--destructive) 58%, transparent 58%);
+}
+.gate-dot-unknown { border-color: var(--fg-muted); border-style: dashed; }
+.gate-dot-neutral { border-color: var(--fg-muted); background: var(--fg-muted); }
+
+.gate-provider h3 { font-family: var(--font-mono); font-size: 0.76rem; font-weight: 400; color: var(--fg-muted); margin: 0 0 14px; }
+.gate-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px 28px; margin: 0 0 18px; }
 .gate-facts dt {
   font-family: var(--font-mono); font-size: var(--label-size); letter-spacing: var(--label-track);
   text-transform: uppercase; color: var(--fg-muted);
 }
 .gate-facts dd { font-family: var(--font-mono); font-size: 0.8rem; color: var(--fg); margin: 4px 0 0; overflow-wrap: anywhere; }
-.gate-provider h3 { font-family: var(--font-mono); font-size: 0.8rem; font-weight: 400; color: var(--fg); margin: 0 0 14px; }
-.gate-provider + .gate-provider { margin-top: 28px; }
-.gate-part-table { margin-bottom: 22px; }
+.gate-part-table { margin-bottom: 8px; }
 .gate-part-table caption {
   caption-side: top; text-align: left; padding-bottom: 8px;
   font-family: var(--font-mono); font-size: var(--label-size); letter-spacing: var(--label-track);
   text-transform: uppercase; color: var(--fg-muted);
+}
+@media (max-width: 640px) {
+  .gate-li { align-items: flex-start; }
+  .gate-kv { grid-template-columns: 72px 1fr; }
 }
 
 /* type-filter chips (Divergences) — monochrome, hard corners, green when on */
