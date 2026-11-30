@@ -155,6 +155,11 @@ describe('buildGateVerdict with provider conditions', () => {
     expect(buildGateVerdict(greenInput([extra('tests', 'fail', false)])).passed).toBe(false)
   })
 
+  it('refuses two conditions under one name, a built-in name included', () => {
+    expect(() => buildGateVerdict(greenInput([extra('boots', 'pass', true), extra('boots', 'fail', false)]))).toThrow(/more than once/)
+    expect(() => buildGateVerdict(greenInput([extra('tests', 'pass', true), extra('tests', 'fail', true)]))).toThrow(/more than once/)
+  })
+
   it('is the four built-ins alone when there are no providers', () => {
     const v = buildGateVerdict(greenInput(undefined))
     expect(v.conditions).toHaveLength(4)
