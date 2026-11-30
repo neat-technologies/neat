@@ -1,3 +1,4 @@
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge } from '@neat.is/types'
@@ -29,6 +30,7 @@ import {
   type RawPyImport,
 } from '../imports.js'
 import { normalizePypiName } from './resolved.js'
+import { GO_STDLIB } from './go-mod.js'
 import { findPythonDistribution, pythonTopLevelModules } from '../dependency-symbols/locate.js'
 
 // First-party imports of a package become EXTRACTED `file ──IMPORTS──▶ dep:`
@@ -131,11 +133,17 @@ function pyHits(imports: RawPyImport[], deps: Map<string, string>): Hit[] {
 
 // The longest declared module path that is the import path or a prefix of it at
 // a `/` boundary: `github.com/a/b/sub` belongs to module `github.com/a/b`.
-function goHits(imports: RawImport[], deps: Map<string, string>): Hit[] {
-  const names = [...deps.keys()].sort((a, b) => b.length - a.length)
+// A standard-library import path has no dot in its first element (`net/http`,
+// `crypto/x509`); every module path outside the standard library does, apart from a
+// module with a dotless path, whose own packages are excluded by `ownModule`.
+function goHits(imports: RawImport[], deps: Map<string, string>, ownModule: string | null = null): Hit[] {
+  const names = [...deps.keys()].filter((n) => n !== GO_STDLIB).sort((a, b) => b.length - a.length)
+  const stdlib = deps.get(GO_STDLIB)
   const hits: Hit[] = []
   for (const imp of imports) {
-    const mod = names.find((n) => imp.specifier === n || imp.specifier.startsWith(n + '/'))
+    const own = ownModule !== null && (imp.specifier === ownModule || imp.specifier.startsWith(`${ownModule}/`))
+    const isStd = !own && stdlib !== undefined && !imp.specifier.split('/')[0]!.includes('.')
+    const mod = isStd ? GO_STDLIB : names.find((n) => imp.specifier === n || imp.specifier.startsWith(n + '/'))
     if (!mod) continue
     hits.push({ depId: deps.get(mod)!, line: imp.line, snippet: imp.snippet, specifier: imp.specifier, bindings: imp.bindings ?? [] })
   }
@@ -216,6 +224,9 @@ export async function addDependencyImports(
       ? await addPypiModuleNames(pypiByDist, graph, service.dir, scanPath ?? service.dir)
       : pypiByDist
     const golang = deps.get('Go') ?? new Map<string, string>()
+    const goModule = golang.size
+      ? ((await fs.readFile(path.join(service.dir, 'go.mod'), 'utf8').catch(() => '')).match(/^\s*module\s+"?([^\s"]+)"?/m)?.[1] ?? null)
+      : null
     const tsPaths = npm.size ? await loadTsPathConfig(service.dir) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
 
@@ -239,7 +250,7 @@ export async function addDependencyImports(
           if (!golang.size) continue
           const imports: RawImport[] = []
           parseWith(goParser, file.content, collectGoImports, imports)
-          hits = goHits(imports, golang)
+          hits = goHits(imports, golang, goModule)
         } else if (['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'].includes(ext)) {
           if (!npm.size) continue
           const imports: RawImport[] = []

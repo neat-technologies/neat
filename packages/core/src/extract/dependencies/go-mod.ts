@@ -13,9 +13,10 @@ import type { ResolvedDependency, ServiceInventory } from './resolved.js'
 // directives that point at another module version substitute that version, and
 // ones that point at a local path are first-party code and drop out.
 //
-// The Go standard library is not listed: the toolchain that actually builds the
-// service isn't recorded in go.mod (the `go` line is a minimum), so NEAT doesn't
-// guess it.
+// The Go standard library is listed as OSV's `stdlib` package (ADR-290 decision 6).
+// The toolchain that actually builds the service isn't recorded in go.mod, so the
+// version is read from what go.mod does say: its `toolchain` line, else its `go`
+// line as a floor. Every stdlib finding says the version was inferred from go.mod.
 
 interface Requirement {
   module: string
@@ -82,6 +83,20 @@ function parseGoSum(sum: string): Array<{ module: string; version: string }> {
   return out
 }
 
+/**
+ * The stdlib version go.mod implies: `toolchain go1.22.5` gives 1.22.5, else `go 1.22.3`
+ * gives 1.22.3 and `go 1.22` gives 1.22.0 (the line is a minimum). Null without either.
+ */
+export function goStdlibVersion(source: string): string | null {
+  const toolchain = /^\s*toolchain\s+go(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(source)?.[1]
+  const go = /^\s*go\s+(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(source)?.[1]
+  const v = toolchain ?? go
+  if (!v) return null
+  return v.split('.').length === 2 ? `${v}.0` : v
+}
+
+export const GO_STDLIB = 'stdlib'
+
 export function resolveGoMod(source: string, sourcePath: string, sum?: string | null): ServiceInventory | null {
   const goLine = /^\s*go\s+(\S+)/m.exec(source)?.[1]
   if (!/^\s*module\s+\S+/m.test(source)) return null
@@ -139,6 +154,12 @@ export function resolveGoMod(source: string, sourcePath: string, sum?: string | 
       })
     }
     resolution = 'complete'
+  }
+
+  // The standard library, at the version go.mod implies (see goStdlibVersion).
+  const stdlib = goStdlibVersion(source)
+  if (stdlib) {
+    dependencies.push({ ecosystem: 'Go', name: GO_STDLIB, version: stdlib, scope: 'direct', dev: false, introducedBy: [] })
   }
 
   return { source: sourcePath, resolution, dependencies }

@@ -4,6 +4,7 @@ import type { NeatGraph } from './graph.js'
 import type { AdvisoryMatch, AdvisorySnapshot } from './advisories/match.js'
 import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js'
 import { advisorySymbolTargets, changedTargetSets } from './security/fix-diff-targets.js'
+import { GO_STDLIB } from './extract/dependencies/go-mod.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
 
@@ -86,6 +87,12 @@ export function buildSecurityCard(
     // set, the input that reaches it) are not checked yet (#1840).
     limits.push(
       "The call reaches a function the advisory names, but the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so this does not show the vulnerability can be triggered.",
+    )
+  }
+  if (depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB) {
+    // ADR-290 decision 6: the stdlib version comes from go.mod, not the binary.
+    limits.push(
+      `The Go version (${depNode.version}) is inferred from go.mod: its toolchain line, else its go line as a minimum. The toolchain that actually builds the service may be newer, in which case this finding may not apply.`,
     )
   }
   if (level === 'reachable-release-change') {

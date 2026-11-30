@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { MultiDirectedGraph } from 'graphology'
+import { EdgeType, NodeType, dependencyId, fileId, serviceId, type GraphEdge, type GraphNode } from '@neat.is/types'
+import type { NeatGraph } from '../src/graph.js'
+import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
+import { extractFromDirectory } from '../src/extract.js'
+import { goStdlibVersion, resolveGoMod } from '../src/extract/dependencies/go-mod.js'
+import { buildSecurityCard } from '../src/security-card.js'
+import { buildFixDiffOutcome } from '../src/advisories/release-fetch.js'
+
+// ADR-290 decision 6: the Go standard library is inventoried as OSV's `stdlib`, at the
+// version go.mod implies, and a first-party file importing a stdlib package imports it.
+
+const dirs: string[] = []
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
+})
+
+describe('the stdlib version go.mod implies', () => {
+  it('reads the toolchain line first, else the go line as a floor', () => {
+    expect(goStdlibVersion('module x\n\ngo 1.22\n\ntoolchain go1.22.5\n')).toBe('1.22.5')
+    expect(goStdlibVersion('module x\n\ngo 1.21.3\n')).toBe('1.21.3')
+    expect(goStdlibVersion('module x\n\ngo 1.22\n')).toBe('1.22.0')
+    expect(goStdlibVersion('module x\n')).toBeNull()
+    expect(goStdlibVersion('module x\n\ntoolchain default\ngo 1.23\n')).toBe('1.23.0')
+  })
+
+  it('adds stdlib to the inventory', () => {
+    const inv = resolveGoMod('module example.com/shop\n\ngo 1.23\n\ntoolchain go1.23.4\n', 'go.mod')!
+    expect(inv.dependencies).toContainEqual({ ecosystem: 'Go', name: 'stdlib', version: '1.23.4', scope: 'direct', dev: false, introducedBy: [] })
+  })
+})
+
+async function project(files: Record<string, string>): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-gostd-'))
+  dirs.push(root)
+  for (const [rel, body] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+    await fs.writeFile(path.join(root, rel), body)
+  }
+  return root
+}
+
+describe('stdlib imports', () => {
+  it('links a file that imports a stdlib package, and not one that imports only its own module', async () => {
+    const root = await project({
+      'go.mod': 'module shop\n\ngo 1.22\n',
+      'main.go': 'package main\n\nimport (\n\t"crypto/x509"\n\t"shop/internal/db"\n)\n\nfunc main() { _ = x509.ParseCertificate; db.Open() }\n',
+      'internal/db/db.go': 'package db\n\nfunc Open() {}\n',
+    })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    const std = dependencyId('Go', 'stdlib', '1.22.0')
+    expect(g.hasNode(std)).toBe(true)
+    const importers: string[] = []
+    g.forEachInEdge(std, (_e, a, source) => {
+      if ((a as GraphEdge).type === EdgeType.IMPORTS) importers.push(source)
+    })
+    // `shop/internal/db` has no dot in its first element but is the module's own package.
+    expect(importers).toEqual([fileId('shop', 'main.go')])
+  })
+
+  it('says on the card that the version was inferred from go.mod', async () => {
+    const root = await project({
+      'go.mod': 'module example.com/shop\n\ngo 1.22\n',
+      'main.go': 'package main\n\nimport "crypto/x509"\n\nfunc main() { _ = x509.ParseCertificate }\n',
+    })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    const std = dependencyId('Go', 'stdlib', '1.22.0')
+    expect((g.getNodeAttributes(std) as { type: string }).type).toBe(NodeType.DependencyNode)
+    const snapshot: AdvisorySnapshot = {
+      asOf: '2099-01-02T00:00:00Z',
+      advisories: [
+        {
+          id: 'GO-2099-0002', aliases: [], summary: 'x509 issue', details: '', severity: { label: 'moderate' }, cwe: [],
+          modified: '2099-01-01T00:00:00Z',
+          affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }] }],
+          fixRefs: [],
+        } as unknown as Advisory,
+      ],
+    }
+    const card = buildSecurityCard(g, { advisoryId: 'GO-2099-0002', dependencyId: std, fixedIn: ['1.22.5'], asOf: snapshot.asOf }, snapshot, serviceId('shop'))!
+    expect(card.reachability.level).toBe('imported')
+    expect(card.reachability.limits.join(' ')).toContain('inferred from go.mod')
+  })
+})
+
+describe('stdlib fix diffs', () => {
+  it('fetches nothing for the stdlib, and the outcome is final', async () => {
+    let fetched = 0
+    const fetchImpl = (async () => {
+      fetched++
+      return new Response('', { status: 404 })
+    }) as unknown as typeof fetch
+    const outcome = await buildFixDiffOutcome({ id: 'GO-1', affected: [] } as unknown as Advisory, { ecosystem: 'Go', name: 'stdlib' }, { fetchImpl })
+    expect(outcome).toEqual({ transient: false })
+    expect(fetched).toBe(0)
+  })
+})
