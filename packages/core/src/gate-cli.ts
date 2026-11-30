@@ -1,93 +1,292 @@
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import type { GateInput } from '@neat.is/types'
+import git from 'isomorphic-git'
+import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
+import { gateEvidence, type EvaluatedCondition } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
+import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
+import { bold, dim, green, red, amber } from './style.js'
 
-// The hidden `neat gate` verb (docs/contracts/no-regression-gate.md). neat-action
-// shells to it in CI to turn a pull request's base and head checkouts into the
-// no-regression gate verdict (ADR-277), the same way it shells to `security diff`.
-// Kept out of usage(), QUERY_VERBS and cli-surface.md, like `assess`.
+// `neat gate` (docs/contracts/no-regression-gate.md, cli-surface.md). One verdict and
+// one exit code for a change: the no-regression gate (ADR-277) over a base and a head.
+//
+// Two forms share the verb:
+// - The ref form, for people and agents: `neat gate [--base <ref>] [--head <ref>]`.
+//   The base defaults to where this branch forked from the default branch, the head
+//   to the working tree, uncommitted changes included.
+// - The checkout form, the CI seam neat-action shells to: `--base` and `--head` are
+//   two directories already on disk, and the ceilings are required. It prints the
+//   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
-const REQUIRED = ['--base', '--head', '--max-files', '--max-services'] as const
-const OPTIONAL = ['--tests'] as const
-const FLAGS: readonly string[] = [...REQUIRED, ...OPTIONAL]
-const USAGE =
-  'usage: neat gate --base <dir> --head <dir> --max-files <N> --max-services <N> [--tests pass|fail]\n'
+const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests']
+const USAGE = [
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail]',
+  '                 [--max-files <N>] [--max-services <N>] [--json]',
+  '',
+  '  One pass or fail verdict for a change: blast radius bounded, tests green, no new',
+  '  divergence, no known vulnerability introduced. A check that could not run fails.',
+  '',
+  '  --base <ref>        what to compare against (default: where this branch forked',
+  '                      from the default branch)',
+  '  --head <ref>        the change (default: the working tree, uncommitted changes included)',
+  '  --tests pass|fail   the outcome of a test run your CI already made. Recorded as',
+  '                      attested by the caller, not run by NEAT',
+  '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
+  '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
+  '  --json              print the gate run as one JSON object',
+  '',
+  '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
+  '',
+].join('\n')
+
+// Where the default base comes from: the first of these that resolves.
+const DEFAULT_BRANCHES = ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']
+
+// What `--json` prints in the ref form, and what is posted to the daemon: the
+// GateRunRecord GET /gate/verdict serves. headSha is absent when the head is the
+// working tree. testsSource says where the tests outcome came from.
+export type GateRun = GateRunRecord
+
+export interface GateCommandDeps {
+  gate?: typeof gateFromCheckouts
+  cwd?: string
+  tmpRoot?: string
+  now?: () => Date
+  out?: (s: string) => void
+  err?: (s: string) => void
+  // Posts a ref-form run to the daemon this directory resolves to (ADR-282
+  // decision 8). Best-effort: whatever it returns or throws, the verdict and the
+  // exit code stand. cli.ts supplies it; absent, nothing is posted.
+  post?: (run: GateRunRecord, cwd: string) => Promise<{ stored: boolean; reason?: string }>
+}
+
+function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean } | null {
+  const flags = new Map<string, string>()
+  let json = false
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!
+    if (a === '--json') {
+      if (json) return null
+      json = true
+      continue
+    }
+    const value = argv[i + 1]
+    if (!FLAGS.includes(a) || !value || value.startsWith('--') || flags.has(a)) return null
+    flags.set(a, value)
+    i++
+  }
+  return { flags, json }
+}
+
+// undefined when absent, NaN when malformed.
+function positiveInt(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  if (!/^\d+$/.test(raw)) return NaN
+  const n = Number(raw)
+  return n >= 1 && Number.isSafeInteger(n) ? n : NaN
+}
+
+async function isDir(p: string): Promise<boolean> {
+  return fs.stat(p).then((s) => s.isDirectory(), () => false)
+}
+
+// Extraction prints progress, and a warning can quote source. Silence the producers
+// around the run so stdout carries only what this verb prints.
+async function silenced<T>(fn: () => Promise<T>): Promise<T> {
+  const saved = { log: console.log, warn: console.warn, error: console.error, info: console.info, debug: console.debug }
+  console.log = console.warn = console.error = console.info = console.debug = () => undefined
+  try {
+    return await fn()
+  } finally {
+    Object.assign(console, saved)
+  }
+}
 
 /**
- * JSON-only CI seam: prints exactly one NoRegressionGateVerdict on stdout and nothing else, so the
- * caller can `JSON.parse` it. Exit 0 means the gate passed, 1 means it did not (a verdict is printed
- * either way), 2 means the usage was malformed or a checkout was missing (no verdict). Extraction can
- * fail to produce a graph; that surfaces as exit 1 with no verdict, which a caller reads as unavailable
- * and, when it blocks, fails closed on.
+ * Exit 0 when the gate passed, 1 when it did not or when the verdict could not be built (fail-closed),
+ * 2 on a usage error. The checkout form prints exactly one NoRegressionGateVerdict on stdout; the ref
+ * form prints a human summary, or with --json one GateRun.
  */
-export async function runGateCommand(argv: string[]): Promise<number> {
-  const flags = new Map<string, string>()
-  for (let i = 0; i < argv.length; i += 2) {
-    const flag = argv[i]!
-    const value = argv[i + 1]
-    if (!FLAGS.includes(flag) || !value || value.startsWith('--') || flags.has(flag)) {
-      process.stderr.write(USAGE)
-      return 2
-    }
-    flags.set(flag, value)
+export async function runGateCommand(argv: string[], deps: GateCommandDeps = {}): Promise<number> {
+  const out = deps.out ?? ((s: string) => void process.stdout.write(s))
+  const err = deps.err ?? ((s: string) => void process.stderr.write(s))
+  const gate = deps.gate ?? gateFromCheckouts
+  if (argv.includes('--help') || argv.includes('-h')) {
+    out(USAGE)
+    return 0
   }
-  const tests = flags.get('--tests')
-  const maxFiles = Number(flags.get('--max-files'))
-  const maxServices = Number(flags.get('--max-services'))
+  const parsed = parseArgs(argv)
+  const tests = parsed?.flags.get('--tests')
+  const maxFiles = positiveInt(parsed?.flags.get('--max-files'))
+  const maxServices = positiveInt(parsed?.flags.get('--max-services'))
   if (
-    REQUIRED.some((flag) => !flags.has(flag)) ||
-    !/^\d+$/.test(flags.get('--max-files')!) ||
-    !/^\d+$/.test(flags.get('--max-services')!) ||
-    maxFiles < 1 ||
-    maxServices < 1 ||
-    !Number.isSafeInteger(maxFiles) ||
-    !Number.isSafeInteger(maxServices) ||
+    !parsed ||
+    Number.isNaN(maxFiles) ||
+    Number.isNaN(maxServices) ||
     (tests !== undefined && tests !== 'pass' && tests !== 'fail')
   ) {
-    process.stderr.write(USAGE)
+    err(USAGE)
     return 2
   }
+  const cwd = deps.cwd ?? process.cwd()
+  const base = parsed.flags.get('--base')
+  const head = parsed.flags.get('--head')
+  const gateInput: GateInput = {
+    blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
+    ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
+  }
 
-  const baseDir = path.resolve(flags.get('--base')!)
-  const headDir = path.resolve(flags.get('--head')!)
+  // The checkout form: either side names a directory. neat-action's seam.
+  const baseIsDir = base !== undefined && (await isDir(path.resolve(cwd, base)))
+  const headIsDir = head !== undefined && (await isDir(path.resolve(cwd, head)))
+  if (baseIsDir || headIsDir) {
+    if (!baseIsDir || !headIsDir || maxFiles === undefined || maxServices === undefined || parsed.json) {
+      err('neat gate: with checkout directories, pass --base and --head as directories and both ceilings, without --json\n')
+      return 2
+    }
+    let verdict: NoRegressionGateVerdict
+    try {
+      verdict = await silenced(() => gate({ baseDir: path.resolve(cwd, base!), headDir: path.resolve(cwd, head!), gate: gateInput }))
+    } catch {
+      // No provider, parser or filesystem exception may leak source. An unbuildable
+      // graph is reported as unavailable (no verdict), which fails closed.
+      err('neat gate: could not build the gate verdict from these checkouts\n')
+      return 1
+    }
+    out(JSON.stringify(verdict) + '\n')
+    return verdict.passed ? 0 : 1
+  }
+  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, deps, out, err })
+}
+
+async function runRefForm(a: {
+  cwd: string
+  base: string | undefined
+  head: string | undefined
+  json: boolean
+  gateInput: GateInput
+  gate: typeof gateFromCheckouts
+  deps: GateCommandDeps
+  out: (s: string) => void
+  err: (s: string) => void
+}): Promise<number> {
+  const { cwd, err, out } = a
+  let repoRoot: string
   try {
-    if (!(await fs.stat(baseDir)).isDirectory()) throw new Error('base is not a checkout')
-    if (!(await fs.stat(headDir)).isDirectory()) throw new Error('head is not a checkout')
+    repoRoot = await git.findRoot({ fs, filepath: path.resolve(cwd) })
   } catch {
-    process.stderr.write('neat gate: --base and --head must both be directories\n')
+    err('neat gate: not inside a git repository. Run it from a checkout, or pass --base and --head as directories\n')
     return 2
   }
+  const subdir = path.relative(repoRoot, path.resolve(cwd))
 
-  const gate: GateInput = {
-    blastRadius: { maxFiles, maxServices },
-    ...(tests ? { tests } : {}),
+  let baseSha: string
+  let baseLabel: string
+  if (a.base) {
+    try {
+      baseSha = await resolveRevision(repoRoot, a.base)
+    } catch {
+      err(`neat gate: could not resolve --base ${a.base}\n`)
+      return 2
+    }
+    baseLabel = a.base
+  } else {
+    const branch = await firstResolving(repoRoot, DEFAULT_BRANCHES)
+    if (!branch) {
+      err('neat gate: no default branch found to compare against. Pass --base <ref>\n')
+      return 2
+    }
+    const fork = await mergeBaseOf(repoRoot, branch, a.head ?? 'HEAD').catch(() => null)
+    if (!fork) {
+      err(`neat gate: could not find where this branch forked from ${branch}. Pass --base <ref>\n`)
+      return 2
+    }
+    baseSha = fork
+    baseLabel = `fork point with ${branch}`
+  }
+  let headSha: string | undefined
+  if (a.head) {
+    try {
+      headSha = await resolveRevision(repoRoot, a.head)
+    } catch {
+      err(`neat gate: could not resolve --head ${a.head}\n`)
+      return 2
+    }
   }
 
-  // Extraction prints progress, and a warning can quote source. This is a dedicated
-  // CLI process whose stdout is parsed as JSON, so silence the producers around the
-  // run and emit only the verdict below.
-  const diagnostic = {
-    log: console.log,
-    warn: console.warn,
-    error: console.error,
-    info: console.info,
-    debug: console.debug,
-  }
-  console.log = console.warn = console.error = console.info = console.debug = () => undefined
-  let verdict
+  // Both sides get the same leaf directory name, so a nameless package.json is the
+  // same service on both (#1557). The working tree is read in place.
+  const name = path.basename(path.resolve(cwd))
+  const tmp = await fs.mkdtemp(path.join(a.deps.tmpRoot ?? os.tmpdir(), 'neat-gate-'))
+  let verdict: NoRegressionGateVerdict
+  let evaluated: EvaluatedCondition[] = []
   try {
-    verdict = await gateFromCheckouts({ baseDir, headDir, gate })
+    const baseDir = path.join(tmp, 'base', name)
+    await materializeRef(repoRoot, baseSha, subdir, baseDir)
+    let headDir = path.resolve(cwd)
+    if (headSha) {
+      headDir = path.join(tmp, 'head', name)
+      await materializeRef(repoRoot, headSha, subdir, headDir)
+    }
+    verdict = await silenced(() =>
+      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e) }),
+    )
   } catch {
-    Object.assign(console, diagnostic)
-    // No provider, parser or filesystem exception may leak source. An unbuildable
-    // graph is reported as unavailable (no verdict), which fails closed when the
-    // caller blocks on the gate.
-    process.stderr.write('neat gate: could not build the gate verdict from these checkouts\n')
+    err('neat gate: could not build the gate verdict, so the gate does not pass\n')
     return 1
   } finally {
-    Object.assign(console, diagnostic)
+    await fs.rm(tmp, { recursive: true, force: true })
   }
-  console.log(JSON.stringify(verdict))
+
+  // A `tests` provider replaces the built-in condition, so when one ran it is the
+  // source, and a --tests flag given alongside it decided nothing.
+  const testsSource = evaluated.some((e) => e.condition.name === 'tests')
+    ? ('provider' as const)
+    : a.gateInput.tests
+      ? ('attested' as const)
+      : undefined
+  const run: GateRun = {
+    verdict,
+    baseSha,
+    ...(headSha ? { headSha } : {}),
+    computedAt: (a.deps.now ?? (() => new Date()))().toISOString(),
+    ...gateEvidence(evaluated),
+    ...(testsSource ? { testsSource } : {}),
+  }
+  out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
+  if (a.deps.post) {
+    try {
+      const posted = await a.deps.post(run, cwd)
+      if (!posted.stored) err(`neat gate: run not stored${posted.reason ? ` (${posted.reason})` : ''}\n`)
+    } catch {
+      err('neat gate: run not stored (the daemon could not be reached)\n')
+    }
+  }
   return verdict.passed ? 0 : 1
+}
+
+async function firstResolving(repoRoot: string, refs: readonly string[]): Promise<string | null> {
+  for (const ref of refs) {
+    if (await resolveRevision(repoRoot, ref).then(() => true, () => false)) return ref
+  }
+  return null
+}
+
+const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
+
+function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
+  const v = run.verdict
+  const width = Math.max(...v.conditions.map((c) => c.name.length))
+  const lines = [
+    `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
+    '',
+    ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${c.name.padEnd(width)}  ${dim(c.detail)}`),
+    '',
+  ]
+  if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s). --json lists them.`, '')
+  const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
+  lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
+  return lines.join('\n')
 }

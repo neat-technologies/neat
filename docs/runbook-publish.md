@@ -46,9 +46,11 @@ A successful `vX.Y.Z` push lights up three publish surfaces in one workflow run:
 
 The README's release badge and the GitHub repo header reflect the new tag the moment all three land.
 
+They land in that order, as separate jobs: `publish` (npm), then `image` (the reusable `container-image.yml`: amd64 and arm64 each built on its own native runner, then the multi-arch manifest and the auth smoke), then `release`, then `mcp_registry` (the reusable `mcp-registry.yml`). If the image fails, npm is already out and the Release has not been created. Re-run the failed jobs from the same run: `gh run rerun <run-id> --failed`. The npm step skips versions already on the registry, so a re-run only redoes what failed. Both reusable workflows take a `tag` input, so a recovery workflow can run them for an existing tag.
+
 ## Cold-boot budget for the container smoke gate
 
-The container publish step pushes the image to ghcr.io and then runs an auth smoke against it: `docker run -e NEAT_AUTH_TOKEN=test image` and a 30-second wait loop on `/health`, followed by 401-without-bearer and 200-with-bearer checks on `/graph`. Two facts about that budget worth knowing:
+The `manifest` job in `container-image.yml` merges the pushed per-arch digests into the tagged manifest and then runs an auth smoke against it: `docker run -e NEAT_AUTH_TOKEN=test image` and a 30-second wait loop on `/health`, followed by 401-without-bearer and 200-with-bearer checks on `/graph`. Two facts about that budget worth knowing:
 
 - **Cold-boot wall-clock is around 2 seconds** on the GitHub Actions runner against the locally-built image — well inside the 30s budget. Fastify's listen plus the default project's empty-`/workspace` extraction is what dominates; nothing in the image pulls or builds at runtime.
 - **The image ships an active `default` project pointed at `/workspace`.** `neatd start` refuses to boot without a registry per ADR-049 #6 — the laptop CLI's "you forgot `neat init`" guardrail. The container's complementary shape is `docker run image` as the "bring up the daemon" command, so the Dockerfile pre-seeds `/root/.neat/projects.json` and `/workspace` to satisfy the same guardrail in this surface. An operator's `-v $(pwd):/workspace` mount turns their repo into the default project on next extract.
@@ -227,6 +229,26 @@ git push origin vscode-v0.1.0
 ```
 
 The job runs `npm ci`, builds/tests/lints the extension, packages `neat-vscode.vsix`, and publishes that one artifact to Open VSX (`ovsx publish`) then the Marketplace (`vsce publish --packagePath`).
+
+## Finishing a release that stopped after npm
+
+If the publish run puts the packages on npm and then fails in a later step (the container build has timed out this way), the release is half out: npm has the version, ghcr and the MCP Registry do not. Re-running the same run repeats the failure, because a re-run uses the workflow file at the tag.
+
+Finish it with the `Finish release` workflow, which runs for a tag that already exists:
+
+```bash
+gh workflow run release-finish.yml -R neat-technologies/neat -f tag=vX.Y.Z
+```
+
+It builds and pushes the image for that tag, runs the same auth smoke as the publish workflow, and publishes `server.json` to the MCP Registry. It publishes nothing to npm and creates no tag or Release. Use `-f image=false` or `-f registry=false` to run only one half.
+
+If the GitHub Release is also missing, create it from the curated notes:
+
+```bash
+gh release create vX.Y.Z -R neat-technologies/neat \
+  --title "$(head -n 1 docs/releases/vX.Y.Z.md)" \
+  --notes-file <(tail -n +2 docs/releases/vX.Y.Z.md) --verify-tag --latest
+```
 
 ## When this runbook is wrong
 

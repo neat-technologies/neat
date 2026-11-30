@@ -1,11 +1,15 @@
 ---
 name: no-regression-gate
-description: The hidden `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed.
+description: The `neat gate` verb and the action's `no-regression-gate` input (ADR-277). The verb turns a pull request's base and head checkouts into the NoRegressionGateVerdict (four tri-state conditions: blast radius bounded, test suite green, no new divergence, security scan clear, plus a parallel Sniper-targetable findings list), reusing pr-verdict's buildGateVerdict over two extracted graphs, and prints the verdict as JSON. neat-action shells to it in CI, posts the four conditions, and blocks a merge only when a repo opts in with no-regression-gate: fail. Off by default, fail-closed. Condition providers add conditions to the same verdict through one seam (section 5).
 governs:
   - "packages/core/src/gate-cli.ts"
   - "packages/core/test/gate-cli.test.ts"
+  - "packages/core/src/gate-providers.ts"
+  - "packages/core/test/gate-providers.test.ts"
   - "packages/action/src/gate.mjs"
   - "packages/action/src/gate-step.mjs"
+  - "packages/action/src/github.mjs"
+  - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
 adr: [ADR-277, ADR-235]
 enforcement: [lint, review]
@@ -13,21 +17,20 @@ enforcement: [lint, review]
 
 # No-regression gate contract
 
-The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. The verdict, its four conditions and its findings are fixed by ADR-277 and the `@neat.is/types` `gate.ts` schemas; this contract governs the seam the action reaches it through.
+The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. The verdict, its four built-in conditions and its findings are fixed by ADR-277 and the `@neat.is/types` `gate.ts` schemas; this contract governs the seam the action reaches it through, and the seam other checks add conditions through (section 5).
 
-## 1. The hidden `neat gate` verb
+## 1. The `neat gate` verb
+
+`neat gate` is public (Deniz, 2026-11-29): one verdict, one exit code. It has two forms. [`cli-surface.md`](./cli-surface.md) governs the ref form people and agents run (`neat gate [--base <ref>] [--head <ref>] ...`). This contract governs the checkout form neat-action shells to:
 
 ```
 neat gate --base <checkout> --head <checkout> \
   --max-files <N> --max-services <N> [--tests pass|fail]
 ```
 
-- **Hidden.** `gate` is an internal CI seam, the same way `assess` is ([`candidate-assessment.md`](./candidate-assessment.md)). It appears in no public help.
-  - It is not in `usage()` or in `QUERY_VERBS`, and it is not among the verbs [`cli-surface.md`](./cli-surface.md) lists. `cli-surface.md` is deliberately left unchanged.
-  - An audit test holds it out of `usage()` and `QUERY_VERBS`.
-  - A public `neat gate` verb is a separate `cli-surface.md` item and its own decision; the verb is promotable later without touching the action.
-- **Required flags.** `--base`, `--head` and the two ceilings are required; the ceilings are positive integers. `--tests` is the one optional flag: absent, the tests condition is `unknown`.
-- **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added.
+- **Which form.** When `--base` or `--head` names a directory, the verb is in the checkout form, and both must then be directories. A directory mixed with a ref is a usage error. The checkout form is byte-compatible with the hidden verb it replaces, so an action pinned to an older release keeps working.
+- **Required flags.** `--base`, `--head` and the two ceilings are required, and the ceilings are positive integers. `--tests` is the one optional flag: when it is absent, the tests condition is `unknown`. When it is present, the outcome is the caller's attestation (in CI, the workflow's test job), and the condition's detail says `(attested by caller, not run by NEAT)`. `--json` is refused here, because the output is already JSON.
+- **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added. The ref form does the same for the checkouts it writes.
 - **Usage errors.** A missing or malformed flag, or a checkout that is not a directory, exits 2.
 
 ## 2. Placement
@@ -35,7 +38,7 @@ neat gate --base <checkout> --head <checkout> \
 The code follows the layer contract ([`substrate.md`](./substrate.md), `layers.json`):
 
 - **`pr-verdict.ts` (queries).** `gateFromCheckouts` extracts the two checkouts into scratch graphs and assembles the verdict with `buildGateVerdict`, the same assembly the hosted `POST /pr-verdict` route (ADR-235) runs. The gate is computed one way for both paths.
-- **`gate-cli.ts` (surfaces).** The verb: flag parsing, producer silencing, the JSON print.
+- **`gate-cli.ts` (surfaces).** The verb: flag parsing, the two forms, turning refs into scratch checkouts (`materializeRef`, `mergeBaseOf` in `security-diff.ts`), producer silencing, and the output.
 
 ## 3. Isolation and output
 
@@ -56,3 +59,31 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **`fail`.** The gate runs, posts the four conditions, and fails the check when the verdict does not pass. A condition NEAT cannot evaluate counts as not passed (fail-closed), so a missing input never reads as a pass.
 
 In both `report` and `fail`, the comment shows all four conditions, so a repo sees the answers before it opts in to blocking. `tests-result` carries the workflow's test-job outcome (`success` is green, `failure` is red, anything else leaves the condition unknown), and `gate-max-files` / `gate-max-services` set the blast-radius ceiling. A full checkout (`fetch-depth: 0`) lets the action read the base commit; without it the gate is unevaluable and fails closed when it blocks.
+
+### The named check and merge on pass
+
+The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub check, and as an agent hook. On the GitHub side:
+
+- **The `NEAT gate` check.** When the gate runs and the token can write checks (`checks: write`), the action creates a completed check run named `NEAT gate` on the PR's head commit, so branch protection can require the gate by name, apart from whatever else the workflow job does. It concludes `success` only on a verdict that passed. A verdict that did not pass, or no verdict at all, concludes `failure` in `fail` mode and `neutral` in `report` mode. The summary is the same table as the comment. A token that can't write checks still gets the comment, and in `fail` mode the job's own result still carries the gate.
+- **`merge-on-pass`** (`off` by default, or `auto`). Merging on a passing gate is allowed by three routes: GitHub auto-merge, neat-action, or the agent (Deniz, 2026-11-29). With `auto`, a verdict that passed merges by the first route that applies:
+  1. **GitHub auto-merge** (squash). The action turns it on, and GitHub merges once every required check is green.
+  2. **neat-action, directly.** When GitHub refuses auto-merge because the pull request can already be merged (`clean status`, nothing pending), the action calls the merge API with squash, pinned to the head sha the gate checked. GitHub refuses that merge if the head has moved, so a newer commit can't ride the pass.
+
+  The log names the route that merged. Any other verdict, including none, turns auto-merge off and never reaches the merge API, so a later commit that doesn't pass can't merge on an earlier enable. Any other refusal from GitHub merges nothing and is logged. The route needs the repository to allow auto-merge (for route 1) and a token with `pull-requests: write` and `contents: write`.
+- NEAT never merges on a gate that failed or did not run. [`direction.md`](../direction.md) item 5 states the rule. The agent route is the agent's own merge command after the ship-gate hook has cleared it.
+
+## 5. Condition providers
+
+A check that needs more than the two graphs (running the repo's tests, booting the app, reading runtime data) adds its condition to the same verdict as a **condition provider** (`packages/core/src/gate-providers.ts`, queries layer). This amends ADR-277's "four conditions": the four built-ins are always present, and providers may add more. The workstream ADR records the amendment.
+
+- **The shape.** `GateConditionProvider { name, required, section?, run(ctx) }`. `run` gets a `GateContext { baseDir, headDir, baseGraph, headGraph, changedPaths }`, reads it only, and returns a `GateCondition` plus an optional `evidence` blob. The condition carries the provider's `name`, whatever name `run` returned.
+- **Where providers come from.** `gateFromCheckouts` runs the providers in the process-wide registry (`gateProviders`) unless the caller passes a `providers` list, after extraction, one at a time, in order. `buildGateVerdict` takes the outcomes as `extra`. The hosted `POST /pr-verdict` path passes none.
+- **`GateCondition.name`** is any non-empty string. `GateConditionNameSchema` keeps naming the four built-ins.
+- **Order.** The four built-ins come first, in their fixed order, then the added conditions in provider order.
+- **Required.** A required provider's condition must be `pass` for the verdict to pass. One that comes back `unknown` or `fail` fails the verdict.
+- **Not required.** A non-required provider's condition is listed and never affects `passed`.
+- **Fail closed on a throw.** A provider that throws becomes an `unknown` condition, so a required one fails the verdict. The other providers still run. The detail says the check errored and leaves out the error's message, because the verdict is posted on public pull requests and a message can quote source or a path.
+- **Replacing a built-in.** A provider named after a built-in (`tests`, say) replaces that condition in place, and always counts toward `passed`, whatever its `required` says. This is how the test run feeds the tests condition. With no provider registered, the verdict is the same four conditions it was before this section.
+- **One name, one provider.** The registry refuses to register a name twice, a run refuses a list that names one provider twice, and `buildGateVerdict` refuses `extra` conditions that share a name, a built-in's included. Every entry point holds one condition per name, so a direct caller can't build a verdict the gate's proof model doesn't describe.
+- **Evidence.** A provider that declares a `section` (`sandbox`, `proofs` or `sessions`) and returns `evidence` has the blob filed under that section, keyed by provider name (`gateEvidence`). Evidence never affects the verdict. It is what a stored gate run (`GateRunRecord` in `gate.ts`, `{ verdict, baseSha?, headSha?, computedAt?, sandbox?, proofs?, sessions? }`) carries next to the verdict. A provider that throws files no evidence.
+- **Open: coverage notes.** A check that ran but couldn't fully evaluate is ruled as not a fail (Deniz, 2026-11-29), and there is no field for it yet. Until there is, a provider returns `pass` and says what it couldn't cover in `detail`. The proposal is an optional `coverage` note on `GateCondition`, which is shown and never affects `passed`. That waits for the workstream ADR.
