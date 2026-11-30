@@ -6330,3 +6330,54 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 - Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
 - Open: the coverage-note field (decision 3).
+
+## ADR-290: Go reaches JS/TS parity: attached by eBPF, reachable at function grain
+
+### Status
+
+Proposed. Deniz's rulings of 2026-11-30, relayed by the orchestrator: Go at JS/TS parity in one pass, proven on a real Go service (fider, then mattermost) and checked by a second session.
+
+### Contracts
+
+`sdk-install.md` (the Go row and the delivery paragraph), `dependency-inventory.md` §5, `static-extraction.md` (symbol-edge extraction). Builds on ADR-232 (attachment by default), ADR-158 (symbol grain), ADR-184 and ADR-180 (Go SQL and GORM), ADR-285 (Python dependency reachability).
+
+### Context
+
+On main, Go is real on the static side and thin at runtime and at code grain:
+
+- **Attach.** `installers/go.ts` edits `go.mod` and writes `neat_otel.go` by default. Its `plan` takes no `PlanOptions`, so it never sees `sourceEdit` or `project`, and it sets no `OTEL_SERVICE_NAME`. The generated file sets a TracerProvider and wraps nothing, so an app that doesn't already use OpenTelemetry instrumentation libraries emits no spans. Only the first `cmd/*/main.go` is covered.
+- **Code grain.** `go-symbol-edges.ts` mints CALLS only for a bare call to a top-level function in the same file. `calls-into.ts` has no Go branch, so a Go module's advisory never gets past `imported`. OSV's `ecosystem_specific.imports[].symbols` are parsed (`advisories/normalize.ts`) and never used.
+- **Stdlib.** `go-mod.ts` leaves the standard library out of the inventory on purpose, because the toolchain that builds the binary isn't in the source.
+
+### Decision
+
+1. **Attach by eBPF, the ADR-232 default applied to Go.** On Linux, `neat` attaches OpenTelemetry Go automatic instrumentation (`go.opentelemetry.io/auto`, the `otel-go-instrumentation` binary) to the built service binary, editing no source. NEAT fetches the binary itself: the pinned release's image layer for the host architecture, from the registry by digest, sha256-checked, unpacked into `NEAT_HOME`, the same pattern as the Lean toolchain (ADR-281). It runs with root or `CAP_BPF`/`CAP_SYS_ADMIN`, so `neat` checks the privilege first. Without it, or on macOS or Windows, `neat` plans nothing for that Go service and says why in one line, naming `--source-edit` as the alternative. It never falls back to editing source.
+2. **`--source-edit` instruments in source, explicitly.** Only with the flag: NEAT adds the OpenTelemetry requires to `go.mod`, writes one `neat_otel.go` beside each `cmd/*/main.go` (and a root `main.go`), and wraps `net/http` handlers with `otelhttp` and `database/sql` opens with `otelsql` in the user's source. Every edit is listed in the plan output before it is applied, is idempotent, and is undone by the existing rollback patch (ADR-047). The call-site processor stamps SERVER spans as well as CLIENT and PRODUCER.
+3. **Service name and endpoint.** Both paths write `.env.neat` with `OTEL_SERVICE_NAME` (the registry's name for the service, as the Node and Python installers do) and `OTEL_EXPORTER_OTLP_ENDPOINT`, so spans arrive under the extracted service's name.
+4. **Go symbol edges.** Same-package calls across files resolve through a package symbol index, and `pkg.Func` calls resolve through the file's import binding (path or alias) to the target package's index. A method call resolves only when the receiver's type is a struct declared in the same package and the method is declared on it. A call on an interface, an embedded field's promoted method, a function value, or a receiver of unknown type stays unresolved.
+5. **Go dependency reachability.** First-party calls into a located module (Go module cache) become CALLS edges to the module's symbols, and package-internal edges come from the same producer, so a finding can reach `reachable`. A local that shadows an import binding is not that binding (the #1798 rule). When an OSV entry carries `imports[].symbols`, those are the authoritative fix targets. Otherwise the fix diff decides (ADR-285, #1799).
+6. **Stdlib advisories.** The stdlib version is read from `go.mod`'s `toolchain` line, else its `go` line as a floor, and every stdlib finding says "version inferred from go.mod". OSV lists it as package `stdlib` in the `Go` ecosystem, and its entries carry `imports[].path` and `symbols`, so a first-party call into an affected package function is matched without stdlib source. Methods on stdlib types follow decision 4 and stay unresolved. The `toolchain` package (the `go` command itself) is out of scope: it is build-time, not part of the service.
+7. **Breadth.** A Go outbound HTTP client recognizer (`http.Get`/`Post`/`Head`/`PostForm`, `http.NewRequest` and `NewRequestWithContext` into `Client.Do`, resty) on a real `.go` grammar branch, URL literals only. Go stack frames and the `/pkg/mod/` and GOROOT markers in `stacktrace.ts`. pgx/pgxpool, go-redis and the mongo driver, with Go driver rows in `compat.json`. gorilla/mux routes including `.Methods()` and `PathPrefix` subrouters.
+
+### What eBPF sees, and what it doesn't
+
+The pinned release instruments `net/http` (server and client) and `database/sql` for Go 1.19 through 1.27.0, plus gRPC and kafka-go. Native pgx, go-redis and the mongo driver are not instrumented, so their calls reach the graph from static extraction only. eBPF spans carry no `code.*` attributes. A SERVER span reaches file grain through the extracted route that matches it, and DB and HTTP client spans stay at service grain unless `--source-edit` is used. The app's own OpenTelemetry SDK, if it uses `go.opentelemetry.io/otel` below v1.33.0, is not supported under Go 1.24 or later.
+
+### Evidence
+
+Measured on 2026-11-30:
+
+- `go.opentelemetry.io/auto` v0.25.0 (published 2026-11-20) ships no release binaries. The image `ghcr.io/open-telemetry/opentelemetry-go-instrumentation/autoinstrumentation-go:v0.25.0` has index digest `sha256:f0dc11d3…`. Its last layer holds a statically linked `otel-go-instrumentation` (`CGO_ENABLED=0`). That layer is 35.8 MB for linux/amd64 (`sha256:d7fc39d1…`) and 32.7 MB for linux/arm64 (`sha256:a8dd9462…`), and it unpacks to 85.0 MB and 79.8 MB. Fetched anonymously from the registry with no Docker, the digests matched.
+- Upstream's documented requirements: Linux kernel 4.19 or later, root (or a privileged container with the host PID namespace), and `OTEL_GO_AUTO_TARGET_EXE` naming the binary.
+- OSV: `stdlib` at Go 1.22.0 returns 83 advisories. `GO-2024-2598` names `crypto/x509` with symbols `Certificate.Verify` and `Certificate.buildChains`.
+- On main, `installers/go.ts`'s `plan(serviceDir)` has no options parameter, and `go-mod.ts` skips the stdlib with a comment saying it won't guess the toolchain.
+
+Pending before this merges: the time from launch to the first exported span, measured on Linux in #1826's CI job.
+
+### Consequences
+
+- On a Linux box, a default `neat` run on a Go service yields spans with no source change. That is the path the fider and mattermost proof runs.
+- On a Mac, Go gets static extraction only unless the user passes `--source-edit`, and NEAT says so.
+- The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
+- A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
+- Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
