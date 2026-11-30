@@ -1,3 +1,4 @@
+import { buildIgnoreFile } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -88,7 +89,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       try {
         const dockerfile = path.join(scratch, 'Dockerfile')
         await fs.writeFile(dockerfile, plan.dockerfile)
-        await fs.writeFile(`${dockerfile}.dockerignore`, plan.dockerignore)
+        await fs.writeFile(`${dockerfile}.dockerignore`, await buildIgnoreFile(exec, ctx.headDir))
 
         const build = await buildImage(exec, { contextDir: ctx.headDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
         const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }

@@ -7,12 +7,15 @@ import {
   buildImage,
   createInternalNetwork,
   dockerAvailable,
+  imageRunsAsRoot,
+  UNPRIVILEGED_USER,
   removeContainer,
   removeImage,
   removeNetwork,
   type Exec,
   type SandboxLimits,
 } from './docker.js'
+import { buildIgnoreFile } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
 
@@ -177,10 +180,18 @@ export async function withSandboxedApp<T>(
           network,
           '--memory',
           '256m',
+          '--memory-swap',
+          '256m',
+          '--cpus',
+          '1',
+          '--pids-limit',
+          '128',
           '--cap-drop',
           'ALL',
           '--security-opt',
           'no-new-privileges',
+          '--user',
+          'node',
           DRIVER_IMAGE,
           'node',
           '-e',
@@ -209,12 +220,12 @@ export async function withSandboxedApp<T>(
   }
 
   try {
-    let dockerfile = repoDockerfile
-    if (!useRepoDockerfile && planned.ok) {
-      dockerfile = path.join(scratch, 'Dockerfile')
-      await fs.writeFile(dockerfile, planned.plan.dockerfile)
-      await fs.writeFile(`${dockerfile}.dockerignore`, planned.plan.dockerignore)
-    }
+    // The Dockerfile is always built from the scratch directory, the repo's own included, so
+    // the ignore file beside it is ours. BuildKit reads `<Dockerfile>.dockerignore` first.
+    const dockerfile = path.join(scratch, 'Dockerfile')
+    if (useRepoDockerfile) await fs.copyFile(repoDockerfile, dockerfile)
+    else if (planned.ok) await fs.writeFile(dockerfile, planned.plan.dockerfile)
+    await fs.writeFile(`${dockerfile}.dockerignore`, await buildIgnoreFile(exec, dir))
     const build = await buildImage(exec, { contextDir: dir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
@@ -222,7 +233,9 @@ export async function withSandboxedApp<T>(
     if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
     const env = { PORT: String(port), ...(appConfig.env ?? {}) }
     const started = Date.now()
-    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits }), {
+    // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
+    const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
+    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
     if (start.code !== 0) return fail('start-failed', 'the app container did not start')

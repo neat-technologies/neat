@@ -170,6 +170,8 @@ export function appArgs(opts: {
   command: string[] | null
   env: Record<string, string>
   limits: SandboxLimits
+  // Run as this user, overriding the image's own. Set when the image declares none.
+  user?: string
 }): string[] {
   const { limits } = opts
   return [
@@ -191,8 +193,28 @@ export function appArgs(opts: {
     'ALL',
     '--security-opt',
     'no-new-privileges',
+    ...(opts.user ? ['--user', opts.user] : []),
     ...Object.entries(opts.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
     opts.image,
     ...(opts.command ?? []),
   ]
+}
+
+// The unprivileged user a container is forced to when its image would run as root.
+export const UNPRIVILEGED_USER = '65534:65534'
+
+/**
+ * Whether an image runs as root: it declares no user, or declares root. A planned image always
+ * declares an unprivileged user. A repo's own Dockerfile may not, and then the sandbox does not
+ * let it keep root. An image that cannot be inspected is treated as root.
+ */
+export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolean> {
+  try {
+    const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Config.User}}', image], { timeoutMs: 30_000 })
+    const user = inspected.code === 0 ? inspected.stdout.trim() : ''
+    const name = user.split(':')[0] ?? ''
+    return name === '' || name === 'root' || name === '0'
+  } catch {
+    return true
+  }
 }
