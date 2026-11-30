@@ -2,14 +2,16 @@
 
 import { useRouter } from 'next/navigation'
 import {
-  GitBranchIcon,
-  ShieldIcon,
+  NewspaperIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
   SearchIcon,
   SettingsIcon,
   ShuffleIcon,
-  PlugIcon,
+  GaugeIcon,
   ScrollTextIcon,
+  GitPullRequestIcon,
+  BotIcon,
 } from 'lucide-react'
 import {
   Sidebar,
@@ -33,14 +35,16 @@ import { NAV_GROUPS, NAV_ROUTES, type NavId } from '../../lib/nav'
 // SaaS shell the redo is built around.
 
 const ICONS: Record<NavId, React.ComponentType<{ className?: string }>> = {
-  graph: GitBranchIcon,
-  divergences: ShuffleIcon,
-  policies: ShieldIcon,
+  graph: NewspaperIcon,
   incidents: TriangleAlertIcon,
-  connectors: PlugIcon,
+  prs: GitPullRequestIcon,
+  policies: ShieldCheckIcon,
+  connectors: GaugeIcon,
+  agents: BotIcon,
+  settings: SettingsIcon,
+  divergences: ShuffleIcon,
   logs: ScrollTextIcon,
   find: SearchIcon,
-  settings: SettingsIcon,
 }
 
 interface PageSidebarProps {
@@ -77,7 +81,7 @@ export function PageSidebar({ active, onNavigate, badges = {} }: PageSidebarProp
                     <SidebarMenuItem key={item.id}>
                       <SidebarMenuButton
                         isActive={active === item.id}
-                        tooltip={isTodo ? `${item.label} — coming soon` : item.label}
+                        tooltip={isTodo ? `${item.label}, not built yet` : item.label}
                         // #697: every nav entry is a normal, clickable button —
                         // todo-marked siblings route through to StubPage's
                         // honest "here's what's coming" copy (web-completeness
@@ -93,7 +97,7 @@ export function PageSidebar({ active, onNavigate, badges = {} }: PageSidebarProp
                         <span>{item.label}</span>
                         {isTodo && (
                           <span className="ml-auto text-[10px] uppercase tracking-wider text-muted-foreground group-data-[collapsible=icon]:hidden">
-                            soon
+                            not built
                           </span>
                         )}
                       </SidebarMenuButton>

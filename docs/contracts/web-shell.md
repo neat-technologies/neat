@@ -17,7 +17,7 @@ governs:
   - "packages/web/app/settings/**"
   - "packages/web/app/logs/**"
   - "packages/web/app/components/ConnectorsPage.tsx"
-adr: [ADR-097, ADR-101, ADR-056, ADR-057, ADR-062, ADR-132, ADR-135, ADR-137]
+adr: [ADR-097, ADR-101, ADR-056, ADR-057, ADR-062, ADR-132, ADR-135, ADR-137, ADR-284]
 enforcement: [lint, review]
 ---
 
@@ -58,17 +58,28 @@ The switcher is client-side aggregation over independent per-daemon endpoints; n
 
 ## 4. The page set
 
-Each sidebar page maps to a shipped capability. No page promises a feature that is not there (#26).
+The sidebar is the page set Deniz ruled on 2026-11-30 (ADR-284), in three groups:
 
-- **Graph** — the spatial canvas (governed by [`canvas-layout.md`](./canvas-layout.md) and [`file-awareness.md`](./file-awareness.md)). The spine.
-- **Divergences** — a list/table over `get_divergences`, a peer query view (§6). A row focuses that pair on the graph.
-- **Incidents** — the OTel error-events table that exists today. A thin surface earns a top-level slot only if it carries enough real data to justify one; otherwise it folds into a graph filter/panel rather than shipping half-empty (#26).
-- **Policies** — the rule list plus the violation view live and the enforcement layer as preview (§7).
-- **Connectors** — a read-only status view over the connectors plane's OBSERVED sources: id, provider, the credential's redacted env-ref pointer, and live status (idle / polling·healthy / error / stale), same STALE vocabulary as the canvas legend (ADR-137). The re-test action renders `preview` — it has no REST path yet, the same disabled-with-intent discipline §7 already holds for Policies' enforcement layer. No in-GUI add form; credentials stay CLI-only.
-- **Find** — the ⌘K command palette (§5) plus `semantic_search`.
-- **Settings / Project** — three real, consolidated sections, each the same code path its scattered counterpart already used, not a link out to it (ADR-135): the project switcher (the same `selectProfile` action `TopBar`'s popover calls), daemon/SSE connection state (a live `/api/health` poll + SSE state, mirroring `StatusBar`), and the bearer token (masked status, a validate-before-store update, and a real clear — the same `lib/active-profile.ts` functions `/login` and `StatusBar`'s sign-out already use).
+**Monitor**
+- **News** is the graph canvas (governed by [`canvas-layout.md`](./canvas-layout.md) and [`file-awareness.md`](./file-awareness.md)). The base repo serves no change feed, so News is the live graph and nothing else. A feed joins it when the daemon serves one.
+- **Incidents** is the OTel error-events table that exists today.
+- **Pull requests** is the home of the gate verdict: every condition with its status, the findings, and the sandbox, proof and agent-session results. Until the daemon serves a verdict it is a page that says it is not built.
 
-STALE is a legend entry and an edge style, not a live decay surface — no edges animate going stale (auto-decay is not wired into the daemon). There is no one-click deploy/sync hero; those stay CLI-level.
+**Govern**
+- **Guardrails** is the rule list plus the violation view live and the enforcement layer as preview (§7). It is the page that was called Policies.
+- **Instrumentation** is the read-only status view over the connectors plane's OBSERVED sources: id, provider, the credential's redacted env-ref pointer, and live status (idle / polling·healthy / error / stale), same STALE vocabulary as the canvas legend (ADR-137). The re-test action renders `preview`. No in-GUI add form; credentials stay CLI-only. It is the page that was called Connectors.
+
+**Work**
+- **Agents** is where agent sessions are listed against the files they changed. Until the daemon serves sessions it is a page that says it is not built.
+- **Settings** has three real, consolidated sections, each the same code path its scattered counterpart already used, not a link out to it (ADR-135): the project switcher (the same `selectProfile` action `TopBar`'s popover calls), daemon/SSE connection state (a live `/api/health` poll + SSE state, mirroring `StatusBar`), and the bearer token (masked status, a validate-before-store update, and a real clear).
+
+**A page whose capability is not served yet is allowed, on two conditions.** It is marked "not built" in the sidebar, and the page itself says plainly what it will show and that nothing on it is live. It carries no control that looks live. No other page may promise a feature that is not there (#26).
+
+**Pages that left the sidebar.** Divergences, Logs and Find are not in the menu. Their code stays, and the ⌘K palette (§5) still jumps to each, so none is unreachable. Whether they are removed, or folded into a page above, is not decided here.
+
+**No organisation switcher.** The design shows one. The base repo is single-user and local and has no organisations, so the shell does not draw one. The project switcher (§3) stays in the topbar.
+
+STALE is a legend entry and an edge style, not a live decay surface. There is no one-click deploy/sync hero; those stay CLI-level.
 
 ## 5. ⌘K command palette
 
@@ -114,7 +125,7 @@ The runtime-led core — the canvas, the two-mode observed-overlay ([`canvas-lay
 
 `it.todo` block in `contracts.test.ts` for ADR-097, layered on the existing web-shell checks:
 
-- The sidebar renders the page set; every entry routes to a shipped page or is explicitly disabled with affordance (no empty handler, #26).
+- The sidebar renders exactly News, Incidents, Pull requests, Guardrails, Instrumentation, Agents, Settings, in that order (ADR-284; `packages/web/test/nav-reachability.test.tsx`). Every entry routes to a shipped page, or to a page marked not built that says so (no empty handler, #26). Divergences, Logs and Find are absent from the sidebar and present in the palette.
 - No nav page named or routed for blast-radius, dependencies, or root-cause — they are inspector actions that focus the canvas.
 - AppShell resolves the active **profile** via URL → localStorage → daemon discovery → `null`, with no `default` literal (inherits #27 as amended under ADR-101); the switcher lists profiles discovered from `~/.neat/daemons/*.json` (local) / the platform list (hosted) and targets each profile's `endpoint` at the daemon root (no `/projects/:name`); `stopped` / unreachable profiles are shown but never auto-selected (#419).
 - The Policies page wires the violation view to `check_policies` / `evaluateAllPolicies`, and renders the gate / block / approve-reject / would-violate / block-on-promotion surfaces as `disabled` / `preview` (regex-check for the preview affordance on the acting controls; assert none carry a live POST handler).

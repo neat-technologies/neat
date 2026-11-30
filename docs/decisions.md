@@ -6292,3 +6292,40 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(b) No aliasing.** `prod` and `production` are two environments; only case is folded. He chose this over a built-in alias table and over a per-project alias list.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
+
+## ADR-284: The web shell's page set is News, Incidents, Pull requests, Guardrails, Instrumentation, Agents, Settings
+
+**Status:** Proposed. The ruling is Deniz's, given in the GTM session on 2026-11-30 and relayed to this work. His merge of this record is the acceptance.
+
+**Contracts:** rewrites [`web-shell.md`](contracts/web-shell.md) §4. Replaces the page set ADR-097 set. The rest of ADR-097 stands.
+
+### Context
+
+ADR-097 set the sidebar as Graph, Divergences, Incidents, Policies, Connectors, Find and Settings, with Logs added later. Deniz picked a dashboard design, "NEAT on Astryx", whose sidebar is News, Incidents, Pull requests, Guardrails, Instrumentation, Agents and Settings, with an organisation switcher. The difference was put to him as a question.
+
+**Ruled (Deniz, 2026-11-30):** "Replace with the design's." The option he picked said that Graph, Divergences, Connectors and Find leave the menu or fold into the new pages.
+
+### Decision
+
+1. **The sidebar is the design's seven pages**, grouped as the design groups them: Monitor (News, Incidents, Pull requests), Govern (Guardrails, Instrumentation), Work (Agents, Settings).
+2. **Where today's pages go:**
+   - Graph becomes News. The base repo serves no change feed, so News is the graph canvas alone.
+   - Policies becomes Guardrails, unchanged apart from its name.
+   - Connectors becomes Instrumentation, unchanged apart from its name.
+   - Incidents and Settings stay.
+   - Divergences, Logs and Find leave the menu. Their code is kept and the ⌘K palette still reaches them.
+3. **Pull requests and Agents are marked not built** until the daemon serves a gate verdict and agent sessions. `web-shell.md` §4 said every page maps to a shipped capability, so it now allows a page that is marked not built and says so on the page itself, and nothing else.
+4. **No organisation switcher.** The base repo is single-user and local. There is nothing to switch between, so the shell does not draw one.
+
+### Not decided here
+
+- Whether Divergences, Logs and Find are deleted, or folded into one of the seven pages. Logs was not named in the option Deniz picked; it leaves the menu because the design's page set has no place for it.
+- What News shows beyond the graph.
+
+### Consequences
+
+- The sidebar matches the design on day one, with two of its seven entries marked not built.
+- The graph is no longer named in the menu. A person looking for it finds it under News.
+- Three pages are reachable only from the palette until their removal or folding is ruled on.
+- The gate verdict has one home, Pull requests. The Gate page built for #1774 moves there and does not get a sidebar entry of its own.
+

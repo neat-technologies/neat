@@ -76,7 +76,7 @@ export function PoliciesPage({ project, onNodeSelect, onNavigateGraph }: Policie
   return (
     <div className="page-scroll">
       <header className="page-head">
-        <h1 className="page-title">Policies</h1>
+        <h1 className="page-title">Guardrails</h1>
         <p className="page-sub">
           The rules from <code>policy.json</code>, pinned into your agent&apos;s
           context so it works inside the lines. The rule list and the violation

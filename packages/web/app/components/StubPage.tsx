@@ -3,20 +3,26 @@
 import { Badge } from '@/components/ui/badge'
 import { ALL_NAV, type NavId } from '../../lib/nav'
 
-// A clearly-marked TODO page for sibling capabilities not yet built in the
-// GUI-redo core. web-completeness #26: this is not a stub pretending to
-// work — it states plainly that the surface isn't built yet and points at
-// what it will be. No live-looking controls that do nothing.
-//
-// Every nav entry has graduated to a real page as of ADR-135 (Settings was
-// the last `kind: 'todo'`) — this component has no live caller today, kept
-// as the mechanism for whichever page lands next.
+// A page whose capability is not built yet. web-completeness #26: this is
+// not a stub pretending to work. It says plainly that the surface is not
+// built, and what it will show when it is. No live-looking controls.
 
 interface StubPageProps {
   id: NavId
 }
 
-const COPY: Partial<Record<NavId, { lede: string; detail: string }>> = {}
+const COPY: Partial<Record<NavId, { lede: string; detail: string }>> = {
+  prs: {
+    lede: 'The gate verdict on a change, check by check.',
+    detail:
+      'This page will show the latest gate verdict: every condition with its status, the findings with their locus, and the sandbox, proof and agent-session results. Nothing is shown here until the daemon serves a verdict.',
+  },
+  agents: {
+    lede: 'Agent sessions linked to the files they changed.',
+    detail:
+      'This page will list the agent sessions NEAT recorded and the files each one changed. Nothing is shown here until the daemon serves sessions.',
+  },
+}
 
 export function StubPage({ id }: StubPageProps) {
   const item = ALL_NAV.find((n) => n.id === id)
@@ -33,10 +39,7 @@ export function StubPage({ id }: StubPageProps) {
       <section className="page-section">
         <div className="stub-note">
           <p>{copy?.detail}</p>
-          <p className="stub-foot">
-            The graph canvas and its live overlay shipped first; pages like
-            this one are landing next.
-          </p>
+          <p className="stub-foot">Nothing on this page is live yet.</p>
         </div>
       </section>
     </div>

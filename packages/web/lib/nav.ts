@@ -1,65 +1,45 @@
-// The page set for the multi-page SaaS shell (web-shell / IA ADR). The graph
-// is one spatial view among list/table views — that's what deflates the
-// "cram everything on the canvas" slop pressure.
+// The page set for the web shell (web-shell.md section 4, ADR-284).
 //
-// Spine framing (locked spec, lead-05/06): NEAT IS the fused graph as the
-// agent's eyes — code + observed runtime in one file-grained model. Divergence
-// is one peer query that falls out of it, NOT the headline; it sits in the
-// query family alongside the node-scoped root-cause / blast / deps actions.
-//
-// `kind: 'page'` is a real, shipped capability. `kind: 'todo'` is a sibling
-// page explicitly marked as not-yet-built — it's still a normal, clickable
-// nav entry (#697): it routes through like any other page, landing on
-// StubPage's honest "here's what's coming" copy instead of the real surface.
-// web-completeness #26 is satisfied by that placeholder being real and wired,
-// not by disabling the entry.
+// `kind: 'page'` is a real, shipped surface. `kind: 'todo'` is a page whose
+// capability is not built yet. It is still a normal, clickable entry (#697):
+// it lands on StubPage, which says so plainly. web-completeness #26 is
+// satisfied by that placeholder being real and wired, not by disabling it.
 
 export type NavId =
   | 'graph'
-  | 'divergences'
-  | 'policies'
   | 'incidents'
+  | 'prs'
+  | 'policies'
   | 'connectors'
+  | 'agents'
+  | 'settings'
+  | 'divergences'
   | 'logs'
   | 'find'
-  | 'settings'
 
 export interface NavItem {
   id: NavId
   label: string
   /** one-line description shown in the command palette */
   hint: string
-  /** 'page' = wired this redo; 'todo' = sibling, reachable via StubPage */
+  /** 'page' = a real surface; 'todo' = reachable, and says plainly it is not built yet (StubPage) */
   kind: 'page' | 'todo'
 }
 
-// Order carries nav weight: the fused Graph leads (the model is the product).
-// Divergences is demoted to a peer query view, not the marquee.
+// The sidebar (web-shell.md section 4, ADR-284): News, Incidents, Pull
+// requests, Guardrails, Instrumentation, Agents, Settings.
+//
+// The ids are the ones the shell already switches on, so three entries carry
+// an id from the page that now sits behind the label: `graph` is News (the
+// graph canvas), `policies` is Guardrails, `connectors` is Instrumentation.
 export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
-    label: 'Graph',
+    label: 'Monitor',
     items: [
       {
         id: 'graph',
-        label: 'Graph',
-        hint: 'The fused graph — what your system is and does, unified',
-        kind: 'page',
-      },
-    ],
-  },
-  {
-    label: 'Queries',
-    items: [
-      {
-        id: 'divergences',
-        label: 'Divergences',
-        hint: 'Where a declared relationship and its observed twin diverge',
-        kind: 'page',
-      },
-      {
-        id: 'policies',
-        label: 'Policies',
-        hint: 'Rules that currently flag nodes/edges (enforcement is preview)',
+        label: 'News',
+        hint: 'The live graph of your system: code and observed runtime in one view',
         kind: 'page',
       },
       {
@@ -69,27 +49,38 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
         kind: 'page',
       },
       {
-        id: 'connectors',
-        label: 'Connectors',
-        hint: 'Configured connectors and their poll health (credentials never shown)',
+        id: 'prs',
+        label: 'Pull requests',
+        hint: 'The gate verdict on a change, check by check',
+        kind: 'todo',
+      },
+    ],
+  },
+  {
+    label: 'Govern',
+    items: [
+      {
+        id: 'policies',
+        label: 'Guardrails',
+        hint: 'Rules that currently flag nodes/edges (enforcement is preview)',
         kind: 'page',
       },
       {
-        id: 'logs',
-        label: 'Logs',
-        hint: 'Native OTLP logs and connector-sourced records, one filterable surface',
+        id: 'connectors',
+        label: 'Instrumentation',
+        hint: 'Configured connectors and their poll health (credentials never shown)',
         kind: 'page',
       },
     ],
   },
   {
-    label: 'Workspace',
+    label: 'Work',
     items: [
       {
-        id: 'find',
-        label: 'Find',
-        hint: 'Jump to a node, file, or page · ⌘K',
-        kind: 'page',
+        id: 'agents',
+        label: 'Agents',
+        hint: 'Agent sessions linked to the files they changed',
+        kind: 'todo',
       },
       {
         id: 'settings',
@@ -101,7 +92,31 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
 ]
 
-export const ALL_NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items)
+// Pages that left the sidebar under ADR-284 and are not folded into another
+// page. Their code is kept and the command palette still jumps to them, so
+// none is unreachable while their removal is undecided.
+export const OFF_MENU: NavItem[] = [
+  {
+    id: 'divergences',
+    label: 'Divergences',
+    hint: 'Where a declared relationship and its observed twin diverge',
+    kind: 'page',
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    hint: 'Native OTLP logs and connector-sourced records, one filterable surface',
+    kind: 'page',
+  },
+  {
+    id: 'find',
+    label: 'Find',
+    hint: 'Jump to a node, file, or page · ⌘K',
+    kind: 'page',
+  },
+]
+
+export const ALL_NAV: NavItem[] = [...NAV_GROUPS.flatMap((g) => g.items), ...OFF_MENU]
 
 // Most nav ids are views AppShell switches between in place (graph, divergences,
 // …) via its `onNavigate` callback. A few are standalone Next routes instead

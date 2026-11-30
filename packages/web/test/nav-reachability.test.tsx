@@ -19,7 +19,8 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PageSidebar } from '../app/components/PageSidebar'
 import { CommandPalette } from '../app/components/CommandPalette'
-import { ALL_NAV } from '../lib/nav'
+import { ALL_NAV, NAV_GROUPS } from '../lib/nav'
+import { StubPage } from '../app/components/StubPage'
 
 function renderSidebar() {
   const onNavigate = vi.fn()
@@ -50,12 +51,64 @@ describe('#697 — nav.ts: incidents is promoted off the todo list', () => {
     expect(ALL_NAV.find((n) => n.id === 'find')?.kind).toBe('page')
   })
 
-  // ADR-135: Settings was the last `kind: 'todo'` entry — every sidebar
-  // entry is now a real page. StubPage has no live caller left (kept as the
-  // mechanism for whichever page lands next).
-  it('Settings is kind "page" (real, consolidated surface); no nav entry is still marked todo', () => {
+  // ADR-284: Settings is a real page. The only entries still marked todo are
+  // the two pages whose capability is not served yet.
+  it('Settings is kind "page"; only Pull requests and Agents are marked todo', () => {
     expect(ALL_NAV.find((n) => n.id === 'settings')?.kind).toBe('page')
-    expect(ALL_NAV.filter((n) => n.kind === 'todo')).toHaveLength(0)
+    expect(ALL_NAV.filter((n) => n.kind === 'todo').map((n) => n.id)).toEqual(['prs', 'agents'])
+  })
+})
+
+// ADR-284: the sidebar is the design's page set. Divergences, Logs and Find
+// left the menu but keep their code, and the palette still reaches them.
+describe('ADR-284: the page set', () => {
+  it('the sidebar lists News, Incidents, Pull requests, Guardrails, Instrumentation, Agents, Settings, in that order', () => {
+    expect(NAV_GROUPS.flatMap((g) => g.items.map((i) => i.label))).toEqual([
+      'News',
+      'Incidents',
+      'Pull requests',
+      'Guardrails',
+      'Instrumentation',
+      'Agents',
+      'Settings',
+    ])
+  })
+
+  it('Divergences, Logs and Find are not in the sidebar', () => {
+    renderSidebar()
+    for (const label of ['Divergences', 'Logs', 'Find', 'Graph', 'Policies', 'Connectors']) {
+      expect(screen.queryByRole('button', { name: new RegExp(`^${label}$`) })).toBeNull()
+    }
+  })
+
+  it('the palette still jumps to Divergences, Logs and Find', async () => {
+    const onNavigate = vi.fn()
+    render(
+      <CommandPalette open onOpenChange={vi.fn()} project="brief" onNavigate={onNavigate} onNodeSelect={vi.fn()} />,
+    )
+    expect(await screen.findByText('Logs')).toBeInTheDocument()
+    expect(screen.getByText('Find')).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByText('Divergences'))
+    expect(onNavigate).toHaveBeenCalledWith('divergences')
+  })
+
+  it('Pull requests is clickable, marked not built, and lands on a page that says so', async () => {
+    const { onNavigate } = renderSidebar()
+    const button = screen.getByRole('button', { name: /Pull requests/ })
+    expect(button).not.toHaveAttribute('disabled')
+    expect(button.textContent).toMatch(/not built/i)
+    await userEvent.setup().click(button)
+    expect(onNavigate).toHaveBeenCalledWith('prs')
+
+    render(<StubPage id="prs" />)
+    expect(screen.getByText('not built yet')).toBeInTheDocument()
+    expect(screen.getByText(/Nothing is shown here until the daemon serves a verdict/)).toBeInTheDocument()
+  })
+
+  it('Agents lands on a page that says it is not built', () => {
+    render(<StubPage id="agents" />)
+    expect(screen.getByText('not built yet')).toBeInTheDocument()
+    expect(screen.getByText(/Nothing is shown here until the daemon serves sessions/)).toBeInTheDocument()
   })
 })
 
@@ -112,7 +165,7 @@ describe('#804 — CommandPalette agrees with the sidebar on standalone routes',
     expect(onNavigate).not.toHaveBeenCalledWith('incidents')
   })
 
-  it('selecting an in-shell page (Graph) still uses onNavigate, not a route push', async () => {
+  it('selecting an in-shell page (News) still uses onNavigate, not a route push', async () => {
     const onNavigate = vi.fn()
     render(
       <CommandPalette
@@ -124,7 +177,7 @@ describe('#804 — CommandPalette agrees with the sidebar on standalone routes',
       />,
     )
     const user = userEvent.setup()
-    await user.click(await screen.findByText('Graph'))
+    await user.click(await screen.findByText('News'))
 
     expect(onNavigate).toHaveBeenCalledWith('graph')
     expect(pushMock).not.toHaveBeenCalled()

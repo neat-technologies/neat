@@ -78,7 +78,7 @@ export function ConnectorsPage({ project }: ConnectorsPageProps) {
   return (
     <div className="page-scroll">
       <header className="page-head">
-        <h1 className="page-title">Connectors</h1>
+        <h1 className="page-title">Instrumentation</h1>
         <p className="page-sub">
           Every edge in the graph carries provenance — a connector is an OBSERVED source, the
           same standing OTLP ingest has. This is that source&apos;s own health: configured,
