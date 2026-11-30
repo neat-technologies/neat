@@ -259,6 +259,8 @@ export function railsSchemaEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // Ruby only. Parsing another language as Ruby can abort the process in tree-sitter-ruby's native scanner (#1821).
+  if (path.extname(file.path) !== '.rb') return []
   if (!AR_SCHEMA_RE.test(file.content)) return []
   const tree = parseSource(makeRubyParser(), file.content)
   const out: ExternalEndpoint[] = []
@@ -299,6 +301,8 @@ export function railsSchemaForeignKeys(
   file: SourceFile,
   serviceDir: string,
 ): TableReference[] {
+  // Ruby only. Parsing another language as Ruby can abort the process in tree-sitter-ruby's native scanner (#1821).
+  if (path.extname(file.path) !== '.rb') return []
   if (!AR_SCHEMA_RE.test(file.content)) return []
   const tree = parseSource(makeRubyParser(), file.content)
   const out: TableReference[] = []
@@ -407,6 +411,8 @@ export function railsModelEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // Ruby only. Parsing another language as Ruby can abort the process in tree-sitter-ruby's native scanner (#1821).
+  if (path.extname(file.path) !== '.rb') return []
   const tree = parseSource(makeRubyParser(), file.content)
   const out: ExternalEndpoint[] = []
   const seen = new Set<string>()
@@ -449,6 +455,8 @@ export function railsModelForeignKeys(
   file: SourceFile,
   serviceDir: string,
 ): TableReference[] {
+  // Ruby only. Parsing another language as Ruby can abort the process in tree-sitter-ruby's native scanner (#1821).
+  if (path.extname(file.path) !== '.rb') return []
   const tree = parseSource(makeRubyParser(), file.content)
   const out: TableReference[] = []
   const seen = new Set<string>()

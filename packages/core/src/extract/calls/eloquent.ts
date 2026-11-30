@@ -338,6 +338,8 @@ export function laravelMigrationEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // PHP only. Another language parsed as PHP is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.php') return []
   if (!LARAVEL_SCHEMA_RE.test(file.content)) return []
   const tree = parseSource(makePhpParser(), file.content)
   const out: ExternalEndpoint[] = []
@@ -392,6 +394,8 @@ export function laravelMigrationForeignKeys(
   file: SourceFile,
   serviceDir: string,
 ): TableReference[] {
+  // PHP only. Another language parsed as PHP is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.php') return []
   if (!LARAVEL_SCHEMA_RE.test(file.content)) return []
   const tree = parseSource(makePhpParser(), file.content)
   const out: TableReference[] = []
@@ -553,6 +557,8 @@ export function laravelModelEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // PHP only. Another language parsed as PHP is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.php') return []
   const tree = parseSource(makePhpParser(), file.content)
   const out: ExternalEndpoint[] = []
   const seen = new Set<string>()
@@ -595,6 +601,8 @@ export function laravelModelForeignKeys(
   file: SourceFile,
   serviceDir: string,
 ): TableReference[] {
+  // PHP only. Another language parsed as PHP is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.php') return []
   const tree = parseSource(makePhpParser(), file.content)
   const out: TableReference[] = []
   const seen = new Set<string>()
