@@ -125,7 +125,9 @@ The OTLP receiver lives on its own port (`:4318`) — not part of the REST API.
 
 ## SSE endpoint
 
-`GET /events` — Server-Sent Events stream per ADR-051 (frontend-facing API contract). The taxonomy includes ten types after ADR-221 added `incident` and ADR-279 added `finding`; see [`frontend-api.md`](./frontend-api.md). An `extraction-complete` payload is `{ project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`. The removal counts are the nodes and edges the pass dropped, counted from the graph's own drop events, for the full extract and the watch re-extract alike.
+`GET /events` — Server-Sent Events stream per ADR-051 (frontend-facing API contract). The taxonomy includes ten types after ADR-221 added `incident` and ADR-279 added `finding`; see [`frontend-api.md`](./frontend-api.md).
+
+An `extraction-complete` frame on `/events` carries `{ project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`. The removal counts are the nodes and edges the pass dropped, counted from the graph's own drop events, for the full extract and the watch re-extract alike.
 
 `GET /incident-triggers` — incident-only stream for the hosted Sniper bridge, also available on the legacy `/projects/:project/incident-triggers` mount. It requires a dedicated stream bearer distinct from the general daemon bearer, carries bounded source-free `IncidentEventPayload` fields, and attests stream scope, resolved project, and replay completeness only when the durable incident ledger is enabled. It never carries the other `/events` types; see [`incident-trigger-stream.md`](./incident-trigger-stream.md).
 
