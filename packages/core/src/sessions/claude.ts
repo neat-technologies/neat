@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { redactSecretValues } from '../credential-scrub.js'
+import { redactSecretValues, relativizeHomePaths } from '../credential-scrub.js'
 import type { FileTouch, ParsedSession, TouchAction } from './model.js'
 
 // Parse one Claude Code session transcript (ADR-287). Claude Code writes one
@@ -86,7 +86,12 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
   // that collide on the resolved path.
   const byAbs = new Map<string, Partial<Record<TouchAction, number>>>()
   for (const [raw, counts] of byRawPath) {
-    const abs = path.isAbsolute(raw) ? raw : cwd ? path.resolve(cwd, raw) : raw
+    let abs: string
+    if (path.isAbsolute(raw)) abs = raw
+    else if (cwd) abs = path.resolve(cwd, raw)
+    // A relative path with no session cwd: drop it rather than resolve it against
+    // the daemon's own cwd, which would link the wrong file.
+    else continue
     const merged = byAbs.get(abs) ?? {}
     for (const [action, n] of Object.entries(counts)) {
       merged[action as TouchAction] = (merged[action as TouchAction] ?? 0) + (n ?? 0)
@@ -99,7 +104,7 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
     agent: 'claude-code',
     sessionId: id,
     ...(gitBranch ? { gitBranch: redactSecretValues(gitBranch) } : {}),
-    ...(title ? { title: redactSecretValues(title) } : {}),
+    ...(title ? { title: relativizeHomePaths(redactSecretValues(title)) } : {}),
     ...(minTs ? { startedAt: minTs } : {}),
     ...(maxTs ? { endedAt: maxTs } : {}),
     messageCount,

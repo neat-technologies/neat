@@ -46,7 +46,7 @@ Recording is off unless the user enables it (`sessionRecordingEnabled`, fail-clo
 
 ## 5. Scrub and `.env`
 
-Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
+Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. The title additionally passes `relativizeHomePaths`, which rewrites an absolute home path to `~` so a title that quotes one carries no username. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
 
 ## 6. Retention and local-only
 
@@ -54,7 +54,7 @@ A session whose last activity is older than the retention window is not ingested
 
 ## 7. Sources
 
-- Claude Code: one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), resolved against the line's `cwd`.
+- Claude Code: one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), resolved against the session's `cwd`; a relative path with no `cwd` is dropped rather than resolved against the daemon's own directory.
 - Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `rollout-*.jsonl`. The adapter that reads both lands in PR 3; this PR reads Claude Code only.
 - MCP: an agent submits its own session through the submit tool (lands in PR 2).
 

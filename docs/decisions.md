@@ -6336,7 +6336,7 @@ The transcripts already exist locally, in two shapes reproduced before this reco
 ### Consequences
 
 - The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
-- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): additive, no persist migration.
+- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
 - Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
 - Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
 - Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.

@@ -48,6 +48,33 @@ describe('parseClaudeSession', () => {
     expect(s!.title).not.toContain(token)
   })
 
+  it('scrubs a credential-shaped session id and git branch', () => {
+    const token = 'ghp_0123456789012345678901234567890123456789'
+    const content = jsonl([
+      { type: 'assistant', sessionId: token, gitBranch: `feature/${token}`, timestamp: '2026-11-30T10:00:00.000Z', message: { content: [] } },
+    ])
+    const s = parseClaudeSession(content, 'f')
+    expect(s!.sessionId).toContain('[REDACTED]')
+    expect(s!.sessionId).not.toContain(token)
+    expect(s!.gitBranch).toContain('[REDACTED]')
+    expect(s!.gitBranch).not.toContain(token)
+  })
+
+  it('relativizes a home path in the title, dropping the username', () => {
+    const content = jsonl([{ type: 'ai-title', sessionId: 's', aiTitle: 'edit /Users/alice/proj/src/x.ts' }])
+    const s = parseClaudeSession(content, 'f')
+    expect(s!.title).toBe('edit ~/proj/src/x.ts')
+    expect(s!.title).not.toContain('alice')
+  })
+
+  it('drops a relative file_path when the session has no cwd rather than guessing', () => {
+    const content = jsonl([
+      { type: 'assistant', sessionId: 's', timestamp: '2026-11-30T10:00:00.000Z', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'src/rel.ts' } }] } },
+    ])
+    const s = parseClaudeSession(content, 'f')
+    expect(s!.touches).toEqual([])
+  })
+
   it('records an .env read as a path touch and never its contents', () => {
     // The parser stores only the path and the action; file contents never enter it.
     const content = jsonl([
