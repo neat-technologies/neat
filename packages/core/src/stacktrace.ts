@@ -60,6 +60,15 @@ const FRAME_SHAPES: readonly FrameShape[] = [
   },
 ]
 
+// The top-level directories of the toolchain's standard library source tree.
+const TOOLCHAIN_SRC_DIRS = [
+  'archive', 'arena', 'bufio', 'builtin', 'bytes', 'cmd', 'cmp', 'compress', 'container', 'context', 'crypto',
+  'database', 'debug', 'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go', 'hash', 'html', 'image',
+  'index', 'internal', 'io', 'iter', 'log', 'maps', 'math', 'mime', 'net', 'os', 'path', 'plugin', 'reflect',
+  'regexp', 'runtime', 'slices', 'sort', 'strconv', 'strings', 'structs', 'sync', 'syscall', 'testing', 'text',
+  'time', 'unicode', 'unique', 'unsafe', 'vendor', 'weak',
+].join('|')
+
 // Generic markers for a non-application (runtime / vendor / dependency) frame —
 // directory conventions and synthetic-frame forms, no language or provider name.
 // A frame whose file path contains any of these is dependency / runtime code,
@@ -73,13 +82,15 @@ const VENDOR_MARKERS: readonly (string | RegExp)[] = [
   'dist-packages', // distro-packaged root
   'node:', // runtime-internal module scheme (a stdlib/runtime-root frame)
   '/pkg/mod/', // module-cache root
-  // A toolchain's own source tree: a `src/` directly under a root named `go`,
-  // `golang` or `libexec`, whose next segment has no dot. A workspace laid out
-  // under the same root keeps its code beneath a dotted host segment
-  // (`go/src/github.com/…`), which this leaves alone.
-  /\/(?:go|golang|libexec)[\d.]*\/src\/[^/.]+\//,
-  // The same tree with its build path trimmed: runtime frames read `runtime/…`.
-  /^runtime\//,
+  // A toolchain's own source tree. Its standard library sits directly under `src/`,
+  // in a fixed set of top-level directories, beneath a root named `go`, `golang`
+  // or `libexec`. Application code laid out under the same root
+  // (`/go/src/app/…`, `/go/src/github.com/…`) starts with some other segment and
+  // is left alone.
+  new RegExp(`/(?:go|golang|libexec)[\\d.]*/src/(?:${TOOLCHAIN_SRC_DIRS})/`),
+  // The same tree with its build path trimmed: the frame's path starts at the
+  // standard-library directory.
+  new RegExp(`^(?:${TOOLCHAIN_SRC_DIRS})/[^:]*\\.go$`),
 ]
 
 interface OrientedFrame {

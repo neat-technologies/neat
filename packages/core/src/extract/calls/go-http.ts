@@ -12,7 +12,10 @@ import { goImportName, goIsQualifiedType, goQualifiedName, goSingleBinding, goSt
 //   resty.New().R().Get("http://users/users")            resty request chains
 //
 // Nothing is guessed. The package must be imported in the file, under whatever name the import
-// gives it. A method on a receiver counts only when the file shows the receiver is an
+// gives it, and a function that declares its own variable or parameter of that name is not
+// talking about the package. Names are resolved in scope: a function sees what it binds and
+// what the file binds at package level, never what another function binds. A name that is
+// bound twice or assigned again resolves to nothing. A method on a receiver counts only when the file shows the receiver is an
 // http.Client: bound to a client literal, declared with that type as a variable, parameter or
 // struct field, or http.DefaultClient. A NewRequest counts only when the request it builds is
 // passed to a Do call in the same file. The URL has to resolve from the file alone: a string
@@ -63,7 +66,7 @@ interface Url {
 
 // Reconstruct the URL an expression names. null when the expression is not string-shaped at
 // all (a call we do not know, a struct field), which leaves the call site unclaimed.
-function reconstructUrl(node: Parser.SyntaxNode | null | undefined, strings: Map<string, string>, fmtName: string | null, depth = 0): Url | null {
+function reconstructUrl(node: Parser.SyntaxNode | null | undefined, strings: (name: string) => string | undefined, fmtName: string | null, depth = 0): Url | null {
   if (!node || depth > 8) return null
   const literal = goStringValue(node)
   if (literal !== null) return { url: literal, approximate: false }
@@ -71,7 +74,7 @@ function reconstructUrl(node: Parser.SyntaxNode | null | undefined, strings: Map
   if (node.type === 'identifier') {
     // A name the file does not bind to a literal is left alone here. Inside a `+` it stands
     // for runtime text (below); on its own there is no URL to read.
-    const bound = strings.get(node.text)
+    const bound = strings(node.text)
     return bound !== undefined ? { url: bound, approximate: false } : null
   }
   if (node.type === 'binary_expression') {
@@ -105,13 +108,6 @@ function isClientValue(node: Parser.SyntaxNode, http: string): boolean {
   return false
 }
 
-// The trailing name of a receiver expression: `c` for `c`, `client` for `s.client`.
-function receiverName(node: Parser.SyntaxNode | null | undefined): string | null {
-  if (node?.type === 'identifier') return node.text
-  if (node?.type === 'selector_expression') return node.childForFieldName('field')?.text ?? null
-  return null
-}
-
 // Whether a call chain starts from a resty request: some call up the chain is `.R()`.
 function fromRestyRequest(node: Parser.SyntaxNode | null | undefined): boolean {
   let cursor = node
@@ -125,6 +121,29 @@ function fromRestyRequest(node: Parser.SyntaxNode | null | undefined): boolean {
   return false
 }
 
+// What one scope binds: the package level, or one top-level function with its closures.
+interface Scope {
+  // Every name the scope declares, so a local can shadow a package name or an import.
+  declared: Set<string>
+  // Names bound to exactly one string literal and never assigned again. null marks a name
+  // that lost that standing: bound twice, or assigned.
+  strings: Map<string, string | null>
+  clients: Set<string>
+  doneRequests: Set<string>
+}
+
+const newScope = (): Scope => ({ declared: new Set(), strings: new Map(), clients: new Set(), doneRequests: new Set() })
+
+// The outermost function a node sits in, or null at package level. Closures share the scope of
+// the function they are written in.
+function owningFunction(node: Parser.SyntaxNode): Parser.SyntaxNode | null {
+  let owner: Parser.SyntaxNode | null = null
+  for (let cursor = node.parent; cursor; cursor = cursor.parent) {
+    if (cursor.type === 'function_declaration' || cursor.type === 'method_declaration' || cursor.type === 'func_literal') owner = cursor
+  }
+  return owner
+}
+
 export function goClientCallSitesFromSource(source: string, parser: Parser, knownHosts: Set<string>): ClientCallSite[] {
   // Cheap textual pre-check: most Go files import neither client.
   if (!source.includes(NET_HTTP) && !source.includes('resty')) return []
@@ -134,60 +153,112 @@ export function goClientCallSitesFromSource(source: string, parser: Parser, know
   if (http === null && resty === null) return []
   const fmtName = goImportName(root, (p) => p === 'fmt', 'fmt')
 
-  // First pass: what the file binds. Names bound to a string literal, names that are an
-  // http.Client, and request variables that are handed to Do.
-  const strings = new Map<string, string>()
-  const clients = new Set<string>()
-  const doneRequests = new Set<string>()
+  // First pass: what each scope binds.
+  const packageScope = newScope()
+  const scopes = new Map<number, Scope>()
+  const scopeOf = (node: Parser.SyntaxNode): Scope => {
+    const owner = owningFunction(node)
+    if (owner === null) return packageScope
+    let scope = scopes.get(owner.id)
+    if (!scope) scopes.set(owner.id, (scope = newScope()))
+    return scope
+  }
+  // Struct field names are not scoped: `s.client` reads the same in every method.
+  const clientFields = new Set<string>()
+  const isClientType = (node: Parser.SyntaxNode): boolean => http !== null && goIsQualifiedType(node.childForFieldName('type'), http, 'Client')
+
   walkGo(root, (node) => {
-    const binding = goSingleBinding(node)
-    if (binding) {
-      const [name, value] = binding
-      const text = goStringValue(value)
-      if (text !== null) strings.set(name, text)
-      if (http !== null && isClientValue(value, http)) clients.add(name)
+    const scope = scopeOf(node)
+    const declare = (name: string, value: Parser.SyntaxNode | null): void => {
+      const literal = value ? goStringValue(value) : null
+      // A second declaration of a name leaves it standing for nothing we can read.
+      scope.strings.set(name, scope.declared.has(name) || literal === null ? null : literal)
+      scope.declared.add(name)
+      if (value && http !== null && isClientValue(value, http)) scope.clients.add(name)
+      else scope.clients.delete(name)
     }
-    if (http !== null && (node.type === 'var_spec' || node.type === 'parameter_declaration' || node.type === 'field_declaration')) {
-      if (goIsQualifiedType(node.childForFieldName('type'), http, 'Client')) {
-        for (const name of node.childrenForFieldName('name')) clients.add(name.text)
+    if (node.type === 'short_var_declaration') {
+      const left = node.childForFieldName('left')
+      const right = node.childForFieldName('right')
+      const single = left?.namedChildCount === 1 && right?.namedChildCount === 1
+      for (let i = 0; i < (left?.namedChildCount ?? 0); i++) {
+        const name = left!.namedChild(i)
+        if (name?.type === 'identifier') declare(name.text, single ? right!.namedChild(0) : null)
       }
-    }
-    if (node.type === 'call_expression') {
+    } else if (node.type === 'var_spec' || node.type === 'const_spec') {
+      const binding = goSingleBinding(node)
+      for (const name of node.childrenForFieldName('name')) declare(name.text, binding ? binding[1] : null)
+      if (node.type === 'var_spec' && isClientType(node)) for (const name of node.childrenForFieldName('name')) scope.clients.add(name.text)
+    } else if (node.type === 'parameter_declaration' || node.type === 'variadic_parameter_declaration') {
+      for (const name of node.childrenForFieldName('name')) {
+        declare(name.text, null)
+        if (isClientType(node)) scope.clients.add(name.text)
+      }
+    } else if (node.type === 'field_declaration') {
+      if (isClientType(node)) for (const name of node.childrenForFieldName('name')) clientFields.add(name.text)
+    } else if (node.type === 'range_clause') {
+      const left = node.childForFieldName('left')
+      for (let i = 0; i < (left?.namedChildCount ?? 0); i++) {
+        const name = left!.namedChild(i)
+        if (name?.type === 'identifier') declare(name.text, null)
+      }
+    } else if (node.type === 'assignment_statement' || node.type === 'inc_statement' || node.type === 'dec_statement') {
+      // An assigned name no longer stands for the literal it was declared with, in the scope
+      // that declares it.
+      const left = node.childForFieldName('left') ?? node
+      for (let i = 0; i < left.namedChildCount; i++) {
+        const name = left.namedChild(i)
+        if (name?.type !== 'identifier') continue
+        const target = scope.declared.has(name.text) ? scope : packageScope
+        target.strings.set(name.text, null)
+        target.clients.delete(name.text)
+      }
+    } else if (node.type === 'call_expression') {
       const fn = node.childForFieldName('function')
       if (fn?.type === 'selector_expression' && fn.childForFieldName('field')?.text === 'Do') {
         const arg = node.childForFieldName('arguments')?.namedChild(0)
-        if (arg?.type === 'identifier') doneRequests.add(arg.text)
+        if (arg?.type === 'identifier') scope.doneRequests.add(arg.text)
       }
     }
   })
 
   const out: ClientCallSite[] = []
-  const push = (urlNode: Parser.SyntaxNode | null | undefined, method: string | undefined, callNode: Parser.SyntaxNode): void => {
-    const rec = reconstructUrl(urlNode, strings, fmtName)
-    if (!rec) return
-    const site = clientCallSite(rec, method, callNode.startPosition.row + 1, source, knownHosts)
-    if (site) out.push(site)
-  }
-  // The method argument of NewRequest / Execute: a literal or an http.MethodX constant.
-  const methodOf = (node: Parser.SyntaxNode | null | undefined): string | undefined => {
-    const literal = goStringValue(node)
-    if (literal !== null) return literal === '' ? 'GET' : literal.toUpperCase()
-    if (http === null) return undefined
-    const constant = goQualifiedName(node, http)
-    return constant ? HTTP_METHOD_CONSTANTS.get(constant) : undefined
-  }
-
   walkGo(root, (node) => {
+    const scope = scopeOf(node)
+    // A package name is the package unless this function declares something of that name.
+    const pkg = (name: string | null): string | null => (name !== null && !scope.declared.has(name) ? name : null)
+    const httpHere = pkg(http)
+    const restyHere = pkg(resty)
+    const strings = (name: string): string | undefined => {
+      const local = scope.declared.has(name)
+      const value = (local ? scope : packageScope).strings.get(name)
+      return value ?? undefined
+    }
+    const push = (urlNode: Parser.SyntaxNode | null | undefined, method: string | undefined, callNode: Parser.SyntaxNode): void => {
+      const rec = reconstructUrl(urlNode, strings, pkg(fmtName))
+      if (!rec) return
+      const site = clientCallSite(rec, method, callNode.startPosition.row + 1, source, knownHosts)
+      if (site) out.push(site)
+    }
+    // The method argument of NewRequest / Execute: a literal or an http.MethodX constant.
+    const methodOf = (arg: Parser.SyntaxNode | null | undefined): string | undefined => {
+      const literal = goStringValue(arg)
+      if (literal !== null) return literal === '' ? 'GET' : literal.toUpperCase()
+      if (httpHere === null) return undefined
+      const constant = goQualifiedName(arg, httpHere)
+      return constant ? HTTP_METHOD_CONSTANTS.get(constant) : undefined
+    }
+
     // req, err := http.NewRequest(method, url, body), where req later reaches Do.
-    if (http !== null && (node.type === 'short_var_declaration' || node.type === 'assignment_statement' || node.type === 'var_spec')) {
+    if (httpHere !== null && (node.type === 'short_var_declaration' || node.type === 'assignment_statement' || node.type === 'var_spec')) {
       const left = node.childForFieldName('left') ?? node
       const right = node.childForFieldName('right') ?? node.childForFieldName('value')
       const call = right?.type === 'expression_list' ? right.namedChild(0) : right
       if (call?.type !== 'call_expression') return
-      const name = goQualifiedName(call.childForFieldName('function'), http)
+      const name = goQualifiedName(call.childForFieldName('function'), httpHere)
       if (name !== 'NewRequest' && name !== 'NewRequestWithContext') return
       const bound = node.type === 'var_spec' ? node.childrenForFieldName('name')[0] : left.namedChild(0)
-      if (bound?.type !== 'identifier' || !doneRequests.has(bound.text)) return
+      if (bound?.type !== 'identifier' || !scope.doneRequests.has(bound.text)) return
       const args = call.childForFieldName('arguments')
       const at = name === 'NewRequest' ? 0 : 1
       push(args?.namedChild(at + 1), methodOf(args?.namedChild(at)), call)
@@ -203,16 +274,16 @@ export function goClientCallSitesFromSource(source: string, parser: Parser, know
 
     if (http !== null && HTTP_HELPERS.has(field)) {
       // http.Get(url), or the same method on a receiver the file shows is an http.Client.
-      const onPackage = operand?.type === 'identifier' && operand.text === http
-      const onDefault = goQualifiedName(operand, http) === 'DefaultClient'
-      const name = receiverName(operand)
-      const onClient = name !== null && clients.has(name) && !onPackage
-      if (onPackage || onDefault || onClient) {
+      const onPackage = httpHere !== null && operand?.type === 'identifier' && operand.text === httpHere
+      const onDefault = httpHere !== null && goQualifiedName(operand, httpHere) === 'DefaultClient'
+      const onLocal = operand?.type === 'identifier' && (scope.declared.has(operand.text) ? scope : packageScope).clients.has(operand.text)
+      const onField = operand?.type === 'selector_expression' && clientFields.has(operand.childForFieldName('field')?.text ?? '')
+      if (onPackage || onDefault || onLocal || onField) {
         push(args?.namedChild(0), HTTP_HELPERS.get(field), node)
         return
       }
     }
-    if (resty !== null && fromRestyRequest(operand)) {
+    if (restyHere !== null && fromRestyRequest(operand)) {
       if (RESTY_VERBS.has(field)) push(args?.namedChild(0), RESTY_VERBS.get(field), node)
       else if (field === 'Execute') push(args?.namedChild(1), methodOf(args?.namedChild(0)), node)
     }

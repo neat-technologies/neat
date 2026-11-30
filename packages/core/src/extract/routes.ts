@@ -331,8 +331,8 @@ function chiHandle(node: Parser.SyntaxNode, prefix: string, out: ExtractedRoute[
 // its prefix the way a Gin group does, and a subrouter opened off another composes. A
 // chain that hangs directly off `PathPrefix(…).Subrouter()` takes that prefix too.
 //
-// Gated twice: the service requires `github.com/gorilla/mux` (addRoutes) and the file
-// imports it. An inline regex (`{id:[0-9]+}`) is stripped to `{id}` like Chi's. otelmux
+// Gated three ways: the service requires `github.com/gorilla/mux` (addRoutes), the file
+// imports it, and the chain starts from a name the file shows is a gorilla router. An inline regex (`{id:[0-9]+}`) is stripped to `{id}` like Chi's. otelmux
 // sets `http.route` from the route's path template, so the node fuses with no ingest
 // change. A route with only a host, scheme, header or query matcher has no path and is
 // skipped, and a path that is not a literal is skipped.
@@ -390,45 +390,112 @@ function gorillaChain(call: Parser.SyntaxNode): GorillaChain {
   return chain
 }
 
-export function gorillaRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
-  if (!source.includes(GORILLA_IMPORT)) return []
-  const tree = parseSource(parser, source)
-  let imported = false
-  walk(tree.rootNode, (node) => {
-    if (imported || node.type !== 'import_spec') return
-    if (goStringLiteral(node.childForFieldName('path')) === GORILLA_IMPORT) imported = true
-  })
-  if (!imported) return []
+// What a file's gorilla routers are: the names the file shows to be a `*mux.Router`.
+// A route chain counts only when it starts from one of them, so `http.HandleFunc(…)` on the
+// default ServeMux in the same file is never read as a gorilla route.
+interface GorillaRead {
+  routes: ExtractedRoute[]
+  // The lines of every chain rooted at a gorilla router, read or skipped. The net/http
+  // reader leaves these lines alone, so a gorilla registration is never counted twice.
+  routerLines: Set<number>
+}
 
-  // Subrouter variables and the prefix each carries, in document order.
-  const prefixes = new Map<string, string>()
+export function gorillaRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
+  return readGorilla(source, parser).routes
+}
+
+function readGorilla(source: string, parser: Parser): GorillaRead {
+  const none: GorillaRead = { routes: [], routerLines: new Set() }
+  if (!source.includes(GORILLA_IMPORT)) return none
+  const tree = parseSource(parser, source)
+  // The name the file imports gorilla under.
+  let mux: string | null = null
   walk(tree.rootNode, (node) => {
+    if (mux !== null || node.type !== 'import_spec') return
+    if (goStringLiteral(node.childForFieldName('path')) !== GORILLA_IMPORT) return
+    const alias = node.childForFieldName('name')?.text
+    if (alias !== '_' && alias !== '.') mux = alias ?? 'mux'
+  })
+  if (mux === null) return none
+  const muxName: string = mux
+
+  const isRouterType = (type: Parser.SyntaxNode | null): boolean => {
+    const inner = type?.type === 'pointer_type' ? type.namedChild(0) : type
+    return inner?.type === 'qualified_type' && inner.childForFieldName('package')?.text === muxName && inner.childForFieldName('name')?.text === 'Router'
+  }
+  // Whether a chain bottoms out in `mux.NewRouter()`.
+  const fromNewRouter = (call: Parser.SyntaxNode): boolean => {
+    let cursor: Parser.SyntaxNode | null = call
+    for (let depth = 0; cursor && depth < 32; depth++) {
+      if (cursor.type !== 'call_expression') return false
+      const fn = cursor.childForFieldName('function')
+      if (fn?.type !== 'selector_expression') return false
+      const operand = fn.childForFieldName('operand')
+      if (fn.childForFieldName('field')?.text === 'NewRouter' && operand?.type === 'identifier' && operand.text === muxName) return true
+      cursor = operand
+    }
+    return false
+  }
+  // The identifier or field name a chain starts from: `r` for `r.X()`, `router` for `s.router.X()`.
+  const rootName = (call: Parser.SyntaxNode): string | null => {
+    let cursor: Parser.SyntaxNode | null = call
+    for (let depth = 0; cursor && depth < 32; depth++) {
+      if (cursor.type === 'identifier') return cursor.text
+      if (cursor.type === 'selector_expression') return cursor.childForFieldName('field')?.text ?? null
+      if (cursor.type !== 'call_expression') return null
+      const fn = cursor.childForFieldName('function')
+      if (fn?.type !== 'selector_expression') return null
+      cursor = fn.childForFieldName('operand')
+    }
+    return null
+  }
+
+  // Router names and the prefix each carries, in document order: a variable bound to
+  // `mux.NewRouter()` or to a subrouter of a known router, and a variable, parameter or
+  // struct field declared `*mux.Router`.
+  const routers = new Map<string, string>()
+  walk(tree.rootNode, (node) => {
+    if (node.type === 'parameter_declaration' || node.type === 'field_declaration' || node.type === 'var_spec') {
+      if (isRouterType(node.childForFieldName('type'))) {
+        for (const name of node.childrenForFieldName('name')) if (!routers.has(name.text)) routers.set(name.text, '')
+      }
+    }
     if (node.type !== 'short_var_declaration' && node.type !== 'var_spec' && node.type !== 'assignment_statement') return
     const name = node.childForFieldName('left')?.namedChild(0)?.text ?? node.childForFieldName('name')?.text
     const right = node.childForFieldName('right') ?? node.childForFieldName('value')
     const value = right?.type === 'expression_list' ? right.namedChild(0) : right
     if (!name || value?.type !== 'call_expression') return
+    if (fromNewRouter(value)) {
+      const chain = gorillaChain(value)
+      if (chain.ok) routers.set(name, chain.subrouter ? (chain.prefix ?? '') : '')
+      return
+    }
     const chain = gorillaChain(value)
-    if (!chain.subrouter || !chain.ok) return
-    prefixes.set(name, (chain.root ? (prefixes.get(chain.root) ?? '') : '') + (chain.prefix ?? ''))
+    const parent = rootName(value)
+    if (!chain.subrouter || !chain.ok || parent === null || !routers.has(parent)) return
+    routers.set(name, routers.get(parent)! + (chain.prefix ?? ''))
   })
 
-  const out: ExtractedRoute[] = []
+  const out: GorillaRead = { routes: [], routerLines: new Set() }
   walk(tree.rootNode, (node) => {
     if (node.type !== 'call_expression') return
     // Only the outermost call of a chain: a call that is the operand of another link is
     // read as part of that one.
     const parent = node.parent
     if (parent?.type === 'selector_expression' && parent.parent?.type === 'call_expression') return
+    const root = rootName(node)
+    const inline = fromNewRouter(node)
+    if (!inline && (root === null || !routers.has(root))) return
     const chain = gorillaChain(node)
+    const line = node.startPosition.row + 1
+    out.routerLines.add(line)
     if (!chain.ok || chain.path === null) return
     // `PathPrefix("/x").HandlerFunc(h)` with no Subrouter is a subtree match, not a route.
     if (chain.prefix !== null && !chain.subrouter) return
-    const base = (chain.root ? (prefixes.get(chain.root) ?? '') : '') + (chain.prefix ?? '')
+    const base = (inline ? '' : routers.get(root!)!) + (chain.prefix ?? '')
     const pathTemplate = canonicalizeTemplate(stripChiRegex(base + chain.path))
-    const line = node.startPosition.row + 1
     for (const method of chain.methods.length > 0 ? [...new Set(chain.methods)] : ['ALL']) {
-      out.push({ method, pathTemplate, line, framework: 'gorilla/mux' })
+      out.routes.push({ method, pathTemplate, line, framework: 'gorilla/mux' })
     }
   })
   return out
@@ -2865,17 +2932,18 @@ export async function addRoutes(
           else routes = []
           // gorilla/mux gates on its own import per file, so it runs beside whichever
           // framework the service also names.
-          const gorilla = hasGorilla ? gorillaRoutesFromSource(file.content, goParser) : []
-          routes = routes.concat(gorilla)
+          const gorilla = hasGorilla ? readGorilla(file.content, goParser) : null
+          if (gorilla) routes = routes.concat(gorilla.routes)
           // net/http has no dependency to gate on, so it runs additively on every
           // Go file and self-gates on the `net/http` import plus the
           // method-prefixed ServeMux pattern shape (ADR-182). A framework file
-          // won't carry that shape, so there's no double count. A gorilla file is
-          // the exception: `r.HandleFunc("/orders", h)` is also the pre-1.22 exact
-          // path shape, so there the bare-path reading is left to gorilla and only
-          // the method-prefixed patterns are kept.
+          // won't carry that shape, so there's no double count. A gorilla router
+          // is the exception: `r.HandleFunc("/orders", h)` on it is also the
+          // pre-1.22 exact-path shape, so a line that registers on a gorilla
+          // router is left to the gorilla reader. A `http.HandleFunc` on the
+          // default mux in the same file is still read here.
           const netHttp = netHttpRoutesFromSource(file.content, goParser)
-          routes = routes.concat(gorilla.length > 0 ? netHttp.filter((r) => r.method !== 'ALL') : netHttp)
+          routes = routes.concat(gorilla ? netHttp.filter((r) => !gorilla.routerLines.has(r.line)) : netHttp)
         } else if (isPy) {
           routes =
             hasFastapi || hasFlask

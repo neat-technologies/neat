@@ -133,6 +133,30 @@ describe('deepestApplicationFrame', () => {
     expect(deepestApplicationFrame(workspace)).toMatchObject({ file: '/go/src/github.com/acme/api/run.go', line: 40 })
   })
 
+  it('keeps application code under a go/src root that has no host segment', () => {
+    const trace = [
+      'net/http.(*conn).serve(0xc0001a2000, {0x7a2b68, 0xc00018e000})',
+      '\t/usr/local/go/src/net/http/server.go:2092 +0x5e',
+      'main.handle(0xc000128000)',
+      '\t/go/src/app/main.go:31 +0x1d',
+    ].join('\n')
+    expect(deepestApplicationFrame(trace)).toMatchObject({ file: '/go/src/app/main.go', line: 31, fn: 'main.handle' })
+  })
+
+  it('skips every standard-library frame of a trimmed build, not only the runtime ones', () => {
+    const trace = [
+      'net/http.HandlerFunc.ServeHTTP(...)',
+      '\tnet/http/server.go:2166',
+      'encoding/json.(*Decoder).Decode(0xc00011c000, {0x6b1e20, 0xc000012018})',
+      '\tencoding/json/stream.go:73 +0x18c',
+      'app/internal/api.decode(0xc000146000)',
+      '\tapp/internal/api/decode.go:18 +0x74',
+    ].join('\n')
+    expect(deepestApplicationFrame(trace)).toMatchObject({ file: 'app/internal/api/decode.go', line: 18 })
+    const onlyStdlib = ['sync.(*Mutex).Lock(...)', '\tsync/mutex.go:90', 'time.Sleep(0x3b9aca00)', '\truntime/time.go:285 +0x12c'].join('\n')
+    expect(deepestApplicationFrame(onlyStdlib)).toBeNull()
+  })
+
   it('recovers nothing from a goroutine trace with only toolchain and module-cache frames', () => {
     const trace = [
       'runtime.gopark(0x0, 0x0, 0x0, 0x0, 0x0)',

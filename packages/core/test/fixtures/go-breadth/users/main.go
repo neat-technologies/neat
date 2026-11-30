@@ -25,3 +25,8 @@ func main() {
 
 	http.ListenAndServe(":8080", r)
 }
+
+// The default ServeMux in the same file is net/http's, not gorilla's.
+func metrics() {
+	http.HandleFunc("/metrics", health)
+}

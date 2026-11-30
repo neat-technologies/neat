@@ -51,6 +51,8 @@ describe('the go-breadth fixture, extracted', () => {
     })
     expect(routes.sort()).toEqual([
       'ALL /health',
+      // http.HandleFunc on the default ServeMux, read by the net/http reader.
+      'ALL /metrics',
       'DELETE /users/{id}',
       'GET /admin/audit/{day}',
       'GET /admin/stats',
@@ -167,6 +169,86 @@ func f(client *resty.Client) {
     expect(sites(src.replace('github.com/go-resty/resty/v2', 'example.com/other'))).toEqual([])
   })
 
+  it('does not take a local or a parameter named like the package for the package', () => {
+    const local = `${HTTP}
+func f() {
+	http := newFakeClient()
+	http.Get("http://users/local")
+}
+func g() {
+	http.Get("http://users/package")
+}`
+    expect(sites(local).map((s) => s.pathTemplate)).toEqual(['/package'])
+    const param = `${HTTP}
+func f(http *fakeClient) {
+	http.Get("http://users/param")
+	req, _ := http.NewRequest("GET", "http://users/param-request", nil)
+	client.Do(req)
+}`
+    expect(sites(param)).toEqual([])
+  })
+
+  it('resolves a name only in the function that binds it, or from package level', () => {
+    const src = `${HTTP}
+const shared = "http://users/shared"
+func a() {
+	url := "http://users/from-a"
+	http.Get(url)
+	http.Get(shared)
+}
+func b(url string) {
+	http.Get(url)
+}
+func c() {
+	http.Get(url)
+	shared := os.Getenv("X")
+	http.Get(shared)
+}`
+    expect(sites(src).map((s) => s.pathTemplate)).toEqual(['/from-a', '/shared'])
+  })
+
+  it('drops a binding that is assigned again or declared twice', () => {
+    const src = `${HTTP}
+var endpoint = "http://users/package-var"
+func a() {
+	url := "http://users/first"
+	if debug {
+		url = os.Getenv("URL")
+	}
+	http.Get(url)
+}
+func b() {
+	target := "http://users/one"
+	if x {
+		target := "http://users/two"
+		_ = target
+	}
+	http.Get(target)
+}
+func c() {
+	endpoint = lookup()
+}
+func d() {
+	http.Get(endpoint)
+}`
+    expect(sites(src)).toEqual([])
+  })
+
+  it('keeps a client and a sent request to the function that shows them', () => {
+    const src = `${HTTP}
+func a() {
+	c := &http.Client{}
+	c.Get("http://users/own-client")
+	req, _ := http.NewRequest("GET", "http://users/not-sent-here", nil)
+	_ = req
+}
+func b(c *cache, req *other) {
+	c.Get("http://users/someone-elses-c")
+	client.Do(req)
+}`
+    expect(sites(src).map((s) => s.pathTemplate)).toEqual(['/own-client'])
+  })
+
   it('resolves a bound base URL, and marks a runtime path part approximate', () => {
     const src = `${HTTP}
 import "fmt"
@@ -238,7 +320,8 @@ describe('the Go datastore readers', () => {
 
 describe('gorillaRoutesFromSource', () => {
   const mux = 'package main\nimport "github.com/gorilla/mux"\n'
-  const routes = (body: string) => gorillaRoutesFromSource(`${mux}func main() {\n${body}\n}`, goParser).map((r) => `${r.method} ${r.pathTemplate}`)
+  const routes = (body: string) =>
+    gorillaRoutesFromSource(`${mux}func main() {\nr := mux.NewRouter()\n${body}\n}`, goParser).map((r) => `${r.method} ${r.pathTemplate}`)
 
   it('reads Methods off the chain, one route per method, and ALL without it', () => {
     expect(routes('r.HandleFunc("/a", h).Methods("GET", "POST")')).toEqual(['GET /a', 'POST /a'])
@@ -257,5 +340,16 @@ describe('gorillaRoutesFromSource', () => {
     expect(routes('r.HandleFunc(path, h).Methods("GET")')).toEqual([])
     expect(routes('r.HandleFunc("/a", h).Methods(methods...)')).toEqual([])
     expect(gorillaRoutesFromSource('package main\nfunc main() { r.HandleFunc("/a", h).Methods("GET") }', goParser)).toEqual([])
+  })
+
+  it('reads a chain only when it starts from a name the file shows is a gorilla router', () => {
+    const read = (body: string) => gorillaRoutesFromSource(`${mux}import "net/http"\n${body}`, goParser).map((r) => `${r.method} ${r.pathTemplate}`)
+    // The default ServeMux and an unknown receiver are not gorilla routers.
+    expect(read('func main() { http.HandleFunc("/metrics", h); other.HandleFunc("/x", h) }')).toEqual([])
+    // A parameter, a struct field and an inline NewRouter are.
+    expect(read('func register(r *mux.Router) { r.HandleFunc("/p", h).Methods("GET") }')).toEqual(['GET /p'])
+    expect(read('type server struct{ router *mux.Router }\nfunc (s *server) routes() { s.router.HandleFunc("/f", h).Methods("POST") }')).toEqual(['POST /f'])
+    expect(read('func main() { mux.NewRouter().StrictSlash(true).HandleFunc("/i", h) }')).toEqual(['ALL /i'])
+    expect(read('func main() { r := mux.NewRouter().StrictSlash(true); r.HandleFunc("/s", h).Methods("GET") }')).toEqual(['GET /s'])
   })
 })
