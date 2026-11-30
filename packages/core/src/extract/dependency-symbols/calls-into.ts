@@ -19,6 +19,7 @@ import { loadSourceFiles, snippet, toPosix } from '../calls/shared.js'
 import { collectSymbolDefs, disambiguate, parseSource } from '../symbols.js'
 import { symbolEdgeParserFor } from '../symbol-edges.js'
 import { DEFAULT_EXPORT, isEsmExports, type ExportTarget, type PackageExports } from './exports.js'
+import { pythonCallsIntoPackagesFromSource, type PythonPackageScope } from './python-calls-into.js'
 
 // First-party calls into a package's exported symbols (dependency-inventory.md
 // §5): the edge that joins a first-party call graph to the package's own. A call
@@ -237,9 +238,10 @@ export async function writeCallsIntoPackages(
   graph: NeatGraph,
   services: DiscoveredService[],
   scopes: Map<string, PackageScope>,
+  pyScopes: Map<string, PythonPackageScope> = new Map(),
 ): Promise<{ edgesAdded: number; edgesRemoved: number }> {
   let edgesAdded = 0
-  const depIds = new Set([...scopes.values()].map((s) => s.dep.id))
+  const depIds = new Set([...scopes.values(), ...pyScopes.values()].map((s) => s.dep.id))
 
   // This producer's edges: EXTRACTED CALLS from first-party code into these
   // packages' symbols. Kept when minted again, dropped otherwise.
@@ -267,11 +269,17 @@ export async function writeCallsIntoPackages(
       if (isTestPath(file.path)) continue
       const relPath = toPosix(path.relative(service.dir, file.path))
       if (!importing.has(fileId(svcName, relPath))) continue
-      const parser = symbolEdgeParserFor(path.extname(file.path))
-      if (!parser) continue
+      const ext = path.extname(file.path)
       let edges: GraphEdge[]
       try {
-        edges = callsIntoPackages(parseSource(parser, file.content).rootNode, svcName, relPath, file.content, scopes)
+        if (ext === '.py') {
+          if (pyScopes.size === 0) continue
+          edges = pythonCallsIntoPackagesFromSource(svcName, relPath, file.content, pyScopes)
+        } else {
+          const parser = symbolEdgeParserFor(ext)
+          if (!parser) continue
+          edges = callsIntoPackages(parseSource(parser, file.content).rootNode, svcName, relPath, file.content, scopes)
+        }
       } catch (err) {
         recordExtractionError('calls into dependencies', file.path, err)
         continue
