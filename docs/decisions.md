@@ -6318,7 +6318,7 @@ The gate (ADR-277, #1775) answers "may this change merge" from heuristics: a bla
 ### Evidence
 
 Reproduced on 2026-11-29 on an arm64 Mac:
-- elan `v4.4.0` for `aarch64-apple-darwin` matches its published digest `27af24ed…`. Installing it and Lean `v4.35.0` into an empty directory took 28 s and 2.8 GB.
+- elan `v4.4.0` for `aarch64-apple-darwin` matches its published digest `27af24ed…`. Installing it and Lean `v4.35.0` into an empty directory took 28 s and 2.8 GB. From an empty NEAT_HOME, `neat prove gate` installs, builds the library and proves in 40 s.
 - The library builds with no `sorry`. `#print axioms` on the eight headline theorems shows `propext` and `Quot.sound` only (`lake env lean Audit.lean`).
 - A no-path certificate over 5000 nodes and 20000 edges checks with `decide +kernel` in 14 s, resting on `propext` only. Without `maxRecDepth` and `maxHeartbeats` raised, the edge list literal alone fails to elaborate.
 - The gate conformance test agrees with the Lean model on all 5000 generated inputs.
@@ -6327,6 +6327,6 @@ Reproduced on 2026-11-29 on an arm64 Mac:
 ### Consequences
 
 - The gate can carry claims with checkable certificates next to its heuristics, and an unproven claim fails closed like any other required condition.
-- A first proof on a machine downloads about 2.8 GB of toolchain. CI caches it.
+- A first proof on a machine downloads the Lean toolchain: about 550 MB compressed, 2.8 GB unpacked, the toolchain alone (2.7 GB of it is Lean's compiled library, which `import` loads). Lean publishes no smaller toolchain. Deleting the native-build files (`*.a`, `*.ir`, `*.c`, `src`, `include`) would save 0.7 GB, but the library then no longer builds, so NEAT keeps the toolchain whole. The CLI prints one line on stderr before it installs, naming the size and `$NEAT_HOME/lean`, and nothing installs unless a proof is asked for: the gate registers its proof conditions only when the head has a `policy.json` or conditions were stated. CI caches the toolchain.
 - Proof time grows with graph size. The edge-list literal is the cost; a packed encoding is the next step if real graphs need it.
 - The policy proof covers three of six rule types. The others stay heuristic and are named as such in every result.
