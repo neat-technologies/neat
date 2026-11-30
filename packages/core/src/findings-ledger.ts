@@ -108,7 +108,7 @@ function nodeLocus(nodeId: string): GateFindingLocus | null {
  *   manifest file, so the affected node stays the importing service.
  * - Anything else (`remove-or-replace`, or no fix action at all) means the
  *   calling code changes: the affected node is the first first-party caller.
- *   For `reachable-static` that is the head of the call path; for
+ *   For `reachable-static` and `reachable-release-change` that is the head of the call path; for
  *   `reachable-observed` it is the first importer seen running. A card with no
  *   such caller points at the service with no locus.
  */
@@ -122,7 +122,7 @@ export function vulnerabilityTarget(card: SecurityCard): VulnerabilityTarget {
     return { affectedNode: service, locus, repositoryNode: service }
   }
   const caller =
-    card.reachability.level === 'reachable-static'
+    card.reachability.level === 'reachable-static' || card.reachability.level === 'reachable-release-change'
       ? card.reachability.path?.[0]?.from
       : card.reachability.level === 'reachable-observed'
         ? card.reachability.supporting.find((s) => s.kind === 'importer-observed')?.symbol
@@ -296,10 +296,15 @@ export function divergenceCandidates(graph: NeatGraph, incidents: readonly Error
   }))
 }
 
-/** The cards that qualify: `reachable-static` and `reachable-observed`. `imported` and `present` do not. */
+/** The cards that qualify: `reachable-static`, `reachable-release-change` and `reachable-observed`. `imported` and `present` do not. */
 export function vulnerabilityCandidates(scan: Pick<SecurityScanResult, 'findings'>): FindingCandidate[] {
   return scan.findings
-    .filter((c) => c.reachability.level === 'reachable-static' || c.reachability.level === 'reachable-observed')
+    .filter(
+      (c) =>
+        c.reachability.level === 'reachable-static' ||
+        c.reachability.level === 'reachable-release-change' ||
+        c.reachability.level === 'reachable-observed',
+    )
     .map((c) => {
       const target = vulnerabilityTarget(c)
       return {

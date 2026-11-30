@@ -7,6 +7,7 @@ import {
   isPackageSource,
   nameInAdvisory,
   releaseSymbols,
+  scopeToFixCommits,
   type FixDiff,
   type ReleaseSymbols,
   type UnnamedChange,
@@ -40,6 +41,16 @@ const GO_PROXY = 'https://proxy.golang.org'
 // are checked against this before any request, and redirects are refused, so
 // neither can send a request anywhere else.
 const ALLOWED_HOSTS = new Set(['registry.npmjs.org', 'files.pythonhosted.org', 'pypi.org', 'proxy.golang.org'])
+
+// One narrow allowance beyond the registries: a fix commit's patch on github.com,
+// `https://github.com/<owner>/<repo>/commit/<sha>.patch`, and nothing else on that
+// host. The URL comes from the advisory's own references, the commit is public,
+// and GitHub serves the patch without a redirect, so the same no-redirect rule and
+// byte cap hold (advisory-cache.md §4).
+const COMMIT_PATCH_PATH = /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/commit\/[0-9a-f]{7,40}\.patch$/
+const MAX_PATCH = 4 * 1024 * 1024
+// At most this many fix commits are read per advisory.
+const MAX_FIX_COMMITS = 5
 
 const FETCH_TIMEOUT_MS = 30_000
 const MAX_DOWNLOAD = 32 * 1024 * 1024 // archive bytes off the wire
@@ -103,7 +114,9 @@ function allowedUrl(url: string): boolean {
   } catch {
     return false
   }
-  return u.protocol === 'https:' && ALLOWED_HOSTS.has(u.hostname)
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false
+  if (ALLOWED_HOSTS.has(u.hostname)) return true
+  return u.hostname === 'github.com' && !u.search && COMMIT_PATCH_PATH.test(u.pathname)
 }
 
 // Fetch an allowlisted URL with redirects refused (an allowlisted host can't
@@ -384,7 +397,15 @@ export async function buildFixDiff(
     if (!pair) return undefined
     const changed = await session.changed(pair.from, pair.to)
     if (!changed) return undefined
-    return nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
+    const diff = nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
+    // Narrow to the advisory's own fix commits where it names any (advisory-cache.md
+    // §4). A commit that can't be read is skipped; none read leaves the release scope.
+    const patches: Array<{ url: string; patch: string }> = []
+    for (const url of (advisory.fixCommits ?? []).slice(0, MAX_FIX_COMMITS)) {
+      const patch = await session.commitPatch(url)
+      if (patch !== null) patches.push({ url, patch })
+    }
+    return scopeToFixCommits(diff, patches)
   } catch {
     return undefined
   }
@@ -405,6 +426,7 @@ export class FixDiffSession {
   private sourceP: Promise<ReleaseSource | null> | undefined
   private readonly releases = new Map<string, Promise<{ symbols: ReleaseSymbols; files: number }>>()
   private readonly diffs = new Map<string, Promise<UnnamedChange[] | null>>()
+  private readonly patches = new Map<string, Promise<string | null>>()
 
   constructor(
     readonly ecosystem: string,
@@ -426,6 +448,21 @@ export class FixDiffSession {
         return { symbols: releaseSymbols(files), files: files.size }
       })
       this.releases.set(version, p)
+    }
+    return p
+  }
+
+  /**
+   * A fix commit's patch text, or null when it can't be fetched. Several advisories
+   * often reference one commit, so it's read once per session. Never rejects.
+   */
+  commitPatch(commitUrl: string): Promise<string | null> {
+    let p = this.patches.get(commitUrl)
+    if (!p) {
+      p = fetchCapped(this.fetchImpl, `${commitUrl}.patch`, 'text/plain', MAX_PATCH)
+        .then((b) => Buffer.from(b).toString('utf8'))
+        .catch(() => null)
+      this.patches.set(commitUrl, p)
     }
     return p
   }

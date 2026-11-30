@@ -132,7 +132,72 @@ describe('buildFixDiff: release fetch and fix-diff population', () => {
       from: '1.0.0',
       to: '1.0.1',
       changed: [{ symbol: 'run', file: 'index.js', kind: 'function', status: 'modified', namedInAdvisory: false }],
+      fixScope: 'release',
     })
+  })
+
+  it('narrows to the fix commit the advisory references, fetched as a github.com patch', async () => {
+    const commit = 'https://github.com/acme/widget/commit/0123456789abcdef0123456789abcdef01234567'
+    const adv = advisory({ fixCommits: [commit], affected: [affected('npm', 'widget', [{ introduced: '0' }, { fixed: '1.0.1' }])] })
+    const patch = [
+      'From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001',
+      'Subject: [PATCH] mention run and tidy in the message, which must not count',
+      '',
+      'diff --git a/lib/index.js b/lib/index.js',
+      'index 1111111..2222222 100644',
+      '--- a/lib/index.js',
+      '+++ b/lib/index.js',
+      '@@ -1,1 +1,1 @@ function tidy(x) {',
+      '-function tidy(x) { return x }',
+      '+function tidy(x) { return clean(x) }',
+      '-- ',
+      '2.40.0',
+    ].join('\n')
+    const fetchImpl = fakeFetch({
+      'https://registry.npmjs.org/widget': packument('widget', ['1.0.0', '1.0.1']),
+      'https://registry.npmjs.org/widget/-/widget-1.0.0.tgz': tarGz({
+        'package/index.js': 'function run(x) { return x }\nfunction tidy(x) { return x }',
+      }),
+      'https://registry.npmjs.org/widget/-/widget-1.0.1.tgz': tarGz({
+        'package/index.js': 'function run(x) { return sanitize(x) }\nfunction tidy(x) { return clean(x) }',
+      }),
+      [`${commit}.patch`]: patch,
+    })
+    const diff = await buildFixDiff(adv, { ecosystem: 'npm', name: 'widget' }, { fetchImpl })
+    expect(diff?.fixScope).toBe('fix-commit')
+    expect(diff?.fixCommits).toEqual([commit])
+    expect(diff?.changed.map((c) => [c.symbol, c.inFixCommit])).toEqual([
+      ['run', false],
+      ['tidy', true],
+    ])
+  })
+
+  it('keeps the release scope when the fix commit cannot be fetched', async () => {
+    const commit = 'https://github.com/acme/widget/commit/0123456789abcdef0123456789abcdef01234567'
+    const adv = advisory({ fixCommits: [commit], affected: [affected('npm', 'widget', [{ introduced: '0' }, { fixed: '1.0.1' }])] })
+    const fetchImpl = fakeFetch({
+      'https://registry.npmjs.org/widget': packument('widget', ['1.0.0', '1.0.1']),
+      'https://registry.npmjs.org/widget/-/widget-1.0.0.tgz': tarGz({ 'package/index.js': 'function run(x) { return x }' }),
+      'https://registry.npmjs.org/widget/-/widget-1.0.1.tgz': tarGz({ 'package/index.js': 'function run(x) { return sanitize(x) }' }),
+      [`${commit}.patch`]: 500,
+    })
+    const diff = await buildFixDiff(adv, { ecosystem: 'npm', name: 'widget' }, { fetchImpl })
+    expect(diff?.fixScope).toBe('release')
+    expect(diff?.changed.every((c) => c.inFixCommit === undefined)).toBe(true)
+  })
+
+  it('never fetches a github.com URL other than a commit patch', async () => {
+    const seen: string[] = []
+    const base = fakeFetch({})
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      seen.push(url)
+      return base(url, init)
+    }) as typeof fetch
+    const session = new FixDiffSession('npm', 'widget', fetchImpl)
+    expect(await session.commitPatch('https://github.com/acme/widget/pull/12')).toBeNull()
+    expect(await session.commitPatch('https://github.com/acme/widget/commit/0123abc?x=1')).toBeNull()
+    expect(await session.commitPatch('https://gist.github.com/acme/widget/commit/0123abc')).toBeNull()
+    expect(seen).toEqual([])
   })
 
   it('PyPI: prefers the wheel (already import-rooted), ignores dist-info', async () => {
