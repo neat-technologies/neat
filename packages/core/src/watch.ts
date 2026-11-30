@@ -23,6 +23,7 @@ import { addRoutes } from './extract/routes.js'
 import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
+import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
   makeSpanHandler,
@@ -715,9 +716,16 @@ export async function startWatch(
       // idempotent re-extract recreates only the edges that still apply.
       // Without this, edges from deleted code would survive forever
       // (docs/contracts/static-extraction.md §Ghost-edge cleanup).
+      const drops = countGraphDrops(graph)
       let retired = 0
-      for (const p of paths) retired += retireEdgesByFile(graph, p)
-      const result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      let result: Awaited<ReturnType<typeof runExtractPhases>>
+      try {
+        for (const p of paths) retired += retireEdgesByFile(graph, p)
+        result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      } finally {
+        drops.stop()
+      }
+      const removed = drops.stop()
       console.log(
         `[watch] re-extract phases=${result.phases.join(',')} retired=${retired} +${result.nodesAdded}n/+${result.edgesAdded}e in ${result.durationMs}ms`,
       )
@@ -732,6 +740,8 @@ export async function startWatch(
           fileCount: paths.size,
           nodesAdded: result.nodesAdded,
           edgesAdded: result.edgesAdded,
+          nodesRemoved: removed.nodesRemoved,
+          edgesRemoved: removed.edgesRemoved,
         },
       })
       if (searchIndex) {
