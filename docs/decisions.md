@@ -6330,3 +6330,36 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 - Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
 - Open: the coverage-note field (decision 3).
+
+## ADR-285: Python dependency reachability is function-level
+
+### Context
+
+A security card grades a finding on a reachability ladder (ADR-274, security-card.md §2): `present`, `imported`, `reachable-static`, `reachable-observed`. `reachable-static` needs an EXTRACTED CALLS path from first-party code into the package and on to a symbol changed in the fix release. JS/TS builds that path in two steps: a first-party call resolves onto a package's exported symbol (`dependency-symbols/calls-into.ts`), and the package's own call graph is walked (`dependency-symbols/extract.ts` over `symbol-edges.ts`). Python had the dependency symbols and the `imported` grade, but neither step, so a Python finding never reached `reachable-static` however the package was used.
+
+Most of the surrounding machinery was already language-neutral: `advisories/release-fetch.ts` fetches PyPI wheels and sdists, `advisories/fixdiff.ts` `packageSymbols` parses `.py` so dependency `SymbolNode`s mint, `security/fix-diff-targets.ts` resolves the changed set, `extract/imports.ts` emits the first-party `IMPORTS` edges, and `security/reachability.ts` grades over the resulting edges. The two missing pieces were the Python call resolution.
+
+### Decision
+
+Python reaches `reachable-static` at function grain, by the two steps the JS/TS path uses, both holding the never-guess discipline (ADR-158 §3).
+
+1. **First-party into the package (#1793).** A call on a name a file imported from a package resolves onto the package's symbol, keyed by the distribution's import root so `yaml` resolves to PyYAML: `pkg.mod.fn()` after `import pkg`, `fn()` after `from pkg.mod import fn`, and the aliased and attribute-chain forms. One level of `__init__` re-export is followed, so `pkg.entry` resolves when `pkg/__init__.py` does `from .core import entry` (the requests and jinja2 shape). The edge and its grading are the same shape the JS/TS path produces.
+2. **The package's own call graph (#1798).** Among a dependency package's own `.py` files, a `CALLS` edge is emitted when a call resolves without a guess: a bare `fn()` to a same-file module-level function or one imported `from .mod import fn`, and `mod.fn()` to a function in an imported module. A name an enclosing function rebinds (a parameter, a local, a nested def) names the local, not the module-level or imported symbol, so it is left unresolved; a def nested in a function neither resolves a bare call nor blocks the module-level function of the same name (#1798 review). `reachPath` then walks from the function an app calls into the package on to a changed module-level function.
+3. **Method and MRO dispatch are unresolved, by design.** A method or selector call on a value or `self` (`obj.fn()`, `self.fn()`) resolves to nothing: its target needs the receiver's type, and resolving it through a class's method-resolution order is a larger, lower-precision analysis that would trade away the determinism the graph sells. It is out of scope here and would be its own ruling. So a chain that dispatches through methods is not connected, and an `imported`, "no path to code changed in the fix was found" grade over such code is a limit of static resolution, never a proof the code is unreachable; the card's limits line says so. The JS/TS path has the same floor.
+
+### Open precision issue (#1796)
+
+The changed set a reach path aims at is every symbol changed in the fix **release**, which can include changes unrelated to the advisory. So a path can grade `reachable` through an unrelated change in the same release, and the evidence is worded "a path to code changed in the fix release", not "to the vulnerable code". Narrowing the set to the fix commit's symbols where known, with a weaker grade otherwise, is in progress (#1796) and amends security-card.md §2; ADR-285 leaves §2 to it.
+
+### Evidence (reproduced)
+
+- **jinja2 2.11.2, `jinja2.utils.urlize` (real, single-hop).** Before (main): `imported`. After: `reachable`, "render_links (app.py) calls urlize (jinja2/utils.py), changed in the fix release." GHSA-g3rq-g295-4j3m (the urlize ReDoS) is the clean true positive; GHSA-q2x7-8rv6-6q7h also grades reachable through `urlize`, which is the #1796 over-credit (urlize changed in that advisory's fix release for an unrelated reason).
+- **PyYAML 5.3.1, `yaml.load` (real, negative control).** Stays `imported`: the chain `load -> loader.get_single_data() -> ... -> self.resolve()` is method dispatch through multiple inheritance, which decision 3 leaves unresolved. The honest grade, not a claim of safety.
+- **A multi-hop fixture.** A package whose `entry` calls `process` calls `sanitize`, with an app that calls `pkg.entry`: `reachPath` returns the chain into the changed symbol. A `self.method()` call in the same package resolves to nothing.
+
+### Consequences
+
+- A Python app that calls a vulnerable function in an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
+- A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
+- `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
+
