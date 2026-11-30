@@ -6,21 +6,29 @@ import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-confi
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
 //
-// Steps come from `.neat/qa.json` in the head checkout, or from the caller, which is how an
-// agent hands them over without committing a file. Each step is one request and what a passing
-// answer looks like. They run in order against one running app. Response bodies are checked
-// inside the sandbox and never copied into the verdict.
+// Steps come from `.neat/qa.json` in the base checkout and in the head checkout, and from the
+// caller, which is how an agent hands them over without committing a file. Base's steps always
+// run, so a change can add steps and cannot drop or loosen one that was already there. On the
+// change that first adds the file, base has none and head's steps are the ones that run.
+//
+// Each step is one request and what a passing answer looks like. They run in order against one
+// running app: base's, then head's, then the caller's. Response bodies are checked inside the
+// sandbox and never copied into the verdict.
 
 export interface SandboxStepsOptions {
   exec?: Exec
   limits?: Partial<SandboxLimits>
   installScripts?: boolean
-  // Steps supplied by the caller. When given, they are run instead of the file's steps.
+  // Steps supplied by the caller. They are run after the checkouts' own steps, never instead.
   steps?: unknown
 }
 
+export type StepSource = 'base' | 'head' | 'caller'
+
 export interface StepResult {
   name: string
+  // Where the step was declared.
+  from: StepSource
   status: 'pass' | 'fail'
   // The HTTP status the app answered with, or null when it did not answer.
   httpStatus: number | null
@@ -53,8 +61,8 @@ function toRequest(step: QaStep): AppRequest {
 }
 
 /** Grade one step's answer against what the step expects. */
-export function gradeStep(step: QaStep, response: AppResponse): StepResult {
-  const base = { name: step.name, httpStatus: response.status }
+export function gradeStep(step: QaStep, response: AppResponse, from: StepSource = 'head'): StepResult {
+  const base = { name: step.name, from, httpStatus: response.status }
   if (response.status === null) return { ...base, status: 'fail', reason: 'the app did not answer' }
   const wanted = step.expect?.status
   if (wanted === undefined) {
@@ -86,18 +94,30 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
     section: 'sandbox',
     async run(ctx) {
       const none = { steps: [], bootMs: null }
-      let steps: QaStep[]
+      const sourced: Array<{ step: QaStep; from: StepSource }> = []
+      const seen = new Set<string>()
+      const add = (list: QaStep[], from: StepSource): void => {
+        for (const step of list) {
+          // A step head kept exactly as base had it runs once.
+          const key = JSON.stringify(step)
+          if (seen.has(key)) continue
+          seen.add(key)
+          sourced.push({ step, from })
+        }
+      }
+      for (const from of ['base', 'head'] as const) {
+        const qa = await readQaConfig(from === 'base' ? ctx.baseDir : ctx.headDir)
+        if (!qa.ok) return result('unknown', `${qa.reason} (${from})`, { ...none, outcome: 'bad-qa-config' })
+        add(qa.config.steps ?? [], from)
+      }
       if (options.steps !== undefined) {
         const parsed = QaStepSchema.array().max(STEPS_LIMIT).safeParse(options.steps)
         if (!parsed.success) {
           return result('unknown', 'the supplied steps do not match the expected shape', { ...none, outcome: 'bad-steps' })
         }
-        steps = parsed.data
-      } else {
-        const qa = await readQaConfig(ctx.headDir)
-        if (!qa.ok) return result('unknown', qa.reason, { ...none, outcome: 'bad-qa-config' })
-        steps = qa.config.steps ?? []
+        add(parsed.data, 'caller')
       }
+      const steps = sourced.map((s) => s.step)
       if (steps.length === 0) {
         return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
       }
@@ -123,7 +143,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
       if (responses === null) {
         return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
       }
-      const graded = steps.map((step, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }))
+      const graded = sourced.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
       const failed = graded.filter((step) => step.status === 'fail')
       const noun = steps.length === 1 ? 'step' : 'steps'
       if (failed.length === 0) {

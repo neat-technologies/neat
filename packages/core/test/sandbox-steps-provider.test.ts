@@ -50,7 +50,8 @@ function fakeDocker(opts: { answer?: (r: Sent) => { status: number | null; body?
 }
 
 let dir: string
-const ctx = (): GateContext => ({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+let baseDir: string
+const ctx = (): GateContext => ({ baseDir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
 const repo = async (qa?: unknown): Promise<void> => {
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
   if (qa === undefined) return
@@ -60,10 +61,16 @@ const repo = async (qa?: unknown): Promise<void> => {
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-'))
+  baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-base-'))
 })
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(baseDir, { recursive: true, force: true })
 })
+const baseQa = async (qa: unknown): Promise<void> => {
+  await fs.mkdir(path.join(baseDir, '.neat'), { recursive: true })
+  await fs.writeFile(path.join(baseDir, '.neat/qa.json'), JSON.stringify(qa))
+}
 
 describe('the sandboxed steps provider', () => {
   it('passes when every step in the QA file passes, and reports each one', async () => {
@@ -77,8 +84,8 @@ describe('the sandboxed steps provider', () => {
     const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('pass')
     expect((r.evidence as SandboxStepsEvidence).steps).toEqual([
-      { name: 'health answers', status: 'pass', httpStatus: 200 },
-      { name: 'makes a user', status: 'pass', httpStatus: 201 },
+      { name: 'health answers', from: 'head', status: 'pass', httpStatus: 200 },
+      { name: 'makes a user', from: 'head', status: 'pass', httpStatus: 201 },
     ])
     expect(docker.sent[1]).toEqual({ method: 'POST', path: '/users', body: '{"name":"a"}', headers: { 'content-type': 'application/json' } })
   })
@@ -113,12 +120,32 @@ describe('the sandboxed steps provider', () => {
     expect(JSON.stringify(r)).not.toContain('abc123')
   })
 
-  it('runs the steps the caller supplies instead of the file', async () => {
+  it('runs the caller\'s steps after the file\'s, never instead of them', async () => {
     await repo({ steps: [{ name: 'from file', request: { path: '/file' } }] })
     const docker = fakeDocker()
     const r = await sandboxStepsProvider({ exec: docker.exec, steps: [{ name: 'from agent', request: { path: '/agent' } }] }).run(ctx())
     expect(r.status).toBe('pass')
-    expect(docker.sent.map((s) => s.path)).toEqual(['/agent'])
+    expect(docker.sent.map((s) => s.path)).toEqual(['/file', '/agent'])
+    expect((r.evidence as SandboxStepsEvidence).steps.map((s) => s.from)).toEqual(['head', 'caller'])
+  })
+
+  it('still runs a base step that head deleted or loosened, and runs an unchanged one once', async () => {
+    const kept = { name: 'kept', request: { path: '/kept' } }
+    await baseQa({
+      steps: [kept, { name: 'deleted', request: { path: '/deleted' } }, { name: 'strict', request: { path: '/s' }, expect: { status: 200 } }],
+    })
+    await repo({ steps: [kept, { name: 'strict', request: { path: '/s' } }, { name: 'added', request: { path: '/added' } }] })
+    const docker = fakeDocker({ answer: (r) => ({ status: r.path === '/s' ? 302 : 200 }) })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(docker.sent.map((s) => s.path)).toEqual(['/kept', '/deleted', '/s', '/s', '/added'])
+    expect(r.status).toBe('fail')
+    expect((r.evidence as SandboxStepsEvidence).steps.map((s) => [s.name, s.from, s.status])).toEqual([
+      ['kept', 'base', 'pass'],
+      ['deleted', 'base', 'pass'],
+      ['strict', 'base', 'fail'],
+      ['strict', 'head', 'pass'],
+      ['added', 'head', 'pass'],
+    ])
   })
 
   it('is unknown for supplied steps of the wrong shape, and boots nothing', async () => {
