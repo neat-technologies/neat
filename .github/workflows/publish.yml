@@ -25,16 +25,16 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # Backstop so a wedged step (e.g. a stalled multi-arch container build) fails
-    # in bounded time instead of running for hours and holding back the Release.
+    # Backstop so a wedged step fails in bounded time instead of running for
+    # hours and holding back the image and the Release, which follow this job.
     timeout-minutes: 45
     permissions:
-      # contents: write so the final step can create the GitHub Release for
-      # this tag. The publish job is single-flight on tag push; the Release
-      # rides the same surface so the npm + ghcr + Release trio land together.
-      contents: write
+      # The npm half only. The container image and the GitHub Release are their
+      # own jobs (image_build, image, release) with their own permissions, and
+      # run only after this one is green, so npm + ghcr + Release still land in
+      # that order.
+      contents: read
       id-token: write
-      packages: write
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
     steps:
@@ -259,103 +259,40 @@ jobs:
           wait "$neatd_pid" 2>/dev/null || true
           echo "Smoke test passed — neat --help + web build + post-neatd liveness all green."
 
-      # ADR-073 container-publish — build + push the generic `neat` image to
-      # ghcr.io alongside the npm release, then smoke the bearer path against
-      # the just-built image. Tag `latest` and the exact version so deploy
-      # consumers can pin either way.
-      # arm64 alongside amd64 so `docker run` works on Apple Silicon — a large
-      # share of the developer audience — not just x86 servers (#821). QEMU
-      # provides the arm64 build environment on the amd64 runner; tree-sitter's
-      # native addons resolve from prebuilds, so no slow under-emulation compile.
-      - name: Set up QEMU
-        if: env.DRY_RUN != 'true'
-        uses: docker/setup-qemu-action@v3
+  # ADR-073 container-publish: the generic `neat` image, built natively per
+  # architecture (arm64 on ubuntu-24.04-arm, no QEMU: emulation timed out the
+  # v0.12.0 publish), merged into one manifest tagged with the release and
+  # `latest`, then auth-smoked. The jobs live in container-image.yml so
+  # release-finish.yml can run the same build for an existing tag.
+  image:
+    needs: publish
+    if: github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/container-image.yml
+    with:
+      tag: ${{ github.ref_name }}
+      latest: true
 
-      - name: Set up Docker Buildx
-        if: env.DRY_RUN != 'true'
-        uses: docker/setup-buildx-action@v3
+  # #336: the publish trio is npm + ghcr + Release. With the npm publish and the
+  # container image green and the smoke gate clear, this job creates the GitHub
+  # Release for the tag. Curated notes live at docs/releases/<tag>.md: line 1 is
+  # the release name (the Release title), the rest is the body (comms-voice
+  # rules apply). Without that file the Release falls back to notes generated
+  # from merged PRs.
+  release:
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.dry_run != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # contents: write is what the Release API call needs.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Log in to ghcr.io
-        if: env.DRY_RUN != 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push container image
-        if: env.DRY_RUN != 'true'
-        # The arm64 half builds under QEMU emulation; cap the step so a stalled
-        # build fails fast rather than hanging the job and blocking the Release.
-        timeout-minutes: 25
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: |
-            ghcr.io/neat-technologies/neat:${{ github.ref_name }}
-            ghcr.io/neat-technologies/neat:latest
-
-      - name: Container auth smoke (ADR-073 §3)
-        if: env.DRY_RUN != 'true'
-        run: |
-          set -euo pipefail
-          image="ghcr.io/neat-technologies/neat:${{ github.ref_name }}"
-          token="ci-smoke-$(openssl rand -hex 8)"
-          cid=$(docker run --rm -d -e NEAT_AUTH_TOKEN="$token" -p 18080:8080 "$image")
-          echo "  container started, id=$cid"
-
-          # Wait up to 30s for the REST surface to bind. The image ships a
-          # default project pointed at /workspace so `neatd start` reaches
-          # 'active' immediately on a bare `docker run` — no volume mount,
-          # no NEAT_HOME, no registry seeding. /health is bearer-gated when
-          # NEAT_AUTH_TOKEN is set, so the probe carries the bearer too.
-          ready=
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-            if curl -sf -o /dev/null --max-time 2 \
-              -H "Authorization: Bearer $token" \
-              http://localhost:18080/health; then
-              ready=yes
-              echo "  REST :8080 reachable after ~$((i * 2))s"
-              break
-            fi
-            sleep 2
-          done
-          if [ -z "$ready" ]; then
-            echo "::error::container REST surface never bound on :8080 within 30s"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          unauth=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/graph)
-          if [ "$unauth" != "401" ]; then
-            echo "::error::ADR-073 §3 violation: /graph returned $unauth without bearer (expected 401)"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          auth=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://localhost:18080/graph)
-          if [ "$auth" != "200" ]; then
-            echo "::error::ADR-073 §3 violation: /graph returned $auth with bearer (expected 200)"
-            docker logs "$cid" || true
-            docker kill "$cid" >/dev/null 2>&1 || true
-            exit 1
-          fi
-
-          echo "Container auth smoke passed — 401 without bearer, 200 with bearer."
-          docker kill "$cid" >/dev/null 2>&1 || true
-
-      # #336 — the publish trio is npm + ghcr + Release. With the npm publish
-      # and container publish steps green and the smoke gate clear, this final
-      # step creates the GitHub Release for the tag. Curated notes live at
-      # docs/releases/<tag>.md: line 1 is the release name (the Release title),
-      # the rest is the body (comms-voice rules apply). Without that file the
-      # Release falls back to notes generated from merged PRs.
       - name: Create GitHub Release
-        if: env.DRY_RUN != 'true' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -364,7 +301,7 @@ jobs:
           if [ -f "$notes" ]; then
             title=$(head -n 1 "$notes")
             tail -n +2 "$notes" > "${RUNNER_TEMP}/release-notes.md"
-            echo "Release notes: ${notes} — title \"${title}\""
+            echo "Release notes: ${notes}: title \"${title}\""
             gh release create "${GITHUB_REF_NAME}" \
               --title "${title}" \
               --notes-file "${RUNNER_TEMP}/release-notes.md" \
@@ -377,61 +314,20 @@ jobs:
               --latest
           fi
 
-  # ADR-153 — list the MCP server in the official MCP Registry so it fans out to
+  # ADR-153: list the MCP server in the official MCP Registry so it fans out to
   # the clients and aggregators that mirror it (VS Code, Cursor, Glama, PulseMCP,
   # Goose, Zed). This is an additive distribution surface, not part of the release
-  # gate: it runs only on a real tag release and only after the `publish` job
-  # succeeds, because the registry validates the `mcpName` marker against the
-  # just-published @neat.is/mcp on npm — that package must already be live. A
-  # failure here isolates to this job; the npm + ghcr + Release trio has shipped.
+  # gate: it runs only on a real tag release and only after the npm publish, the
+  # image and the GitHub Release succeed, because the registry validates the
+  # `mcpName` marker against the just-published @neat.is/mcp on npm, so that
+  # package must already be live. A failure here isolates to this job; the
+  # npm + ghcr + Release trio has shipped. The steps live in mcp-registry.yml.
   mcp_registry:
-    needs: publish
+    needs: release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
     permissions:
       id-token: write # OIDC proves control of the io.github.neat-technologies namespace
       contents: read
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install mcp-publisher
-        run: |
-          set -euo pipefail
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.0/mcp-publisher_linux_amd64.tar.gz" \
-            | tar xz mcp-publisher
-          ./mcp-publisher --help > /dev/null
-
-      - name: Skip if this version is already listed
-        id: listed
-        run: |
-          set -euo pipefail
-          name=$(node -p "require('./server.json').name")
-          version=$(node -p "require('./server.json').version")
-          # Best-effort idempotency, mirroring the npm `npm view` skip in the
-          # publish job — a same-version re-run after a partial failure should
-          # not hard-fail on a duplicate publish. Any parse trouble falls through
-          # to publish (which fails loudly on a genuine problem).
-          hit=$(curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=${name}" 2>/dev/null | node -e "
-            let s=''; process.stdin.on('data',d=>s+=d).on('end',()=>{
-              const [n,v]=process.argv.slice(1)
-              try {
-                const j=JSON.parse(s)
-                const rows=(j.servers||[]).map(x=>x.server||x)
-                process.stdout.write(rows.some(r=>r.name===n && r.version===v)?'yes':'no')
-              } catch { process.stdout.write('no') }
-            })
-          " "$name" "$version" || echo no)
-          echo "already=$hit" >> "$GITHUB_OUTPUT"
-          echo "  ${name}@${version} already listed: ${hit}"
-
-      - name: Authenticate with the MCP Registry (GitHub OIDC)
-        if: steps.listed.outputs.already != 'yes'
-        run: ./mcp-publisher login github-oidc
-
-      - name: Publish server.json to the MCP Registry
-        if: steps.listed.outputs.already != 'yes'
-        run: ./mcp-publisher publish
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      tag: ${{ github.ref_name }}
