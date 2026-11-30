@@ -9,6 +9,7 @@ import { mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  MERGE_ON_PASS,
   GATE_MAX_FILES,
   GATE_MAX_SERVICES,
   GATE_TESTS,
@@ -19,8 +20,8 @@ import {
 } from './config.mjs'
 import { runEngineJson, sh } from './engine.mjs'
 import { failNoRegressionGate } from './exit.mjs'
-import { renderGate } from './gate.mjs'
-import { postSticky } from './github.mjs'
+import { gateOutcome } from './gate.mjs'
+import { createCheckRun, disableAutoMerge, enableAutoMerge, isAlreadyMergeable, mergePullRequest, postSticky } from './github.mjs'
 
 /**
  * Run the gate verb over the PR's base and head. Returns the parsed
@@ -68,18 +69,44 @@ export function runGate(baseSha, { run = runEngineJson, git = sh } = {}) {
   }
 }
 
-export async function noRegressionGateStep(owner, repo, prNumber, baseSha) {
+export async function noRegressionGateStep(owner, repo, pr, baseSha, { gate = runGate, api } = {}) {
   if (NO_REGRESSION_GATE === 'off') return
+  const github = api ?? { postSticky, createCheckRun, enableAutoMerge, disableAutoMerge, mergePullRequest }
 
-  const verdict = runGate(baseSha)
-  const rendered = renderGate(verdict, NO_REGRESSION_GATE)
+  const verdict = gate(baseSha)
+  const outcome = gateOutcome(verdict, NO_REGRESSION_GATE, MERGE_ON_PASS)
+  const { rendered } = outcome
 
   if (TOKEN) {
     try {
-      await postSticky(owner, repo, prNumber, rendered.marker, rendered.body)
-      console.log(`Posted NEAT no-regression gate comment on PR #${prNumber}`)
+      await github.postSticky(owner, repo, pr.number, rendered.marker, rendered.body)
+      console.log(`Posted NEAT no-regression gate comment on PR #${pr.number}`)
     } catch (e) {
       console.log('no-regression gate comment not posted:', e.message)
+    }
+    // The named check. Needs `checks: write`; without it the job's own result still
+    // carries the gate in `fail` mode.
+    try {
+      await github.createCheckRun(owner, repo, pr.head?.sha, {
+        conclusion: outcome.conclusion,
+        title: outcome.title,
+        summary: outcome.summary,
+      })
+    } catch (e) {
+      console.log('NEAT gate check not created (needs checks: write):', e.message)
+    }
+    if (outcome.merge !== 'none') {
+      try {
+        if (outcome.merge === 'enable') {
+          await mergeOnPass(github, owner, repo, pr)
+        } else {
+          await github.disableAutoMerge(pr.node_id)
+          console.log(`NEAT gate did not pass; auto-merge is off for PR #${pr.number}`)
+        }
+      } catch (e) {
+        // Disabling an auto-merge that was never on errors too; either way nothing merged here.
+        console.log(`merge-on-pass could not ${outcome.merge} auto-merge:`, e.message)
+      }
     }
   } else {
     console.log('No github-token; no-regression gate preview:\n' + rendered.body)
@@ -89,4 +116,20 @@ export async function noRegressionGateStep(owner, repo, prNumber, baseSha) {
     console.error('neat-action: the no-regression gate did not pass (no-regression-gate: fail)')
     failNoRegressionGate()
   }
+}
+
+// Merge on a pass by the first route that applies. GitHub auto-merge first, so GitHub
+// waits for every required check. When GitHub refuses it because the PR can already be
+// merged (nothing pending), neat-action merges directly, pinned to the head sha the gate
+// checked so a newer commit can't ride this pass. Logs which route merged.
+async function mergeOnPass(github, owner, repo, pr) {
+  try {
+    await github.enableAutoMerge(pr.node_id)
+    console.log(`NEAT gate passed; merging PR #${pr.number} by GitHub auto-merge once the required checks are green`)
+    return
+  } catch (e) {
+    if (!isAlreadyMergeable(e)) throw e
+  }
+  await github.mergePullRequest(owner, repo, pr.number, pr.head?.sha)
+  console.log(`NEAT gate passed; merged PR #${pr.number} directly by neat-action (squash, pinned to ${String(pr.head?.sha ?? '').slice(0, 7)})`)
 }

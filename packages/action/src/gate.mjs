@@ -77,3 +77,26 @@ export function renderGate(verdict, mode) {
 
   return { marker: GATE_MARKER, body: L.join('\n'), blocks: !passed }
 }
+
+/**
+ * What the action does with a verdict besides the comment: the named check's conclusion and text,
+ * and the merge-on-pass action. Pure, so the decision is tested apart from the API calls.
+ *
+ * - The check concludes `success` only on a verdict that passed. A verdict that did not pass, or
+ *   none at all, is `failure` when the gate blocks (`fail`) and `neutral` when it only reports.
+ * - Merge on pass enables auto-merge only on a verdict that passed, and disables it otherwise, so a
+ *   later commit that fails can't merge on an earlier enable. With merge-on-pass off it does nothing.
+ */
+export function gateOutcome(verdict, mode, mergeOnPass) {
+  const rendered = renderGate(verdict, mode)
+  const passed = !rendered.blocks
+  const conclusion = passed ? 'success' : mode === 'fail' ? 'failure' : 'neutral'
+  const title = !verdict || !Array.isArray(verdict.conditions)
+    ? 'Could not evaluate'
+    : passed
+      ? 'Passed'
+      : `Did not pass: ${verdict.conditions.filter((c) => c.status !== 'pass').length} condition(s) not passing`
+  const summary = rendered.body.replace(GATE_MARKER, '').trim()
+  const merge = mergeOnPass !== 'auto' ? 'none' : passed ? 'enable' : 'disable'
+  return { rendered, conclusion, title, summary, merge }
+}
