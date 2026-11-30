@@ -14,6 +14,8 @@ import { parseSource } from '../symbols.js'
 import { resolveInPackage } from './resolve.js'
 import { internalModuleCalls } from './internal-modules.js'
 import { symbolEdgeParserFor, symbolEdgesOfFile, type SymbolEdgeContext } from '../symbol-edges.js'
+import { pythonSymbolEdgesOfFile } from './python-internal-edges.js'
+import { pythonParser } from './python-calls-into.js'
 import type { DependencyRef } from './ref.js'
 
 export type { DependencyRef } from './ref.js'
@@ -83,10 +85,17 @@ export async function dependencySymbolEdges(dep: DependencyRef, files: Map<strin
   const out: GraphEdge[] = []
   const seen = new Set<string>()
   for (const relPath of [...paths].sort()) {
-    const parser = symbolEdgeParserFor(path.posix.extname(relPath))
-    if (!parser) continue
+    const ext = path.posix.extname(relPath)
     const content = files.get(relPath)!
-    for (const e of await symbolEdgesOfFile(parseSource(parser, content).rootNode, relPath, content, ctx)) {
+    let fileEdges: GraphEdge[]
+    if (ext === '.py') {
+      fileEdges = pythonSymbolEdgesOfFile(parseSource(pythonParser(), content).rootNode, relPath, content, ctx, paths)
+    } else {
+      const parser = symbolEdgeParserFor(ext)
+      if (!parser) continue
+      fileEdges = await symbolEdgesOfFile(parseSource(parser, content).rootNode, relPath, content, ctx)
+    }
+    for (const e of fileEdges) {
       if (seen.has(e.id)) continue
       seen.add(e.id)
       out.push(e)
