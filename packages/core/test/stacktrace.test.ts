@@ -106,4 +106,40 @@ describe('deepestApplicationFrame', () => {
     expect(frame!.line).toBe(88)
     expect(frame!.fn).toBe('do_work')
   })
+
+  it('recovers the throw-site frame from a two-line goroutine trace, skipping the toolchain and the module cache', () => {
+    const trace = [
+      'goroutine 34 [running]:',
+      'runtime/debug.Stack()',
+      '\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e',
+      'github.com/gorilla/mux.(*Router).ServeHTTP(0xc000128000, {0x7a1e40, 0xc00012e000}, 0xc000146000)',
+      '\t/go/pkg/mod/github.com/gorilla/mux@v1.8.1/mux.go:212 +0x1e2',
+      'main.(*gateway).getUser(0xc00011e000, {0xc000014090, 0x2})',
+      '\t/srv/gateway/client.go:25 +0x1d',
+      'main.main()',
+      '\t/srv/gateway/main.go:12 +0x85',
+      'net/http.HandlerFunc.ServeHTTP(...)',
+      '\t/usr/local/go/src/net/http/server.go:2166',
+    ].join('\n')
+
+    const frame = deepestApplicationFrame(trace)
+    expect(frame).toEqual({ file: '/srv/gateway/client.go', line: 25, fn: 'main.(*gateway).getUser' })
+  })
+
+  it('reads a goroutine trace built with trimmed paths, and a workspace under a go/src root', () => {
+    const trimmed = ['panic({0x1040a0, 0x14000})', '\truntime/panic.go:770 +0x124', 'example.com/gateway.handler()', '\texample.com/gateway/handler.go:9 +0x2c'].join('\n')
+    expect(deepestApplicationFrame(trimmed)).toMatchObject({ file: 'example.com/gateway/handler.go', line: 9 })
+    const workspace = ['main.run()', '\t/go/src/github.com/acme/api/run.go:40 +0x18'].join('\n')
+    expect(deepestApplicationFrame(workspace)).toMatchObject({ file: '/go/src/github.com/acme/api/run.go', line: 40 })
+  })
+
+  it('recovers nothing from a goroutine trace with only toolchain and module-cache frames', () => {
+    const trace = [
+      'runtime.gopark(0x0, 0x0, 0x0, 0x0, 0x0)',
+      '\t/opt/homebrew/Cellar/go/1.23.2/libexec/src/runtime/proc.go:424 +0xc8',
+      'github.com/jackc/pgx/v5.(*Conn).Query(...)',
+      '\t/Users/dev/go/pkg/mod/github.com/jackc/pgx/v5@v5.7.1/conn.go:735 +0x40',
+    ].join('\n')
+    expect(deepestApplicationFrame(trace)).toBeNull()
+  })
 })
