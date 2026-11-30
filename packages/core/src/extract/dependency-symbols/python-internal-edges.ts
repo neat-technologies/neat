@@ -5,6 +5,7 @@ import { EdgeType, Provenance, confidenceForExtracted, extractedEdgeId } from '@
 import { collectSymbolDefsForExt, disambiguate } from '../symbols.js'
 import { snippet } from '../calls/shared.js'
 import type { SymbolEdgeContext } from '../symbol-edges.js'
+import { functionScopeNames, moduleLevelDefLines } from './python-scope.js'
 
 // A Python package's own CALLS edges among its symbols (dependency-inventory.md
 // §5), the Python sibling of symbol-edges.ts symbolEdgesOfFile. It joins a
@@ -155,15 +156,20 @@ export function pythonSymbolEdgesOfFile(
   }))
   if (locals.length === 0) return []
 
-  // A dot-free qualname that appears exactly once: the one definition a bare call
-  // can resolve to without guessing. Same-name siblings are all disambiguated, so
-  // none lands here.
-  const uniqueByBareName = new Map<string, LocalSymbol>()
-  for (const { def, disambiguator } of disambiguated) {
-    if (disambiguator !== undefined || def.qualname.includes('.')) continue
-    const l = locals.find((x) => x.qualname === def.qualname && x.startLine === def.startLine)
-    if (l) uniqueByBareName.set(def.qualname, l)
+  // A bare `fn()` resolves to a module-level function or class, and only when the
+  // file has exactly one at module scope by that name. A def nested in a function
+  // is scoped away: it neither resolves a bare call nor blocks a module-level name
+  // that shares its spelling (#1798 review).
+  const moduleLevel = moduleLevelDefLines(root)
+  const byBareName = new Map<string, LocalSymbol[]>()
+  for (const l of locals) {
+    if (l.qualname.includes('.') || !moduleLevel.has(l.startLine)) continue
+    const arr = byBareName.get(l.qualname) ?? []
+    arr.push(l)
+    byBareName.set(l.qualname, arr)
   }
+  const uniqueByBareName = new Map<string, LocalSymbol>()
+  for (const [name, arr] of byBareName) if (arr.length === 1) uniqueByBareName.set(name, arr[0]!)
 
   const { names, modules } = collectIntraPackageBindings(root, relPath, paths)
 
@@ -208,17 +214,34 @@ export function pythonSymbolEdgesOfFile(
     })
   }
 
-  const walk = (node: Parser.SyntaxNode): void => {
+  // A call resolves only when its name is not rebound by an enclosing function.
+  // A parameter or local that shadows a module-level or imported name makes the
+  // call name the local, so resolving it to a package symbol would be a guess
+  // (#1798 review). `shadowed` is the union of every enclosing function's own
+  // bound names.
+  const walk = (node: Parser.SyntaxNode, shadowed: ReadonlySet<string>): void => {
+    let childScope = shadowed
+    if (node.type === 'function_definition' || node.type === 'lambda') {
+      const own = functionScopeNames(node)
+      if (own.size > 0) {
+        const merged = new Set(shadowed)
+        for (const n of own) merged.add(n)
+        childScope = merged
+      }
+    }
     if (node.type === 'call') {
       const callee = node.childForFieldName('function')
       let target: string | null = null
-      if (callee?.type === 'identifier') target = resolveBare(callee.text)
-      else if (callee?.type === 'attribute') {
+      if (callee?.type === 'identifier') {
+        if (!shadowed.has(callee.text)) target = resolveBare(callee.text)
+      } else if (callee?.type === 'attribute') {
         const object = callee.childForFieldName('object')
         const attr = callee.childForFieldName('attribute')
         // Only `module.fn()`. `obj.fn()` / `self.fn()` are method dispatch on a
-        // value and stay unresolved.
-        if (object?.type === 'identifier' && attr?.type === 'identifier') target = resolveModuleMember(object.text, attr.text)
+        // value and stay unresolved, and a shadowed module name is not resolved.
+        if (object?.type === 'identifier' && attr?.type === 'identifier' && !shadowed.has(object.text)) {
+          target = resolveModuleMember(object.text, attr.text)
+        }
       }
       if (target) {
         const line = node.startPosition.row + 1
@@ -226,8 +249,8 @@ export function pythonSymbolEdgesOfFile(
         if (caller) emit(caller.sid, target, line)
       }
     }
-    for (const c of node.namedChildren) walk(c)
+    for (const c of node.namedChildren) walk(c, childScope)
   }
-  walk(root)
+  walk(root, new Set())
   return edges
 }
