@@ -494,6 +494,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           errorsPath: errorsPathFor(proj),
           ...(proj.paths.findingsPath ? { findingsPath: proj.paths.findingsPath } : {}),
           ...(proj.paths.extractionsPath ? { extractionsPath: proj.paths.extractionsPath } : {}),
+          ...(proj.paths.gateRunsPath ? { gateRunsPath: proj.paths.gateRunsPath } : {}),
         },
         query,
       ),

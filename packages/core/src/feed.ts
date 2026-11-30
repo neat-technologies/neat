@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs'
-import { ErrorEventSchema, incidentKindOf } from '@neat.is/types'
+import { ErrorEventSchema, GateRunRecordSchema, incidentKindOf } from '@neat.is/types'
 import type { ExtractionPassRow, FeedItem, FeedItemType, FeedPage, FindingEventPayload } from '@neat.is/types'
 import { readExtractionPasses } from './extraction-ledger.js'
 import { loadFindingReplay } from './findings-ledger.js'
@@ -17,11 +17,16 @@ export const FEED_MAX_LIMIT = 200
 // and unbounded, and a busy project is the case the feed matters most for, so the
 // feed reads only the newest incidents, never the whole file.
 export const FEED_INCIDENT_TAIL_BYTES = 4 * 1024 * 1024
+// The same for the gate-runs ledger, whose rows carry provider evidence and can be
+// large: the feed reads its newest 4 MiB.
+export const FEED_GATE_RUN_TAIL_BYTES = 4 * 1024 * 1024
 
 export interface FeedSources {
   errorsPath?: string
   // Overrides FEED_INCIDENT_TAIL_BYTES. For tests.
   incidentTailBytes?: number
+  // The gate-runs ledger (ADR-282 decision 8, gate-runs.ndjson).
+  gateRunsPath?: string
   findingsPath?: string
   extractionsPath?: string
 }
@@ -101,8 +106,9 @@ function extractionItem(row: ExtractionPassRow): FeedItem {
  * incident. A line in the tail that is neither throws, so the source reads as unavailable rather
  * than partly served.
  */
-export function readIncidentTail(errorsPath: string, tailBytes = FEED_INCIDENT_TAIL_BYTES): FeedItem[] {
-  const fd = openSync(errorsPath, 'r')
+// The complete lines in a file's last `tailBytes`: the line the bound cuts is dropped.
+function tailLines(file: string, tailBytes: number): string[] {
+  const fd = openSync(file, 'r')
   let text: string
   let cut: boolean
   try {
@@ -117,6 +123,11 @@ export function readIncidentTail(errorsPath: string, tailBytes = FEED_INCIDENT_T
   }
   const lines = text.split('\n')
   if (cut) lines.shift()
+  return lines.filter(Boolean)
+}
+
+export function readIncidentTail(errorsPath: string, tailBytes = FEED_INCIDENT_TAIL_BYTES): FeedItem[] {
+  const lines = tailLines(errorsPath, tailBytes)
   const seen = new Set<string>()
   const items: FeedItem[] = []
   for (const line of lines) {
@@ -132,6 +143,31 @@ export function readIncidentTail(errorsPath: string, tailBytes = FEED_INCIDENT_T
       at: event.timestamp,
       summary: `${incidentKindOf(event)} incident on ${event.service}`,
       ref: event.affectedNode,
+    })
+  }
+  return items
+}
+
+/**
+ * The newest stored gate runs, from the gate-runs ledger's last `tailBytes`. A run with no
+ * `computedAt` has no time to place it by and is left out. A row the schema rejects throws, so the
+ * source reads as unavailable. The id is the run's time plus a digest of the row, stable across reads.
+ */
+export function readGateRunTail(gateRunsPath: string, tailBytes = FEED_GATE_RUN_TAIL_BYTES): FeedItem[] {
+  const items: FeedItem[] = []
+  for (const line of tailLines(gateRunsPath, tailBytes)) {
+    const run = GateRunRecordSchema.parse(JSON.parse(line))
+    if (!run.computedAt) continue
+    const v = run.verdict
+    const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
+    const digest = createHash('sha256').update(line).digest('hex').slice(0, 12)
+    const sha = run.headSha ?? run.baseSha ?? ''
+    items.push({
+      id: `gate-verdict:${run.computedAt}:${digest}`,
+      type: 'gate-verdict',
+      at: run.computedAt,
+      summary: v.passed ? 'Gate passed' : `Gate did not pass: ${notPassing} condition(s) not passing`,
+      ref: sha,
     })
   }
   return items
@@ -162,6 +198,7 @@ export function buildFeed(sources: FeedSources, query: { limit: number; before?:
   collect('incident', () => read(sources.errorsPath, (p) => readIncidentTail(p, sources.incidentTailBytes)))
   collect('finding', () => read(sources.findingsPath, (p) => loadFindingReplay(p)).map(findingItem))
   collect('extraction', () => read(sources.extractionsPath, readExtractionPasses).map(extractionItem))
+  collect('gate-verdict', () => read(sources.gateRunsPath, (p) => readGateRunTail(p)))
 
   items.sort((a, b) => b.ms - a.ms || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
   const before = query.before

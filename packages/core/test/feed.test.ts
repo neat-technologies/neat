@@ -267,3 +267,57 @@ describe('the incident tail', () => {
     expect(buildFeed({ errorsPath }, { limit: 10 }).unavailable).toEqual(['incident'])
   })
 })
+
+describe('gate runs in the feed', () => {
+  const run = (computedAt: string | undefined, passed: boolean, over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      verdict: {
+        conditions: [
+          { name: 'tests', status: passed ? 'pass' : 'unknown', detail: 'x' },
+          { name: 'security', status: passed ? 'pass' : 'fail', detail: 'y' },
+        ],
+        findings: [],
+        passed,
+      },
+      baseSha: 'b'.repeat(40),
+      ...(computedAt ? { computedAt } : {}),
+      ...over,
+    })
+
+  it('lists each stored run with its outcome, keyed to the head sha, or the base for the working tree', async () => {
+    const gateRunsPath = path.join(dir, 'gate-runs.ndjson')
+    await writeFile(
+      gateRunsPath,
+      [
+        run('2026-11-30T10:00:00.000Z', false),
+        run('2026-11-30T11:00:00.000Z', true, { headSha: 'h'.repeat(40) }),
+        run(undefined, true),
+      ].join('\n') + '\n',
+    )
+    const page = buildFeed({ gateRunsPath }, { limit: 10 })
+    expect(page.items.map((i) => [i.type, i.summary, i.ref])).toEqual([
+      ['gate-verdict', 'Gate passed', 'h'.repeat(40)],
+      ['gate-verdict', 'Gate did not pass: 2 condition(s) not passing', 'b'.repeat(40)],
+    ])
+    expect(buildFeed({ gateRunsPath }, { limit: 10 }).items.map((i) => i.id)).toEqual(page.items.map((i) => i.id))
+  })
+
+  it('reports gate runs unavailable when a row is not a gate run', async () => {
+    const gateRunsPath = path.join(dir, 'gate-runs.ndjson')
+    await writeFile(gateRunsPath, JSON.stringify({ not: 'a run' }) + '\n')
+    expect(buildFeed({ gateRunsPath }, { limit: 10 }).unavailable).toEqual(['gate-verdict'])
+  })
+
+  it('serves gate runs through GET /feed', async () => {
+    const gateRunsPath = path.join(dir, 'gate-runs.ndjson')
+    await writeFile(gateRunsPath, run('2026-11-30T11:00:00.000Z', true) + '\n')
+    const app = await buildApi({ graph: getGraph(), errorsPath: path.join(dir, 'errors.ndjson'), gateRunsPath })
+    try {
+      const res = await app.inject({ method: 'GET', url: '/feed' })
+      expect(res.json().items.map((i: { type: string }) => i.type)).toEqual(['gate-verdict'])
+    } finally {
+      await app.close()
+      resetGraph()
+    }
+  })
+})
