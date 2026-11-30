@@ -70,3 +70,16 @@ export async function disableAutoMerge(pullRequestNodeId) {
     { id: pullRequestNodeId },
   )
 }
+
+/**
+ * Squash-merge a pull request through the REST merge API, pinned to `sha`: GitHub refuses the merge
+ * when the head has moved past the commit the gate checked, so a newer commit can't ride a pass.
+ */
+export async function mergePullRequest(owner, repo, prNumber, sha) {
+  await githubApi('PUT', `/repos/${owner}/${repo}/pulls/${prNumber}/merge`, { merge_method: 'squash', sha })
+}
+
+/** True when GitHub refused auto-merge because the pull request can already be merged (nothing pending). */
+export function isAlreadyMergeable(error) {
+  return /clean status/i.test(String(error?.message ?? ''))
+}

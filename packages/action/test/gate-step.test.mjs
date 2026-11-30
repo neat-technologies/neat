@@ -17,7 +17,7 @@ const passing = {
   passed: true,
 }
 
-function fakeApi({ failCheck = false } = {}) {
+function fakeApi({ failCheck = false, enableError = null } = {}) {
   const calls = []
   return {
     calls,
@@ -27,7 +27,11 @@ function fakeApi({ failCheck = false } = {}) {
         if (failCheck) throw new Error('403')
         calls.push(['check', ...a])
       },
-      enableAutoMerge: async (id) => void calls.push(['enable', id]),
+      enableAutoMerge: async (id) => {
+        if (enableError) throw new Error(enableError)
+        calls.push(['enable', id])
+      },
+      mergePullRequest: async (...a) => void calls.push(['merge', ...a]),
       disableAutoMerge: async (id) => void calls.push(['disable', id]),
     },
   }
@@ -59,4 +63,24 @@ test('a token without checks: write still posts the comment and acts on merge', 
   const { calls, api } = fakeApi({ failCheck: true })
   await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => passing, api })
   assert.deepEqual(calls.map((c) => c[0]), ['comment', 'enable'])
+})
+
+test('when GitHub refuses auto-merge because the PR is already mergeable, neat-action merges it pinned to the checked sha', async () => {
+  const { calls, api } = fakeApi({ enableError: 'GitHub GraphQL: Pull request is in clean status' })
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => passing, api })
+  assert.deepEqual(calls.at(-1), ['merge', 'o', 'r', 7, 'headsha'])
+})
+
+test('any other auto-merge refusal merges nothing', async () => {
+  const { calls, api } = fakeApi({ enableError: 'GitHub GraphQL: Auto merge is not allowed for this repository' })
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => passing, api })
+  assert.equal(calls.some((c) => c[0] === 'merge'), false)
+})
+
+test('a verdict that did not pass never reaches the merge API, whatever GitHub says', async () => {
+  const { calls, api } = fakeApi({ enableError: 'Pull request is in clean status' })
+  process.exitCode = 0
+  await noRegressionGateStep('o', 'r', pr, 'basesha', { gate: () => ({ ...passing, passed: false }), api })
+  assert.equal(calls.some((c) => c[0] === 'merge'), false)
+  process.exitCode = 0
 })
