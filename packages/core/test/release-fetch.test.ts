@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildFixDiff, FixDiffSession } from '../src/advisories/release-fetch.js'
+import { buildFixDiff, buildFixDiffOutcome, FixDiffSession } from '../src/advisories/release-fetch.js'
 import { loadAdvisorySnapshot } from '../src/advisories/source.js'
 import type { Advisory, AffectedPackage } from '../src/advisories/normalize.js'
 import type { InventoryItem } from '../src/advisories/match.js'
@@ -459,5 +459,65 @@ describe('loadAdvisorySnapshot populates and caches advisory.fixDiff', () => {
     const second = await loadAdvisorySnapshot(inv, { fetchImpl, env, now })
     expect(registryHits).toBe(1)
     expect(second.snapshot!.advisories.find((a) => a.id === 'GHSA-widget')!.fixDiff?.changed[0]!.symbol).toBe('run')
+  })
+
+  it('does not cache a fix-diff lost to a transient registry failure: the next read builds it', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-rf-'))
+    dirs.push(home)
+    const osvRecord = {
+      id: 'GHSA-widget',
+      modified: '2026-01-01T00:00:00Z',
+      summary: 'XSS in run',
+      affected: [{ package: { ecosystem: 'npm', name: 'widget' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.0.1' }] }] }],
+    }
+    let registryDown = true
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/v1/querybatch')) return new Response(JSON.stringify({ results: [{ vulns: [{ id: 'GHSA-widget' }] }] }))
+      if (url.includes('/v1/vulns/')) return new Response(JSON.stringify(osvRecord))
+      if (url.startsWith('https://registry.npmjs.org/') && registryDown) return new Response('busy', { status: 503 })
+      if (url === 'https://registry.npmjs.org/widget') return new Response(JSON.stringify(packument('widget', ['1.0.0', '1.0.1'])))
+      if (url.endsWith('widget-1.0.0.tgz')) return new Response(tarGz({ 'package/index.js': 'function run(x) { return x }' }))
+      if (url.endsWith('widget-1.0.1.tgz')) return new Response(tarGz({ 'package/index.js': 'function run(x) { return sanitize(x) }' }))
+      void init
+      return new Response('not found', { status: 404 })
+    }) as typeof fetch
+    const inv = [item('npm', 'widget', '1.0.0')]
+    const env = { NEAT_HOME: home }
+    const now = () => Date.parse('2026-11-05T12:00:00Z')
+    const first = await loadAdvisorySnapshot(inv, { fetchImpl, env, now })
+    expect(first.snapshot!.advisories.find((a) => a.id === 'GHSA-widget')!.fixDiff).toBeUndefined()
+    registryDown = false
+    const second = await loadAdvisorySnapshot(inv, { fetchImpl, env, now })
+    expect(second.snapshot!.advisories.find((a) => a.id === 'GHSA-widget')!.fixDiff?.changed.map((c) => c.symbol)).toEqual(['run'])
+  })
+})
+
+describe('buildFixDiffOutcome: transient or final', () => {
+  const adv = advisory({ affected: [affected('npm', 'widget', [{ introduced: '0' }, { fixed: '1.0.1' }])] })
+  it('a network failure or a 5xx is transient; a 404 is final', async () => {
+    const down = (async () => {
+      throw new Error('ECONNRESET')
+    }) as unknown as typeof fetch
+    expect(await buildFixDiffOutcome(adv, { ecosystem: 'npm', name: 'widget' }, { fetchImpl: down })).toEqual({ transient: true })
+    expect(await buildFixDiffOutcome(adv, { ecosystem: 'npm', name: 'widget' }, { fetchImpl: fakeFetch({ 'https://registry.npmjs.org/widget': 502 }) })).toEqual({ transient: true })
+    expect(await buildFixDiffOutcome(adv, { ecosystem: 'npm', name: 'widget' }, { fetchImpl: fakeFetch({}) })).toEqual({ transient: false })
+  })
+
+  it('a fix commit that cannot be reached never costs the release fix-diff', async () => {
+    const commit = 'https://github.com/acme/widget/commit/0123456789abcdef0123456789abcdef01234567'
+    const withCommit = advisory({ summary: 'run is unsafe', fixCommits: [commit], affected: adv.affected })
+    const base = fakeFetch({
+      'https://registry.npmjs.org/widget': packument('widget', ['1.0.0', '1.0.1']),
+      'https://registry.npmjs.org/widget/-/widget-1.0.0.tgz': tarGz({ 'package/index.js': 'function run(x) { return x }' }),
+      'https://registry.npmjs.org/widget/-/widget-1.0.1.tgz': tarGz({ 'package/index.js': 'function run(x) { return sanitize(x) }' }),
+    })
+    const githubDown = (async (url: string, init?: RequestInit) => {
+      if (url.startsWith('https://github.com/')) throw new Error('blocked')
+      return base(url, init)
+    }) as typeof fetch
+    const out = await buildFixDiffOutcome(withCommit, { ecosystem: 'npm', name: 'widget' }, { fetchImpl: githubDown })
+    expect(out.transient).toBe(false)
+    expect(out.diff?.fixScope).toBe('release')
+    expect(out.diff?.changed).toEqual([{ symbol: 'run', file: 'index.js', kind: 'function', status: 'modified', namedInAdvisory: true }])
   })
 })

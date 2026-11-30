@@ -122,14 +122,27 @@ function allowedUrl(url: string): boolean {
 // Fetch an allowlisted URL with redirects refused (an allowlisted host can't
 // bounce a request to a host that isn't), and read the body with a hard byte cap
 // applied as it streams, so an oversized response raises before it is buffered.
+// A failure the next attempt may not hit: the network, a timeout, a rate limit or
+// a server error. A fix-diff that failed this way is not cached as final, so the
+// next read builds it again (advisory-cache.md §4).
+export class TransientFetchError extends Error {}
+
 async function fetchCapped(fetchImpl: typeof fetch, url: string, accept: string, max: number): Promise<Uint8Array> {
   if (!allowedUrl(url)) throw new Error(`disallowed fetch url: ${url}`)
-  const res = await fetchImpl(url, {
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    redirect: 'error',
-    headers: { accept },
-  })
-  if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+  let res: Response
+  try {
+    res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      redirect: 'error',
+      headers: { accept },
+    })
+  } catch (err) {
+    throw new TransientFetchError(`fetch failed: ${(err as Error).message}`)
+  }
+  if (!res.ok) {
+    const msg = `fetch failed: ${res.status}`
+    throw res.status === 429 || res.status >= 500 ? new TransientFetchError(msg) : new Error(msg)
+  }
   const declared = Number(res.headers.get('content-length') ?? '')
   if (Number.isFinite(declared) && declared > max) throw new Error('response too large')
   const body = res.body
@@ -381,25 +394,39 @@ export async function buildFixDiff(
   pkg: { ecosystem: string; name: string },
   opts: { fetchImpl?: typeof fetch; session?: FixDiffSession } = {},
 ): Promise<FixDiff | undefined> {
+  return (await buildFixDiffOutcome(advisory, pkg, opts)).diff
+}
+
+/**
+ * buildFixDiff, saying also whether a missing fix-diff was a transient failure
+ * (network, timeout, rate limit, server error) rather than a final answer, so the
+ * cache doesn't keep the miss for a day (advisory-cache.md §4). The fix-commit
+ * step can never cost the fix-diff: if anything in it fails, the release-scoped
+ * diff is returned (security-card.md §2c).
+ */
+export async function buildFixDiffOutcome(
+  advisory: Advisory,
+  pkg: { ecosystem: string; name: string },
+  opts: { fetchImpl?: typeof fetch; session?: FixDiffSession } = {},
+): Promise<{ diff?: FixDiff; transient: boolean }> {
+  const session =
+    opts.session && opts.session.ecosystem === pkg.ecosystem && opts.session.name === pkg.name
+      ? opts.session
+      : new FixDiffSession(pkg.ecosystem, pkg.name, opts.fetchImpl ?? fetch)
   try {
-    const session =
-      opts.session && opts.session.ecosystem === pkg.ecosystem && opts.session.name === pkg.name
-        ? opts.session
-        : new FixDiffSession(pkg.ecosystem, pkg.name, opts.fetchImpl ?? fetch)
-    const affected = advisory.affected.filter((p) => p.ecosystem === pkg.ecosystem && sameName(pkg.ecosystem, p.name, pkg.name))
-    if (affected.length === 0) return undefined
-    const fix = earliestFix(affected, pkg.ecosystem)
-    if (!fix) return undefined
-    const source = await session.source()
-    if (!source) return undefined
-    const fixed = pkg.ecosystem === 'Go' ? ensureV(fix.fixed) : fix.fixed
-    const pair = fixDiffPair(pkg.ecosystem, source.versions, fixed, fix.introduced)
-    if (!pair) return undefined
-    const changed = await session.changed(pair.from, pair.to)
-    if (!changed) return undefined
-    const diff = nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
-    // Narrow to the advisory's own fix commits where it names any (advisory-cache.md
-    // §4). A commit that can't be read is skipped; none read leaves the release scope.
+    const diff = await releaseFixDiff(advisory, pkg, session)
+    if (!diff) return { transient: false }
+    return { diff: await scopeDiff(advisory, diff, session), transient: false }
+  } catch (err) {
+    return { transient: err instanceof TransientFetchError }
+  }
+}
+
+// Narrow to the advisory's own fix commits where it names any (advisory-cache.md
+// §4). A commit that can't be read is skipped; none read, or any failure here,
+// leaves the release scope.
+async function scopeDiff(advisory: Advisory, diff: FixDiff, session: FixDiffSession): Promise<FixDiff> {
+  try {
     const patches: Array<{ url: string; patch: string }> = []
     for (const url of (advisory.fixCommits ?? []).slice(0, MAX_FIX_COMMITS)) {
       const patch = await session.commitPatch(url)
@@ -407,8 +434,29 @@ export async function buildFixDiff(
     }
     return scopeToFixCommits(diff, patches)
   } catch {
-    return undefined
+    return { ...diff, fixScope: 'release' }
   }
+}
+
+// The release-scoped fix-diff, or undefined when there's nothing to diff. Throws
+// on a fetch or archive failure.
+async function releaseFixDiff(
+  advisory: Advisory,
+  pkg: { ecosystem: string; name: string },
+  session: FixDiffSession,
+): Promise<FixDiff | undefined> {
+  const affected = advisory.affected.filter((p) => p.ecosystem === pkg.ecosystem && sameName(pkg.ecosystem, p.name, pkg.name))
+  if (affected.length === 0) return undefined
+  const fix = earliestFix(affected, pkg.ecosystem)
+  if (!fix) return undefined
+  const source = await session.source()
+  if (!source) return undefined
+  const fixed = pkg.ecosystem === 'Go' ? ensureV(fix.fixed) : fix.fixed
+  const pair = fixDiffPair(pkg.ecosystem, source.versions, fixed, fix.introduced)
+  if (!pair) return undefined
+  const changed = await session.changed(pair.from, pair.to)
+  if (!changed) return undefined
+  return nameInAdvisory({ from: pair.from, to: pair.to, changed }, `${advisory.summary}\n${advisory.details}`)
 }
 
 /**
