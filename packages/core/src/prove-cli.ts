@@ -64,7 +64,7 @@ async function proveGate(): Promise<number> {
     'NeatProofs.Gate.passed_implies_required_ran',
     'NeatProofs.Gate.passed_implies_no_required_nonpass',
     'NeatProofs.Gate.failed_or_missing_blocks',
-    'NeatProofs.Gate.verdict_ignores_advisory',
+    'NeatProofs.Gate.verdict_ignores_nonrequired',
   ]
   let env
   try {

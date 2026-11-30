@@ -4,7 +4,7 @@ import NeatProofs
 #print axioms NeatProofs.Gate.passed_implies_required_ran
 #print axioms NeatProofs.Gate.passed_implies_no_required_nonpass
 #print axioms NeatProofs.Gate.failed_or_missing_blocks
-#print axioms NeatProofs.Gate.verdict_ignores_advisory
+#print axioms NeatProofs.Gate.verdict_ignores_nonrequired
 #print axioms NeatProofs.Graph.no_path
 #print axioms NeatProofs.Graph.isPath_reach
 #print axioms NeatProofs.Policy.check_sound

@@ -1,8 +1,8 @@
 /-
 The gate verdict, modelled (ADR-281, target 1).
 
-A gate run produces conditions, each with a status. A condition is required or
-advisory. The verdict passes only when every required condition is present and
+A gate run produces conditions, each with a status. A condition is required or not;
+a non-required one never decides it. The verdict passes only when every required condition is present and
 passed; a required condition that failed, came back unknown, or never ran at all
 makes the verdict fail. `packages/core/src/pr-verdict.ts` `buildGateVerdict` is the
 shipped code; `test/formal-gate-conformance.test.ts` checks it against `verdict`
@@ -72,8 +72,8 @@ theorem failed_or_missing_blocks
       exact hmissing c hc hname
     · exact hstatus (passed_implies_no_required_nonpass required cs hv c hc (hname ▸ hn))
 
-/-- Advisory conditions never make a verdict pass: dropping them can't turn a fail into a pass. -/
-theorem verdict_ignores_advisory
+/-- Non-required conditions never make a verdict pass: dropping them can't turn a fail into a pass. -/
+theorem verdict_ignores_nonrequired
     (required : List String) (cs : List Condition) (c : Condition) (hc : c.name ∉ required) :
     verdict required (c :: cs) = verdict required cs := by
   induction required with
