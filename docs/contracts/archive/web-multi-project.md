@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: web-multi-project
 description: Web shell scopes every backend call to the user-selected project. AppShell owns the profile state (per-daemon, ADR-101). The resolution chain is URL → localStorage → daemon discovery → null. Profile changes trigger data refresh. No hardcoded project names. The runtime corollary of ADR-026, re-keyed to per-daemon profiles under ADR-101.

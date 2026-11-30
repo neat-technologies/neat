@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: canvas-layout
 description: "The live canvas runs deterministic ELK `layered` for structure and incremental in-place placement for the SSE live stream — pin existing positions, place only the new node near its neighbor, batch ~750ms, pulse-in, never auto-reflow. Layout re-runs only on load and on an explicit user re-tidy. The observed-overlay is one continuous completion story — incomplete → completing → complete — with two diagnostic modes (Mode A idle, Mode B didn't-engage with diagnosis + the one fix) and two parallel paths to completion (run your app, or connect a provider). Framed as fusion, not contrast."

@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: web-shell
 description: "The web shell is a multi-page SaaS product whose spine is the fused graph — code and observed runtime in one file-grained model, read as full-stack context for an agent. A left page-nav sidebar carries the pages; a topbar carries the project switcher, the ⌘K command palette, and env/account. The canvas is one page among list/table views. Divergence is a peer query, not the marquee; blast-radius / dependencies / root-cause are node-scoped actions, not pages. The Policies violation view wires live; everything that acts renders as explicit preview."

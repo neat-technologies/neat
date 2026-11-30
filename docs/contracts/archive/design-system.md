@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: design-system
 description: "packages/web adopts the vendored jedorini component system — neatified shadcn / Base UI: DM Mono, hard corners (--radius: 0), monochrome black/white plus the one OBSERVED green #5fcf9e reserved for the runtime layer. React 18 / Next 14 stay. The dashboard migrates Tailwind v3 → v4 (a full-dashboard migration with a visual-regression pass) and stays on @base-ui/react (now ^1.6.0), the package the vendored jedorini source also uses — any 1.x API deltas handled in a compat pass (ADR-101)."

@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: web-bootstrap
 description: neatd start launches the web UI on port 6328 by default. NEAT_WEB_PORT overrides. Fail loudly on collision. Web UI inherits NEAT_API_URL from the parent daemon. Shutdown cascades.

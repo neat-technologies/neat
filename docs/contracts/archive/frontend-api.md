@@ -1,3 +1,7 @@
+> **RETIRED (ADR-289, 2026-11-30).** The local web UI was removed from the base repo in 0.13.0: NEAT is terminal, GitHub and agent only, and the dashboard moved to hosted (neat-infra hosted-web). Archived out of the active `docs/contracts/` set so the PreToolUse hook no longer surfaces it. Kept for history.
+
+---
+
 ---
 name: frontend-api
 description: SSE event stream at /events for live graph updates. Locked event taxonomy (8 types). Multi-project switcher endpoint at /projects. WebSocket and per-event filtering deferred to successor ADRs.
