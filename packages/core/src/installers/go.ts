@@ -63,8 +63,13 @@ export function goServiceName(goMod: string, serviceDir: string): string {
   return module?.split('/').filter(Boolean).pop() ?? path.basename(serviceDir)
 }
 
-export function goTracesEndpoint(project: string | undefined, service: string): string {
-  return `http://localhost:4318/projects/${project && project.length > 0 ? project : service}/v1/traces`
+export function goTracesEndpoint(project: string | undefined, fallback: string): string {
+  return `http://localhost:4318/projects/${project && project.length > 0 ? project : fallback}/v1/traces`
+}
+
+/** A path or word as one POSIX shell argument, quoted only when it has to be. */
+export function shellQuote(s: string): string {
+  return /^[A-Za-z0-9_\/.:=@%+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`
 }
 
 export function renderGoEnvNeat(service: string, endpoint: string): string {
@@ -180,30 +185,55 @@ async function detect(serviceDir: string): Promise<boolean> {
   return exists(path.join(serviceDir, 'go.mod'))
 }
 
+// The services a Go module runs as. With two or more `cmd/<name>/main.go`, each binary
+// is its own service named `<name>` (ADR-255), with its own `.env.neat` beside its main;
+// a root main.go, if any, stays the module's service. Otherwise the module is one
+// service named from go.mod, and its `.env.neat` sits at the module root.
+export interface GoBinary {
+  dir: string
+  service: string
+  mains: string[]
+}
+
+export async function goBinaries(serviceDir: string, goMod: string): Promise<GoBinary[]> {
+  const mains = await findMains(serviceDir)
+  const moduleName = goServiceName(goMod, serviceDir)
+  const cmdMains = mains.filter((m) => path.relative(serviceDir, m).split(path.sep)[0] === 'cmd')
+  if (cmdMains.length < 2) return [{ dir: serviceDir, service: moduleName, mains }]
+  const out: GoBinary[] = cmdMains.map((m) => ({ dir: path.dirname(m), service: path.basename(path.dirname(m)), mains: [m] }))
+  const root = mains.filter((m) => !cmdMains.includes(m))
+  if (root.length > 0) out.unshift({ dir: serviceDir, service: moduleName, mains: root })
+  return out
+}
+
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
   const manifest = path.join(serviceDir, 'go.mod')
   const raw = await fs.readFile(manifest, 'utf8')
-  const service = goServiceName(raw, serviceDir)
-  const endpoint = goTracesEndpoint(opts?.project, service)
-  const envNeat = path.join(serviceDir, '.env.neat')
-  const envFile: GeneratedFile[] = (await exists(envNeat))
-    ? []
-    : [{ file: envNeat, contents: renderGoEnvNeat(service, endpoint), skipIfExists: true }]
+  const binaries = await goBinaries(serviceDir, raw)
+  // Spans route by project; without one (ad-hoc use) the module's name stands in.
+  const endpoint = goTracesEndpoint(opts?.project, goServiceName(raw, serviceDir))
+  const envFiles: GeneratedFile[] = []
+  for (const b of binaries) {
+    const envNeat = path.join(b.dir, '.env.neat')
+    if (await exists(envNeat)) continue
+    envFiles.push({ file: envNeat, contents: renderGoEnvNeat(b.service, endpoint), skipIfExists: true })
+  }
   const empty = { language: 'go', serviceDir, dependencyEdits: [], entrypointEdits: [], envEdits: [] }
 
   // Default: runtime attach by eBPF. Nothing in the source or go.mod changes.
-  if (!opts?.sourceEdit) return { ...empty, generatedFiles: envFile, attach: 'go-ebpf' }
+  if (!opts?.sourceEdit) return { ...empty, generatedFiles: envFiles, attach: 'go-ebpf', attachDirs: binaries.map((b) => b.dir) }
 
   // --source-edit.
-  const mains = await findMains(serviceDir)
-  if (mains.length === 0) return { ...empty, libOnly: true }
-  const generatedFiles: GeneratedFile[] = [...envFile]
-  for (const main of mains) {
-    const source = await fs.readFile(main, 'utf8')
-    const packageName = source.match(/^\s*package\s+(\w+)\s*$/m)?.[1] ?? 'main'
-    const generated = path.join(path.dirname(main), 'neat_otel.go')
-    if (!(await exists(generated)) || (await generatedIsStale(generated))) {
-      generatedFiles.push({ file: generated, contents: neatOtelGo(packageName, service, endpoint) })
+  if (binaries.every((b) => b.mains.length === 0)) return { ...empty, libOnly: true }
+  const generatedFiles: GeneratedFile[] = [...envFiles]
+  for (const b of binaries) {
+    for (const main of b.mains) {
+      const source = await fs.readFile(main, 'utf8')
+      const packageName = source.match(/^\s*package\s+(\w+)\s*$/m)?.[1] ?? 'main'
+      const generated = path.join(path.dirname(main), 'neat_otel.go')
+      if (!(await exists(generated)) || (await generatedIsStale(generated))) {
+        generatedFiles.push({ file: generated, contents: neatOtelGo(packageName, b.service, endpoint) })
+      }
     }
   }
   const entrypointEdits: EntrypointEdit[] = []
@@ -212,7 +242,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
     const source = await fs.readFile(file, 'utf8')
     const wrapped = wrapGoSource(source)
     if (!wrapped.source) continue
-    for (const e of wrapped.edits) entrypointEdits.push({ file, before: `${e.line}: ${e.before}`, after: `${e.line}: ${e.after}` })
+    for (const e of wrapped.edits) entrypointEdits.push({ file, before: `line ${e.line}: ${e.before}`, after: `line ${e.line}: ${e.after}` })
     if (wrapped.source.includes(OTELHTTP_IMPORT)) wrapImports.add(OTELHTTP_IMPORT)
     if (wrapped.source.includes(OTELSQL_IMPORT)) wrapImports.add(OTELSQL_IMPORT)
   }
@@ -220,7 +250,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   const dependencyEdits: DependencyEdit[] = wanted
     .filter((dep) => !new RegExp(`^\\s*(require\\s+)?${dep.name.replace(/[.]/g, '\\.')}\\s`, 'm').test(raw))
     .map((dep) => ({ file: manifest, kind: 'add', ...dep }))
-  return { ...empty, dependencyEdits, entrypointEdits, generatedFiles, entryFile: mains[0] }
+  return { ...empty, dependencyEdits, entrypointEdits, generatedFiles, entryFile: binaries.flatMap((b) => b.mains)[0] }
 }
 
 // First-party .go files a --source-edit wrap may touch: not tests, not vendored, not
@@ -262,6 +292,8 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     for (const generated of installPlan.generatedFiles ?? []) {
       const present = await exists(generated.file)
       if (present && (generated.skipIfExists || !(await generatedIsStale(generated.file)))) continue
+      // A stale generated file being rewritten is restored too if the apply fails.
+      if (present && !originals.has(generated.file)) originals.set(generated.file, await fs.readFile(generated.file, 'utf8'))
       await fs.writeFile(generated.file, generated.contents, 'utf8')
       writtenFiles.push(generated.file)
       if (!present) createdFiles.push(generated.file)

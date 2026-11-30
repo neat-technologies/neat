@@ -50,6 +50,7 @@ import {
   type InstallPlan,
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
+import { shellQuote } from './installers/go.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -259,6 +260,7 @@ export async function applyInstallersOver(
   let cloudflareWorkers = 0
   let electron = 0
   let goAttach = 0
+  const goAttachPrinted = new Set<string>()
   // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
   // multiple instrumented sub-packages still runs install exactly once at
   // its workspace root. The first plan that landed a dep edit for a given
@@ -382,14 +384,19 @@ export async function applyInstallersOver(
     } else if (outcome.outcome === 'go-attach') {
       goAttach++
       // ADR-290: the Go default is eBPF attach, which edits no source and needs root
-      // on Linux. Name the one command that attaches, or say why it can't here.
-      console.log(
-        process.platform === 'linux'
-          ? `neat: ${svc.dir} is a Go service. Attach to it with no source edit (needs root):\n` +
-              `    sudo neat attach go --exe <the binary it runs as> --service ${svc.dir}`
-          : `neat: ${svc.dir} is a Go service. Go runtime attach uses eBPF, which needs Linux.\n` +
-              `  On this machine, \`neat --source-edit\` instruments it in its source instead.`,
-      )
+      // on Linux. Every binary service of one module shares its directory, so the
+      // command is printed once per module, one line per binary it runs as.
+      if (!goAttachPrinted.has(svc.dir)) {
+        goAttachPrinted.add(svc.dir)
+        const dirs = plan.attachDirs ?? [svc.dir]
+        console.log(
+          process.platform === 'linux'
+            ? `neat: ${svc.dir} is Go. Attach with no source edit (needs root), once the service is built and running:\n` +
+                dirs.map((d) => `    sudo neat attach go --exe <the binary it runs as> --service ${shellQuote(d)}`).join('\n')
+            : `neat: ${svc.dir} is Go. Go runtime attach uses eBPF, which needs Linux.\n` +
+                `  On this machine, \`neat --source-edit\` instruments it in its source instead.`,
+        )
+      }
     }
 
     // Issue #546 — a service can be fully instrumented and still produce an

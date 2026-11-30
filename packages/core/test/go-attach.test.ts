@@ -60,7 +60,7 @@ describe('the default Go plan: attach by eBPF, no source edit', () => {
 })
 
 describe('--source-edit', () => {
-  it('writes one neat_otel.go per main package, with the service name and endpoint baked in', async () => {
+  it('names each binary of a multi-binary module after its cmd directory (ADR-255)', async () => {
     await fs.writeFile(path.join(dir, 'go.mod'), GO_MOD)
     for (const bin of ['api', 'worker']) {
       await fs.mkdir(path.join(dir, 'cmd', bin), { recursive: true })
@@ -69,11 +69,23 @@ describe('--source-edit', () => {
     const plan = await goInstaller.plan(dir, { project: 'proj', sourceEdit: true })
     expect(plan.attach).toBeUndefined()
     const generated = (plan.generatedFiles ?? []).map((f) => path.relative(dir, f.file)).sort()
-    expect(generated).toEqual(['.env.neat', path.join('cmd', 'api', 'neat_otel.go'), path.join('cmd', 'worker', 'neat_otel.go')])
-    const init = plan.generatedFiles!.find((f) => f.file.endsWith(path.join('api', 'neat_otel.go')))!.contents
-    expect(init).toContain('"shop"')
-    expect(init).toContain('"http://localhost:4318/projects/proj/v1/traces"')
-    expect(init).toContain('trace.SpanKindServer')
+    expect(generated).toEqual([
+      path.join('cmd', 'api', '.env.neat'),
+      path.join('cmd', 'api', 'neat_otel.go'),
+      path.join('cmd', 'worker', '.env.neat'),
+      path.join('cmd', 'worker', 'neat_otel.go'),
+    ])
+    const contents = (rel: string) => plan.generatedFiles!.find((f) => f.file === path.join(dir, rel))!.contents
+    expect(contents(path.join('cmd', 'api', 'neat_otel.go'))).toContain('"api"')
+    expect(contents(path.join('cmd', 'worker', 'neat_otel.go'))).toContain('"worker"')
+    expect(contents(path.join('cmd', 'api', 'neat_otel.go'))).toContain('"http://localhost:4318/projects/proj/v1/traces"')
+    expect(contents(path.join('cmd', 'api', 'neat_otel.go'))).toContain('trace.SpanKindServer')
+    expect(parseEnvNeat(contents(path.join('cmd', 'worker', '.env.neat'))).OTEL_SERVICE_NAME).toBe('worker')
+
+    // The default path writes the same per-binary .env.neat files, and names each directory to attach.
+    const attach = await goInstaller.plan(dir, { project: 'proj' })
+    expect(attach.attachDirs).toEqual([path.join(dir, 'cmd', 'api'), path.join(dir, 'cmd', 'worker')])
+    expect(attach.generatedFiles?.map((f) => path.relative(dir, f.file))).toEqual([path.join('cmd', 'api', '.env.neat'), path.join('cmd', 'worker', '.env.neat')])
   })
 
   it('lists each handler and database wrap in the plan, applies them, and is a no-op on a re-run', async () => {
@@ -84,9 +96,11 @@ describe('--source-edit', () => {
       'package main\n\nimport "database/sql"\n\nfunc open() (*sql.DB, error) { return sql.Open("postgres", "dsn") }\n',
     )
     const plan = await goInstaller.plan(dir, { sourceEdit: true })
-    expect(plan.entrypointEdits.map((e) => [path.basename(e.file), e.after])).toEqual([
-      ['db.go', '5: otelsql.Open("postgres", "dsn")'],
-      ['main.go', '5: otelhttp.NewHandler(http.DefaultServeMux, "http.server")'],
+    expect(plan.entrypointEdits.map((e) => [path.basename(e.file), e.before, e.after])).toEqual([
+      ['db.go', 'line 5: sql.Open("postgres", "dsn")', 'line 5: otelsql.Open("postgres", "dsn")'],
+      ['db.go', 'line 4: (no import)', 'line 4: import "github.com/XSAM/otelsql"'],
+      ['main.go', 'line 5: http.ListenAndServe(":8080", nil)', 'line 5: http.ListenAndServe(":8080", otelhttp.NewHandler(http.DefaultServeMux, "http.server"))'],
+      ['main.go', 'line 4: (no import)', 'line 4: import "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"'],
     ])
     expect(plan.dependencyEdits.map((e) => e.name)).toEqual(
       expect.arrayContaining(['go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp', 'github.com/XSAM/otelsql']),
@@ -173,6 +187,63 @@ describe('wrapGoSource', () => {
   })
 })
 
+describe('wrapGoSource, review fixes', () => {
+  it('never rewrites a call on a local that shadows the import (#1798)', () => {
+    const src = [
+      'package db',
+      '',
+      'import "database/sql"',
+      '',
+      'type fakeOpener struct{}',
+      'func (fakeOpener) Open(a, b string) (*sql.DB, error) { return nil, nil }',
+      '',
+      'func f(sql fakeOpener) { _, _ = sql.Open("x", "y") }',
+      'func g() { sql := fakeOpener{}; _, _ = sql.Open("x", "y") }',
+      '',
+    ].join('\n')
+    expect(wrapGoSource(src).source).toBeNull()
+  })
+
+  it('uses an existing alias for otelhttp or otelsql', () => {
+    const src = [
+      'package main',
+      '',
+      'import (',
+      '\t"net/http"',
+      '\toh "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"',
+      ')',
+      '',
+      'var _ = oh.NewHandler',
+      'func main() { _ = http.ListenAndServe(":1", nil) }',
+      '',
+    ].join('\n')
+    const out = wrapGoSource(src).source!
+    expect(out).toContain('oh.NewHandler(http.DefaultServeMux, "http.server")')
+    expect(out).not.toContain('otelhttp.NewHandler')
+    expect(out.match(/otelhttp"/g)).toHaveLength(1)
+  })
+
+  it('keeps CRLF line endings when it adds an import', () => {
+    const src = 'package main\r\n\r\nimport "net/http"\r\n\r\nfunc main() { _ = http.ListenAndServe(":1", nil) }\r\n'
+    const out = wrapGoSource(src).source!
+    expect(out).toContain('import "net/http"\r\nimport "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"')
+    expect(out.replace(/\r\n/g, '')).not.toContain('\n')
+  })
+})
+
+describe('--source-edit rollback, review fixes', () => {
+  it('restores a stale generated neat_otel.go when the apply fails', async () => {
+    await fs.writeFile(path.join(dir, 'go.mod'), GO_MOD)
+    await fs.writeFile(path.join(dir, 'main.go'), MAIN)
+    const stale = '// neat-otel-init v1: generated by NEAT.\npackage main\n'
+    await fs.writeFile(path.join(dir, 'neat_otel.go'), stale)
+    const plan = await goInstaller.plan(dir, { sourceEdit: true })
+    plan.generatedFiles = [...(plan.generatedFiles ?? []), { file: path.join(dir, 'gone', 'x.go'), contents: 'x' }]
+    await expect(goInstaller.apply(plan)).rejects.toThrow()
+    expect(await fs.readFile(path.join(dir, 'neat_otel.go'), 'utf8')).toBe(stale)
+  })
+})
+
 describe('neat attach go', () => {
   const quiet = { out: () => undefined }
   async function withEnvNeat(): Promise<void> {
@@ -221,6 +292,8 @@ describe('neat attach go', () => {
 
   it('runs the instrumenter as root against the binary, with the service name and endpoint', async () => {
     await withEnvNeat()
+    const fakeBinary = path.join(dir, 'fetched-instrumenter')
+    await fs.writeFile(fakeBinary, 'binary')
     const calls: Array<{ binary: string; args: string[]; env: NodeJS.ProcessEnv }> = []
     const code = await runGoAttach(['--exe', 'bin/app'], {
       ...quiet,
@@ -229,7 +302,8 @@ describe('neat attach go', () => {
       platform: 'linux',
       arch: 'arm64',
       isRoot: () => true,
-      ensure: async () => '/opt/otel-go-instrumentation',
+      ensure: async () => fakeBinary,
+      verify: false,
       run: async (binary, args, env) => {
         calls.push({ binary, args, env })
         return 0
@@ -237,7 +311,10 @@ describe('neat attach go', () => {
     })
     expect(code).toBe(0)
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.binary).toBe('/opt/otel-go-instrumentation')
+    // It runs a private copy, not the file in NEAT_HOME, and removes it afterwards.
+    expect(calls[0]!.binary).not.toBe(fakeBinary)
+    expect(path.basename(calls[0]!.binary)).toBe('otel-go-instrumentation')
+    await expect(fs.stat(calls[0]!.binary)).rejects.toThrow()
     expect(calls[0]!.args).toEqual(['-target-exe', path.join(dir, 'bin', 'app')])
     expect(calls[0]!.env).toMatchObject({
       OTEL_SERVICE_NAME: 'shop',
@@ -245,6 +322,57 @@ describe('neat attach go', () => {
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://localhost:4318/projects/p/v1/traces',
     })
+  })
+})
+
+describe('neat attach go, review fixes', () => {
+  async function envNeat(endpoint: string): Promise<void> {
+    await fs.writeFile(path.join(dir, '.env.neat'), `OTEL_SERVICE_NAME=shop\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${endpoint}\n`)
+  }
+
+  it('quotes paths in the printed sudo command', async () => {
+    await envNeat('http://localhost:4318/projects/p/v1/traces')
+    const err: string[] = []
+    await runGoAttach(['--exe', "./my app's bin", '--service', '.'], {
+      out: () => undefined, err: (s) => err.push(s), cwd: dir, platform: 'linux', arch: 'x64', isRoot: () => false,
+    })
+    expect(err.join('')).toContain(`--exe './my app'\\''s bin' --service .`)
+  })
+
+  it('names an endpoint off this machine before attaching, and not a loopback one', async () => {
+    const attach = async () => {
+      const err: string[] = []
+      const fake = path.join(dir, 'bin')
+      await fs.writeFile(fake, 'x')
+      await runGoAttach(['--pid', '42'], {
+        out: () => undefined, err: (s) => err.push(s), cwd: dir, platform: 'linux', arch: 'x64', isRoot: () => true,
+        ensure: async () => fake, verify: false, run: async () => 0,
+      })
+      return err.join('')
+    }
+    await envNeat('https://collector.example.com/v1/traces')
+    expect(await attach()).toContain('spans will be sent to https://collector.example.com/v1/traces')
+    await envNeat('http://127.0.0.1:4318/projects/p/v1/traces')
+    expect(await attach()).not.toContain('spans will be sent to')
+  })
+
+  it('refuses to run a fetched binary whose bytes do not match the pinned checksum', async () => {
+    await envNeat('http://localhost:4318/projects/p/v1/traces')
+    const fake = path.join(dir, 'swapped')
+    await fs.writeFile(fake, 'not the instrumenter')
+    let ran = false
+    const err: string[] = []
+    const code = await runGoAttach(['--pid', '42'], {
+      out: () => undefined, err: (s) => err.push(s), cwd: dir, platform: 'linux', arch: 'x64', isRoot: () => true,
+      ensure: async () => fake,
+      run: async () => {
+        ran = true
+        return 0
+      },
+    })
+    expect(code).toBe(1)
+    expect(ran).toBe(false)
+    expect(err.join('')).toContain('does not match its pinned checksum')
   })
 })
 

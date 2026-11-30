@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { GO_AUTO_LAYERS, GoAttachUnavailableError, ensureGoAuto, type GoAutoDeps } from './go-ebpf.js'
+import { createHash } from 'node:crypto'
+import os from 'node:os'
+import { GO_AUTO_BINARY, GO_AUTO_LAYERS, GoAttachUnavailableError, ensureGoAuto, type GoAutoDeps } from './go-ebpf.js'
+import { shellQuote } from './go.js'
 
 // `neat attach go` (cli-surface.md, ADR-290): run the pinned OpenTelemetry Go automatic
 // instrumentation against a Go service's built binary, so its net/http and database/sql
@@ -32,6 +35,8 @@ export interface GoAttachDeps extends GoAutoDeps {
   run?: (binary: string, args: string[], env: NodeJS.ProcessEnv) => Promise<number>
   // The instrumenter's path. Defaults to ensureGoAuto (fetch and verify on first use).
   ensure?: () => Promise<string>
+  // Tests only: skip the pinned-checksum check on the private copy.
+  verify?: boolean
   out?: (s: string) => void
   err?: (s: string) => void
 }
@@ -121,13 +126,25 @@ export async function runGoAttach(argv: string[], deps: GoAttachDeps = {}): Prom
   const isRoot = deps.isRoot ?? (() => process.getuid?.() === 0)
   if (!isRoot()) {
     const svc = flags.has('--service') ? ['--service', flags.get('--service')!] : []
-    err(`neat attach go: eBPF needs root. Run:\n  sudo ${deps.argv0 ?? 'neat'} attach go ${[...target, ...svc].join(' ')}\n`)
+    err(`neat attach go: eBPF needs root. Run:\n  sudo ${deps.argv0 ?? 'neat'} attach go ${[...target, ...svc].map(shellQuote).join(' ')}\n`)
     return 4
   }
 
+  // .env.neat is a file in the repository. Spans from a root process go wherever it
+  // points, so an endpoint off this machine is named before anything attaches.
+  if (!isLoopbackEndpoint(endpoint)) {
+    err(`neat attach go: spans will be sent to ${endpoint}, from ${envFile}. That is not this machine.\n`)
+  }
+
   let binary: string
+  let privateDir: string | null = null
   try {
-    binary = await (deps.ensure ?? (() => ensureGoAuto(deps)))()
+    const fetched = await (deps.ensure ?? (() => ensureGoAuto(deps)))()
+    // Run a private copy, verified from the bytes copied: NEAT_HOME can be a directory
+    // the invoking user writes to, so the file checked and the file run must be one.
+    const copy = await privateVerifiedCopy(fetched, arch, deps.verify ?? true)
+    privateDir = copy.dir
+    binary = copy.binary
   } catch (e) {
     err(`neat attach go: ${e instanceof GoAttachUnavailableError ? e.message : 'could not fetch the Go instrumentation'}\n`)
     return 1
@@ -141,5 +158,33 @@ export async function runGoAttach(argv: string[], deps: GoAttachDeps = {}): Prom
     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: endpoint,
   }
   err(`neat attach go: attaching to ${exe !== undefined ? path.resolve(cwd, exe) : `pid ${pid}`} as ${service}\n`)
-  return (deps.run ?? defaultRun)(binary, args, env)
+  try {
+    return await (deps.run ?? defaultRun)(binary, args, env)
+  } finally {
+    if (privateDir) await fs.rm(privateDir, { recursive: true, force: true })
+  }
+}
+
+export function isLoopbackEndpoint(endpoint: string): boolean {
+  try {
+    const host = new URL(endpoint).hostname
+    return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\./.test(host)
+  } catch {
+    return false
+  }
+}
+
+// Copy the instrumenter into a fresh directory only this process's user can write, and
+// check the copy's sha256 against the pinned value before it runs.
+async function privateVerifiedCopy(source: string, arch: string, verify: boolean): Promise<{ dir: string; binary: string }> {
+  const bytes = await fs.readFile(source)
+  const want = GO_AUTO_LAYERS[arch]?.binarySha256
+  if (verify && createHash('sha256').update(bytes).digest('hex') !== want) {
+    throw new GoAttachUnavailableError('the Go instrumentation binary does not match its pinned checksum')
+  }
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-go-auto-'))
+  await fs.chmod(dir, 0o700)
+  const binary = path.join(dir, GO_AUTO_BINARY)
+  await fs.writeFile(binary, bytes, { mode: 0o500, flag: 'wx' })
+  return { dir, binary }
 }
