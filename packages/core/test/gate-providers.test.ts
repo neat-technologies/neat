@@ -1,0 +1,234 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { GateCondition, SecurityDiff } from '@neat.is/types'
+import {
+  GateProviderRegistry,
+  gateEvidence,
+  gateProviders,
+  runGateProviders,
+  type GateConditionProvider,
+  type GateContext,
+} from '../src/gate-providers.js'
+import { buildGateVerdict, gateFromCheckouts, type GateCheckoutsDeps, type GateVerdictInput } from '../src/pr-verdict.js'
+import { makeGraph } from '../src/graph.js'
+
+// The condition-provider seam for the no-regression gate (ADR-277). A required provider
+// that throws or returns unknown fails the verdict; a provider named after a built-in
+// replaces it in place and always counts; a non-required provider is reported only.
+
+const cleanDiff = (): SecurityDiff =>
+  ({
+    advisories: 'mirror',
+    asOf: '2026-11-29T00:00:00Z',
+    stale: 0,
+    errors: [],
+    base: { ref: 'base', inventory: 0 },
+    head: { ref: 'head', inventory: 0 },
+    introduced: [],
+    removed: [],
+    stillPresent: [],
+    context: { introduced: [], removed: [] },
+  }) as SecurityDiff
+
+const emptyExtract: GateCheckoutsDeps['extract'] = async () => ({ extractionErrors: 0, skippedFiles: 0 })
+
+const provider = (
+  name: string,
+  required: boolean,
+  run: (ctx: GateContext) => Promise<GateCondition> | GateCondition,
+): GateConditionProvider => ({ name, required, run: async (ctx) => run(ctx) })
+
+const ok = (name: string): GateCondition => ({ name, status: 'pass', detail: 'ok' })
+
+const ctx = (): GateContext => ({
+  baseDir: '/b',
+  headDir: '/h',
+  baseGraph: makeGraph(),
+  headGraph: makeGraph(),
+  changedPaths: [],
+})
+
+// Every built-in passes, so `passed` turns only on the provider conditions.
+const greenInput = (extra: GateVerdictInput['extra']): GateVerdictInput => ({
+  introducedDivergences: [],
+  securityDiff: cleanDiff(),
+  observedBreaks: [],
+  affectedFiles: 1,
+  affectedServices: 1,
+  gate: { tests: 'pass' },
+  extra,
+})
+
+describe('runGateProviders', () => {
+  it('turns a provider that throws into an unknown condition without its message', async () => {
+    const [r] = await runGateProviders(
+      [provider('boots', true, () => { throw new Error('secret at /home/me/app.ts:12') })],
+      ctx(),
+    )
+    expect(r!.condition.status).toBe('unknown')
+    expect(r!.condition.name).toBe('boots')
+    expect(r!.condition.detail).not.toContain('secret')
+    expect(r!.required).toBe(true)
+  })
+
+  it('names the condition after the provider, whatever name the run returns', async () => {
+    const [r] = await runGateProviders([provider('boots', false, () => ok('something-else'))], ctx())
+    expect(r!.condition).toEqual({ name: 'boots', status: 'pass', detail: 'ok' })
+  })
+
+  it('keeps going after a provider throws, in order', async () => {
+    const out = await runGateProviders(
+      [provider('a', true, () => { throw new Error('x') }), provider('b', true, () => ok('b'))],
+      ctx(),
+    )
+    expect(out.map((e) => [e.condition.name, e.condition.status])).toEqual([['a', 'unknown'], ['b', 'pass']])
+  })
+
+  it('refuses two providers with one name', async () => {
+    await expect(runGateProviders([provider('a', true, () => ok('a')), provider('a', false, () => ok('a'))], ctx())).rejects.toThrow(
+      /more than once/,
+    )
+  })
+})
+
+describe('gateEvidence', () => {
+  it('groups evidence by section and provider, and drops what has no section', async () => {
+    const evaluated = await runGateProviders(
+      [
+        { name: 'boots', required: true, section: 'sandbox', run: async () => ({ ...ok('boots'), evidence: { image: 'x' } }) },
+        { name: 'lean', required: true, section: 'proofs', run: async () => ({ ...ok('lean'), evidence: [1] }) },
+        { name: 'plain', required: true, run: async () => ({ ...ok('plain'), evidence: 'ignored' }) },
+        { name: 'broken', required: true, section: 'sessions', run: async () => { throw new Error('x') } },
+      ],
+      ctx(),
+    )
+    expect(gateEvidence(evaluated)).toEqual({ sandbox: { boots: { image: 'x' } }, proofs: { lean: [1] } })
+  })
+})
+
+describe('GateProviderRegistry', () => {
+  it('lists providers in registration order and refuses a duplicate name', () => {
+    const r = new GateProviderRegistry()
+    r.register(provider('a', true, () => ok('a')))
+    r.register(provider('b', false, () => ok('b')))
+    expect(r.list().map((p) => p.name)).toEqual(['a', 'b'])
+    expect(() => r.register(provider('a', true, () => ok('a')))).toThrow(/already registered/)
+    expect(r.unregister('a')).toBe(true)
+    expect(r.list().map((p) => p.name)).toEqual(['b'])
+  })
+})
+
+describe('buildGateVerdict with provider conditions', () => {
+  const extra = (name: string, status: GateCondition['status'], required: boolean) => ({
+    condition: { name, status, detail: 'd' },
+    required,
+  })
+
+  it('passes when every built-in and every required provider passes', () => {
+    const v = buildGateVerdict(greenInput([extra('boots', 'pass', true)]))
+    expect(v.conditions.map((c) => c.name)).toEqual(['blast-radius', 'tests', 'no-new-divergence', 'security', 'boots'])
+    expect(v.passed).toBe(true)
+  })
+
+  it('fails closed on a required provider that is unknown or fails', () => {
+    expect(buildGateVerdict(greenInput([extra('boots', 'unknown', true)])).passed).toBe(false)
+    expect(buildGateVerdict(greenInput([extra('boots', 'fail', true)])).passed).toBe(false)
+  })
+
+  it('reports a non-required provider without letting it decide the verdict', () => {
+    const v = buildGateVerdict(greenInput([extra('coverage', 'fail', false)]))
+    expect(v.conditions.at(-1)).toEqual({ name: 'coverage', status: 'fail', detail: 'd' })
+    expect(v.passed).toBe(true)
+  })
+
+  it('lets a tests provider replace the built-in tests condition in place', () => {
+    const input = { ...greenInput([extra('tests', 'pass', true)]), gate: {} }
+    const v = buildGateVerdict(input)
+    expect(v.conditions.map((c) => c.name)).toEqual(['blast-radius', 'tests', 'no-new-divergence', 'security'])
+    expect(v.conditions[1]).toEqual({ name: 'tests', status: 'pass', detail: 'd' })
+    expect(v.passed).toBe(true)
+  })
+
+  it('counts a provider that replaces a built-in even when it says it is not required', () => {
+    expect(buildGateVerdict(greenInput([extra('tests', 'fail', false)])).passed).toBe(false)
+  })
+
+  it('refuses two conditions under one name, a built-in name included', () => {
+    expect(() => buildGateVerdict(greenInput([extra('boots', 'pass', true), extra('boots', 'fail', false)]))).toThrow(/more than once/)
+    expect(() => buildGateVerdict(greenInput([extra('tests', 'pass', true), extra('tests', 'fail', true)]))).toThrow(/more than once/)
+  })
+
+  it('is the four built-ins alone when there are no providers', () => {
+    const v = buildGateVerdict(greenInput(undefined))
+    expect(v.conditions).toHaveLength(4)
+    expect(v.passed).toBe(true)
+  })
+})
+
+describe('gateFromCheckouts with providers', () => {
+  let baseDir: string
+  let headDir: string
+
+  beforeAll(async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-providers-test-'))
+    baseDir = path.join(root, 'repo-base')
+    headDir = path.join(root, 'repo-head')
+    await fs.mkdir(baseDir, { recursive: true })
+    await fs.mkdir(headDir, { recursive: true })
+    await fs.writeFile(path.join(headDir, 'added.ts'), 'export const x = 1\n')
+  })
+
+  afterAll(async () => {
+    await fs.rm(path.dirname(baseDir), { recursive: true, force: true })
+  })
+
+  const deps = { extract: emptyExtract, scanDiff: async () => cleanDiff() }
+
+  it('hands a provider both checkouts, both graphs and the changed paths', async () => {
+    let seen: GateContext | undefined
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { blastRadius: { maxFiles: 50, maxServices: 10 } },
+      providers: [provider('tests', true, (c) => { seen = c; return ok('tests') })],
+      deps,
+    })
+    expect(seen!.baseDir).toBe(baseDir)
+    expect(seen!.headDir).toBe(headDir)
+    expect(seen!.changedPaths).toEqual(['added.ts'])
+    expect(typeof seen!.baseGraph.order).toBe('number')
+    expect(typeof seen!.headGraph.order).toBe('number')
+    expect(verdict.conditions.find((c) => c.name === 'tests')!.status).toBe('pass')
+    expect(verdict.passed).toBe(true)
+  })
+
+  it('fails closed when a required provider throws', async () => {
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      providers: [provider('boots', true, () => { throw new Error('no') })],
+      deps,
+    })
+    expect(verdict.conditions.at(-1)!.status).toBe('unknown')
+    expect(verdict.passed).toBe(false)
+  })
+
+  it('reads the process-wide registry when no providers are passed', async () => {
+    gateProviders.register(provider('registered', true, () => ok('registered')))
+    try {
+      const verdict = await gateFromCheckouts({
+        baseDir,
+        headDir,
+        gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+        deps,
+      })
+      expect(verdict.conditions.map((c) => c.name)).toContain('registered')
+      expect(verdict.passed).toBe(true)
+    } finally {
+      gateProviders.unregister('registered')
+    }
+  })
+})

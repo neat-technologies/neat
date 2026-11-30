@@ -1,0 +1,5 @@
+name = "NeatProofs"
+defaultTargets = ["NeatProofs"]
+
+[[lean_lib]]
+name = "NeatProofs"

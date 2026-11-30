@@ -8,10 +8,12 @@ import { dependencySymbolEdges, dependencySymbolGraph } from './extract.js'
 import { locateInstalledSource } from './locate.js'
 import { PackageExports } from './exports.js'
 import { writeCallsIntoPackages, type PackageScope } from './calls-into.js'
+import { pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
 
 export { dependencySymbolEdges, dependencySymbolGraph, resolveInPackage, type DependencyRef } from './extract.js'
 export { DEFAULT_EXPORT, PackageExports, moduleExports, packageEntry, type ExportTarget } from './exports.js'
 export { writeCallsIntoPackages, callsIntoPackages, collectPackageBindings, type PackageScope } from './calls-into.js'
+export { pythonCallsIntoPackages, pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
 export {
   findPythonDistribution,
   locateInstalledSource,
@@ -54,6 +56,8 @@ export async function extractDependencyCode(
   const result: DependencySymbolsResult = { nodesAdded: 0, nodesRemoved: 0, edgesAdded: 0, edgesRemoved: 0, notLocated: [] }
   // npm packages whose code is now in the graph, for the first-party calls into them.
   const scopes = new Map<string, PackageScope>()
+  // PyPI packages, keyed by import root (yaml -> PyYAML), for the same.
+  const pyScopes = new Map<string, PythonPackageScope>()
   const dirOf = new Map(services.map((s) => [s.node.id, s.dir]))
 
   for (const depId of [...new Set(dependencyIds)].sort()) {
@@ -140,11 +144,14 @@ export async function extractDependencyCode(
         exports: new PackageExports(located.manifest as never, located.files),
         kindOf: (sid) => kinds.get(sid) ?? null,
       })
+    } else if (dep.ecosystem === 'PyPI') {
+      const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)
+      for (const top of topLevels) pyScopes.set(top, scope)
     }
   }
 
   // First-party code calling into those packages' exports.
-  const into = await writeCallsIntoPackages(graph, services, scopes)
+  const into = await writeCallsIntoPackages(graph, services, scopes, pyScopes)
   result.edgesAdded += into.edgesAdded
   result.edgesRemoved += into.edgesRemoved
   return result
