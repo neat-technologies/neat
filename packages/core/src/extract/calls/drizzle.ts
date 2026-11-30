@@ -128,6 +128,8 @@ export function drizzleEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Another language would be parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   if (!DRIZZLE_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(parserForExt(path.extname(file.path)), file.content)
   const out: ExternalEndpoint[] = []
@@ -253,6 +255,8 @@ function referencesTargetVar(call: Parser.SyntaxNode): string | null {
 }
 
 export function drizzleForeignKeys(file: SourceFile, serviceDir: string): TableReference[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Another language would be parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   if (!DRIZZLE_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(parserForExt(path.extname(file.path)), file.content)
   const { tables, varToTable } = collectDrizzleTables(tree.rootNode)
