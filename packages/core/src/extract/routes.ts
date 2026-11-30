@@ -316,6 +316,124 @@ function chiHandle(node: Parser.SyntaxNode, prefix: string, out: ExtractedRoute[
   chiWalk(node, prefix, out)
 }
 
+// ── gorilla/mux (`github.com/gorilla/mux`) ──────────────────────────────────
+//
+// gorilla declares the path and the methods in two calls on one chain:
+//
+//   r.HandleFunc("/orders/{id}", h).Methods("GET", "PUT")
+//   r.Handle("/health", h)                               // no Methods: every method
+//   r.Methods("POST").Path("/orders").HandlerFunc(h)     // matcher-first form
+//   api := r.PathPrefix("/api").Subrouter()              // prefix for everything on `api`
+//
+// The walker finds each route chain from its outermost call and reads the path
+// (`HandleFunc` / `Handle` / `Path`) and the methods (`Methods`) off the links. One route
+// per method, or one `ALL` route when the chain names none. A subrouter variable carries
+// its prefix the way a Gin group does, and a subrouter opened off another composes. A
+// chain that hangs directly off `PathPrefix(…).Subrouter()` takes that prefix too.
+//
+// Gated twice: the service requires `github.com/gorilla/mux` (addRoutes) and the file
+// imports it. An inline regex (`{id:[0-9]+}`) is stripped to `{id}` like Chi's. otelmux
+// sets `http.route` from the route's path template, so the node fuses with no ingest
+// change. A route with only a host, scheme, header or query matcher has no path and is
+// skipped, and a path that is not a literal is skipped.
+const GORILLA_IMPORT = 'github.com/gorilla/mux'
+
+interface GorillaChain {
+  path: string | null
+  methods: string[]
+  // A `PathPrefix("/x")` link, and whether a `Subrouter()` link follows it.
+  prefix: string | null
+  subrouter: boolean
+  // The identifier the chain starts from, if it starts from one.
+  root: string | null
+  ok: boolean
+}
+
+// Read a call chain link by link, outermost first. `ok` turns false when a link's
+// argument is not a literal, so a computed path never mints a route.
+function gorillaChain(call: Parser.SyntaxNode): GorillaChain {
+  const chain: GorillaChain = { path: null, methods: [], prefix: null, subrouter: false, root: null, ok: true }
+  let cursor: Parser.SyntaxNode | null = call
+  for (let depth = 0; cursor && depth < 32; depth++) {
+    if (cursor.type === 'identifier') {
+      chain.root = cursor.text
+      break
+    }
+    if (cursor.type !== 'call_expression') break
+    const fn = cursor.childForFieldName('function')
+    if (fn?.type !== 'selector_expression') break
+    const field = fn.childForFieldName('field')?.text
+    const args = cursor.childForFieldName('arguments')
+    if (field === 'HandleFunc' || field === 'Handle' || field === 'Path') {
+      const leaf = goStringLiteral(args?.namedChild(0))
+      if (leaf === null) chain.ok = false
+      else chain.path = leaf
+    } else if (field === 'Methods') {
+      for (let i = 0; i < (args?.namedChildCount ?? 0); i++) {
+        const arg = args!.namedChild(i)
+        const literal = goStringLiteral(arg)
+        // `http.MethodGet` reads as its method too.
+        const constant = arg?.type === 'selector_expression' ? arg.childForFieldName('field')?.text.match(/^Method([A-Z][a-z]+)$/)?.[1] : undefined
+        const method = (literal ?? constant)?.toUpperCase()
+        if (method && NET_HTTP_METHODS.has(method)) chain.methods.push(method)
+        else chain.ok = false
+      }
+    } else if (field === 'PathPrefix') {
+      const leaf = goStringLiteral(args?.namedChild(0))
+      if (leaf === null) chain.ok = false
+      else chain.prefix = leaf
+    } else if (field === 'Subrouter') {
+      chain.subrouter = true
+    }
+    cursor = fn.childForFieldName('operand')
+  }
+  return chain
+}
+
+export function gorillaRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
+  if (!source.includes(GORILLA_IMPORT)) return []
+  const tree = parseSource(parser, source)
+  let imported = false
+  walk(tree.rootNode, (node) => {
+    if (imported || node.type !== 'import_spec') return
+    if (goStringLiteral(node.childForFieldName('path')) === GORILLA_IMPORT) imported = true
+  })
+  if (!imported) return []
+
+  // Subrouter variables and the prefix each carries, in document order.
+  const prefixes = new Map<string, string>()
+  walk(tree.rootNode, (node) => {
+    if (node.type !== 'short_var_declaration' && node.type !== 'var_spec' && node.type !== 'assignment_statement') return
+    const name = node.childForFieldName('left')?.namedChild(0)?.text ?? node.childForFieldName('name')?.text
+    const right = node.childForFieldName('right') ?? node.childForFieldName('value')
+    const value = right?.type === 'expression_list' ? right.namedChild(0) : right
+    if (!name || value?.type !== 'call_expression') return
+    const chain = gorillaChain(value)
+    if (!chain.subrouter || !chain.ok) return
+    prefixes.set(name, (chain.root ? (prefixes.get(chain.root) ?? '') : '') + (chain.prefix ?? ''))
+  })
+
+  const out: ExtractedRoute[] = []
+  walk(tree.rootNode, (node) => {
+    if (node.type !== 'call_expression') return
+    // Only the outermost call of a chain: a call that is the operand of another link is
+    // read as part of that one.
+    const parent = node.parent
+    if (parent?.type === 'selector_expression' && parent.parent?.type === 'call_expression') return
+    const chain = gorillaChain(node)
+    if (!chain.ok || chain.path === null) return
+    // `PathPrefix("/x").HandlerFunc(h)` with no Subrouter is a subtree match, not a route.
+    if (chain.prefix !== null && !chain.subrouter) return
+    const base = (chain.root ? (prefixes.get(chain.root) ?? '') : '') + (chain.prefix ?? '')
+    const pathTemplate = canonicalizeTemplate(stripChiRegex(base + chain.path))
+    const line = node.startPosition.row + 1
+    for (const method of chain.methods.length > 0 ? [...new Set(chain.methods)] : ['ALL']) {
+      out.push({ method, pathTemplate, line, framework: 'gorilla/mux' })
+    }
+  })
+  return out
+}
+
 // ── net/http (Go 1.22+ ServeMux method patterns) ────────────────────────────
 //
 // Go 1.22's `ServeMux` carries the method and the path template in ONE string
@@ -2636,6 +2754,8 @@ export async function addRoutes(
     const hasChi =
       deps['github.com/go-chi/chi/v5'] !== undefined ||
       deps['github.com/go-chi/chi'] !== undefined
+    // gorilla/mux joins the Go recognizers (#1828).
+    const hasGorilla = deps['github.com/gorilla/mux'] !== undefined
     // net/http is stdlib — there's no dependency to gate on, so a service can't be
     // pre-selected for it the way a framework service is. Any Go service may carry
     // ServeMux routes, so a Go service is admitted on its language alone and the
@@ -2743,11 +2863,19 @@ export async function addRoutes(
           else if (hasFiber) routes = fiberRoutesFromSource(file.content, goParser)
           else if (hasChi) routes = chiRoutesFromSource(file.content, goParser)
           else routes = []
+          // gorilla/mux gates on its own import per file, so it runs beside whichever
+          // framework the service also names.
+          const gorilla = hasGorilla ? gorillaRoutesFromSource(file.content, goParser) : []
+          routes = routes.concat(gorilla)
           // net/http has no dependency to gate on, so it runs additively on every
           // Go file and self-gates on the `net/http` import plus the
           // method-prefixed ServeMux pattern shape (ADR-182). A framework file
-          // won't carry that shape, so there's no double count.
-          routes = routes.concat(netHttpRoutesFromSource(file.content, goParser))
+          // won't carry that shape, so there's no double count. A gorilla file is
+          // the exception: `r.HandleFunc("/orders", h)` is also the pre-1.22 exact
+          // path shape, so there the bare-path reading is left to gorilla and only
+          // the method-prefixed patterns are kept.
+          const netHttp = netHttpRoutesFromSource(file.content, goParser)
+          routes = routes.concat(gorilla.length > 0 ? netHttp.filter((r) => r.method !== 'ALL') : netHttp)
         } else if (isPy) {
           routes =
             hasFastapi || hasFlask
