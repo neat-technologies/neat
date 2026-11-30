@@ -9,6 +9,7 @@ import { locateInstalledSource } from './locate.js'
 import { PackageExports } from './exports.js'
 import { writeCallsIntoPackages, type PackageScope } from './calls-into.js'
 import { pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
+import { goModuleScope, type GoModuleScope } from './go-calls-into.js'
 
 export { dependencySymbolEdges, dependencySymbolGraph, resolveInPackage, type DependencyRef } from './extract.js'
 export { DEFAULT_EXPORT, PackageExports, moduleExports, packageEntry, type ExportTarget } from './exports.js'
@@ -58,6 +59,8 @@ export async function extractDependencyCode(
   const scopes = new Map<string, PackageScope>()
   // PyPI packages, keyed by import root (yaml -> PyYAML), for the same.
   const pyScopes = new Map<string, PythonPackageScope>()
+  // Go modules, keyed by module path, for the same (ADR-290).
+  const goScopes = new Map<string, GoModuleScope>()
   const dirOf = new Map(services.map((s) => [s.node.id, s.dir]))
 
   for (const depId of [...new Set(dependencyIds)].sort()) {
@@ -147,11 +150,13 @@ export async function extractDependencyCode(
     } else if (dep.ecosystem === 'PyPI') {
       const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)
       for (const top of topLevels) pyScopes.set(top, scope)
+    } else if (dep.ecosystem === 'Go') {
+      goScopes.set(dep.name, goModuleScope(dep, located.files))
     }
   }
 
   // First-party code calling into those packages' exports.
-  const into = await writeCallsIntoPackages(graph, services, scopes, pyScopes)
+  const into = await writeCallsIntoPackages(graph, services, scopes, pyScopes, goScopes)
   result.edgesAdded += into.edgesAdded
   result.edgesRemoved += into.edgesRemoved
   return result

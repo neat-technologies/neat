@@ -20,6 +20,8 @@ import { collectSymbolDefs, disambiguate, parseSource } from '../symbols.js'
 import { symbolEdgeParserFor } from '../symbol-edges.js'
 import { DEFAULT_EXPORT, isEsmExports, type ExportTarget, type PackageExports } from './exports.js'
 import { pythonCallsIntoPackagesFromSource, type PythonPackageScope } from './python-calls-into.js'
+import { goModuleResolver, goParser, serviceGoModulePath, type GoModuleScope } from './go-calls-into.js'
+import { buildGoModuleIndex, goCallEdgesOfFile, type GoFileInput } from '../go-calls.js'
 
 // First-party calls into a package's exported symbols (dependency-inventory.md
 // §5): the edge that joins a first-party call graph to the package's own. A call
@@ -239,9 +241,11 @@ export async function writeCallsIntoPackages(
   services: DiscoveredService[],
   scopes: Map<string, PackageScope>,
   pyScopes: Map<string, PythonPackageScope> = new Map(),
+  goScopes: Map<string, GoModuleScope> = new Map(),
 ): Promise<{ edgesAdded: number; edgesRemoved: number }> {
   let edgesAdded = 0
-  const depIds = new Set([...scopes.values(), ...pyScopes.values()].map((s) => s.dep.id))
+  const depIds = new Set([...scopes.values(), ...pyScopes.values(), ...goScopes.values()].map((s) => s.dep.id))
+  const goResolve = goScopes.size > 0 ? goModuleResolver(goScopes) : null
 
   // This producer's edges: EXTRACTED CALLS from first-party code into these
   // packages' symbols. Kept when minted again, dropped otherwise.
@@ -265,7 +269,39 @@ export async function writeCallsIntoPackages(
       })
     }
     if (importing.size === 0) continue
-    for (const file of await loadSourceFiles(service.dir, service.excludeDirs)) {
+    const sourceFiles = await loadSourceFiles(service.dir, service.excludeDirs)
+    // Go resolves against the whole service: a call's caller and the file's bindings come
+    // from the service's own index, the target from the located module (ADR-290).
+    if (goResolve) {
+      const inputs: GoFileInput[] = []
+      for (const file of sourceFiles) {
+        if (path.extname(file.path) !== '.go' || isTestPath(file.path)) continue
+        const relPath = toPosix(path.relative(service.dir, file.path))
+        try {
+          inputs.push({ relPath, content: file.content, root: parseSource(goParser(), file.content).rootNode })
+        } catch (err) {
+          recordExtractionError('calls into dependencies', file.path, err)
+        }
+      }
+      if (inputs.length > 0) {
+        const index = buildGoModuleIndex(await serviceGoModulePath(service.dir), inputs, (relPath, qualname, d) =>
+          symbolId(svcName, relPath, qualname, d),
+        )
+        for (const input of inputs) {
+          if (!importing.has(fileId(svcName, input.relPath))) continue
+          for (const edge of goCallEdgesOfFile(input, index, goResolve)) {
+            if (!isDependencySymbolId(edge.target) || !graph.hasNode(edge.source) || !graph.hasNode(edge.target)) continue
+            stale.delete(edge.id)
+            if (graph.hasEdge(edge.id)) graph.replaceEdgeAttributes(edge.id, edge)
+            else {
+              graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
+              edgesAdded++
+            }
+          }
+        }
+      }
+    }
+    for (const file of sourceFiles) {
       if (isTestPath(file.path)) continue
       const relPath = toPosix(path.relative(service.dir, file.path))
       if (!importing.has(fileId(svcName, relPath))) continue

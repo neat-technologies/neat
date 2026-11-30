@@ -71,10 +71,18 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
     exposure =
       r.level === 'reachable-release-change'
         ? `called from ${card.service} into code changed in the fix release, fix commit unknown: ${chain} (${calls}; the release also carries changes unrelated to this advisory)`
-        : `reachable from ${card.service}: ${chain}, ${r.fixScope === 'fix-commit' ? "changed by the advisory's fix commit" : 'changed in the fix release'} (${calls})`
+        : `reachable from ${card.service}: ${chain}, ${
+            r.grainSource === 'curated'
+              ? 'a function the advisory names'
+              : r.fixScope === 'fix-commit'
+                ? "changed by the advisory's fix commit"
+                : 'changed in the fix release'
+          } (${calls})`
   } else if (r.level === 'imported') {
     exposure =
-      r.grainSource === 'fix-diff'
+      r.grainSource === 'curated'
+        ? `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}, but no call path to a function the advisory names was found`
+        : r.grainSource === 'fix-diff'
         ? `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}, but no call path to code changed in the fix was found`
         : `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}; whether code the fix changed is called is not yet analysed`
   } else exposure = `in ${card.service}'s dependencies (${how}${dev}) but no first-party file imports it`

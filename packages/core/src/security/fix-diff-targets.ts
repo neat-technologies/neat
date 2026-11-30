@@ -1,5 +1,5 @@
 import type { DependencyNode } from '@neat.is/types'
-import { dependencySymbolId } from '@neat.is/types'
+import { NodeType, dependencySymbolId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import type { FixDiff } from '../advisories/fixdiff.js'
 
@@ -78,6 +78,41 @@ function resolveChanged(
     if (hash < 0) return
     const names = wanted.get(rest.slice(0, hash))
     if (names?.has(baseSymbolName(rest.slice(hash + 1)))) out.add(id)
+  })
+  return out
+}
+
+/**
+ * The functions an advisory names for this package (OSV `ecosystem_specific.imports`,
+ * published for Go by vuln.go.dev), as this installed version's SymbolNodes. Each name
+ * is `<import path>.<symbol>`, the symbol a function (`Parse`) or a method
+ * (`Reader.Read`). The import path picks the package directory inside the module and
+ * the symbol its qualname there, so nothing is matched by base name alone. When an
+ * advisory names functions, they are the targets (ADR-290 decision 5): they are the
+ * advisory's own statement of the vulnerable code, so the fix diff is not consulted.
+ */
+export function advisorySymbolTargets(graph: NeatGraph, dep: DependencyNode, symbols: readonly string[]): Set<string> {
+  const wanted = new Map<string, Set<string>>()
+  for (const full of symbols) {
+    const slash = full.lastIndexOf('/')
+    const dot = full.indexOf('.', slash + 1)
+    if (dot < 0) continue
+    const importPath = full.slice(0, dot)
+    const qualname = full.slice(dot + 1)
+    const dir = importPath === dep.name ? '' : importPath.startsWith(`${dep.name}/`) ? importPath.slice(dep.name.length + 1) : null
+    if (dir === null || !qualname) continue
+    const names = wanted.get(dir) ?? new Set<string>()
+    names.add(qualname)
+    wanted.set(dir, names)
+  }
+  const out = new Set<string>()
+  if (wanted.size === 0 || !graph.hasNode(dep.id)) return out
+  graph.forEachOutNeighbor(dep.id, (id, attrs) => {
+    const n = attrs as { type?: string; relPath?: string; qualname?: string }
+    if (n.type !== NodeType.SymbolNode || !n.relPath || !n.qualname) return
+    const slash = n.relPath.lastIndexOf('/')
+    const dir = slash < 0 ? '' : n.relPath.slice(0, slash)
+    if (wanted.get(dir)?.has(n.qualname)) out.add(id)
   })
   return out
 }
