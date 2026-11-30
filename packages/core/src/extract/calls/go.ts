@@ -70,6 +70,12 @@ const SQLX_METHODS = new Set([
 
 const DATABASE_SQL_IMPORT = 'database/sql'
 const SQLX_IMPORT = 'github.com/jmoiron/sqlx'
+// pgx and its packages (#1828): `github.com/jackc/pgx`, `/v4`, `/v5`, and `pgxpool`,
+// `pgconn` and `stdlib` beneath them. A pgx `Conn`, `Pool` and `Tx` take the statement
+// through the same `Query` / `QueryRow` / `Exec` names `database/sql` uses, so the import
+// widens the gate and the method set stays one.
+const PGX_IMPORT_PREFIX = 'github.com/jackc/pgx'
+const isPgxImport = (p: string): boolean => p === PGX_IMPORT_PREFIX || p.startsWith(`${PGX_IMPORT_PREFIX}/`)
 
 function makeGoParser(): Parser {
   const p = new Parser()
@@ -109,12 +115,16 @@ function goStringLiteralValue(node: Parser.SyntaxNode | null | undefined): strin
 // yields an `import_spec` whose path is a string literal). Mirrors `goImportsNetHttp`
 // in routes.ts.
 function goImportsAny(root: Parser.SyntaxNode, names: Set<string>): boolean {
+  return goImportsMatching(root, (value) => names.has(value))
+}
+
+function goImportsMatching(root: Parser.SyntaxNode, matches: (importPath: string) => boolean): boolean {
   let found = false
   walk(root, (node) => {
     if (found || node.type !== 'import_spec') return
     for (let i = 0; i < node.namedChildCount; i++) {
       const value = goStringLiteralValue(node.namedChild(i))
-      if (value !== null && names.has(value)) found = true
+      if (value !== null && matches(value)) found = true
     }
   })
   return found
@@ -143,12 +153,31 @@ export function goSqlEndpointsFromFile(file: SourceFile, serviceDir: string): Ex
   if (path.extname(file.path) !== '.go') return []
   // Cheap textual pre-check before parsing — inert on the vast majority of `.go`
   // files that touch no SQL driver at all.
-  if (!file.content.includes(DATABASE_SQL_IMPORT) && !file.content.includes(SQLX_IMPORT)) return []
+  if (
+    !file.content.includes(DATABASE_SQL_IMPORT) &&
+    !file.content.includes(SQLX_IMPORT) &&
+    !file.content.includes(PGX_IMPORT_PREFIX)
+  ) {
+    return []
+  }
 
   const tree = parseSource(makeGoParser(), file.content)
   const importsDatabaseSql = goImportsAny(tree.rootNode, new Set([DATABASE_SQL_IMPORT]))
   const importsSqlx = goImportsAny(tree.rootNode, new Set([SQLX_IMPORT]))
-  if (!importsDatabaseSql && !importsSqlx) return []
+  const importsPgx = goImportsMatching(tree.rootNode, isPgxImport)
+  if (!importsDatabaseSql && !importsSqlx && !importsPgx) return []
+
+  // A pgx batch names its statements on `batch.Queue(sql, args…)` and sends them with
+  // `SendBatch`. `Queue` is a common name, so it is read only in a pgx file that also
+  // sends a batch.
+  let sendsBatch = false
+  if (importsPgx) {
+    walk(tree.rootNode, (node) => {
+      if (sendsBatch || node.type !== 'call_expression') return
+      const fn = node.childForFieldName('function')
+      if (fn?.type === 'selector_expression' && fn.childForFieldName('field')?.text === 'SendBatch') sendsBatch = true
+    })
+  }
 
   const out: ExternalEndpoint[] = []
   walk(tree.rootNode, (node) => {
@@ -157,7 +186,8 @@ export function goSqlEndpointsFromFile(file: SourceFile, serviceDir: string): Ex
     if (fn?.type !== 'selector_expression') return
     const method = fn.childForFieldName('field')?.text
     if (!method) return
-    const recognized = DATABASE_SQL_METHODS.has(method) || (importsSqlx && SQLX_METHODS.has(method))
+    const recognized =
+      DATABASE_SQL_METHODS.has(method) || (importsSqlx && SQLX_METHODS.has(method)) || (sendsBatch && method === 'Queue')
     if (!recognized) return
 
     const sql = firstStringLiteralArg(node.childForFieldName('arguments'))
