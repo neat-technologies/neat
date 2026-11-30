@@ -5,6 +5,8 @@ import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
 import { gateEvidence, type EvaluatedCondition } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
+import { gateProviders, type GateConditionProvider } from './gate-providers.js'
+import { formalGateProviders } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -20,10 +22,11 @@ import { bold, dim, green, red, amber } from './style.js'
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--conditions', '--proof']
 const USAGE = [
   'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail]',
-  '                 [--max-files <N>] [--max-services <N>] [--json]',
+  '                 [--max-files <N>] [--max-services <N>]',
+  '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
   '  One pass or fail verdict for a change: blast radius bounded, tests green, no new',
   '  divergence, no known vulnerability introduced. A check that could not run fails.',
@@ -35,6 +38,13 @@ const USAGE = [
   '                      attested by the caller, not run by NEAT',
   '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
+  '  --conditions <file> a JSON array of conditions the change states it meets. Each',
+  '                      must be proven over NEAT\'s graph of the head, or the gate fails',
+  '  --proof <file>      Lean proofs for stated conditions, keyed by index. Tried only',
+  '                      where NEAT\'s own proof fails. Needs --conditions',
+  '',
+  '  When the head has a policy.json, the gate also proves the change adds no policy',
+  '  violation. Proofs need Lean, which NEAT installs under NEAT_HOME on first use.',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -92,6 +102,10 @@ async function isDir(p: string): Promise<boolean> {
   return fs.stat(p).then((s) => s.isDirectory(), () => false)
 }
 
+async function isFile(p: string): Promise<boolean> {
+  return fs.stat(p).then((s) => s.isFile(), () => false)
+}
+
 // Extraction prints progress, and a warning can quote source. Silence the producers
 // around the run so stdout carries only what this verb prints.
 async function silenced<T>(fn: () => Promise<T>): Promise<T> {
@@ -125,7 +139,8 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     !parsed ||
     Number.isNaN(maxFiles) ||
     Number.isNaN(maxServices) ||
-    (tests !== undefined && tests !== 'pass' && tests !== 'fail')
+    (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
+    (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
     err(USAGE)
     return 2
@@ -133,6 +148,24 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
   const cwd = deps.cwd ?? process.cwd()
   const base = parsed.flags.get('--base')
   const head = parsed.flags.get('--head')
+  const conditionsFile = parsed.flags.get('--conditions')
+  const proofFile = parsed.flags.get('--proof')
+  for (const [flag, file] of [['--conditions', conditionsFile], ['--proof', proofFile]] as const) {
+    if (file !== undefined && !(await isFile(path.resolve(cwd, file)))) {
+      err(`neat gate: ${flag} ${file} is not a file\n`)
+      return 2
+    }
+  }
+  // The proof conditions (ADR-281) join the registry's providers for this run only,
+  // each registered only when it applies; see formal/gate-providers.ts.
+  const providersFor = async (headDir: string): Promise<GateConditionProvider[]> => [
+    ...gateProviders.list(),
+    ...(await formalGateProviders({
+      headDir,
+      ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
+      ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
+    })),
+  ]
   const gateInput: GateInput = {
     blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
     ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
@@ -148,7 +181,9 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     }
     let verdict: NoRegressionGateVerdict
     try {
-      verdict = await silenced(() => gate({ baseDir: path.resolve(cwd, base!), headDir: path.resolve(cwd, head!), gate: gateInput }))
+      const headDir = path.resolve(cwd, head!)
+      const providers = await providersFor(headDir)
+      verdict = await silenced(() => gate({ baseDir: path.resolve(cwd, base!), headDir, gate: gateInput, providers }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -158,7 +193,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, providersFor, deps, out, err })
 }
 
 async function runRefForm(a: {
@@ -168,6 +203,7 @@ async function runRefForm(a: {
   json: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
+  providersFor: (headDir: string) => Promise<GateConditionProvider[]>
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
@@ -230,8 +266,9 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await materializeRef(repoRoot, headSha, subdir, headDir)
     }
+    const providers = await a.providersFor(headDir)
     verdict = await silenced(() =>
-      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e) }),
+      a.gate({ baseDir, headDir, gate: a.gateInput, providers, onEvaluated: (e) => void (evaluated = e) }),
     )
   } catch {
     err('neat gate: could not build the gate verdict, so the gate does not pass\n')
