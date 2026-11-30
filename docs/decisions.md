@@ -6317,7 +6317,7 @@ The gate (ADR-277, #1775) answers "may this change merge" from heuristics: a bla
 
 ### Evidence
 
-Reproduced on 2026-11-29 on an arm64 Mac:
+Evidence reproducible on PR #1810 (the code, its `lean` CI job and the commands in its description). Reproduced on 2026-11-29 on an arm64 Mac:
 - elan `v4.4.0` for `aarch64-apple-darwin` matches its published digest `27af24ed…`. Installing it and Lean `v4.35.0` into an empty directory took 28 s and 2.8 GB. From an empty NEAT_HOME, `neat prove gate` installs, builds the library and proves in 40 s.
 - The library builds with no `sorry`. `#print axioms` on the eight headline theorems shows `propext` and `Quot.sound` only (`lake env lean Audit.lean`).
 - A no-path certificate over 5000 nodes and 20000 edges checks with `decide +kernel` in 14 s, resting on `propext` only. Without `maxRecDepth` and `maxHeartbeats` raised, the edge list literal alone fails to elaborate.
