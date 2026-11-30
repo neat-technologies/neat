@@ -208,7 +208,7 @@ jobs:
           }
           Write-Host '===== neat list ====='; cmd /c neat list 2>&1 | Out-String | Write-Host
           Write-Host '===== neat ps ====='; cmd /c neat ps 2>&1 | Out-String | Write-Host
-          Write-Host '===== listening ports (8080/4318/6328) ====='
+          Write-Host '===== listening ports (8080/4318) ====='
           Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
-            Where-Object { $_.LocalPort -in 8080, 4318, 6328 } |
+            Where-Object { $_.LocalPort -in 8080, 4318 } |
             Format-Table -AutoSize | Out-String | Write-Host

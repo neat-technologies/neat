@@ -29,7 +29,6 @@ LOCKSTEP_PACKAGES=(
   "packages/core"
   "packages/mcp"
   "packages/claude-skill"
-  "packages/web"
   "packages/neat.is"
 )
 
@@ -43,7 +42,6 @@ PACKAGES=(
   "packages/core"
   "packages/mcp"
   "packages/claude-skill"
-  "packages/web"
   "packages/neat.is"
 )
 

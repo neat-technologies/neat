@@ -606,8 +606,8 @@ async function waitForDaemonReady(
 
 // Port-availability probe (#377 / ADR-079 §2).
 //
-// The orchestrator's daemon-spawn step assumes `:8080` (REST), `:4318` (OTLP
-// HTTP), and `:6328` (web UI) are free. When a sibling daemon from another
+// The orchestrator's daemon-spawn step assumes `:8080` (REST) and `:4318` (OTLP
+// HTTP) are free. When a sibling daemon from another
 // terminal session — or any unrelated listener — is holding one of them, the
 // spawn exits 1 with no actionable message. The probe runs before
 // `spawnDaemonDetached()` and surfaces the named port plus recovery commands
@@ -695,15 +695,15 @@ export function formatPortCollisionMessage(port: number): string[] {
 // ── Per-project port allocation (ADR-096 §3 / project-daemon contract) ──────
 //
 // One daemon per project means a second project's daemon must coexist with the
-// first rather than fight for one binding. The canonical triple
-// (8080/4318/6328) stays the first choice; when any of it is taken, allocation
-// steps to the next free triple. Each project's ports are persisted (in its
+// first rather than fight for one binding. The canonical pair
+// (8080/4318) stays the first choice; when any of it is taken, allocation
+// steps to the next free pair. Each project's ports are persisted (in its
 // daemon.json, written by the daemon) and reused across restarts, so the
 // instrumented app's endpoint stays constant — critical, because the generated
 // otel-init reads `ports.otlp` back and a drifting port would silently dark the
 // OBSERVED layer (§1).
 
-// How far to step before giving up. 8 triples (8080→8101 etc.) is far more
+// How far to step before giving up. 8 pairs (8080→8101 etc.) is far more
 // concurrent projects than a laptop ever runs; past it the environment is
 // genuinely saturated and the operator wants the collision message, not an
 // ever-climbing search.
@@ -724,8 +724,8 @@ async function portsFree(ports: AllocatedPorts, host = '127.0.0.1'): Promise<boo
   return true
 }
 
-// Allocate a free port triple, canonical 8080/4318/6328 first, stepping by
-// PORT_STRIDE to the next free triple when the canonical set is taken (a
+// Allocate a free port pair, canonical 8080/4318 first, stepping by
+// PORT_STRIDE to the next free pair when the canonical set is taken (a
 // sibling project's daemon already holds it). Returns null when nothing in the
 // search window is free — a genuinely saturated environment. Reuse of a
 // project's persisted ports is the caller's decision (it has the /health
@@ -753,7 +753,7 @@ export async function persistedPortsFor(scanPath: string): Promise<AllocatedPort
 
 // Project-local concurrent-spawn guard (contract §1 "exactly one daemon").
 // Two `neat init` on the same project in the same instant would each find no
-// healthy daemon, allocate the same canonical triple, and the second daemon's
+// healthy daemon, allocate the same canonical pair, and the second daemon's
 // bind would crash on the conflict. A best-effort lockfile under the project's
 // own neat-out/ serialises them: the loser waits for the winner's daemon to
 // answer /health rather than racing it to the bind. It's project-local — no
@@ -1030,15 +1030,15 @@ export async function ensureProjectDaemon(opts: EnsureDaemonOptions): Promise<En
     return { status: 'already-running', ports: persistedPorts }
   }
 
-  // Decide the ports to bind. Reuse the persisted triple when its REST port
+  // Decide the ports to bind. Reuse the persisted pair when its REST port
   // is free (the prior daemon is gone, so we take its ports back and the
-  // app's endpoint stays put); otherwise allocate a fresh free triple,
+  // app's endpoint stays put); otherwise allocate a fresh free pair,
   // stepping past the canonical set when a sibling project holds it.
   let allocated: AllocatedPorts | null
   if (
     persistedPorts &&
     (await isPortFree(persistedPorts.rest, bindHost)) &&
-    (await tripleFree(persistedPorts, bindHost))
+    (await portsFree(persistedPorts, bindHost))
   ) {
     allocated = persistedPorts
   } else {

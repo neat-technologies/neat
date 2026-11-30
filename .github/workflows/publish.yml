@@ -206,7 +206,7 @@ jobs:
           NEAT_HOME="$NEAT_HOME" ./node_modules/.bin/neat init "$proj_nested" --project nested  > /dev/null
           echo "  fixture registry seeded (default + nested project, ~$(find $proj_nested/node_modules -maxdepth 2 -type d | wc -l) dirs in nested/node_modules)"
 
-          # ADR-064 #3 — post-`neatd start` liveness on :8080, :6328, :4318.
+          # ADR-064 #3 — post-`neatd start` liveness on :8080, :4318.
           # We don't want a real npm-spawn nested under a npm-spawn flake; spawn
           # neatd as a detached process, wait up to 30s for binds, curl each
           # endpoint, then kill.
@@ -236,13 +236,12 @@ jobs:
           }
 
           wait_for "http://localhost:8080/graph"  "REST :8080 /graph"
-          wait_for "http://localhost:6328/"        "Web UI :6328"
           # OTLP :4318 — receiver replies on /health (cheap liveness probe).
           wait_for "http://localhost:4318/health"  "OTLP :4318 /health"
 
           kill -TERM "$neatd_pid" 2>/dev/null || true
           wait "$neatd_pid" 2>/dev/null || true
-          echo "Smoke test passed — neat --help + web build + post-neatd liveness all green."
+          echo "Smoke test passed — neat --help + post-neatd liveness all green."
 
       # ADR-073 container-publish — build + push the generic `neat` image to
       # ghcr.io alongside the npm release, then smoke the bearer path against

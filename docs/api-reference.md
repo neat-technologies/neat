@@ -33,7 +33,7 @@ OTel exporters send the same bearer; rotate the OTLP token independently with `N
 
 Every NEAT client — the GUI, the `neat` CLI, the `neat-mcp` server — reaches a daemon through a **profile**: `{ endpoint, authToken? }`. A daemon serves its one project at the REST root (`GET /graph`, not `/projects/:name/graph`) per ADR-096; a profile's `endpoint` is that root, and the project name is only the profile's label.
 
-The web GUI discovers profiles through its own `/api/profiles` route (`packages/web/app/api/profiles/route.ts`), which enumerates `~/.neat/daemons/*.json` — one profile per running per-project daemon — and confirms reachability before auto-selecting (`resolveProfile` in `packages/web/lib/resolve-project.ts`). It does not call this package's `/projects` endpoint below. Full resolution chain, precedence, and the CLI/MCP equivalents live in [`docs/contracts/client-profiles.md`](./contracts/client-profiles.md).
+The hosted GUI (a separate hosted-web repo, app.neat.is) handles its own profile resolution per ADR-101. Full resolution chain, precedence, and the CLI/MCP equivalents live in [`docs/contracts/client-profiles.md`](./contracts/client-profiles.md).
 
 ### Legacy dual-mount (ADR-026)
 
@@ -510,5 +510,4 @@ Sources of truth (in case this doc drifts):
 - `docs/contracts/rest-api.md` — REST contract (ADR-040)
 - `docs/contracts/frontend-api.md` — SSE + multi-project contract (ADR-051)
 - `docs/contracts/client-profiles.md` — profile resolution for every client (ADR-101 / ADR-102)
-- `packages/web/lib/resolve-project.ts` — the GUI's profile resolution
 - `packages/types/src/` — every response shape, exported as both TypeScript types and Zod schemas

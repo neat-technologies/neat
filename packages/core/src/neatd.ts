@@ -10,8 +10,6 @@
  *
  * MVP runs in foreground only. Backgrounding is the supervisor's job
  * (launchd / systemd / nohup) — `neatd start` blocks until SIGINT/SIGTERM.
- *
- * v0.2.10: also brings up the web UI on port 6328 by default (ADR-059).
  */
 
 import { promises as fs } from 'node:fs'

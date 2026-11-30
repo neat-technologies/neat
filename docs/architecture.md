@@ -13,8 +13,6 @@ neat/
     core/    graph engine, tree-sitter extraction, OTel ingest, REST API.
     mcp/     stdio MCP server. Twenty-four tools (MCP_TOOL_NAMES in @neat.is/types)
              mapped to core's traversal endpoints plus the /neat extend surface.
-    web/     Next.js shell. Multi-page dashboard — graph canvas, incidents,
-             policies, search — over the per-daemon profile model (ADR-101).
     otel-node/  the attachment preload loaded into a user's Node app with
              --require/--import (ADR-232). No @neat.is/* deps.
   demo/
@@ -31,7 +29,6 @@ neat/
 
 ```
 @neat.is/types  ← @neat.is/core  ← @neat.is/mcp
-@neat.is/web                   (independent — talks to core over HTTP)
 @neat.is/otel-node             (independent — runs inside the user's app)
 ```
 
@@ -50,7 +47,7 @@ packages/core/src/graph.ts  (in-memory MultiDirectedGraph)
        ↓ (Fastify routes)
 packages/core/src/api.ts → GET /graph, /graph/node/:id, /search, etc.
        ↓ (HTTP)
-@neat.is/web /api/graph proxy   |   @neat.is/mcp tools (M3+)
+@neat.is/mcp tools (M3+)
 ```
 
 Live (M2+):

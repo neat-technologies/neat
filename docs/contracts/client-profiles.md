@@ -5,8 +5,7 @@ governs:
   - "packages/core/src/cli-client.ts"
   - "packages/core/src/cli.ts"
   - "packages/mcp/src/base-url.ts"
-  - "packages/web/lib/resolve-project.ts"
-adr: [ADR-102, ADR-101, ADR-096, ADR-073, ADR-241, ADR-259, ADR-273]
+adr: [ADR-102, ADR-101, ADR-096, ADR-073, ADR-241, ADR-259, ADR-273, ADR-289]
 enforcement: [lint, review]
 ---
 
@@ -84,7 +83,7 @@ Same clients, same resolution, same request code. Hosted adds a source and a tok
 
 ## Authority
 
-`packages/core/src/cli-client.ts` (the shared REST helper + `resolveAuthToken`) and `packages/core/src/cli.ts` (profile selection / `--profile`) for the CLI; `packages/mcp/src/base-url.ts` for the MCP server; the web profile resolver (`packages/web/lib/resolve-project.ts`, ADR-101) for the GUI. The per-user store at `~/.neat/profiles.json`. The CLI client and the MCP client share one REST helper module — one endpoint surface, two consumers.
+`packages/core/src/cli-client.ts` (the shared REST helper + `resolveAuthToken`) and `packages/core/src/cli.ts` (profile selection / `--profile`) for the CLI; `packages/mcp/src/base-url.ts` for the MCP server. The hosted GUI resolves the same profile shape in the hosted-web repo (ADR-101); the local web UI was removed in 0.13.0 (ADR-289). The per-user store at `~/.neat/profiles.json`. The CLI client and the MCP client share one REST helper module — one endpoint surface, two consumers.
 
 ## Enforcement
 

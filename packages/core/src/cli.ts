@@ -344,7 +344,7 @@ export function usage(): void {
   console.log('  0  success')
   console.log('  1  server error (4xx/5xx body printed to stderr)')
   console.log('  2  misuse (missing args, bad flags) — handled before any network call')
-  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318 / 6328')
+  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318')
   console.log('     is held by another process when `neat <path>` tries to spawn the daemon')
   console.log('')
   console.log('environment:')
@@ -1029,7 +1029,7 @@ export async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   // First token, for the help/version flag checks. The command dispatch below
   // keys off the first *positional* (flag-stripped) instead, so a bare
-  // `npx neat.is --no-open` still reaches the orchestrator.
+  // `npx neat.is --no-instrument` still reaches the orchestrator.
   const cmd0 = argv[0]
 
   // Internal Sniper confidence seam (docs/contracts/candidate-assessment.md).
@@ -1233,7 +1233,7 @@ export async function main(): Promise<void> {
   }
 
   // No positional command — `npx neat.is` (optionally with flags like
-  // `--no-open`) run from inside a repo. This is the zero-to-graph path
+  // `--no-instrument`) run from inside a repo. This is the zero-to-graph path
   // (issue #483): run the orchestrator on the current working directory, the
   // same dispatch the explicit `neat <path>` form takes (project name =
   // basename of cwd). We detect "no command" by the absence of any
@@ -1555,9 +1555,6 @@ export async function main(): Promise<void> {
     console.log("For your application's deploy platform, set these env vars:")
     console.log(block.split('\n').map((l) => `  ${l}`).join('\n'))
     console.log()
-    console.log('Once NEAT is running, your dashboard will be at:')
-    console.log('  https://<host>:6328')
-    console.log()
     console.log('To start NEAT, run:')
     console.log(`  ${artifact.startCommand}`)
     return
@@ -1660,7 +1657,7 @@ async function tryOrchestrator(
 // Wire the injectable welcome menu to the real login + orchestrator paths. The
 // login option takes the browser method by default; the self-hosted option runs
 // the same `tryOrchestrator(process.cwd(), …)` path a bare `neat` uses, so any
-// flags the user passed (e.g. `--no-open`) still apply. tryOrchestrator returns
+// flags the user passed (e.g. `--no-instrument`) still apply. tryOrchestrator returns
 // null only for a non-directory path, which process.cwd() never is, so `?? 0`
 // is just a total-function guard.
 async function runWelcomeFlow(parsed: ParsedArgs): Promise<number> {
