@@ -12,7 +12,7 @@ import {
   readExtractionPasses,
   startExtractionLedger,
 } from '../src/extraction-ledger.js'
-import { buildFeed, parseFeedQuery, FeedQueryError } from '../src/feed.js'
+import { buildFeed, parseFeedQuery, readIncidentTail, FeedQueryError } from '../src/feed.js'
 import { getGraph, makeGraph, resetGraph } from '../src/graph.js'
 
 // The project feed (rest-api.md, GET /feed) and the extractions ledger it reads
@@ -235,5 +235,35 @@ describe('extraction-complete removal counts, from a real pass', () => {
     expect(payloads[0]!.nodesAdded).toBeGreaterThan(0)
     expect(payloads[0]!.edgesRemoved).toBe(0)
     expect(payloads[1]!.edgesRemoved).toBeGreaterThan(0)
+  })
+})
+
+describe('the incident tail', () => {
+  const at = (i: number) => new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString()
+
+  it('serves the newest incidents of a ledger past the replay reader\'s 10,000-incident bound', async () => {
+    const errorsPath = path.join(dir, 'errors.ndjson')
+    const lines = Array.from({ length: 12_000 }, (_, i) => errorEvent(`inc-${i}`, at(i)))
+    await writeFile(errorsPath, lines.join('\n') + '\n')
+    const page = buildFeed({ errorsPath }, { limit: 3 })
+    expect(page.unavailable).toBeUndefined()
+    expect(page.items.map((i) => i.id)).toEqual(['incident:inc-11999', 'incident:inc-11998', 'incident:inc-11997'])
+  })
+
+  it('drops a line the byte bound cut, skips extraction-failure rows, and counts an id once', async () => {
+    const errorsPath = path.join(dir, 'errors.ndjson')
+    const extractRow = JSON.stringify({ source: 'extract', producer: 'p', file: 'src/a.ts', error: 'boom', ts: at(0) })
+    const lines = [errorEvent('old', at(1)), extractRow, errorEvent('new', at(2)), errorEvent('new', at(2))]
+    await writeFile(errorsPath, lines.join('\n') + '\n')
+    // Enough bytes for the last three lines plus part of the first.
+    const tail = Buffer.byteLength(lines.slice(1).join('\n') + '\n') + 10
+    expect(readIncidentTail(errorsPath, tail).map((i) => i.id)).toEqual(['incident:new'])
+    expect(readIncidentTail(errorsPath).map((i) => i.id)).toEqual(['incident:old', 'incident:new'])
+  })
+
+  it('reports incidents unavailable when a line inside the tail is corrupt', async () => {
+    const errorsPath = path.join(dir, 'errors.ndjson')
+    await writeFile(errorsPath, [errorEvent('a', at(1)), '{"not":"an incident"}'].join('\n') + '\n')
+    expect(buildFeed({ errorsPath }, { limit: 10 }).unavailable).toEqual(['incident'])
   })
 })

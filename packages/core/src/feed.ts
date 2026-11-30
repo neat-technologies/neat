@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs'
+import { ErrorEventSchema, incidentKindOf } from '@neat.is/types'
 import type { ExtractionPassRow, FeedItem, FeedItemType, FeedPage, FindingEventPayload } from '@neat.is/types'
 import { readExtractionPasses } from './extraction-ledger.js'
 import { loadFindingReplay } from './findings-ledger.js'
-import { loadIncidentReplay } from './streaming.js'
 
 // The project feed (rest-api.md, GET /feed): one newest-first list across the
 // project's ledgers, for the hosted News page. Every item is built from a ledger
@@ -13,9 +13,15 @@ import { loadIncidentReplay } from './streaming.js'
 
 export const FEED_DEFAULT_LIMIT = 50
 export const FEED_MAX_LIMIT = 200
+// How much of the incident ledger's tail the feed reads. The ledger is append-only
+// and unbounded, and a busy project is the case the feed matters most for, so the
+// feed reads only the newest incidents, never the whole file.
+export const FEED_INCIDENT_TAIL_BYTES = 4 * 1024 * 1024
 
 export interface FeedSources {
   errorsPath?: string
+  // Overrides FEED_INCIDENT_TAIL_BYTES. For tests.
+  incidentTailBytes?: number
   findingsPath?: string
   extractionsPath?: string
 }
@@ -89,6 +95,48 @@ function extractionItem(row: ExtractionPassRow): FeedItem {
   }
 }
 
+/**
+ * The newest incidents in the ledger, from its last `tailBytes`. A cut first line is dropped, and so
+ * are extraction-failure rows (`source: 'extract'`), which share the ledger. An id seen twice is one
+ * incident. A line in the tail that is neither throws, so the source reads as unavailable rather
+ * than partly served.
+ */
+export function readIncidentTail(errorsPath: string, tailBytes = FEED_INCIDENT_TAIL_BYTES): FeedItem[] {
+  const fd = openSync(errorsPath, 'r')
+  let text: string
+  let cut: boolean
+  try {
+    const size = fstatSync(fd).size
+    const start = Math.max(0, size - tailBytes)
+    const buf = Buffer.alloc(size - start)
+    readSync(fd, buf, 0, buf.length, start)
+    text = buf.toString('utf8')
+    cut = start > 0
+  } finally {
+    closeSync(fd)
+  }
+  const lines = text.split('\n')
+  if (cut) lines.shift()
+  const seen = new Set<string>()
+  const items: FeedItem[] = []
+  for (const line of lines) {
+    if (!line) continue
+    const row = JSON.parse(line) as Record<string, unknown>
+    if (row && row.source === 'extract') continue
+    const event = ErrorEventSchema.parse(row)
+    if (seen.has(event.id)) continue
+    seen.add(event.id)
+    items.push({
+      id: `incident:${event.id}`,
+      type: 'incident',
+      at: event.timestamp,
+      summary: `${incidentKindOf(event)} incident on ${event.service}`,
+      ref: event.affectedNode,
+    })
+  }
+  return items
+}
+
 function read<T>(path: string | undefined, load: (p: string) => T[]): T[] {
   if (!path || !existsSync(path)) return []
   return load(path)
@@ -111,15 +159,7 @@ export function buildFeed(sources: FeedSources, query: { limit: number; before?:
       unavailable.push(type)
     }
   }
-  collect('incident', () =>
-    read(sources.errorsPath, (p) => loadIncidentReplay(p)).map((t) => ({
-      id: `incident:${t.incidentId}`,
-      type: 'incident' as const,
-      at: t.at,
-      summary: `${t.incidentKind} incident on ${t.service}`,
-      ref: t.affectedNode,
-    })),
-  )
+  collect('incident', () => read(sources.errorsPath, (p) => readIncidentTail(p, sources.incidentTailBytes)))
   collect('finding', () => read(sources.findingsPath, (p) => loadFindingReplay(p)).map(findingItem))
   collect('extraction', () => read(sources.extractionsPath, readExtractionPasses).map(extractionItem))
 
