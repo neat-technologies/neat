@@ -539,6 +539,9 @@ export interface GateCheckoutsInput {
   // Gate providers to run after extraction. Defaults to the process-wide registry's
   // providers; pass [] to run the four built-ins alone.
   providers?: readonly GateConditionProvider[]
+  // Called with the providers' outcomes before the verdict is built, so a caller
+  // can file their evidence (gateEvidence) and tell which ones ran.
+  onEvaluated?: (evaluated: EvaluatedCondition[]) => void
   deps?: GateCheckoutsDeps
 }
 
@@ -588,6 +591,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     headGraph,
     changedPaths,
   })
+  input.onEvaluated?.(extra)
 
   return buildGateVerdict({
     introducedDivergences,

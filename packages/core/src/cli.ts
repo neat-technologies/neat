@@ -72,7 +72,7 @@ import { runEditorCommand, type EditorClientId } from './editors-cli.js'
 import { runMonitor } from './monitor.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
-import { DivergenceTypeSchema, type DivergenceType } from '@neat.is/types'
+import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
 import {
   createHttpClient,
   exitCodeForError,
@@ -1052,7 +1052,7 @@ export async function main(): Promise<void> {
   // before the help check. neat-action shells to its checkout form in CI. Exit 1
   // carries a failing verdict.
   if (cmd0 === 'gate') {
-    const code = await runGateCommand(argv.slice(1))
+    const code = await runGateCommand(argv.slice(1), { post: postGateRun })
     if (code !== 0) process.exit(code)
     return
   }
@@ -2017,6 +2017,35 @@ function reportTarget(target: ClientTarget): void {
 
 // The endpoint half of `resolveClientTarget`, kept for callers and tests that
 // only need the URL. Precedence lives in one place — this delegates.
+// Post a `neat gate` run to the daemon this directory resolves to (ADR-282 decision
+// 8), for GET /gate/verdict. Best-effort and short: a directory with no project, a
+// daemon that isn't running, or a refusal only means the run isn't stored. The
+// bearer rides with the endpoint it was resolved with, as for every verb.
+async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: boolean; reason?: string }> {
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({ cwd })
+  } catch {
+    return { stored: false, reason: 'no daemon for this directory' }
+  }
+  const project = target.daemonProject
+  const url = `${target.endpoint.replace(/\/$/, '')}${project ? `/projects/${encodeURIComponent(project)}` : ''}/gate/runs`
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(target.authToken ? { authorization: `Bearer ${target.authToken}` } : {}),
+      },
+      body: JSON.stringify(run),
+      signal: AbortSignal.timeout(3000),
+    })
+    return res.ok ? { stored: true } : { stored: false, reason: `the daemon answered ${res.status}` }
+  } catch {
+    return { stored: false, reason: 'the daemon could not be reached' }
+  }
+}
+
 export async function resolveDaemonUrl(project?: string, profile?: string): Promise<string> {
   return (await resolveClientTarget({ project, profile })).endpoint
 }

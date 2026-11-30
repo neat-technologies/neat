@@ -2,7 +2,8 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateInput, NoRegressionGateVerdict } from '@neat.is/types'
+import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
+import { gateEvidence, type EvaluatedCondition } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -43,20 +44,10 @@ const USAGE = [
 // Where the default base comes from: the first of these that resolves.
 const DEFAULT_BRANCHES = ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']
 
-// What `--json` prints in the ref form: the verdict plus the commits it was computed
-// over. The same shape GET /gate/verdict serves (GateRunRecord), minus the provider
-// evidence sections.
-export interface GateRun {
-  verdict: NoRegressionGateVerdict
-  baseSha: string
-  // Absent when the head is the working tree.
-  headSha?: string
-  computedAt: string
-  // Where the tests condition's outcome came from: 'attested' when the caller passed
-  // --tests (NEAT did not run anything), 'provider' when a gate provider ran the suite.
-  // Absent when neither, and the condition is unknown.
-  testsSource?: 'attested' | 'provider'
-}
+// What `--json` prints in the ref form, and what is posted to the daemon: the
+// GateRunRecord GET /gate/verdict serves. headSha is absent when the head is the
+// working tree. testsSource says where the tests outcome came from.
+export type GateRun = GateRunRecord
 
 export interface GateCommandDeps {
   gate?: typeof gateFromCheckouts
@@ -65,6 +56,10 @@ export interface GateCommandDeps {
   now?: () => Date
   out?: (s: string) => void
   err?: (s: string) => void
+  // Posts a ref-form run to the daemon this directory resolves to (ADR-282
+  // decision 8). Best-effort: whatever it returns or throws, the verdict and the
+  // exit code stand. cli.ts supplies it; absent, nothing is posted.
+  post?: (run: GateRunRecord, cwd: string) => Promise<{ stored: boolean; reason?: string }>
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean } | null {
@@ -226,6 +221,7 @@ async function runRefForm(a: {
   const name = path.basename(path.resolve(cwd))
   const tmp = await fs.mkdtemp(path.join(a.deps.tmpRoot ?? os.tmpdir(), 'neat-gate-'))
   let verdict: NoRegressionGateVerdict
+  let evaluated: EvaluatedCondition[] = []
   try {
     const baseDir = path.join(tmp, 'base', name)
     await materializeRef(repoRoot, baseSha, subdir, baseDir)
@@ -234,7 +230,9 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await materializeRef(repoRoot, headSha, subdir, headDir)
     }
-    verdict = await silenced(() => a.gate({ baseDir, headDir, gate: a.gateInput }))
+    verdict = await silenced(() =>
+      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e) }),
+    )
   } catch {
     err('neat gate: could not build the gate verdict, so the gate does not pass\n')
     return 1
@@ -242,14 +240,30 @@ async function runRefForm(a: {
     await fs.rm(tmp, { recursive: true, force: true })
   }
 
+  // A `tests` provider replaces the built-in condition, so when one ran it is the
+  // source, and a --tests flag given alongside it decided nothing.
+  const testsSource = evaluated.some((e) => e.condition.name === 'tests')
+    ? ('provider' as const)
+    : a.gateInput.tests
+      ? ('attested' as const)
+      : undefined
   const run: GateRun = {
     verdict,
     baseSha,
     ...(headSha ? { headSha } : {}),
     computedAt: (a.deps.now ?? (() => new Date()))().toISOString(),
-    ...(a.gateInput.tests ? { testsSource: 'attested' as const } : {}),
+    ...gateEvidence(evaluated),
+    ...(testsSource ? { testsSource } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
+  if (a.deps.post) {
+    try {
+      const posted = await a.deps.post(run, cwd)
+      if (!posted.stored) err(`neat gate: run not stored${posted.reason ? ` (${posted.reason})` : ''}\n`)
+    } catch {
+      err('neat gate: run not stored (the daemon could not be reached)\n')
+    }
+  }
   return verdict.passed ? 0 : 1
 }
 
@@ -266,7 +280,7 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
   const v = run.verdict
   const width = Math.max(...v.conditions.map((c) => c.name.length))
   const lines = [
-    `${bold('neat gate')} ${dim(`base ${run.baseSha.slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
+    `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
     '',
     ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${c.name.padEnd(width)}  ${dim(c.detail)}`),
     '',
