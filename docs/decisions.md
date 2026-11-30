@@ -6293,7 +6293,7 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
 
-## ADR-281 — Lean is in the toolchain, and gate properties are proven over NEAT's graph
+## ADR-281: Lean is in the toolchain, and gate properties are proven over NEAT's graph
 
 **Status:** Proposed. The rulings it records are Deniz's, given directly on 2026-11-29: "lean as a language can now be a language within the toolchain"; NEAT installs Lean itself; the formal checks are the gate logic, policies over the graph, reachability, and the agent's code change; for the agent's change, "agent states, diff sandboxed, formal proof, compared vs heuristics in policies"; NEAT's own automation proves first, then the user's agent may; anything unproven fails closed. #1784.
 
