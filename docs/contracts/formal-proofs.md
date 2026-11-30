@@ -34,7 +34,7 @@ enforcement: [lint, review]
 
 | Property | Lean | Proven statement | Counterexample on failure |
 |---|---|---|---|
-| Gate verdict | `Gate.lean` | passed means every required condition ran and passed; advisory conditions never change it | n/a (a model theorem) |
+| Gate verdict | `Gate.lean` | passed means every required condition ran and passed; non-required conditions never change it | n/a (a model theorem) |
 | No new policy violation | `Policy.lean` `check_sound` | every structural, provenance or ownership violation in head was one in base | the violating node, or the edge as a path, each confirmed by the kernel |
 | No call path | `Graph.lean` `no_path` | no path from start to target over the followed edge types | the path, checked by `isPath_reach` |
 | Stated conditions | `Conditions.lean` `holds_sound` | each condition's plain meaning over base and head | the condition Lean showed false |
@@ -46,6 +46,7 @@ enforcement: [lint, review]
 - Every proven claim starts "proven over NEAT's graph" (or "over NEAT's model of the gate verdict"). No output, doc or comment says a change is "proven safe".
 - The graph is what extraction saw. Dynamic dispatch, reflection, `eval` and unmodelled framework conventions are outside every proof.
 - A policy result lists the policies whose rule type isn't encoded (`outside`).
+- No proof here is about advisory reachability. The no-path proof is about NEAT's call graph only. Until the changed-symbol set is narrowed to the fix commit (#1796), any output that pairs a proof with an advisory says "a path to code changed in the fix release", never "a path to the vulnerable function".
 
 ## 5. The `neat prove` verb
 
