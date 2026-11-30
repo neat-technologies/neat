@@ -276,8 +276,8 @@ export async function scanDiffLocal(
     }
     const before = makeGraph()
     const after = makeGraph()
-    await extractFromDirectory(before, baseDir, { announce: false })
-    await extractFromDirectory(after, headDir, { announce: false })
+    await extractFromDirectory(before, baseDir, { announce: false, scope: 'security' })
+    await extractFromDirectory(after, headDir, { announce: false, scope: 'security' })
     // Each side reads dependency code from its own tree. A side materialized from
     // git carries no installed packages, so its cards say the package isn't
     // installed rather than borrowing another tree's copy.
