@@ -1,0 +1,85 @@
+---
+name: sandbox-qa
+description: The sandboxed checks `neat gate --sandbox` runs in Docker (ADR-286): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, and a replay of `.neat/traffic.json`. Each is a gate condition provider. Governs the container rules (network only during the image build, nothing mounted, nothing published, everything removed afterwards), the two repo files, what each check passes, fails and reports unknown on, and what may appear in a verdict.
+governs:
+  - "packages/core/src/sandbox/**"
+  - "packages/core/test/sandbox-*.test.ts"
+  - "packages/types/src/sandbox.ts"
+adr: [ADR-286, ADR-282, ADR-277]
+enforcement: [review]
+---
+
+# Sandbox QA contract
+
+`neat gate --sandbox` runs four checks against a change in Docker and files each as a condition on the gate verdict (ADR-286). They are condition providers ([`no-regression-gate.md`](./no-regression-gate.md) section 5), all required, all in the `sandbox` evidence section. The code is `packages/core/src/sandbox/`, in the tooling layer. The two repo files' schemas are in `@neat.is/types` (`sandbox.ts`).
+
+## 1. The container rules
+
+These hold for every container the sandbox starts. A change to any of them is a change to this contract.
+
+- **Network only while the image builds.** The image build may reach the network, because installing dependencies needs it. Install scripts run by default, in that build only. Everything that runs afterwards has no route out: the test run uses `--network none`, and a booted app sits on a Docker network created `--internal`.
+- **Nothing from the host.** No volume, bind mount or env file. The host's environment is never passed in. The only variables an app container gets are `PORT` and the literal `app.env` values from `.neat/qa.json`.
+- **Nothing published.** No port is published to the host. Requests to a booted app come from a second container on the same internal network.
+- **Capped.** Every container runs with a memory limit (and the same swap limit), a CPU limit, a process limit, all capabilities dropped and `no-new-privileges`. The image build and the run each have a time limit that NEAT enforces itself by killing the client and removing the container. The defaults are 2048 MB, 2 CPUs, 512 processes and 10 minutes each.
+- **Not root.** Planned images run as an unprivileged user. A repo's own Dockerfile runs as whatever it declares.
+- **Removed afterwards.** Each check removes its containers, its network, its image and its temporary directory when it ends, on every path including a failure and a timeout. The Dockerfile NEAT plans is written outside the checkout, so the checkout is never modified.
+- **Never a live system.** There is no URL to configure. Every request goes to the app inside the sandbox.
+
+## 2. What may appear in a verdict
+
+A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message.
+
+## 3. The image and the start command
+
+- **Runtime.** Node and Python are planned (`runtime.ts`). Node: the major from `.nvmrc` or `engines.node`, the package manager from the lockfile. Python: the version from `.python-version`, dependencies from `requirements*.txt` and an installable project. Anything else has no plan.
+- **Tests.** The package's `test` script for Node. For Python, pytest when the project names it, otherwise `unittest` discovery.
+- **Starting the app.** In order: `app.start` in `.neat/qa.json`, the package's `start` script, the repo's own `Dockerfile` (its command, and its `EXPOSE` port). With none of those there is nothing to boot.
+- **Port and readiness.** The port is `app.port`, else the Dockerfile's `EXPOSE`, else 3000, and is passed as `PORT`. The app is ready when `app.ready.path` (default `/`) answers with any HTTP status within `app.ready.timeoutSeconds` (default 60). An app container that exits first has failed to start.
+- **One app.** The checkout's root is the app. A repo with several services is not booted service by service.
+
+## 4. The repo files
+
+`.neat/qa.json`, every field optional:
+
+```
+{
+  "app":    { "start": "…", "port": 3000, "ready": { "path": "/", "timeoutSeconds": 60 }, "env": { "KEY": "value" } },
+  "routes": { "methods": ["GET", "HEAD", "POST"] },
+  "steps":  [ { "name": "…",
+                "request": { "method": "POST", "path": "/users", "headers": { … }, "body": … },
+                "expect":  { "status": 201, "bodyContains": "…" } } ]
+}
+```
+
+`.neat/traffic.json`:
+
+```
+{ "requests": [ { "method": "GET", "path": "/users/1", "headers": { … }, "body": "…", "status": 200 } ] }
+```
+
+- A missing file is an empty one. A file that is not valid JSON or does not match the shape makes the check that reads it `unknown`. Unknown fields inside `app`, `routes`, a step or a recorded request are rejected.
+- A step's `expect.status` is one status or a list. Without it, any status below 400 passes. A step body that is not a string is sent as JSON. A step body is limited to 8000 characters, and a GET or HEAD step carries none. At most 100 steps and 500 recorded requests.
+- A recorded request's `status` is for the reader. The replay never compares against it.
+- **A change cannot weaken its own QA.** Steps and recorded requests are read from the base checkout and the head checkout, base's first, and an entry head kept unchanged runs once. A base entry that head removed or loosened still runs. `routes.methods` is read from the base checkout only. On the change that first adds a file, base has none and head's entries are what run.
+- **Steps from the caller** (`--steps <file>`, a JSON array of steps) are added after the checkouts' own and never replace them.
+
+## 5. The four checks
+
+| Condition | Passes | Fails | Unknown |
+|---|---|---|---|
+| `tests` | the test command exits 0 | it exits non-zero | no Docker, no plan for the runtime, no test command, the image did not build, the run timed out or ran out of memory, a Python run collected no tests |
+| `routes` | no route errors on head that did not on base | a route errors on head and answered on base | head or base could not be booted, or the calls could not be made |
+| `steps` | every step passes | a step fails | the app could not be booted, the steps could not be sent, or a file is malformed |
+| `replay` | head answers every recorded request with the status base does | head answers one with a different status | either side could not be booted, the requests could not be sent, or a file is malformed |
+
+- **`tests`** replaces the built-in tests condition, so `--tests` cannot be given with `--sandbox`. A run made this way is `testsSource: 'provider'`.
+- **`routes`** calls each distinct method and path among the head graph's RouteNodes, for GET and HEAD unless `routes.methods` in the base checkout names more. Path parameters are filled with stand-in values, and the evidence says which calls used them. An error is a 5xx or no answer. A 4xx is an answer. Base is booted only when head has an erroring route, and is asked only those calls. A route that errors on both sides is counted and does not fail the check.
+- **`routes` with no route to call** passes with the detail `none extracted, not applicable` and boots nothing. This is the coverage-note case of [`no-regression-gate.md`](./no-regression-gate.md) section 5, and becomes a note when that field exists.
+- **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
+- **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
+
+## 6. Not built
+
+- QA steps submitted over MCP. `--steps <file>` is the path for an agent today.
+- A traffic recorder. Recording real requests means handling credentials and personal data, and needs its own ruling on scrubbing and consent before it is built.
+- Per-service boot for a repo with several services, and a start command for Python outside `.neat/qa.json`.

@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235]
+adr: [ADR-277, ADR-235, ADR-286]
 enforcement: [lint, review]
 ---
 
@@ -25,11 +25,12 @@ The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. Th
 
 ```
 neat gate --base <checkout> --head <checkout> \
-  --max-files <N> --max-services <N> [--tests pass|fail]
+  --max-files <N> --max-services <N> [--tests pass|fail | --sandbox [--steps <file>]]
 ```
 
 - **Which form.** When `--base` or `--head` names a directory, the verb is in the checkout form, and both must then be directories. A directory mixed with a ref is a usage error. The checkout form is byte-compatible with the hidden verb it replaces, so an action pinned to an older release keeps working.
 - **Required flags.** `--base`, `--head` and the two ceilings are required, and the ceilings are positive integers. `--tests` is the one optional flag: when it is absent, the tests condition is `unknown`. When it is present, the outcome is the caller's attestation (in CI, the workflow's test job), and the condition's detail says `(attested by caller, not run by NEAT)`. `--json` is refused here, because the output is already JSON.
+- **`--sandbox`** adds the sandboxed checks as condition providers (ADR-286, [`sandbox-qa.md`](./sandbox-qa.md)): `tests`, which replaces the built-in, then `routes`, then `steps` and `replay` when the checkouts declare them. `--tests` cannot be given with it. `--steps <file>` is only valid with it.
 - **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added. The ref form does the same for the checkouts it writes.
 - **Usage errors.** A missing or malformed flag, or a checkout that is not a directory, exits 2.
 
