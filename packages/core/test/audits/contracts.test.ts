@@ -7660,6 +7660,18 @@ describe('Publish system contract (ADR-052)', () => {
     expect(positions).toEqual(sorted)
   })
 
+  it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {
+    // The local web UI was removed in 0.13.0. A lingering `packages/web` entry
+    // in the lockstep check or the publish loop fails a real tag publish with
+    // ENOENT before anything ships, so the workflow must not name it.
+    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    expect(yml).not.toContain('packages/web')
+    expect(yml).not.toContain("'web'")
+    expect(yml).not.toContain('@neat.is/web')
+    const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
+    expect(sh).not.toContain('packages/web')
+  })
+
   it('local publish script encodes the canonical dependency order (ADR-052 #4)', () => {
     const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
     // Same shape as the workflow check — assert positions appear in order.

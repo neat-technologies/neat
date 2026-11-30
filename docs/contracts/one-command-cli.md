@@ -41,6 +41,8 @@ Defaults: instrument yes. Overrides:
 - `--no-instrument` — skip step 3. Useful for read-only first-look runs.
 - `--source-edit` — opt into source-edit injection (the pre-ADR-232 delivery) instead of attachment: write `otel-init` and inject the entry-point require/import. For runtimes that cannot set a `NODE_OPTIONS` / preload. Never chosen automatically, and never on the front-door path.
 
+The removed `--open` / `--no-open` flags (ADR-289) are no longer parsed. A known flag like `--no-instrument` is stripped, so a bare `neat --no-instrument` still reaches the orchestrator; `--no-open` is not a known flag, so a bare `neat --no-open` is read as the command and exits 1 (`unknown command`). `neat <path> --no-open` runs the orchestrator on `<path>` and silently ignores the unrecognized `--no-open`.
+
 `npx neat.is <path>` is the documented shorthand. It forwards through `@neat.is/cli`'s bin entry into the same orchestrator dispatch — no second code path.
 
 The orchestrator is **distinct from `neat init`**. `neat init` keeps its patch-by-default contract (ADR-046 §5): no manifest mutation without `--apply`. The orchestrator instruments unconditionally because the bare-`<path>` shape's intent is "make this work end-to-end" — but by **attachment** (ADR-232): it adds a dependency and an env setting and never edits the user's source. Source-edit injection is a strictly-gated fallback that runs only under an explicit `--source-edit`, never automatically, and never on the front-door path.

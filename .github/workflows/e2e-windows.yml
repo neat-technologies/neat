@@ -42,10 +42,10 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npx turbo build --concurrency=1
-      - name: Pack the eight publishable packages
+      - name: Pack the seven publishable packages
         run: |
           mkdir -p tgz
-          for p in types core mcp neat.is claude-skill otel-node instrumentation-registry web; do
+          for p in types core mcp neat.is claude-skill otel-node instrumentation-registry; do
             (cd "packages/$p" && npm pack --pack-destination ../../tgz)
           done
           ls -la tgz

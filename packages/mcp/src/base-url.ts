@@ -30,7 +30,7 @@ import {
 const DEFAULT_BASE_URL = 'http://localhost:8080'
 
 // The slice of `neat-out/daemon.json` the MCP server depends on. The full record
-// (pid, projectPath, otlp/web ports, …) is owned by the daemon writer; the MCP
+// (pid, projectPath, otlp port, …) is owned by the daemon writer; the MCP
 // server only needs the REST port and the liveness status. We read the file as
 // plain JSON rather than importing the writer's type so this stays decoupled
 // from the daemon package that owns the schema.

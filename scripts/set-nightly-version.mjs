@@ -11,7 +11,7 @@
 // committed — git history stays clean; only npm carries the `-dev` versions.
 // Prints the computed version to stdout so the workflow can capture it.
 //
-// Scope: the seven version-locked packages only. `@neat.is/instrumentation-registry`
+// Scope: the six version-locked packages only. `@neat.is/instrumentation-registry`
 // rides its own version line (1.0.0) and is already on the registry, so the dev
 // packages keep referencing it via `^1.0.0` and the nightly leaves it untouched.
 
@@ -62,7 +62,7 @@ for (const dir of LOCKSTEP_DIRS) {
 }
 
 // server.json joined the same lockstep (ADR-153): the publish-system audit asserts
-// its top-level `version` — and each npm package entry's `version` — equal the seven
+// its top-level `version` — and each npm package entry's `version` — equal the six
 // packages' shared version. It moves with a release, so it must move with a nightly
 // too; stamping the packages but not server.json leaves it off the lockstep and
 // fails the contract test on every nightly run. Same ephemeral, never-committed write.

@@ -6365,7 +6365,7 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 
 ## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
 
-**Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-051, ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md` and `frontend-api.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`.
+**Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives the seven web-only contracts `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md`, `web-completeness.md` and `web-debugging.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`, `project-daemon.md`, `client-profiles.md`, `logs.md` and `frontend-api.md`. `frontend-api.md` (ADR-051) was briefly archived and is restored: the `/events` SSE stream, the locked event taxonomy and `/projects` are daemon surfaces the hosted dashboard and any read client consume, not web-only, so only its web-UI clauses are stripped.
 
 ### Context
 
@@ -6377,7 +6377,7 @@ NEAT shipped a local Next.js dashboard (`packages/web`, ADR-059) that `neatd sta
 2. **The daemon record's `ports.web` is removed from what NEAT writes, and readers stay tolerant.** An old `daemon.json` that still carries `ports.web` is read, never rejected; the field is ignored. The rest and otlp base offsets and the port stride do not change, so an existing project's rest and otlp ports do not move on upgrade, and no `daemon.json` migration is needed beyond the tolerant read.
 3. **`NEAT_WEB_DISABLED` is removed** from core, the Dockerfile, docker-compose, the e2e scripts and the tests. Hosted (neat-infra) still sets it on tenant daemons; with the web child gone, core ignores it and it is inert.
 4. **`@neat.is/web` leaves the publish lockstep.** The version-locked set goes from seven packages to six (`contracts.test.ts` asserts six), and the ADR-064 built-standalone-server assertion in `publish.yml` is removed. The npm package is deprecated after release (Deniz's step, `npm deprecate`), not unpublished, so an old `npm install -g neat.is` still resolves while the umbrella no longer depends on it.
-5. **The six web-only contracts are archived** under `docs/contracts/archive/`, their `contracts.md` index rows repointed with a retired status, the way the autonomous-remediation contract was (ADR-217).
+5. **The seven web-only contracts are archived** under `docs/contracts/archive/`, their `contracts.md` index rows repointed with a retired status, the way the autonomous-remediation contract was (ADR-217). `frontend-api.md` is not among them: its `/events` SSE surface is daemon-served and hosted-read, so it stays active with its web-UI clauses stripped.
 
 ### Consequences
 
