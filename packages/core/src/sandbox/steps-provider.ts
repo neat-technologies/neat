@@ -1,5 +1,5 @@
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
-import { withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 
@@ -41,9 +41,6 @@ export interface SandboxStepsEvidence {
   steps: StepResult[]
   bootMs: number | null
 }
-
-// Steps go to the request container a few at a time, so one call's arguments stay small.
-const BATCH = 10
 
 function toRequest(step: QaStep): AppRequest {
   const { method = 'GET', path, headers, body } = step.request
@@ -126,15 +123,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
       const ran = await withSandboxedApp(
         ctx.headDir,
         { exec, limits, installScripts: options.installScripts },
-        async (app) => {
-          const responses: AppResponse[] = []
-          for (let i = 0; i < requests.length; i += BATCH) {
-            const batch = await app.send(requests.slice(i, i + BATCH))
-            if (batch === null) return { responses: null, bootMs: app.bootMs }
-            responses.push(...batch)
-          }
-          return { responses, bootMs: app.bootMs }
-        },
+        async (app) => ({ responses: await sendAll(app, requests), bootMs: app.bootMs }),
       )
       if (!ran.ok) {
         return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })

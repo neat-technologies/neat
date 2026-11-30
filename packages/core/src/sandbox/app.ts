@@ -65,6 +65,20 @@ export interface AppOptions extends PlanOptions {
   limits: SandboxLimits
 }
 
+// Requests go to the request container a few at a time, so one call's arguments stay small.
+const BATCH = 10
+
+/** Send a long list of requests in order. null when any part of it could not be sent. */
+export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<AppResponse[] | null> {
+  const responses: AppResponse[] = []
+  for (let i = 0; i < requests.length; i += BATCH) {
+    const batch = await app.send(requests.slice(i, i + BATCH))
+    if (batch === null) return null
+    responses.push(...batch)
+  }
+  return responses
+}
+
 // The container that makes the requests. Node is used for its built-in fetch; the app's own
 // image may have no HTTP client at all.
 export const DRIVER_IMAGE = 'node:20-slim'
