@@ -189,6 +189,9 @@ export function callsIntoPackages(
 
   const edges: GraphEdge[] = []
   const seen = new Map<string, GraphEdge>()
+  const pkgOf = new Map<GraphEdge, string>()
+  // Identifiers a resolved call consumed as its callee (or the callee's object).
+  const consumed = new Set<number>()
   const emit = (source: string, target: string, line: number, specifier: string, call: Parser.SyntaxNode, pkg: string) => {
     const id = extractedEdgeId(source, target, EdgeType.CALLS)
     const options = callOptionsOf(call, scopes.get(pkg)?.optionsParamOf?.(target) ?? null)
@@ -214,6 +217,7 @@ export function callsIntoPackages(
       callOptions: [options],
     }
     seen.set(id, edge)
+    pkgOf.set(edge, pkg)
     edges.push(edge)
   }
 
@@ -224,13 +228,17 @@ export function callsIntoPackages(
       const callee = node.childForFieldName(isCall ? 'function' : 'constructor')
       let local: string | null = null
       let member: string | null = null
-      if (callee?.type === 'identifier') local = callee.text
-      else if (callee?.type === 'member_expression') {
+      let ident: Parser.SyntaxNode | null = null
+      if (callee?.type === 'identifier') {
+        local = callee.text
+        ident = callee
+      } else if (callee?.type === 'member_expression') {
         const obj = callee.childForFieldName('object')
         const prop = callee.childForFieldName('property')
         if (obj?.type === 'identifier' && prop?.type === 'property_identifier') {
           local = obj.text
           member = prop.text
+          ident = obj
         }
       }
       const b = local ? bindings.get(local) : undefined
@@ -240,13 +248,67 @@ export function callsIntoPackages(
         if (target) {
           const line = node.startPosition.row + 1
           emit(callerAt(line), target, line, b.subpath ? `${b.pkg}/${b.subpath}` : b.pkg, node, b.pkg)
+          if (ident) consumed.add(ident.startIndex)
         }
       }
     }
     for (const c of node.namedChildren) walk(c)
   }
   walk(root)
+  markUnresolvedUses(root, bindings, consumed, edges, pkgOf)
   return edges
+}
+
+// Whether an identifier is the name an import or `require` binds, not a use of it.
+function isBindingSite(id: Parser.SyntaxNode): boolean {
+  for (let n: Parser.SyntaxNode | null = id.parent; n; n = n.parent) {
+    if (n.type === 'import_statement') return true
+    if (n.type === 'variable_declarator') {
+      const name = n.childForFieldName('name')
+      return !!name && id.startIndex >= name.startIndex && id.endIndex <= name.endIndex && requireOf(n.childForFieldName('value')) !== null
+    }
+    if (n.type !== 'object_pattern' && n.type !== 'pair_pattern') return false
+  }
+  return false
+}
+
+/**
+ * Every other reference to a package binding in the file (`const p = qs.parse`,
+ * `{ p: qs.parse }`, `qs.parse.call(...)`, `Reflect.apply(qs.parse, ...)`) may call
+ * into the package with options no edge records. Each one adds an unreadable
+ * `unresolvedUse` entry to every edge from this file into that package, so the
+ * option precondition never reads `unmet` past it (ADR-292). A same-named local
+ * that shadows the binding counts too: that only costs a precondition verdict.
+ */
+function markUnresolvedUses(
+  root: Parser.SyntaxNode,
+  bindings: Map<string, PackageBinding>,
+  consumed: Set<number>,
+  edges: GraphEdge[],
+  pkgOf: Map<GraphEdge, string>,
+): void {
+  const uses = new Map<string, number[]>()
+  const visit = (node: Parser.SyntaxNode): void => {
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier') {
+      const b = bindings.get(node.text)
+      if (b && !consumed.has(node.startIndex) && !isBindingSite(node)) {
+        const lines = uses.get(b.pkg) ?? []
+        lines.push(node.startPosition.row + 1)
+        uses.set(b.pkg, lines)
+      }
+    }
+    for (const c of node.namedChildren) visit(c)
+  }
+  visit(root)
+  if (uses.size === 0) return
+  for (const edge of edges) {
+    const lines = uses.get(pkgOf.get(edge)!)
+    const sites = edge.callOptions
+    if (!lines || !sites) continue
+    const entry = { readable: false, line: lines[0]!, unresolvedUse: true as const }
+    if (sites.length < MAX_CALL_SITES) sites.push(entry)
+    else sites[MAX_CALL_SITES - 1] = entry
+  }
 }
 
 /**

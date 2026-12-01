@@ -14,9 +14,10 @@ import { importersOf, isServiceCode } from './reachability.js'
 // - 'unchecked' when none meets it but some site's options can't be read, or the
 //   advisory isn't gated (a hunk with no guard), or there are no preconditions;
 // - 'unmet' only when every resolved call site that reaches the fixed code was read
-//   and fails every hunk, and every file importing the package has a resolved call
-//   into it (a file that imports it with no resolved call may use it in a way the
-//   extractor can't follow, a callback or a re-export, so 'unmet' isn't claimed).
+//   and fails every hunk, every file importing the package has a resolved call
+//   into it, and no file uses the package other than as the callee of a resolved
+//   call (`const p = qs.parse`, `qs.parse.call(...)`): such a use may call it in a
+//   way the extractor can't follow, so 'unmet' isn't claimed.
 
 export type SiteVerdict = 'met' | 'unmet' | 'unreadable'
 
@@ -35,7 +36,8 @@ export interface PreconditionResult {
   sites: CallSitePrecondition[]
   // Why the status is 'unchecked', when it is.
   reason?: 'not-read' | 'not-gated' | 'unreadable-call-site' | 'no-call-site' | 'unresolved-importer'
-  // Files that import the package but have no resolved call into it, when that is why.
+  // Files that import the package but have no resolved call into it, or use it
+  // other than as a resolved call, when that is why.
   unresolved?: string[]
 }
 
@@ -165,6 +167,7 @@ export function evaluatePrecondition(
       const line = e.evidence?.line ?? 0
       const entries = e.callOptions && e.callOptions.length > 0 ? e.callOptions : [undefined]
       for (const opts of entries) {
+        if (opts?.unresolvedUse) continue
         const { verdict, detail } = judgeSite(opts, pre)
         sites.push({ file, line: opts?.line ?? line, verdict, detail })
       }
@@ -177,15 +180,21 @@ export function evaluatePrecondition(
   if (sites.some((s) => s.verdict === 'unreadable')) return { status: 'unchecked', guards, sites: shown, reason: 'unreadable-call-site' }
   const owned = new Set(graph.outNeighbors(depId).filter(isDependencySymbolId))
   const callingFiles = new Set<string>()
+  const escaping = new Set<string>()
   for (const sym of owned) {
     graph.forEachInEdge(sym, (_e, attrs, source) => {
       const e = attrs as GraphEdge
-      if (e.type === EdgeType.CALLS && e.provenance === Provenance.EXTRACTED && isServiceCode(source, serviceName) && e.evidence?.file) callingFiles.add(e.evidence.file)
+      if (e.type !== EdgeType.CALLS || e.provenance !== Provenance.EXTRACTED || !isServiceCode(source, serviceName) || !e.evidence?.file) return
+      callingFiles.add(e.evidence.file)
+      if (e.callOptions?.some((o) => o.unresolvedUse)) escaping.add(e.evidence.file)
     })
   }
-  const unresolved = importersOf(graph, serviceName, depId)
-    .map((i) => i.file)
-    .filter((f) => !callingFiles.has(f))
+  const unresolved = [
+    ...importersOf(graph, serviceName, depId)
+      .map((i) => i.file)
+      .filter((f) => !callingFiles.has(f)),
+    ...escaping,
+  ]
   if (unresolved.length > 0) return { status: 'unchecked', guards, sites: shown, reason: 'unresolved-importer', unresolved: [...new Set(unresolved)].sort() }
   return { status: 'unmet', guards, sites: shown }
 }

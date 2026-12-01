@@ -95,13 +95,13 @@ export function buildSecurityCard(
         .join(', ')
     if (precondition.status === 'unmet') {
       limits.push(
-        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, and every file that imports the package has a resolved call into it (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
+        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, every file that imports the package has a resolved call into it, and none uses it any other way (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
       )
     } else if (precondition.status === 'met') {
       limits.push(`The code the fix changed runs only when ${precondition.guards}, and that holds at ${where('met')}.`)
     } else if (precondition.reason === 'unresolved-importer') {
       limits.push(
-        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} the package with no call NEAT resolved, so a use there could set it.`,
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} or use${precondition.unresolved?.length === 1 ? 's' : ''} the package in a way NEAT did not resolve as a call (no resolved call, or the package passed around as a value), so a use there could set it.`,
       )
     } else if (precondition.reason === 'unreadable-call-site') {
       limits.push(

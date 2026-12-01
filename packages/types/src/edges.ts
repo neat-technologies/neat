@@ -187,6 +187,10 @@ export const CallOptionsSchema = z.object({
   values: z.record(z.string(), CallOptionValueSchema).optional(),
   // The call site's 1-based line, when it differs from the edge's evidence line.
   line: z.number().int().nonnegative().optional(),
+  // A reference to the package at this line that isn't the callee of a resolved
+  // call (`const p = qs.parse`, `qs.parse.call(...)`): the package may be called
+  // there with options no edge records. Always `readable: false`.
+  unresolvedUse: z.literal(true).optional(),
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 

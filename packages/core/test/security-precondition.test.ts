@@ -150,6 +150,22 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     expect(card.reachability.limits.join(' ')).toContain('other.js')
   })
 
+  // #1863 delta check: a second, unresolved use in a file that also has a resolved call.
+  it('does not claim unmet while the package is used other than as a resolved call', async () => {
+    for (const use of [
+      'const table = { p: qs.parse }\n  table.p(q, { comma: true })',
+      'const p = qs.parse\n  p(q, { comma: true })',
+      'qs.parse.call(null, q, { comma: true })',
+      'Reflect.apply(qs.parse, null, [q, { comma: true }])',
+    ]) {
+      const app = `const qs = require('qsx')\nfunction handle(q) {\n  return qs.parse(q)\n}\nfunction other(q) {\n  ${use}\n}\nmodule.exports = { handle, other }\n`
+      const card = cardOf(await scan(await project(app)))
+      expect(card.reachability.level, use).toBe('reachable-static')
+      expect(card.reachability.precondition?.status, use).toBe('unchecked')
+      expect(card.reachability.limits.join(' '), use).toContain('index.js')
+    }
+  })
+
   it('reads a mutated or passed-through options object as unreadable end to end', async () => {
     for (const app of [
       "const qs = require('qsx')\nfunction handle(q) {\n  const opts = {}\n  opts.comma = true\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n",
