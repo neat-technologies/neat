@@ -80,6 +80,14 @@ export function buildSecurityCard(
         ? 'imported'
         : 'present'
   const limits: string[] = []
+  if (level === 'reachable-static' && bySymbols) {
+    // A call into a function the advisory names is the strongest static evidence NEAT
+    // has, and still not exploitability: the advisory's own preconditions (the options
+    // set, the input that reaches it) are not checked yet (#1840).
+    limits.push(
+      "The call reaches a function the advisory names, but the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so this does not show the vulnerability can be triggered.",
+    )
+  }
   if (level === 'reachable-release-change') {
     limits.push(
       fixDiff?.fixScope === 'release' && (advisory.fixCommits?.length ?? 0) > 0

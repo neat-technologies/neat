@@ -116,6 +116,7 @@ describe('Go dependency reachability (ADR-290)', () => {
     expect(card.reachability.path?.map((h) => h.to).at(-1)).toContain('decode/parse.go#parse')
     expect(card.headline).toContain('a function the advisory names')
     expect(card.headline).not.toContain('fix release')
+    expect(card.reachability.limits.join(' ')).toContain('preconditions')
   })
 
   it('stays imported, and says so, when no path reaches a named function', async () => {
