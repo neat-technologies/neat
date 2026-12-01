@@ -205,7 +205,13 @@ export async function addHttpCallEdges(
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion.
       if (isTestPath(file.path)) continue
-      const parser = parserForExt(path.extname(file.path), parserCache)
+      // Only grammars this producer maps. A Ruby, PHP, Java, C# or other file is not
+      // parsed as JavaScript (#1821). `.go` keeps its JavaScript fallback here until
+      // the Go reader that replaces it lands (neat-4a's Go work), so its HTTP edges
+      // don't drop in between.
+      const ext = path.extname(file.path)
+      if (!(ext in GRAMMAR_BY_EXT) && ext !== '.go') continue
+      const parser = parserForExt(ext, parserCache)
       let sites: HttpCallSite[]
       try {
         sites = callsFromSource(file.content, parser, knownHosts)

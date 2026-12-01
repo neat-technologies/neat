@@ -6293,6 +6293,43 @@ Read from code, not run: the call-site counts and the list of queries below.
 - **(c) A project setting names production,** starting as `production`. A team that calls it `prod` changes it once. He chose this over matching the exact label `production` only.
 - **(d) The MCP tools take an optional environment** with the same default as REST, and each states in its answer which environment it answered for. He chose this over production only.
 
+## ADR-281: Lean is in the toolchain, and gate properties are proven over NEAT's graph
+
+**Status:** Proposed. The rulings it records are Deniz's, given directly on 2026-11-29: "lean as a language can now be a language within the toolchain"; NEAT installs Lean itself; the formal checks are the gate logic, policies over the graph, reachability, and the agent's code change; for the agent's change, "agent states, diff sandboxed, formal proof, compared vs heuristics in policies"; NEAT's own automation proves first, then the user's agent may; anything unproven fails closed. #1784.
+
+**Contracts:** adds [`formal-proofs.md`](contracts/formal-proofs.md). Amends CLAUDE.md's "Node 20.x and TypeScript only" rule to allow Lean for proofs. Builds on the gate's condition-provider seam (#1775) and ADR-277.
+
+### Context
+
+The gate (ADR-277, #1775) answers "may this change merge" from heuristics: a blast-radius count, a divergence diff, an advisory scan, a test outcome. Each is useful and each can be wrong in ways nobody can check after the fact. Four of the gate's claims are about finite structures NEAT already holds: the verdict function itself, and three questions about the graph of a change. A finite question is decidable, so a proof checker can settle it and leave a certificate anyone can re-check.
+
+### Decision
+
+1. **Lean is a toolchain language for proofs.** The proof library lives in `packages/core/lean` (a Lake project, no Mathlib). The extractor, the daemon and every surface stay TypeScript. The library is embedded in the CLI by `scripts/sync-lean-sources.mjs` so the published package carries the exact sources it builds; a test fails when the copy is stale.
+2. **NEAT installs Lean on demand into NEAT_HOME.** elan `v4.4.0` is downloaded from its GitHub release, checked against the release's published sha256 for the platform, and run with `ELAN_HOME=$NEAT_HOME/lean/elan --no-modify-path`. It installs the pinned toolchain `leanprover/lean4:v4.35.0`. The library is written to `$NEAT_HOME/lean/proofs/<hash of its sources>` and built once. The user's own elan and PATH are never touched. A machine that can't install Lean gets `unproven`, which fails closed.
+3. **Four properties, each decided by Lean's kernel.** NEAT writes the question as a Lean file over its encoded graph (node ids, types, edge types, provenances and fields interned to numbers; node sets as bitmasks) and checks it with `decide +kernel`:
+   - **Gate verdict (target 1).** `Gate.lean` models the verdict: required conditions by name, each pass, fail or unknown, non-required ones beside them. Proven: a passing verdict means every required condition ran and passed; a required condition that failed, came back unknown or never ran makes it fail; a non-required condition never changes it. A conformance test checks the shipped `buildGateVerdict` against a table Lean generates from the model, on 5000 generated inputs reaching all 36 status combinations the code can emit. CI regenerates the table and fails on a difference.
+   - **No new policy violation (target 2).** `Policy.lean` encodes structural, provenance and ownership rules over the base and head graphs of a change. `check_sound` proves that a passing check means every violation in head was already one in base, stated plainly as `policy.ts` evaluates it. On failure Lean prints each new violation and a second kernel run confirms each one; NEAT reports it as the violating node, or the violating edge as a path. Field-guard, blast-radius and compatibility rules are not encoded, and the result names them as outside the proof.
+   - **No call path (target 3).** `Graph.lean` proves that a closed node set holding the start and not the target means no path over the followed edge types. NEAT computes the set and Lean checks it; the set is the certificate. When a path exists, Lean checks the path instead and NEAT reports it as the counterexample.
+   - **Stated conditions (target 4).** The agent states conditions in a small language: `no-path`, `no-new-edge` (an edge pattern), `keeps-edge`, `no-new-node-of-type`. `Conditions.lean` decides each over the base and head graphs of the sandboxed change and proves each decision means what it says. The result is set beside the repo's policy check on the same change, and the change passes only when both are clean.
+4. **NEAT proves first; the agent may then supply a proof.** For a stated condition NEAT's automation didn't prove, the agent may supply a Lean proof term. NEAT inserts it under NEAT's own theorem statement and refuses terms using `sorry`, `axiom`, `native_decide`, attributes, commands or imports. Lean then checks it, and the proof counts only when `#print axioms` shows Lean's three standard axioms and nothing else. A condition Lean shows false is refuted, whatever proof is offered.
+5. **The claim is about NEAT's graph, never the code.** Every proof is a property of the graph NEAT extracted. A call made through dynamic dispatch, reflection, `eval`, a computed import or a framework convention extraction doesn't model is not in the graph, so a no-path proof says nothing about it. The encoding itself is TypeScript and trusted: it interns the graph faithfully, and it drops edges of types the property ignores. Every output and every doc line says "proven over NEAT's graph" and never "proven safe".
+
+### Evidence
+
+Evidence reproducible on PR #1810 (the code, its `lean` CI job and the commands in its description). Reproduced on 2026-11-29 on an arm64 Mac:
+- elan `v4.4.0` for `aarch64-apple-darwin` matches its published digest `27af24ed…`. Installing it and Lean `v4.35.0` into an empty directory took 28 s and 2.8 GB. From an empty NEAT_HOME, `neat prove gate` installs, builds the library and proves in 40 s.
+- The library builds with no `sorry`. `#print axioms` on the eight headline theorems shows `propext` and `Quot.sound` only (`lake env lean Audit.lean`).
+- A no-path certificate over 5000 nodes and 20000 edges checks with `decide +kernel` in 14 s, resting on `propext` only. Without `maxRecDepth` and `maxHeartbeats` raised, the edge list literal alone fails to elaborate.
+- The gate conformance test agrees with the Lean model on all 5000 generated inputs.
+- On the repo's `demo/`, `neat prove no-path` proves no CALLS path from `file:service-b:index.js` to `service:service-a`, and refutes one from `file:service-a:index.js` to `route:service-b:GET /query`, returning the one-hop path.
+
+### Consequences
+
+- The gate can carry claims with checkable certificates next to its heuristics, and an unproven claim fails closed like any other required condition.
+- A first proof on a machine downloads the Lean toolchain: about 550 MB compressed, 2.8 GB unpacked, the toolchain alone (2.7 GB of it is Lean's compiled library, which `import` loads). Lean publishes no smaller toolchain. Deleting the native-build files (`*.a`, `*.ir`, `*.c`, `src`, `include`) would save 0.7 GB, but the library then no longer builds, so NEAT keeps the toolchain whole. The CLI prints one line on stderr before it installs, naming the size and `$NEAT_HOME/lean`, and nothing installs unless a proof is asked for: the gate registers its proof conditions only when the head has a `policy.json` or conditions were stated. CI caches the toolchain.
+- Proof time grows with graph size. The edge-list literal is the cost; a packed encoding is the next step if real graphs need it.
+- The policy proof covers three of six rule types. The others stay heuristic and are named as such in every result.
 ## ADR-282: `neat gate` is one public verdict, run locally, as a GitHub check and as an agent hook, and a pass may merge
 
 **Status:** Proposed. Records Deniz's rulings of 2026-11-29 for the gate workstream, relayed by the orchestrator. Their implementation is #1776 (condition providers), #1781 (the public verb), #1783 (the GitHub check and merge on pass), #1788 (the agent hook) and #1815 (the stored run, `GET /gate/verdict` and `gate_verdict`). **Amends** ADR-277. **Contracts:** [`no-regression-gate.md`](contracts/no-regression-gate.md) (sections 1, 4 and 5), [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`, `neat skill`, the ship gate), and [`direction.md`](direction.md) item 5.
