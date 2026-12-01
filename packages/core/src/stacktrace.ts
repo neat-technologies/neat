@@ -89,7 +89,10 @@ const VENDOR_MARKERS: readonly (string | RegExp)[] = [
   // is left alone.
   new RegExp(`/(?:go|golang|libexec)[\\d.]*/src/(?:${TOOLCHAIN_SRC_DIRS})/`),
   // The same tree with its build path trimmed: the frame's path starts at the
-  // standard-library directory.
+  // standard-library directory. A module with no dot in its path that is named
+  // like one of those directories prints the same path, and nothing in the frame
+  // tells the two apart. Such a frame is left unattributed, which costs a locus
+  // and never claims a wrong one.
   new RegExp(`^(?:${TOOLCHAIN_SRC_DIRS})/[^:]*\\.go$`),
 ]
 
