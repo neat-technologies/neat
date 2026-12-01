@@ -189,6 +189,7 @@ describe('calls into the stdlib (ADR-290 decision 6, option A)', () => {
     expect(reached.reachability.grainSource).toBe('curated')
     expect(reached.reachability.path).toEqual([{ from: symbolId('shop', 'main.go', 'handle'), to: std, provenance: 'EXTRACTED' }])
     expect(reached.reachability.limits.join(' ')).toContain('inferred from go.mod')
+    expect(reached.reachability.limits.join(' ')).toContain('preconditions')
 
     const methodOnly = buildSecurityCard(g, match, stdlibSnapshot(['crypto/x509.Certificate.Verify']), serviceId('shop'))!
     expect(methodOnly.reachability.level).toBe('imported')

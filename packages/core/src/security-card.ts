@@ -89,7 +89,7 @@ export function buildSecurityCard(
         ? 'imported'
         : 'present'
   const limits: string[] = []
-  if (level === 'reachable-static' && bySymbols) {
+  if (level === 'reachable-static' && (bySymbols || (isStdlib && named.length > 0))) {
     // A call into a function the advisory names is the strongest static evidence NEAT
     // has, and still not exploitability: the advisory's own preconditions (the options
     // set, the input that reaches it) are not checked yet (#1840).
