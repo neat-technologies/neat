@@ -11,6 +11,7 @@ import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
 import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
+import { setCheckoutSubdir } from './extract/scan-guard.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -227,6 +228,7 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
  * out; extraction doesn't read them.
  */
 export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+  setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
   const prefix = subdir ? `${subdir.split(path.sep).join('/')}/` : ''

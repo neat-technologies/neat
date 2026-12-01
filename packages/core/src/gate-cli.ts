@@ -5,6 +5,8 @@ import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
+import { budgetCutAny, coverageNote, scanCoverage } from './extract/scan-guard.js'
+import { NON_SECURITY_PHASES } from './extract/index.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
@@ -26,7 +28,8 @@ import { bold, dim, green, red, amber } from './style.js'
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps']
+// --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget']
 const USAGE = [
   'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]]',
   '                 [--max-files <N>] [--max-services <N>] [--json]',
@@ -45,6 +48,9 @@ const USAGE = [
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
+  '  --budget <seconds>  stop extracting after this long and report partial coverage',
+  '                      (default 900; 0 for none). Partial coverage is a note, except',
+  '                      that security is unknown (not passing) if the budget cut what it reads',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -86,6 +92,12 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
     if (a === '--sandbox') {
       if (sandbox) return null
       sandbox = true
+      continue
+    }
+    // --budget=N is read by the scan guard too; the gate takes it in either form.
+    if (a.startsWith('--budget=')) {
+      if (flags.has('--budget')) return null
+      flags.set('--budget', a.slice('--budget='.length))
       continue
     }
     const value = argv[i + 1]
@@ -212,6 +224,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       err('neat gate: could not build the gate verdict from these checkouts\n')
       return 1
     }
+    verdict = withCoverage(verdict, err)
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
@@ -306,6 +319,7 @@ async function runRefForm(a: {
     : a.gateInput.tests
       ? ('attested' as const)
       : undefined
+  verdict = withCoverage(verdict, err)
   const run: GateRun = {
     verdict,
     baseSha,
@@ -345,7 +359,30 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
     '',
   ]
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s). --json lists them.`, '')
+  const note = coverageNote(v.coverage)
+  if (note) lines.push(`  ${amber(note)}`, '')
   const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
   lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
+}
+
+// The scan guard's coverage on the verdict (coverage.ts), when a guard ran, with a note
+// on stderr when it is incomplete. Partial coverage is a note for every condition but
+// one (ADR-282 decision 3): when the budget cut a phase the security check reads, a
+// passing `security` is unknown instead, so a tiny budget can't pass it on nothing
+// read (ruled by Deniz 2026-12-01). A security fail stands: what was read found it.
+const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT read the code and dependencies this check needs'
+function withCoverage(verdict: NoRegressionGateVerdict, err: (s: string) => void): NoRegressionGateVerdict {
+  const coverage = scanCoverage()
+  if (!coverage) return verdict
+  const note = coverageNote(coverage)
+  if (note) err(`neat gate: ${note}\n`)
+  if (!coverage.budget || !budgetCutAny(NON_SECURITY_PHASES)) return { ...verdict, coverage }
+  let changed = false
+  const conditions = verdict.conditions.map((c) => {
+    if (c.name !== 'security' || c.status !== 'pass') return c
+    changed = true
+    return { ...c, status: 'unknown' as const, detail: SECURITY_CUT_DETAIL }
+  })
+  return changed ? { ...verdict, conditions, passed: false, coverage } : { ...verdict, coverage }
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ScanCoverageSchema } from './coverage.js'
 
 // The security card (ADR-274, docs/contracts/security-card.md): the work order for
 // one known vulnerability in one service, parallel to the incident card. One card
@@ -160,6 +161,9 @@ export const SecurityScanResultSchema = z.object({
   inventory: z.number().int().nonnegative(),
   findings: z.array(SecurityCardSchema),
   context: z.array(SecurityCardSchema),
+  // How much of the repository the scan covered (coverage.ts). Absent on a
+  // daemon's live-graph answer, which isn't an extraction run.
+  coverage: ScanCoverageSchema.optional(),
 })
 export type SecurityScanResult = z.infer<typeof SecurityScanResultSchema>
 
@@ -215,5 +219,7 @@ export const SecurityDiffSchema = z.object({
   removed: z.array(SecurityDiffEntrySchema),
   stillPresent: z.array(SecurityDiffEntrySchema),
   context: z.object({ introduced: z.array(SecurityDiffEntrySchema), removed: z.array(SecurityDiffEntrySchema) }),
+  // How much of the two checkouts the diff covered (coverage.ts), both sides together.
+  coverage: ScanCoverageSchema.optional(),
 })
 export type SecurityDiff = z.infer<typeof SecurityDiffSchema>
