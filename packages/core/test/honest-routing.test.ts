@@ -64,7 +64,7 @@ describe('local-only commands on a hosted binding (ADR-273 §5)', () => {
       resolveTarget: async () => ({ endpoint: 'this machine', local: true, via: 'test' }),
       ensureDaemon: async () => {
         ensured++
-        return { status: 'spawned', ports: { rest: 1, otlp: 2, web: 3 }, brokenProjects: [] }
+        return { status: 'spawned', ports: { rest: 1, otlp: 2 }, brokenProjects: [] }
       },
       out: (l) => out.push(l),
       err: (l) => err.push(l),

@@ -4,7 +4,7 @@ The real failure modes, with the cause and the fix. Each one below is something 
 
 ## No OBSERVED edges after running the app
 
-You ran `npx neat.is`, started your app, exercised it — and the dashboard still shows only `EXTRACTED` edges. Nothing tagged `OBSERVED`.
+You ran `npx neat.is`, started your app, exercised it — and the graph still shows only `EXTRACTED` edges. Nothing tagged `OBSERVED`.
 
 **Most common cause: the OTel wire protocol.** The OpenTelemetry SDK defaults to `http/protobuf`. NEAT's generated instrumentation pins `http/json` so spans land on the receiver out of the box. But if you supply your *own* OTel config, it'll default back to protobuf, and the receiver mints nothing from traffic it can't decode.
 
@@ -56,15 +56,15 @@ Everything the guides write as `npx neat.is <verb>` is `neat <verb>` after a glo
 
 ## Daemon won't start / port in use
 
-The daemon needs three ports: `:8080` (REST API), `:4318` (OTLP receiver), and `:6328` (dashboard). If one's already held, the daemon can't bind it, and `neat <path>` exits with code 3.
+The daemon needs two ports: `:8080` (REST API) and `:4318` (OTLP receiver). If one's already held, the daemon can't bind it, and `neat <path>` exits with code 3.
 
 **Fix:** free the port, or point NEAT at a different one. Each is independently overridable:
 
 ```bash
-PORT=9090 OTEL_PORT=4319 NEAT_WEB_PORT=6329 npx neat.is
+PORT=9090 OTEL_PORT=4319 npx neat.is
 ```
 
-`PORT` moves the REST API, `OTEL_PORT` moves the OTLP receiver, `NEAT_WEB_PORT` moves the dashboard. If you override the REST port, remember the query verbs look for the daemon at `http://localhost:8080` by default — set `NEAT_API_URL` to match.
+`PORT` moves the REST API, `OTEL_PORT` moves the OTLP receiver. If you override the REST port, remember the query verbs look for the daemon at `http://localhost:8080` by default — set `NEAT_API_URL` to match.
 
 ## Stale registry lock
 
@@ -79,14 +79,6 @@ rm ~/.neat/projects.json.lock
 ```
 
 Only do this once you've confirmed no live daemon holds the lock; removing it out from under a running process is how you get a corrupted registry.
-
-## Dashboard shows the graph but never updates live
-
-The dashboard drew your graph fine on first load, but as you keep exercising the app, nothing new appears.
-
-**Cause, and a known limitation:** the daemon pushes updates to the dashboard over SSE, but only for *genuinely new* nodes and edges. When traffic re-drives an edge that already exists — say the same `CALLS` edge fires again and its `callCount` ticks up — that update doesn't push today. The edge is already on the graph; only its counter moved, and a counter bump isn't streamed.
-
-So a quiet dashboard during steady traffic over known paths is expected. To confirm the data is in fact updating, query it directly: `neat observed-dependencies <id>` shows the live `callCount` and `lastObserved`, refreshed on every call. New edges and new nodes *do* stream and will appear without a refresh.
 
 ## Observed file paths look like `dist/...` not `src/...`
 

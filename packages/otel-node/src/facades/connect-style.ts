@@ -26,6 +26,13 @@ export function wrapConnectStyle(kit: FacadeKit, mod: unknown, verbs: readonly s
                   return kit.stampHandler(frame, () => inner.apply(self, hargs))
                 } as ((...x: unknown[]) => unknown) & { __neatHandlerWrapped?: boolean }
                 neatHandler.__neatHandlerWrapped = true
+                // Preserve the handler's arity. Express 4 (and connect) decide a
+                // function is an error handler by `fn.length === 4`, so a wrapper
+                // that reports length 0 makes a user's `(err, req, res, next)`
+                // handler read as ordinary middleware: it is skipped and the
+                // framework's default 500 renders instead (#1853). Match the
+                // original so attaching NEAT never changes HTTP behaviour.
+                Object.defineProperty(neatHandler, 'length', { value: inner.length, configurable: true })
                 args[a] = neatHandler
               }
             }

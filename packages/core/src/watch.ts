@@ -321,12 +321,6 @@ export async function runExtractPhases(
   }
 }
 
-// The canonical dashboard port recorded in daemon.json. `neat watch` binds no
-// dashboard of its own, but the DaemonRecord shape requires a web port; only
-// ports.otlp is load-bearing for the OBSERVED endpoint resolution this record
-// exists to serve. Mirrors DEFAULT_WEB_PORT in web-spawn.ts.
-const DEFAULT_WATCH_WEB_PORT = 6328
-
 export interface WatchOptions {
   scanPath: string
   outPath: string
@@ -656,9 +650,6 @@ export async function startWatch(
     ports: {
       rest: boundRestPort,
       otlp: boundOtelPort,
-      // watch serves no dashboard of its own; record the canonical web port so
-      // the record shape is valid. Only ports.otlp is load-bearing here.
-      web: DEFAULT_WATCH_WEB_PORT,
     },
     startedAt: new Date().toISOString(),
     neatVersion: resolveNeatVersion(),

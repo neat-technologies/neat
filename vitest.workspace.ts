@@ -24,7 +24,6 @@
 export default [
   'packages/core',
   'packages/mcp',
-  'packages/web',
   'packages/types',
   'packages/vscode',
   'packages/instrumentation-registry',
