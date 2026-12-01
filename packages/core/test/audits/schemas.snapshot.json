@@ -127,6 +127,38 @@
                             ]
                           }
                         },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
@@ -371,6 +403,38 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
                           }
                         },
                         "confidence": {
@@ -653,6 +717,38 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
                           }
                         },
                         "confidence": {
@@ -960,6 +1056,38 @@
                             "int",
                             "min"
                           ]
+                        }
+                      },
+                      "callOptions": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "file": {
+                                "_optional": "_string"
+                              },
+                              "line": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "readable": "_boolean",
+                              "unresolvedUse": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
+                              "values": {
+                                "_optional": {
+                                  "_record": {
+                                    "_other": "ZodLazy"
+                                  }
+                                }
+                              }
+                            }
+                          }
                         }
                       },
                       "confidence": {
@@ -1374,6 +1502,38 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
                           }
                         },
                         "confidence": {
@@ -1847,6 +2007,38 @@
                       ]
                     }
                   },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
@@ -2091,6 +2283,38 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   },
                   "confidence": {
@@ -2373,6 +2597,38 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   },
                   "confidence": {
@@ -2680,6 +2936,38 @@
                       "int",
                       "min"
                     ]
+                  }
+                },
+                "callOptions": {
+                  "_optional": {
+                    "_array": {
+                      "_object": {
+                        "file": {
+                          "_optional": "_string"
+                        },
+                        "line": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "readable": "_boolean",
+                        "unresolvedUse": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "values": {
+                          "_optional": {
+                            "_record": {
+                              "_other": "ZodLazy"
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 },
                 "confidence": {
@@ -3094,6 +3382,38 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   },
                   "confidence": {
@@ -3576,6 +3896,38 @@
             "int",
             "min"
           ]
+        }
+      },
+      "callOptions": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "file": {
+                "_optional": "_string"
+              },
+              "line": {
+                "_optional": {
+                  "_number": [
+                    "int",
+                    "min"
+                  ]
+                }
+              },
+              "readable": "_boolean",
+              "unresolvedUse": {
+                "_optional": {
+                  "_literal": true
+                }
+              },
+              "values": {
+                "_optional": {
+                  "_record": {
+                    "_other": "ZodLazy"
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "confidence": {

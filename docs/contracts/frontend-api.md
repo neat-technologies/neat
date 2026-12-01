@@ -1,6 +1,6 @@
 ---
 name: frontend-api
-description: SSE event stream at /events for live graph updates. Locked event taxonomy (8 types). Multi-project switcher endpoint at /projects. WebSocket and per-event filtering deferred to successor ADRs.
+description: SSE event stream at /events for live graph updates. Locked event taxonomy (10 types). Multi-project switcher endpoint at /projects. WebSocket and per-event filtering deferred to successor ADRs.
 governs:
   - "packages/core/src/api.ts"
   - "packages/core/src/streaming.ts"
