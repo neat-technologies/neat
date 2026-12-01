@@ -274,6 +274,8 @@ export function firestoreEndpointsFromFile(
   serviceDir: string,
   imported?: ImportedFirestoreClients,
 ): ExternalEndpoint[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Another language would be parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   const hasClient = FIRESTORE_CLIENT_IMPORT_RE.test(file.content)
   const hasAdmin = FIRESTORE_ADMIN_IMPORT_RE.test(file.content)
   // A file that imports its client from elsewhere may name no Firestore package at all —
