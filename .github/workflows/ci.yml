@@ -89,5 +89,33 @@ jobs:
         working-directory: packages/core
         run: NEAT_HOME="$RUNNER_TEMP/neat-home" npx vitest run test/formal-
 
+  # Go (ADR-290): the installer's Go tests against a real toolchain (the --source-edit
+  # output must build), then `neat attach go` attaching eBPF instrumentation as root.
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+
+      - run: npm ci
+
+      - run: npx turbo build --filter=@neat.is/core...
+
+      - name: Go installer tests with a real toolchain
+        working-directory: packages/core
+        run: NEAT_GO_BIN="$(command -v go)" npx vitest run test/go-compat.test.ts test/go-attach.test.ts
+
+      - name: neat attach go, eBPF, as root
+        run: scripts/go-attach-smoke.sh
+
   neat-otel:
     uses: ./.github/workflows/neat-otel-test.yml
