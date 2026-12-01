@@ -173,6 +173,37 @@ describe('callOptionsOf', () => {
     expect(optionsAt('const opts = {}\nopts.comma = true\nqs.parse(s, opts)').readable).toBe(false)
     expect(optionsAt('const opts = {}\nObject.assign(opts, extra)\nqs.parse(s, opts)').readable).toBe(false)
   })
+  // #1875 review: a const is followed only when nothing else can reach what it holds.
+  it('is unreadable for a const object something else can reach', () => {
+    for (const src of [
+      'const O = {}\nconst A = O\nA.comma = true\nqs.parse(s, O)',
+      'const O = {}\nconst holder = { o: O }\nholder.o.comma = true\nqs.parse(s, O)',
+      'const O = {}\nconst list = [O]\nqs.parse(s, O)',
+      'const O = {}\nsetUp(O)\nqs.parse(s, O)',
+      'export const O = {}\nqs.parse(s, O)',
+      'const O = {}\nexport { O }\nqs.parse(s, O)',
+      'const O = {}\nmodule.exports = { O }\nqs.parse(s, O)',
+      'const O = {}\nexports.O = O\nqs.parse(s, O)',
+      'const O = {}\nif (O.comma) go()\nqs.parse(s, O)',
+    ]) {
+      expect(optionsAt(src).readable, src).toBe(false)
+    }
+  })
+  it('still follows a const object read only by calls to the same function', () => {
+    expect(optionsAt('const O = { comma: false }\nqs.parse(a, O)\nqs.parse(b, O)')).toEqual({ readable: true, values: { comma: false } })
+  })
+  it('does not follow a const list something else can reach', () => {
+    const notFollowed = { nonLiteral: 'expression' }
+    for (const src of [
+      "const T = ['b']\nconst A = T\nA.push('x')\nqs.parse(s, { list: T })",
+      "const T = ['b']\nconst holder = { tags: T }\nholder.tags.push('x')\nqs.parse(s, { list: T })",
+      "const T = ['b']\nT.push('x')\nqs.parse(s, { list: T })",
+      "export const T = ['b']\nqs.parse(s, { list: T })",
+    ]) {
+      expect(optionsAt(src).values?.list, src).toEqual(notFollowed)
+    }
+    expect(optionsAt("const T = ['b']\nqs.parse(s, { list: T })").values?.list).toEqual(['b'])
+  })
   // Point 1: anything at the options position that isn't a literal is unreadable.
   it('is unreadable for a parameter, a let, or a call at the options position', () => {
     expect(optionsAt('function f(s, opts) { return qs.parse(s, opts) }').readable).toBe(false)

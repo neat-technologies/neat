@@ -102,6 +102,9 @@ describe('list option preconditions (#1840, ADR-292 tier 2)', () => {
       ["sanitize(h, { allowedTags: [...base, 'b'] })", "const base = ['p']\n"],
       ['sanitize(h, { allowedTags: TAGS })', "const TAGS = ['b']\nTAGS.push('textarea')\n"],
       ['sanitize(h, { allowedTags: TAGS })', "const TAGS = ['b']\naddTags(TAGS)\n"],
+      ['sanitize(h, { allowedTags: TAGS })', "const TAGS = ['b']\nconst A = TAGS\nA.push('textarea')\n"],
+      ['sanitize(h, { allowedTags: TAGS })', "const TAGS = ['b']\nconst holder = { tags: TAGS }\nholder.tags.push('textarea')\n"],
+      ['sanitize(h, { allowedTags: TAGS })', "export const TAGS = ['b']\n"],
       ['sanitize(h, { allowedTags: pick() })', ''],
     ]) {
       const card = await scanApp(app(call!, before))
