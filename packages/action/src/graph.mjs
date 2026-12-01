@@ -47,18 +47,30 @@ export function diffGraphs(base, head) {
 
 // Map changed paths (repo-relative) to FileNode ids, matching a FileNode's
 // service-relative `path` as a suffix so it works in both flat and monorepo repos.
-// With `serviceRoots` (service name -> its directory relative to the checkout, '' for
-// the root), a changed path matches a file only at that service's own root, so a file
-// that shares a relative path with another service's file is never counted there
-// (#1854). Without it, a changed path matches any file it ends with.
-export function changedFileNodeIds(graph, changedPaths, serviceRoots) {
+// Each service's directory relative to the scanned checkout ('' at its root), from the
+// ServiceNode's own `repoPath`, keyed by the name its FileNodes carry.
+export function serviceRoots(graph) {
+  const roots = new Map()
+  for (const [, attrs] of graph.nodes) {
+    if (attrs.type !== 'ServiceNode' || typeof attrs.repoPath !== 'string') continue
+    const rel = attrs.repoPath.split('\\').join('/')
+    roots.set(attrs.name, rel === '.' ? '' : rel)
+  }
+  return roots
+}
+
+// A changed path matches a file only at its own service's root: the service's
+// `repoPath` plus the file's service-relative path. So a file that shares a relative
+// path with another service's file is never counted there (#1854). A service with no
+// `repoPath` (an older graph) falls back to matching any file the path ends with.
+export function changedFileNodeIds(graph, changedPaths) {
   const ids = []
   const changed = new Set(changedPaths)
+  const roots = serviceRoots(graph)
   for (const [key, attrs] of graph.nodes) {
     if (attrs.type !== 'FileNode' || !attrs.path) continue
-    if (serviceRoots) {
-      const root = serviceRoots.get(attrs.service)
-      if (root === undefined) continue
+    const root = roots.get(attrs.service)
+    if (root !== undefined) {
       if (changed.has(root ? `${root}/${attrs.path}` : attrs.path)) ids.push(key)
     } else if (changedPaths.some((c) => c === attrs.path || c.endsWith('/' + attrs.path))) ids.push(key)
   }

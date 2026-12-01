@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadGraph, diffGraphs, blastRadius, renderComment, MARKER } from '../src/graph.mjs'
+import { loadGraph, diffGraphs, blastRadius, renderComment, MARKER, changedFileNodeIds } from '../src/graph.mjs'
 
 // Fixtures are two real NEAT snapshots — a "shop-api" service and a PR that adds
 // an items route + order_items table and removes the customers route + table.
@@ -57,4 +57,19 @@ test('empty diff renders an honest "no changes" line, not a hollow comment', () 
   const delta = diffGraphs(head, head)
   const { body } = renderComment({ graph: head, delta, changedFiles: [] })
   assert.ok(body.includes('no route/table/dependency changes detected'))
+})
+
+test('changedFileNodeIds counts a file only at its own service root (#1854)', () => {
+  const nodes = new Map([
+    ['service:shared', { type: 'ServiceNode', name: 'shared', repoPath: 'packages/shared' }],
+    ['service:front-end', { type: 'ServiceNode', name: 'front-end', repoPath: 'packages/front-end' }],
+    ['service:legacy', { type: 'ServiceNode', name: 'legacy' }],
+    ['file:shared:test/experiments.test.ts', { type: 'FileNode', service: 'shared', path: 'test/experiments.test.ts' }],
+    ['file:front-end:test/experiments.test.ts', { type: 'FileNode', service: 'front-end', path: 'test/experiments.test.ts' }],
+    ['file:legacy:src/a.ts', { type: 'FileNode', service: 'legacy', path: 'src/a.ts' }],
+  ])
+  const graph = { nodes, edges: [] }
+  assert.deepEqual(changedFileNodeIds(graph, ['packages/shared/test/experiments.test.ts']), ['file:shared:test/experiments.test.ts'])
+  // A service with no repoPath (an older graph) still matches by suffix.
+  assert.deepEqual(changedFileNodeIds(graph, ['old/legacy/src/a.ts']), ['file:legacy:src/a.ts'])
 })

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { SecurityDiff } from '@neat.is/types'
-import { gateFromCheckouts, serviceRootsOf } from '../src/pr-verdict.js'
+import { gateFromCheckouts } from '../src/pr-verdict.js'
 
 // #1854: a changed path counts a file only at its own service's root. GrowthBook's
 // `packages/shared/test/experiments.test.ts` was matched to two other services' files
@@ -45,13 +45,6 @@ const cleanDiff = (): SecurityDiff =>
   }) as SecurityDiff
 
 describe('the gate counts a changed file only in its own service (#1854)', () => {
-  it('maps each service to its directory under the checkout', async () => {
-    const root = await tree(repo('test("a", () => {})\n'))
-    const roots = await serviceRootsOf(root)
-    expect(roots.get('shared')).toBe('packages/shared')
-    expect(roots.get('front')).toBe('packages/front')
-  })
-
   it('does not count another service file that shares the relative path', async () => {
     const baseDir = await tree(repo('test("a", () => {})\n'))
     const headDir = await tree(repo('test("a", () => {})\ntest("b", () => {})\n'))
