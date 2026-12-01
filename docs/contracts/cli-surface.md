@@ -372,7 +372,7 @@ The locked query allowlist is unchanged — `security` grows the config-command 
   - SIGTERM and SIGINT sent to the supervisor are forwarded to the worker, and the supervisor's temp directory is removed before it exits on them.
   - A worker that crashes with no file recorded, crashes again on a file already skipped, or passes the restart limit fails closed: stderr names what happened, and the exit code is `1`.
   - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
-  - The worker's `TMPDIR` is inside the supervisor's temp directory, so the temp checkouts a crashed attempt leaves behind (its own cleanup never ran) are swept before the next attempt and when the supervisor finishes.
+  - The worker's `TMPDIR`, and `TEMP` and `TMP` for Windows, point inside the supervisor's temp directory, so the temp checkouts a crashed attempt leaves behind (its own cleanup never ran) are swept before the next attempt and when the supervisor finishes.
   - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
 - **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds (15 minutes)**, the default Deniz ruled on 2026-11-30.
   - The deadline is fixed once, when the command starts, so restarts share it.
@@ -384,7 +384,7 @@ The locked query allowlist is unchanged — `security` grows the config-command 
   - A path is relative to the repository the file sits in (the nearest `.git`), never the cwd. A file in a diff's or gate's temp checkout is reported under the subdirectory the checkout came from, so it reads the same as the working tree's copy. With no repository, it falls back to the cwd, then to the absolute path.
   - A file skipped on a restart stays listed even when the budget stops the walk before that file comes round again.
   - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
-  - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: when the budget left a phase the security check reads with nothing to read (any phase outside the ones a security-scoped extraction skips, `NON_SECURITY_PHASES` in `extract/index.ts`, or one that can't be named), a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
+  - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: whenever the budget ran out, a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
 
 ## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
 
