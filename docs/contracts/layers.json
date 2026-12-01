@@ -33,7 +33,7 @@
           "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts",
           "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts"
         ],
-        "tooling": ["installers/", "extend/", "deploy/"],
+        "tooling": ["installers/", "extend/", "deploy/", "sandbox/"],
         "surfaces": [
           "api.ts", "assess-cli.ts", "gate-cli.ts", "scan-supervisor.ts", "prove-cli.ts", "streaming.ts", "feed.ts", "cli-client.ts", "cli-verbs.ts", "claude-cli.ts", "codex-cli.ts",
           "connector-cli.ts", "doctor-cli.ts", "editors-cli.ts", "hooks-cli.ts", "hosted-connect-cli.ts",
