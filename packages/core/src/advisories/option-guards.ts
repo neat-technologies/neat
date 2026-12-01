@@ -424,6 +424,8 @@ export function readFixPreconditions(
   isSource: (relPath: string) => boolean,
 ): FixPreconditions | undefined {
   const hunks: OptionGuard[][] = []
+  let read = 0
+  let placedAny = false
   const rootMemo = new Map<string, Parser.SyntaxNode | null>()
   const rootOf = (side: 'v' | 'f', file: string, content: string) => {
     const k = `${side}\u0000${file}`
@@ -435,7 +437,12 @@ export function readFixPreconditions(
     const fFile = [...fixed.keys()].find((f) => isSource(f) && samePath(pf.path, f))
     if (!vFile && !fFile) continue
     for (const hunk of hunksOf(pf.hunks)) {
-      if (hunks.length >= MAX_HUNKS) break
+      // A hunk not read counts as ungated, so the fix's code never has fewer ways to
+      // run than the commit gives it: past the cap, and below when it can't be placed.
+      if (++read > MAX_HUNKS) {
+        hunks.push([])
+        break
+      }
       // The vulnerable release first: it's the code the installed version runs. A fix
       // committed on top of unreleased changes isn't there, so the fixed release next.
       let placed: { root: Parser.SyntaxNode; rows: number[] } | null = null
@@ -460,11 +467,17 @@ export function readFixPreconditions(
         const root = rows ? rootOf('f', fFile, content) : null
         if (rows && root) placed = { root, rows }
       }
-      if (!placed) continue
+      if (!placed) {
+        // A pure deletion that neither release carries removes code the installed
+        // version doesn't run. Anything that adds code could be the fix, unread.
+        if (hunk.some((l) => l.startsWith('+'))) hunks.push([])
+        continue
+      }
+      placedAny = true
       hunks.push(hunkGuard(placed.root, placed.rows))
     }
   }
-  if (hunks.length === 0) return undefined
+  if (!placedAny) return undefined
   const keys = new Set(hunks.flat().map((g) => g.key))
   return { hunks, defaults: defaultsFor(vulnerable, keys, isSource) }
 }

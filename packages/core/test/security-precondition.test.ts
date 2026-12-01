@@ -6,6 +6,8 @@ import type { SecurityCard, SecurityScanResult } from '@neat.is/types'
 import { normalizeOsv, type OsvRecord } from '../src/advisories/index.js'
 import type { FixDiff } from '../src/advisories/fixdiff.js'
 import { runSecurityCommand } from '../src/security-cli.js'
+import { parseCommitPatch } from '../src/advisories/fixdiff.js'
+import { readFixPreconditions } from '../src/advisories/option-guards.js'
 
 // ADR-292 tier 1: a call path into the advisory's own change, checked against the
 // option guard that change runs under. Modelled on qs GHSA-w7fw: the fix commit
@@ -88,11 +90,11 @@ async function project(app: string): Promise<string> {
   return root
 }
 
-async function scan(root: string): Promise<SecurityScanResult> {
+async function scan(root: string, pre: FixDiff['preconditions'] = fixDiff.preconditions): Promise<SecurityScanResult> {
   const home = await tmp('neat-1840-home-')
   const file = path.join(home, 'advisories', 'npm', 'qsx@1.0.0.json')
   await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, JSON.stringify({ fetchedAt: new Date().toISOString(), advisories: [{ ...normalizeOsv(osv), fixDiff }] }))
+  await fs.writeFile(file, JSON.stringify({ fetchedAt: new Date().toISOString(), advisories: [{ ...normalizeOsv(osv), fixDiff: { ...fixDiff, preconditions: pre } }] }))
   const out: string[] = []
   const err: string[] = []
   const code = await runSecurityCommand(['scan', root, '--json'], {
@@ -194,6 +196,34 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
       const card = cardOf(await scan(await project(app)))
       expect(card.reachability.level, app).toBe('precondition-unmet')
     }
+  })
+
+  // #1863 delta check 3: a hunk that isn't read never narrows when the fix's code runs.
+  describe('hunks that are not read', () => {
+    const unmetApp = "const qs = require('qsx')\nfunction handle(q) {\n  return qs.parse(q, { arrayLimit: 5 })\n}\nmodule.exports = { handle }\n"
+    const files = new Map([['lib/parse.js', parseJs]])
+    const guarded = (n: number) =>
+      [`@@ -${n},3 +${n},3 @@`, "   if (options.comma && val.indexOf(',') > -1) {", "-    val = val.split(',')", "+    val = val.split(',').slice(0, 20)", '   }'].join('\n')
+    const patchOf = (hunks: string[]) => parseCommitPatch(`diff --git a/lib/parse.js b/lib/parse.js\n--- a/lib/parse.js\n+++ b/lib/parse.js\n${hunks.join('\n')}\n`)
+
+    it('keeps reachable-static for a fix past the hunk cap', async () => {
+      const pre = readFixPreconditions(files, files, patchOf(Array.from({ length: 41 }, () => guarded(6))), (f) => f.endsWith('.js'))
+      expect(pre?.hunks.slice(0, 40).every((h) => h.length === 1)).toBe(true)
+      expect(pre?.hunks.at(-1)).toEqual([])
+      const card = cardOf(await scan(await project(unmetApp), pre))
+      expect(card.reachability.level).toBe('reachable-static')
+    })
+
+    it('keeps reachable-static for a hunk that adds code but cannot be placed', async () => {
+      const unplaced = ['@@ -90,2 +90,2 @@', ' function notInEitherRelease() {', '-  return 1', '+  return 2']
+      const deletionOnly = ['@@ -95,2 +95,1 @@', ' function alsoNotThere() {', '-  return 3']
+      const onlyDeletion = readFixPreconditions(files, files, patchOf([guarded(6), deletionOnly.join('\n')]), (f) => f.endsWith('.js'))
+      expect(onlyDeletion?.hunks).toEqual([[{ key: 'comma', test: { kind: 'truthy' } }]])
+      const pre = readFixPreconditions(files, files, patchOf([guarded(6), unplaced.join('\n')]), (f) => f.endsWith('.js'))
+      expect(pre?.hunks).toContainEqual([])
+      const card = cardOf(await scan(await project(unmetApp), pre))
+      expect(card.reachability.level).toBe('reachable-static')
+    })
   })
 
   it('reads a mutated or passed-through options object as unreadable end to end', async () => {
