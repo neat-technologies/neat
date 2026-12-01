@@ -154,7 +154,7 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 `NEAT_LEGACY_ROUTING=1` keeps the pre-ADR-273 probe (env pin → the directory's recorded REST port → loopback), as for every command (§7 of the identity contract).
 
-The dashboard/web-port probe and an index-readiness line are held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
+An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
 
 ## `neat up` — start or recover this project's daemon
 
@@ -251,7 +251,7 @@ In **every other case** the pre-existing behaviour is unchanged: a non-interacti
 
 The menu itself is dependency-injected (the login fn, the orchestrator fn, an output sink, a line reader, a **key reader**, and the cursor move the repaint uses), matching the `neat login` testing seam, so the whole flow — the arrow menu included — is unit-tested without a real TTY, login round-trip, or orchestration. The gate's registry read and snapshot check are injected the same way. No new runtime dependency: the line reader is `node:readline/promises`, keys come from `node`'s own raw mode, and the wordmark is hand-written block glyphs.
 
-**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** auto-open one — the local dashboard is opt-in via `--open`. Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost and the step-5 opt-in are specified in [`one-command-cli.md`](./one-command-cli.md) §1.
+**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** open one: the local dashboard was removed (ADR-289). Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost is specified in [`one-command-cli.md`](./one-command-cli.md) §1.
 
 ## `neat codex` — install NEAT into the OpenAI Codex CLI (ADR-163)
 

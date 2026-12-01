@@ -345,24 +345,11 @@ fi
 
 # ── 7. Dashboard screenshots (Playwright chromium) ─────────────────────────
 note ""
-note "[7] dashboard screenshots → $ARTIFACTS"
-if [ -f "$SCREENSHOT_MJS" ]; then
-  # Run from a dir where 'playwright' resolves. The base image installs
-  # playwright globally; link it in if a local resolve is needed.
-  node "$SCREENSHOT_MJS" \
-    --url "http://localhost:$WEB_PORT" \
-    --out "$ARTIFACTS" \
-    --project "$PROJECT" > "$ARTIFACTS/07-screenshot.log" 2>&1 || true
-  SHOTS="$(ls "$ARTIFACTS"/*.png 2>/dev/null | wc -l | tr -d ' ')"
-  if [ "${SHOTS:-0}" -ge 1 ]; then
-    pass "screenshots: captured $SHOTS PNG(s)"
-  else
-    # Screenshots are best-effort; a miss is a warning, not a hard fail.
-    note "WARN  screenshots: none captured (see 07-screenshot.log)"
-  fi
-else
-  note "WARN  screenshots: $SCREENSHOT_MJS not found on the mount — skipping"
-fi
+# The local dashboard on :6328 was removed with the local web UI (ADR-289,
+# 0.13.0), so there is nothing to screenshot here. This step is held until the
+# harness is reworked to capture terminal or MCP output instead (see the README
+# in this directory). It is left in place, skipped, so the rework has a home.
+note "[7] dashboard screenshots — skipped: local dashboard removed (ADR-289)"
 
 # ── 8. Tear down the fixture app and report ────────────────────────────────
 finish

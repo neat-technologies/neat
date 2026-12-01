@@ -6464,6 +6464,52 @@ Reproduced on 2026-11-30 on Docker 29.1.3 (macOS), from `1777-sandbox-tests`, by
 - **The coverage-note field** (ADR-282's open item) would turn decision 7's pass into a note.
 
 
+## ADR-287 - Agent sessions as a graph source
+
+**Status:** Proposed. Lands in 0.13.0.
+**Contract:** `docs/contracts/agent-sessions.md`
+
+### Context
+
+NEAT does the investigation for a coding agent so the agent can spend its effort on the code. The agent's own work has been invisible to the graph: which sessions touched which files, and what they did, lived only in each agent's local transcript. Making that a source lets the graph answer "which agent sessions touched this file or symbol, and what did they do", from the same model that already carries code and runtime.
+
+The transcripts already exist locally, in two shapes reproduced before this record:
+
+- Claude Code writes one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`, one JSON object per line. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), and each line carries `sessionId`, `cwd`, `gitBranch` and `timestamp`.
+- Codex keeps a SQLite store in current versions (`~/.codex/thread_history_*.sqlite`, table `thread_items`, `item_type` including `fileChange`, `commandExecution`, `mcpToolCall`); older and archived sessions are `rollout-*.jsonl` (`{timestamp, ordinal, type, payload}`).
+
+### Decision (Deniz's rulings, 2026-11-29, recorded as stated)
+
+- Sources: Claude Code, Codex, and any agent over MCP.
+- Store the full transcript.
+- Always run the credential scrub.
+- Recording is opt-in: off until the user turns it on.
+- Transcripts stay local only.
+- Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default this record flags, not a ruling.
+
+### Mechanism
+
+1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`; no absolute path (the working directory) is stored.
+2. **A touch is an edge.** `session ──TOUCHED──▶ file`, EXTRACTED (read deterministically from the transcript), with the per-file read / edited / wrote counts in `evidence.agentActions`. A touch links only to a FileNode already in the graph; a touch to a file extraction never saw is counted on the node, never an edge, so the layer fabricates no FileNode.
+3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`, including the healthy-baseline hop distance. Divergences, root cause, blast radius, policies and incidents answer exactly as before. The layer-isolation test asserts this by running blast radius and root cause over a graph before and after a session is ingested, and by checking that neither a session nor a shared dependency bridges two services in the hop distance.
+4. **Opt-in at read time.** The ingest reads the enable flag before it opens `~/.claude` or `~/.codex`; with recording off, nothing is read.
+5. **Scrub and `.env`.** Every stored string passes the credential scrub. The model stores paths and action counts, never file contents, so an `.env` read is a path-only touch.
+6. **Retention and local-only.** A session past the window is not ingested; an existing session node past it is expired. NEAT expires its own nodes only and never deletes a transcript it read. Session nodes and edges are local only.
+7. **Surface (lands in PR 2).** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
+
+### Flagged for Deniz
+
+- The 30-day retention default is a default, not a ruling.
+- File grain lands first; symbol-grain touches (an edit's line range resolved to a SymbolNode) are a later addition.
+
+### Consequences
+
+- The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
+- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
+- Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.
+
 ## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
 
 **Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives the seven web-only contracts `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md`, `web-completeness.md` and `web-debugging.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`, `project-daemon.md`, `client-profiles.md`, `logs.md` and `frontend-api.md`. `frontend-api.md` (ADR-051) was briefly archived and is restored: the `/events` SSE stream, the locked event taxonomy and `/projects` are daemon surfaces the hosted dashboard and any read client consume, not web-only, so only its web-UI clauses are stripped.
@@ -6541,3 +6587,44 @@ Measured on 2026-11-30:
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
+
+## ADR-292: A reachable fix is checked against the option guard it runs under
+
+### Status
+
+Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched, with a new grade below `reachable-static` that never counts as exploitable or as a gate fail. The grade's name, `precondition-unmet`, is Deniz's to accept at merge.
+
+### Contracts
+
+`security-card.md` §2 (the ladder row and §2d), §4 (the `precondition` field) and §5 (ranking); `advisory-cache.md` §4 (the fix-diff's `preconditions`); `finding-triggers.md` (not recorded); `no-regression-gate.md` (not a gate fail). Builds on ADR-274 (the security card), ADR-285 and #1799 (fix-commit scoping).
+
+### Context
+
+`reachable-static` says a call path from first-party code reaches code the advisory's fix commit changed. Many advisories only apply when the caller turns an option on. qs GHSA-w7fw needs `comma: true`. The csv-parse GHSA-8cw4 advisory needs `group_columns_by_name: true` alongside `columns`; the guard NEAT reads from its fix commit is weaker than that: its two hunks give `group_columns_by_name === true and columns !== false`, or `columns !== false`, which reduces to `columns !== false`. On main a call reaches the grade whatever options it passes, so a caller that never turns the option on reads as exposed.
+
+### Decision
+
+1. **Read the guard from the fix commit.** For an npm advisory whose card is scoped to a fix commit (`fixScope: 'fix-commit'`), each hunk of the commit's patch is placed in the vulnerable release, or in the fixed release for a pure addition, and parsed. For every changed row NEAT collects the `if` and ternary conditions that dominate it (including the left operands of a short-circuit when the change is in the condition itself), split into conjuncts, and keeps the conjuncts that test an option: `options.x` / `this.options.x`, or a local destructured or assigned from one (one hop). A hunk's guard is the conjunction common to all its changed rows. Defaults come from the module's `defaults`-style object and from normalizer assignments (`options.x = options.x ?? v`). A hunk with no option conjunct is ungated, and an ungated hunk makes the whole fix ungated. A hunk that adds code but can't be placed in either release counts as ungated, as does every hunk past the first 40. A pure deletion of code neither release carries is skipped, since the installed version doesn't run it.
+2. **Record the options each call site passes.** A first-party call into a package records on its CALLS edge the options it passes, when they are readable. Which argument is the options comes from the called function in the installed package: its first parameter named like options (`options`, `opts`, `config`, ...), else its first destructured object parameter. A function that reads `arguments` or reassigns a parameter from another one has no such position. With the position known, only that argument counts: absent or `undefined` is no options; an object literal, or an identifier bound in its own scope (the nearest binding, not a shadowed outer one) to a `const` object that is never written to afterwards, is read key by key; anything else there (a parameter, a `let`, a call, a function) is unreadable. With no position known, the site is readable only when every argument is a literal, a function or such an object. A spread or a computed key makes the site unreadable.
+3. **Grade.** Over the service's resolved call sites that reach the fix-commit targets, a site meets the precondition when some hunk's guard holds with the site's options merged over the library's defaults. If every resolved site was read and none meets it, and every file that imports the package has a resolved call into it, the card is `precondition-unmet`. A file that imports the package with no resolved call (a function passed as a callback, a re-export) could use it in a way the extractor can't follow, so it keeps the card at `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays on the card, the headline says no call site sets the option, and `limits` names each site and the guard that fails there. If any site meets it, the card stays `reachable-static` and `limits` says where the guard holds. If no site meets it but one can't be read, the card stays `reachable-static` and `limits` says "Precondition could not be checked". An ungated fix, a fix-diff without `preconditions`, or a release-scoped fix leaves the card as it is today.
+4. **What the grade means.** `precondition-unmet` ranks below `reachable-release-change` and above `imported`. It is shown on every surface, is never recorded as a finding (finding-triggers.md), and never fails the no-regression gate or the action's security check.
+
+### Evidence
+
+Measured on 2026-12-01 (scratch research for #1840, not in the repository):
+
+These numbers come from local research for #1840, not from anything in the repository, and are not an end-to-end scan with this change. To reproduce: take the advisories' fix commits from OSV, fetch each commit's `.patch` from GitHub and the last affected and first fixed releases from npm, run `readFixPreconditions` (`advisories/option-guards.ts`) over them, and compare the guards with the call sites in each repository by hand.
+
+- **The outreach set.** Verifier sessions checked every `reachable-static` finding NEAT main produced on Activepieces, Budibase and Botpress: 16 findings across 14 advisories, and in all 16 the advisory's precondition was not met at the call site. Reading the guard from the fix diff and the options at the call site decides 13 of the 16 (all 6 in Activepieces and Budibase, 7 of 10 in Botpress) once tier 2 (guards through library helpers, sanitize-html) and tier 3 (option values used without a branch, nodemailer) are built. Tier 1, this ADR, decides 2 of the 16 on its own, by the guards as read and the call sites as read by hand: qs GHSA-w7fw (guard `comma` set, default false) and csv-parse GHSA-8cw4 at Budibase's `server/api` site (guard as read reduces to `columns !== false`, default false, and the site doesn't set `columns`). Each still needs the call site's options to be readable under decision 2, which depends on the installed release naming its options parameter.
+- **Run against the real releases.** The reader in decision 1, run on the fix commits and npm tarballs: w7fw and 8cw4 read as above; qs x5fp and 6rw7, lodash xxjr and nodemailer vvjj read as ungated, so their cards are unchanged (a miss on x5fp, never a wrong downgrade); nanoid xwg4 places no hunk.
+- **The unbiased sample.** The 16 most recent reviewed npm and PyPI library advisories: 3 of 16 depend on an option or argument shape (effect, wcmatch, django-docutils), and 1 of those is readable at tier 1. The other 13 trigger on attacker input under default use, so this grade doesn't touch them.
+
+### Open for Deniz
+
+An introduced `imported` card fails the gate and the action's check, but an introduced `precondition-unmet` card passes both, though it ranks higher on the ladder. The reasoning: `imported` is "unknown past the import" and the gate fails closed on unknown, while `precondition-unmet` is positive evidence that no resolved call site sets the option. Should `precondition-unmet` fail like `imported`, pass as built, or be a note?
+
+### Consequences
+
+- A caller that never turns on the option a fix is about stops reading as exposed, without NEAT guessing: an unreadable site, an ungated fix or an unknown default keeps today's grade.
+- Options set outside the call (a global default, a wrapper that adds them) aren't seen. The `limits` line says so on every `precondition-unmet` card.
+- Coverage on real findings is small until tiers 2 and 3 land (2 of 16 here); the grade's shape doesn't change when they do.
