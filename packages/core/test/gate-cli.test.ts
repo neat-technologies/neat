@@ -79,6 +79,18 @@ describe('runGateCommand usage', () => {
     ).toBe(2)
   })
 
+  it('exits 2 when --sandbox is combined with a reported test outcome, or given twice', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--sandbox', '--tests', 'pass'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--sandbox'])).toBe(2)
+  })
+
+  it('exits 2 on --steps without --sandbox, or with a file that cannot be read', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--steps', '/tmp/steps.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--steps', '/nonexistent/steps.json'])).toBe(2)
+  })
+
   it('exits 2 when a checkout is not a directory', async () => {
     expect(
       await runGateCommand([
