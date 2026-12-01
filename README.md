@@ -15,9 +15,9 @@ An agent proposes a change; NEAT runs the gate on it and returns one verdict, so
 
 The gate is built on four things NEAT does with one live graph of your system:
 
-1. **Automated QA with Sandboxing.** The gate takes a change's test result from CI (its `--tests` input) and fails when a required result is missing, so a check that did not run is never a silent pass. Running those checks in a sandbox is in progress (#1836).
+1. **Automated QA with Sandboxing.** The gate takes a change's test result from CI (its `--tests` input) and fails when a required result is missing, so a check that did not run is never a silent pass. It can also run the change in a Docker sandbox (`neat gate --sandbox`): NEAT runs the repo's own test suite, boots the head app and calls every extracted route, replays recorded traffic against base and head, and runs the QA steps in `.neat/qa.json`, with the sandbox's network cut off after the image builds (#1836).
 2. **Maths (Formal Verification, Heuristic Analysis).** The gate's properties are proven over NEAT's graph in Lean (ADR-281), on top of the heuristic checks over blast radius and divergence.
-3. **Cybersecurity Checks.** The gate fails on a newly introduced known vulnerability in a dependency. NEAT grades a dependency finding by whether a change reaches the code the fix changed, at function grain in JS, TS and Python, and names the bump that clears it.
+3. **Cybersecurity Checks.** The gate fails on a newly introduced known vulnerability in a dependency. NEAT grades a dependency finding by whether a change reaches the code the fix changed, at function grain in JS, TS, Python and Go, and names the bump that clears it.
 4. **Omniscient Memory across your entire product.** One live graph fuses what your code declares with what your runtime does, at the same grain (file and line, symbol, host, table), so NEAT's investigation reads one model rather than guessing. The gate itself compares the static graph at base and head, so its verdict rests on what the code declares. No LLM anywhere in the product.
 
 A visual view of the graph is the hosted dashboard; local NEAT is the terminal, the MCP server and the CLI. NEAT is in active development; see [open issues](https://github.com/NEAT-Technologies/Neat/issues) for what's on deck.
