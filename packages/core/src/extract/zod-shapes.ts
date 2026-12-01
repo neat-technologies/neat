@@ -185,6 +185,9 @@ function topLevelSchemas(root: Parser.SyntaxNode): { name: string; call: Parser.
 }
 
 export function zodShapesFromFile(file: SourceFile, serviceDir: string): ZodShape[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Any other file that mentions
+  // "zod" is not parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   if (!ZOD_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(parserForExt(path.extname(file.path)), file.content)
   const out: ZodShape[] = []

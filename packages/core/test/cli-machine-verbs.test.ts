@@ -46,7 +46,7 @@ async function writeDaemonFile(over: Partial<DaemonRecord> = {}): Promise<void> 
     projectPath: '/tmp/alpha',
     pid: DEAD_PID,
     status: 'running',
-    ports: { rest: 8080, otlp: 4318, web: 6328 },
+    ports: { rest: 8080, otlp: 4318 },
     startedAt: '2026-06-13T00:00:00.000Z',
     neatVersion: '0.4.17',
     ...over,
@@ -81,7 +81,6 @@ describe('neat list / ps (discovery-backed)', () => {
     expect(out).toContain('stopped')
     expect(out).toContain('rest=8080')
     expect(out).toContain('otlp=4318')
-    expect(out).toContain('web=6328')
   })
 
   it('ps is an alias of list', async () => {

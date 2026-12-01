@@ -58,7 +58,7 @@ The graph is exposed to AI agents through twenty-four MCP tools. Fourteen read t
 The same `neat` binary handles every verb. After a global install (`npm i -g neat.is`) or via `npx neat.is`:
 
 ```
-neat <path>              orchestrator: extract, instrument, spawn daemon, open dashboard
+neat <path>              orchestrator: extract, instrument, spawn daemon
 neat init <path>         extract only; patch-by-default, --apply to write
 neat watch <path>        keep the graph live as files change
 neat deploy              emit deployment artifacts for a hosted target
@@ -103,13 +103,13 @@ A `block` action gates promotion of a `FrontierNode` (an external host the graph
 
 ## Run NEAT on a server
 
-The container image at `ghcr.io/neat-technologies/neat:latest` boots `neatd start` and exposes REST on `:8080`, OTLP on `:4318`, and the web UI on `:6328`. Generate a token, run the image, point your OTel SDKs at it:
+The container image at `ghcr.io/neat-technologies/neat:latest` boots `neatd start` and exposes REST on `:8080` and OTLP on `:4318`. Generate a token, run the image, point your OTel SDKs at it:
 
 ```bash
 NEAT_AUTH_TOKEN=$(openssl rand -hex 32)
 docker run -d --name neat \
   -e NEAT_AUTH_TOKEN="$NEAT_AUTH_TOKEN" \
-  -p 8080:8080 -p 4318:4318 -p 6328:6328 \
+  -p 8080:8080 -p 4318:4318 \
   -v /var/lib/neat:/neat-out \
   ghcr.io/neat-technologies/neat:latest
 ```
@@ -204,7 +204,6 @@ packages/
   types/          shared Zod schemas: node, edge, event, result types
   core/           graph engine, tree-sitter extraction, OTel ingest, REST API, neat CLI
   mcp/            stdio MCP server exposing the twenty-four tools to AI agents
-  web/            Next.js dashboard
   claude-skill/   Claude Code skill metadata
   neat.is/        umbrella package
 plugin/           Claude Code plugin — bundles the MCP server, hook, and skill (repo-hosted)

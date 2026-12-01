@@ -7606,10 +7606,9 @@ describe('Publish system contract (ADR-052)', () => {
   // users. This block locks the failure shape so it can't recur.
 
   const REPO_ROOT = join(__dirname, '../../../..')
-  // ADR-059 grew the lockstep from five to six packages — `@neat.is/web` is now
-  // shipped alongside the rest so `npm install -g neat.is` pulls in the UI.
+  // Six publishable packages (ADR-289 removed `@neat.is/web` from the lockstep).
   // otel-node has no NEAT dependencies and publishes first (ADR-232).
-  const PUBLISHABLE_PACKAGES = ['otel-node', 'types', 'core', 'mcp', 'claude-skill', 'web', 'neat.is'] as const
+  const PUBLISHABLE_PACKAGES = ['otel-node', 'types', 'core', 'mcp', 'claude-skill', 'neat.is'] as const
 
   function readPackageJson(pkgDirName: string): Record<string, unknown> {
     return JSON.parse(
@@ -7617,7 +7616,7 @@ describe('Publish system contract (ADR-052)', () => {
     ) as Record<string, unknown>
   }
 
-  it('all seven publishable packages share the same version (ADR-052 #2 — lockstep)', () => {
+  it('all six publishable packages share the same version (ADR-052 #2 — lockstep)', () => {
     const versions = PUBLISHABLE_PACKAGES.map((p) => readPackageJson(p).version as string)
     const unique = [...new Set(versions)]
     expect(unique).toHaveLength(1)
@@ -7634,14 +7633,10 @@ describe('Publish system contract (ADR-052)', () => {
     // MCP reads the project registry through core (client-profiles.md level 4).
     expect(mcp.dependencies['@neat.is/core']).toBe(`^${version}`)
 
-    const web = readPackageJson('web') as { dependencies: Record<string, string> }
-    expect(web.dependencies['@neat.is/types']).toBe(`^${version}`)
-
     const umbrella = readPackageJson('neat.is') as { dependencies: Record<string, string> }
     expect(umbrella.dependencies['@neat.is/core']).toBe(`^${version}`)
     expect(umbrella.dependencies['@neat.is/mcp']).toBe(`^${version}`)
     expect(umbrella.dependencies['@neat.is/claude-skill']).toBe(`^${version}`)
-    expect(umbrella.dependencies['@neat.is/web']).toBe(`^${version}`)
   })
 
   it('every publishable package declares engines.node: ">=20" (ADR-052 #8)', () => {
@@ -7663,6 +7658,18 @@ describe('Publish system contract (ADR-052)', () => {
     })
     const sorted = [...positions].sort((a, b) => a - b)
     expect(positions).toEqual(sorted)
+  })
+
+  it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {
+    // The local web UI was removed in 0.13.0. A lingering `packages/web` entry
+    // in the lockstep check or the publish loop fails a real tag publish with
+    // ENOENT before anything ships, so the workflow must not name it.
+    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
+    expect(yml).not.toContain('packages/web')
+    expect(yml).not.toContain("'web'")
+    expect(yml).not.toContain('@neat.is/web')
+    const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
+    expect(sh).not.toContain('packages/web')
   })
 
   it('local publish script encodes the canonical dependency order (ADR-052 #4)', () => {
@@ -7731,7 +7738,7 @@ describe('Publish system contract (ADR-052)', () => {
   it('publish workflow waits for every lockstep package version before install (ADR-064 #1)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
     // Per-dep visibility wait. The v0.3.1 smoke failed `ETARGET: No matching
-    // version found for @neat.is/web@^0.3.1` because the retry loop only
+    // version found` for a lockstep dep because the retry loop only
     // checked the umbrella. The smoke step must explicitly wait on each
     // lockstep package before installing.
     for (const pkg of PUBLISHABLE_PACKAGES) {
@@ -7745,26 +7752,13 @@ describe('Publish system contract (ADR-052)', () => {
     expect(yml).toMatch(/npm view "\$\{pkg\}@\$\{version\}"/)
   })
 
-  it('publish workflow asserts a built @neat.is/web artifact in the installed tree (ADR-064 #2)', () => {
-    const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
-    // Tarball must contain @neat.is/web's built artifact at the standalone
-    // form #231 lands — `.next/standalone/packages/web/server.js`. Next 14
-    // preserves the monorepo path relative to the auto-detected workspace
-    // tracing root, hence the `packages/web` segment. Asserted via `test -f`
-    // against a shell variable resolved from the same path.
-    expect(yml).toMatch(/@neat\.is\/web/)
-    expect(yml).toMatch(/\.next\/standalone\/packages\/web\/server\.js/)
-    expect(yml).toMatch(/\[ ! -f "\$web_entry" \]/)
-  })
-
-  it('publish workflow spawns `neatd start` and asserts liveness on :8080, :6328, :4318 (ADR-064 #3)', () => {
+  it('publish workflow spawns `neatd start` and asserts liveness on :8080, :4318 (ADR-064 #3)', () => {
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
     // Post-`neatd start` liveness. The smoke step must spawn neatd, wait for
-    // it to bind, and curl each of the three documented surfaces. Failure on
+    // it to bind, and curl each of the documented surfaces. Failure on
     // any of them fails the workflow.
     expect(yml).toMatch(/neatd start/)
     expect(yml).toMatch(/localhost:8080\/graph/)
-    expect(yml).toMatch(/localhost:6328\//)
     expect(yml).toMatch(/localhost:4318\/health/)
   })
 
@@ -7789,11 +7783,9 @@ describe('Publish system contract (ADR-052)', () => {
     // snippet binds against. CMD wraps `neatd start` so a bare `docker run`
     // brings the daemon up.
     expect(df).toMatch(/CMD\s*\[\s*"neatd"\s*,\s*"start"/)
-    // Web UI port 6328 is now part of the documented surface; bare image
-    // must expose it alongside REST :8080 and OTLP :4318.
+    // The bare image exposes REST :8080 and OTLP :4318.
     expect(df).toMatch(/EXPOSE\s+[^\n]*8080/)
     expect(df).toMatch(/EXPOSE\s+[^\n]*4318/)
-    expect(df).toMatch(/EXPOSE\s+[^\n]*6328/)
   })
 
   it('publish workflow builds + pushes the container image to ghcr.io on tag (ADR-073 container-publish)', () => {
@@ -7925,579 +7917,6 @@ describe('Publish system contract (ADR-052)', () => {
     expect(reg).toMatch(/workflow_call:/)
     expect(reg).toMatch(/mcp-publisher login github-oidc/)
     expect(reg).toMatch(/mcp-publisher publish/)
-  })
-})
-
-// ──────────────────────────────────────────────────────────────────────────
-// Web shell completeness (ADR-056)
-// ──────────────────────────────────────────────────────────────────────────
-//
-// No permanent stub UI in packages/web/. Every interactive element is wired
-// or explicitly disabled; no duplicate components; audit doc tracks the
-// inventory. All scans flip from todo to live as Jed wires the thirteen
-// known stubs from packages/web/audit/09-gaps-and-stubs.md.
-describe('Web shell completeness (ADR-056)', () => {
-  const REPO_ROOT = join(__dirname, '../../../..')
-  const WEB_COMPONENTS = join(REPO_ROOT, 'packages/web/app/components')
-  const AUDIT_DOC = join(REPO_ROOT, 'packages/web/audit/09-gaps-and-stubs.md')
-
-  function walkTsx(dir: string, files: string[] = []): string[] {
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry)
-      const st = statSync(full)
-      if (st.isDirectory()) walkTsx(full, files)
-      else if (full.endsWith('.tsx') || full.endsWith('.ts')) files.push(full)
-    }
-    return files
-  }
-
-  function readComponent(name: string): string {
-    return readFileSync(join(WEB_COMPONENTS, `${name}.tsx`), 'utf8')
-  }
-
-  // Scans the source for every occurrence of a label and asserts that at
-  // least one sits inside a JSX context with a click handler or `disabled`
-  // attribute. Multiple-occurrence handling is intentional — a label string
-  // can appear in helper-function names, comments, or the visible text.
-  function assertWiredOrDisabled(source: string, label: string, file: string): void {
-    const occurrences: number[] = []
-    let from = 0
-    while (true) {
-      const i = source.indexOf(label, from)
-      if (i < 0) break
-      occurrences.push(i)
-      from = i + label.length
-    }
-    expect(occurrences.length, `${label} not found in ${file}`).toBeGreaterThan(0)
-
-    const wiredOrDisabled = occurrences.some((idx) => {
-      const window = source.slice(Math.max(0, idx - 800), idx + 400)
-      const lastTagOpen = Math.max(window.lastIndexOf('<button'), window.lastIndexOf('<div'), 0)
-      const tagWindow = window.slice(lastTagOpen)
-      return /onClick\s*=/.test(tagWindow) || /\bdisabled\b/.test(tagWindow) || /aria-disabled/.test(tagWindow)
-    })
-    expect(
-      wiredOrDisabled,
-      `${label} in ${file} is rendered without onClick or disabled attribute`,
-    ).toBe(true)
-  }
-
-  it('no empty onClick={() => {}} or onClick={undefined} in packages/web/app/components/** (ADR-056 #2)', () => {
-    const offenders: string[] = []
-    const empty = /onClick\s*=\s*\{(?:\(\s*\)\s*=>\s*\{\s*\}|undefined)\s*\}/
-    for (const f of walkTsx(WEB_COMPONENTS)) {
-      const content = readFileSync(f, 'utf8')
-      content.split('\n').forEach((line, i) => {
-        if (empty.test(line)) offenders.push(`${f}:${i + 1}: ${line.trim()}`)
-      })
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
-  it('no two files under packages/web/app/components/ export default components with the same name (ADR-056 #3)', () => {
-    const byName = new Map<string, string[]>()
-    const decl = /export\s+(?:default\s+)?(?:function|const)\s+([A-Z][A-Za-z0-9_]*)/g
-    for (const f of walkTsx(WEB_COMPONENTS)) {
-      const content = readFileSync(f, 'utf8')
-      for (const m of content.matchAll(decl)) {
-        const name = m[1] as string
-        const list = byName.get(name) ?? []
-        list.push(f)
-        byName.set(name, list)
-      }
-    }
-    const dupes: string[] = []
-    for (const [name, files] of byName.entries()) {
-      if (files.length > 1) dupes.push(`${name}: ${files.join(', ')}`)
-    }
-    expect(dupes, dupes.join('\n')).toEqual([])
-  })
-
-  it('every entry in audit/09-gaps-and-stubs.md "Stub buttons" tables corresponds to a button in source (ADR-056 #4)', () => {
-    const audit = readFileSync(AUDIT_DOC, 'utf8')
-    const stubsHeading = audit.indexOf('## Stub buttons')
-    const featureGapsHeading = audit.indexOf('## Feature gaps')
-    expect(stubsHeading, 'audit doc missing "Stub buttons" section').toBeGreaterThan(-1)
-    const stubsSection = audit.slice(stubsHeading, featureGapsHeading > -1 ? featureGapsHeading : undefined)
-
-    const rows = stubsSection.match(/^\|[^\n]+\|/gm) ?? []
-    const labels = rows
-      .map((row) => row.split('|').map((c) => c.trim()).filter(Boolean)[0] ?? '')
-      .filter(
-        (s) =>
-          s &&
-          !/^-+$/.test(s) &&
-          !['Button', 'Tab', 'Status', 'Notes', 'Issue'].includes(s),
-      )
-
-    const allSrc = walkTsx(WEB_COMPONENTS)
-      .map((f) => readFileSync(f, 'utf8'))
-      .join('\n')
-
-    const missing = labels.filter((raw) => {
-      const stem = raw.replace(/\s*\([^)]*\)\s*$/, '')
-      return !allSrc.includes(stem)
-    })
-    expect(missing, `audit lists labels not present in source: ${missing.join(', ')}`).toEqual([])
-  })
-
-  // GUI-redo (gui-redo-core): the TopBar was rewritten — project switcher +
-  // ⌘K palette opener + account. The old History/Share/Layout/Lock buttons are
-  // gone. The one remaining disabled-with-affordance control is `account`
-  // (hosted auth lands with the SaaS dashboard).
-  it('TopBar: account button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('TopBar'), 'account', 'TopBar.tsx')
-  })
-  it('Rail: Layers button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Layers', 'Rail.tsx')
-  })
-  it('Rail: Find button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Find', 'Rail.tsx')
-  })
-  it('Rail: NeatScript button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'NeatScript', 'Rail.tsx')
-  })
-  it('Rail: Time travel button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Time travel', 'Rail.tsx')
-  })
-  it('Rail: Blast radius button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Blast radius', 'Rail.tsx')
-  })
-  it('Rail: Diff button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Diff', 'Rail.tsx')
-  })
-  it('Rail: Comments button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Comments', 'Rail.tsx')
-  })
-  it('Rail: Agents button wired or disabled (ADR-056 #1)', () => {
-    assertWiredOrDisabled(readComponent('Rail'), 'Agents', 'Rail.tsx')
-  })
-  // Rail: Settings was removed for launch (#473) — no settings surface exists
-  // behind it, so there is nothing to assert wired-or-disabled anymore.
-  // GUI-redo: the COSE "Layout: cose" / "Locked" toggles were replaced by the
-  // ELK-layered toolbar — re-tidy (the only explicit reflow) + fit + center.
-  it('GraphCanvas toolbar: re-tidy button wired (ADR-056 #1)', () => {
-    const src = readComponent('GraphCanvas')
-    expect(src).toMatch(/re-tidy/)
-    expect(src).toMatch(/onClick=\{\(\)\s*=>\s*runElk\(true\)\}/)
-  })
-  it('GraphCanvas toolbar: fit + center buttons wired (ADR-056 #1)', () => {
-    const src = readComponent('GraphCanvas')
-    expect(src).toMatch(/onClick=\{\(\)\s*=>\s*cyRef\.current\?\.fit/)
-    expect(src).toMatch(/onClick=\{\(\)\s*=>\s*cyRef\.current\?\.center\(\)\}/)
-  })
-  it('Policies: enforcement controls render as disabled preview (ADR-056 #1, lead-04)', () => {
-    const src = readComponent('PoliciesPage')
-    // every acting control is preview/disabled — no faked working gate.
-    expect(src).toMatch(/Gate mutations/)
-    expect(src).toMatch(/preview-card-btn/)
-    expect(src).toMatch(/disabled/)
-  })
-  it('Inspector: Owners tab wired or disabled (ADR-056 #1)', () => {
-    const src = readComponent('Inspector')
-    expect(src).toMatch(/setActiveTab\(['"]owners['"]\)/)
-  })
-  it('Inspector: History tab wired or disabled (ADR-056 #1)', () => {
-    const src = readComponent('Inspector')
-    const idx = src.indexOf('History')
-    expect(idx).toBeGreaterThan(-1)
-    const window = src.slice(Math.max(0, idx - 400), idx + 100)
-    expect(window).toMatch(/aria-disabled=\{?true\}?|disabled/)
-  })
-})
-
-// ──────────────────────────────────────────────────────────────────────────
-// Web shell per-daemon profile routing (ADR-057/062, re-keyed under ADR-101)
-// ──────────────────────────────────────────────────────────────────────────
-//
-// ADR-101 — one GUI over many daemons via per-daemon profiles. The switcher
-// lists profiles discovered from ~/.neat/daemons/*.json (local) / the platform
-// list (hosted); the API base is the selected profile's `endpoint`, served at
-// the daemon ROOT (no /projects/:name prefix, no ~/.neat/projects.json). The
-// resolution chain is URL → localStorage → daemon discovery → null, with a
-// reachability probe so a stale `running` record never cold-opens onto a dead
-// endpoint (#419). AppShell owns the active PROFILE state; the project NAME is
-// the profile's label, still resolved (never a made-up 'default', #461), every
-// data-fetching consumer still gates on it, and no name is hardcoded.
-describe('Web shell per-daemon profile routing (ADR-101)', () => {
-  const REPO_ROOT = join(__dirname, '../../../..')
-  const WEB = join(REPO_ROOT, 'packages/web')
-  const APP_SHELL = join(WEB, 'app/components/AppShell.tsx')
-  const TOPBAR = join(WEB, 'app/components/TopBar.tsx')
-  const RESOLVER = join(WEB, 'lib/resolve-project.ts')
-  const API_DIR = join(WEB, 'app/api')
-
-  function readSrc(p: string): string {
-    return readFileSync(p, 'utf8')
-  }
-  function walkRoutes(dir: string, files: string[] = []): string[] {
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry)
-      const st = statSync(full)
-      if (st.isDirectory()) walkRoutes(full, files)
-      else if (entry === 'route.ts') files.push(full)
-    }
-    return files
-  }
-
-  // ADR-101 — the URL/localStorage keys stay project NAMES (the profile's
-  // label, web-multi-project §2.4); only what they resolve *to* changes (a
-  // discovered, reachable profile, not a /projects entry).
-  it('AppShell.tsx reads the project label from URL → localStorage (web-multi-project §2.4, ADR-101)', () => {
-    const src = readSrc(APP_SHELL)
-    expect(src).toMatch(/URLSearchParams[\s\S]*?get\(['"]project['"]\)/)
-    expect(src).toMatch(/neat:lastProject/)
-  })
-
-  it('AppShell.tsx resolves the active profile from daemon discovery, reachability-confirmed (ADR-101, #419)', () => {
-    const src = readSrc(APP_SHELL)
-    // Step 3 is the daemon-discovery enumerator (/api/profiles), not the old
-    // GET /projects registry list. `authedFetch` is acceptable — it's the thin
-    // bearer-attaching wrapper.
-    expect(src).toMatch(/(authed)?[Ff]etch\(['"]\/api\/profiles['"]\)/)
-    // Resolution is a pure, unit-testable selector shared with IncidentsClient
-    // (lib/resolve-project.ts). It confirms reachability before auto-selecting
-    // so a stale `running` record never cold-opens onto a dead endpoint (#419).
-    expect(src).toMatch(/resolveProfile/)
-    const resolver = readSrc(RESOLVER)
-    expect(resolver).toMatch(/isReachable/)
-    // Status is the daemon record's liveness (`running | stopped`), NOT ADR-051's
-    // `active | paused | broken` — a `stopped` daemon is never auto-selected.
-    expect(resolver).toMatch(/status\s*===\s*['"]stopped['"]/)
-  })
-
-  it('resolution yields null on empty discovery — no made-up "default" (#461, web-multi-project rule 2 amendment)', () => {
-    const resolver = readSrc(RESOLVER)
-    // The selector never invents a project name; empty/unreachable discovery
-    // resolves to null and the shell shows its no-project state instead of
-    // firing requests that can only fail.
-    expect(resolver).toMatch(/return null/)
-    expect(resolver).not.toMatch(/return\s+['"]default['"]/)
-    // AppShell models unresolved as null and owns the PROFILE state (ADR-101).
-    expect(readSrc(APP_SHELL)).toMatch(/useState<Profile \| null>/)
-  })
-
-  it('every project-scoped consumer gates its data effects on a resolved project (#461)', () => {
-    const consumers = ['GraphCanvas', 'Inspector', 'StatusBar', 'Rail', 'TopBar']
-    const offenders: string[] = []
-    for (const c of consumers) {
-      const src = readSrc(join(WEB, `app/components/${c}.tsx`))
-      if (!/!project\b/.test(src)) {
-        offenders.push(`${c}.tsx never checks for an unresolved (null) project`)
-      }
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
-  it('Project change triggers data refresh — every component using project re-fetches (ADR-057 #3)', () => {
-    const components = ['GraphCanvas', 'Inspector', 'StatusBar', 'Rail']
-    const offenders: string[] = []
-    for (const c of components) {
-      const src = readSrc(join(WEB, `app/components/${c}.tsx`))
-      const re = /useEffect\([\s\S]*?,\s*\[[^\]]*\bproject\b[^\]]*\]/
-      if (!re.test(src)) {
-        offenders.push(`${c}.tsx does not depend on project in any useEffect`)
-      }
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
-  // The web workspace owns the behavioral test (its own vitest run); this
-  // confirms the profile-resolution test is in place.
-  it('Profile-resolution test exists in packages/web/test/ (ADR-101 enforcement)', () => {
-    const testFile = join(WEB, 'test/single-project-resolution.test.tsx')
-    expect(existsSync(testFile), `expected ${testFile} to exist`).toBe(true)
-    const src = readSrc(testFile)
-    expect(src).toMatch(/resolveProfile/)
-  })
-
-  // The switcher writes the active profile's label to the URL so the view is
-  // shareable/bookmarkable (web-multi-project rule 4 / §2.4 — the key stays a
-  // name).
-  it('AppShell.tsx writes the active profile label to the URL (web-multi-project rule 4)', () => {
-    const src = readSrc(APP_SHELL)
-    expect(src).toMatch(/searchParams\.set\(['"]project['"]/)
-  })
-
-  it('Every API proxy route targets the profile endpoint at the daemon root — no /projects/:name prefix (ADR-101)', () => {
-    // /api/config is the auth-mode negotiation surface (ADR-073 §3a); /api/
-    // profiles is the discovery enumerator itself. Neither carries a per-call
-    // profile label, but both still resolve the daemon endpoint via the proxy
-    // (discoverProfiles), never a hardcoded base.
-    const offenders: string[] = []
-    for (const f of walkRoutes(API_DIR)) {
-      const src = readSrc(f)
-      // ADR-101 — a daemon serves its one project at the root, so no route may
-      // build a `/projects/:name` path segment in CODE. Skip comment lines so a
-      // route is free to *describe* the dropped prefix.
-      const codeLines = src
-        .split('\n')
-        .filter((l) => {
-          const t = l.trim()
-          return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*')
-        })
-        .join('\n')
-      if (/\/projects\/\$\{/.test(codeLines) || /['"`]\/projects\//.test(codeLines)) {
-        offenders.push(`${f} still builds a /projects/:name path (ADR-101 drops the prefix)`)
-      }
-      // Every route resolves the daemon endpoint through the profile proxy
-      // (proxyProfile / endpointForProject / discoverProfiles) — the API base
-      // IS the selected profile's endpoint, not a single hardcoded base.
-      if (!/proxyProfile|endpointForProject|discoverProfiles/.test(src)) {
-        offenders.push(`${f} does not resolve the daemon endpoint via the profile proxy`)
-      }
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
-  it('The proxy drops the single NEAT_CORE_URL base for per-daemon discovery (ADR-101)', () => {
-    const proxy = readSrc(join(WEB, 'lib/proxy.ts'))
-    // The API base is the discovered profile's endpoint, not a single env URL.
-    expect(proxy).toMatch(/daemons/)
-    expect(proxy).toMatch(/discoverProfiles/)
-    expect(proxy).not.toMatch(/NEAT_CORE_URL/)
-    // No /projects/:name prefix is ever built by the proxy helpers.
-    expect(proxy).not.toMatch(/\/projects\/\$\{/)
-  })
-
-  it('TopBar.tsx renders the active profile name visibly (web-shell §3)', () => {
-    const src = readSrc(TOPBAR)
-    // `{project}` or the unresolved-state fallback `{project ?? '…'}` (#461).
-    expect(src).toMatch(/\{project(\s*\?\?[^}]*)?\}/)
-  })
-
-  it('TopBar.tsx renders the per-daemon profile switcher (web-shell §3, ADR-101)', () => {
-    const src = readSrc(TOPBAR)
-    // The switcher lists discovered profiles and selecting one calls back into
-    // AppShell (a real control, #26) — it is no longer a static breadcrumb.
-    expect(src).toMatch(/profiles\b/)
-    expect(src).toMatch(/onSelectProfile/)
-    // Status is the daemon's `running | stopped` liveness, not registry health.
-    expect(src).toMatch(/stopped/)
-  })
-
-  it('No hardcoded project names (medusa, neat, demo) in branching logic under packages/web/app/components/ or packages/web/lib/ (ADR-057 #8)', () => {
-    const offenders: string[] = []
-    const dirs = [join(WEB, 'app/components'), join(WEB, 'lib')]
-    const re = /['"](medusa|demo)['"]/
-    function walk(dir: string, files: string[] = []): string[] {
-      for (const entry of readdirSync(dir)) {
-        const full = join(dir, entry)
-        const st = statSync(full)
-        if (st.isDirectory()) walk(full, files)
-        else if (full.endsWith('.ts') || full.endsWith('.tsx')) files.push(full)
-      }
-      return files
-    }
-    for (const dir of dirs) {
-      for (const f of walk(dir)) {
-        if (f.endsWith('/fixtures.ts')) continue
-        const src = readSrc(f)
-        src.split('\n').forEach((line, i) => {
-          if (
-            re.test(line) &&
-            !line.includes('//') &&
-            !line.includes('coming') &&
-            !line.includes('aria-label') &&
-            !line.trim().startsWith('*')
-          ) {
-            offenders.push(`${f}:${i + 1}: ${line.trim()}`)
-          }
-        })
-      }
-    }
-    expect(offenders, offenders.join('\n')).toEqual([])
-  })
-
-  // ADR-062 — AppShell renders client-only. The two ADR-057 #2a SSR-safety
-  // todos this replaces are superseded; with no SSR pass over AppShell the
-  // byte-identical-initial-state constraint no longer binds, so guarding
-  // useState lazy initializers and useRef initial values against browser-API
-  // reads is moot. What we guard instead is the client-only boundary itself.
-  //
-  // 2026-05-11 amendment extends §4 to /incidents/page.tsx — same shape,
-  // same fix. The scan loops over every known client-only mount.
-  it('client-only page mounts use dynamic({ ssr: false }) (ADR-062 §4)', () => {
-    const paths = [join(WEB, 'app/page.tsx'), join(WEB, 'app/incidents/page.tsx')]
-    for (const p of paths) {
-      const src = readSrc(p)
-      expect(src, p).toMatch(/from\s+['"]next\/dynamic['"]/)
-      expect(src, p).toMatch(/\bdynamic\s*\(/)
-      expect(src, p).toMatch(/ssr\s*:\s*false/)
-    }
-  })
-})
-
-// ──────────────────────────────────────────────────────────────────────────
-// Web shell debugging surface (ADR-058)
-// ──────────────────────────────────────────────────────────────────────────
-//
-// StatusBar shows daemon + SSE connection state. No silent API failures.
-// Debug panel keyboard-shortcut toggleable. Read-only.
-describe('Web shell debugging surface (ADR-058)', () => {
-  const REPO_ROOT = join(__dirname, '../../../..')
-  const WEB = join(REPO_ROOT, 'packages/web')
-  const STATUSBAR = join(WEB, 'app/components/StatusBar.tsx')
-  const TOPBAR = join(WEB, 'app/components/TopBar.tsx')
-  const APP_SHELL = join(WEB, 'app/components/AppShell.tsx')
-  const DEBUG_PANEL = join(WEB, 'app/components/DebugPanel.tsx')
-  const PROXY_CLIENT = join(WEB, 'lib/proxy-client.ts')
-
-  function readSrc(p: string): string {
-    return readFileSync(p, 'utf8')
-  }
-
-  it('StatusBar.tsx renders an element with data-connection-state attribute (ADR-058 #1)', () => {
-    expect(readSrc(STATUSBAR)).toMatch(/data-connection-state=/)
-  })
-
-  it('StatusBar.tsx renders an element with data-sse-state attribute (ADR-058 #2)', () => {
-    expect(readSrc(STATUSBAR)).toMatch(/data-sse-state=/)
-  })
-
-  it('proxy.ts emits a toast or banner on non-2xx response (ADR-058 #3)', () => {
-    const src = readSrc(PROXY_CLIENT)
-    expect(src).toMatch(/toastBus\.emit/)
-    expect(src).toMatch(/!res\.ok/)
-  })
-
-  it('A DebugPanel.tsx (or equivalent) component file exists in packages/web/app/components/ (ADR-058 #4)', () => {
-    expect(statSync(DEBUG_PANEL).isFile()).toBe(true)
-  })
-
-  it('Debug panel toggleable via Ctrl+Shift+D / Cmd+Shift+D keyboard shortcut (ADR-058 #4)', () => {
-    const src = readSrc(APP_SHELL)
-    expect(src).toMatch(/ctrlKey[\s\S]*?metaKey[\s\S]*?shiftKey/)
-    expect(src).toMatch(/setDebugOpen/)
-  })
-
-  it('TopBar.tsx or StatusBar.tsx renders the daemon URL string (ADR-058 #5)', () => {
-    const top = readSrc(TOPBAR)
-    const bar = readSrc(STATUSBAR)
-    expect(top.includes('CORE_URL_PUBLIC') || bar.includes('CORE_URL_PUBLIC')).toBe(true)
-  })
-
-  it('DebugPanel does not include POST/PUT/DELETE buttons — read-only enforcement (ADR-058 #6)', () => {
-    const src = readSrc(DEBUG_PANEL)
-    expect(src).not.toMatch(/method\s*:\s*['"](POST|PUT|DELETE|PATCH)['"]/)
-    expect(src).not.toMatch(/fetch\([^)]*,\s*\{[^}]*method/)
-  })
-})
-
-// ──────────────────────────────────────────────────────────────────────────
-// Web UI bootstrap from neatd (ADR-059, extended by ADR-096 §5/§7)
-// ──────────────────────────────────────────────────────────────────────────
-//
-// A project's daemon makes its dashboard reachable on its own port. ADR-096 §5
-// — the web/REST ports come from the project's neat-out/daemon.json (the source
-// of truth); 6328/8080 remain the canonical fallback and NEAT_WEB_PORT still
-// overrides when there's no daemon.json. ADR-096 §7 — the heavyweight Next
-// server spawns lazily, on first open, not on every daemon start. Fail loudly
-// on collision. @neat.is/web is part of the publish-system lockstep.
-describe('Web UI bootstrap from neatd (ADR-059, ADR-096 §5/§7)', () => {
-  const REPO_ROOT = join(__dirname, '../../../..')
-  const NEATD = join(REPO_ROOT, 'packages/core/src/neatd.ts')
-  const WEB_SPAWN = join(REPO_ROOT, 'packages/core/src/web-spawn.ts')
-
-  function readSrc(p: string): string {
-    return readFileSync(p, 'utf8')
-  }
-  function readPkg(name: string): Record<string, unknown> {
-    return JSON.parse(readFileSync(join(REPO_ROOT, 'packages', name, 'package.json'), 'utf8'))
-  }
-
-  it('neatd.ts spawns a web UI child process during cmdStart (ADR-059 #1)', () => {
-    const src = readSrc(NEATD)
-    expect(src).toMatch(/spawnWebUI\(/)
-    const cmdStartIdx = src.indexOf('async function cmdStart')
-    const spawnIdx = src.indexOf('spawnWebUI(', cmdStartIdx)
-    expect(spawnIdx).toBeGreaterThan(cmdStartIdx)
-  })
-
-  it('web UI port defaults to 6328 (NEAT in T9 keypad) (ADR-059 #2)', () => {
-    expect(readSrc(WEB_SPAWN)).toMatch(/DEFAULT_WEB_PORT\s*=\s*6328/)
-  })
-
-  it('NEAT_WEB_PORT env var overrides the default port (ADR-059 #3)', () => {
-    const src = readSrc(WEB_SPAWN)
-    expect(src).toMatch(/process\.env\.NEAT_WEB_PORT/)
-    expect(src).toMatch(/NEAT_WEB_PORT[\s\S]*?DEFAULT_WEB_PORT/)
-  })
-
-  it('port collision aborts neatd with a clear error and non-zero exit (ADR-059 #4)', () => {
-    const spawn = readSrc(WEB_SPAWN)
-    expect(spawn).toMatch(/EADDRINUSE/)
-    expect(spawn).toMatch(/web UI port [^]*in use/)
-    const neatd = readSrc(NEATD)
-    expect(neatd).toMatch(/process\.exit\(3\)/)
-  })
-
-  it('spawned web UI points NEAT_API_URL at the project REST port, daemon.json first (ADR-059 #6, ADR-096 §5)', () => {
-    const src = readSrc(WEB_SPAWN)
-    expect(src).toMatch(/NEAT_API_URL/)
-    // The REST port resolves from daemon.json, then the restPort argument, then
-    // the canonical default; the URL is built from whichever wins.
-    expect(src).toMatch(/http:\/\/localhost:\$\{restPort\}/)
-    // A pre-set NEAT_API_URL still wins as an operator override.
-    expect(src).toMatch(/apiUrlEnv\s*\?\?/)
-    expect(src).toMatch(/readDaemonPorts/)
-  })
-
-  it('web UI ports resolve from neat-out/daemon.json (ADR-096 §5)', () => {
-    const src = readSrc(WEB_SPAWN)
-    expect(src).toMatch(/daemon\.json/)
-    expect(src).toMatch(/resolveWebPorts/)
-    // daemon.json is the source of truth: its web/rest ports take precedence
-    // over the env override and the restPort argument.
-    expect(src).toMatch(/daemonWeb\s*\?\?/)
-    expect(src).toMatch(/daemonRest\s*\?\?/)
-  })
-
-  it('the Next.js server spawns lazily, on first open, not on every daemon start (ADR-096 §7)', () => {
-    const src = readSrc(WEB_SPAWN)
-    // spawnWebUI binds a front listener and only spawns the child when a
-    // connection arrives (ensureStarted on the first socket).
-    expect(src).toMatch(/ensureStarted/)
-    expect(src).toMatch(/net\.createServer/)
-    // The handle exposes whether the child has actually started yet.
-    expect(src).toMatch(/started:/)
-  })
-
-  it('neatd stop / SIGTERM kills the spawned web UI process (no orphans) (ADR-059 #7)', () => {
-    const neatd = readSrc(NEATD)
-    expect(neatd).toMatch(/web\s*\?\s*web\.stop\(\)/)
-    const spawn = readSrc(WEB_SPAWN)
-    expect(spawn).toMatch(/child\.kill\(['"]SIGTERM['"]\)/)
-    expect(spawn).toMatch(/SIGKILL/)
-  })
-
-  it('@neat.is/web is no longer private:true and version-matches the lockstep (ADR-059 #8)', () => {
-    const web = readPkg('web') as { private?: boolean; version: string; publishConfig?: Record<string, unknown> }
-    expect(web.private).not.toBe(true)
-    expect(web.publishConfig).toBeTruthy()
-    const types = readPkg('types') as { version: string }
-    expect(web.version).toBe(types.version)
-  })
-
-  it('neat.is umbrella package.json includes @neat.is/web in dependencies (ADR-059 #8)', () => {
-    const umbrella = readPkg('neat.is') as { dependencies: Record<string, string> }
-    expect(umbrella.dependencies['@neat.is/web']).toBeTruthy()
-  })
-
-  it('.github/workflows/publish.yml dependency order includes @neat.is/web before neat.is (ADR-059 #8)', () => {
-    const yml = readSrc(join(REPO_ROOT, '.github/workflows/publish.yml'))
-    const webIdx = yml.indexOf('publish_one "packages/web"')
-    const umbrellaIdx = yml.indexOf('publish_one "packages/neat.is"')
-    expect(webIdx).toBeGreaterThan(-1)
-    expect(umbrellaIdx).toBeGreaterThan(webIdx)
-  })
-
-  it('scripts/publish.sh dependency order includes packages/web before packages/neat.is (ADR-059 #8)', () => {
-    const sh = readSrc(join(REPO_ROOT, 'scripts/publish.sh'))
-    const webIdx = sh.indexOf('"packages/web"')
-    const umbrellaIdx = sh.indexOf('"packages/neat.is"')
-    expect(webIdx).toBeGreaterThan(-1)
-    expect(umbrellaIdx).toBeGreaterThan(webIdx)
   })
 })
 
@@ -10428,15 +9847,14 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     expect(cli).toMatch(/runOrchestrator/)
   })
 
-  it('ADR-073 §1 — orchestrator runs discovery + extract + register + apply + daemon + open + summary in order', () => {
+  it('ADR-073 §1 — orchestrator runs discovery + extract + register + apply + daemon + summary in order', () => {
     const src = readFileSync(join(__dirname, '../../src/orchestrator.ts'), 'utf8')
     const stepMarkers = [
       'Step 1: discovery',
       'Step 2: extraction',
       'Step 3: SDK install apply',
       'Step 4: daemon spawn',
-      'Step 5: browser open',
-      'Step 6: summary',
+      'Step 5: summary',
     ]
     let cursor = 0
     for (const marker of stepMarkers) {
@@ -10455,19 +9873,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     // apply branch sets apply.skipped.
     expect(orch).toMatch(/let\s+runApply\s*=\s*!opts\.noInstrument/)
     expect(orch).toMatch(/apply\.skipped\s*=\s*true/)
-  })
-
-  it('ADR-073 §1 — browser open is opt-in (`--open`); the default run and `--no-open` both skip it', () => {
-    const cli = readFileSync(join(__dirname, '../../src/cli.ts'), 'utf8')
-    const orch = readFileSync(join(__dirname, '../../src/orchestrator.ts'), 'utf8')
-    // Both flags are parsed; the local dashboard is not auto-opened.
-    expect(cli).toMatch(/--open/)
-    expect(cli).toMatch(/--no-open/)
-    expect(cli).toMatch(/out\.open\s*=\s*true/)
-    // Step 5 launches a browser only on an explicit opt-in — `opts.open` gates
-    // the open, and `--no-open` still forces the skip.
-    expect(orch).toMatch(/opts\.open/)
-    expect(orch).toMatch(/opts\.noOpen/)
   })
 
   it('ADR-073 §1 — `npx neat.is <path>` forwards through @neat.is/cli into the same orchestrator dispatch', () => {
@@ -10489,7 +9894,7 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     expect(cli).toMatch(/async\s+function\s+tryOrchestrator/)
   })
 
-  it('ADR-073 §1 — runOrchestrator wires the six-step result shape and respects --no-instrument + --no-open', async () => {
+  it('ADR-073 §1 — runOrchestrator wires the result shape and respects --no-instrument', async () => {
     const fs2 = await import('node:fs/promises')
     const os2 = await import('node:os')
     const root = await fs2.mkdtemp(join(os2.tmpdir(), 'orch-noflags-'))
@@ -10510,7 +9915,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
         project: 'orch-test',
         projectExplicit: true,
         noInstrument: true,
-        noOpen: true,
         yes: true,
         // Bail on the daemon health check fast — there's no daemon in tests.
         // The orchestrator still returns a result; daemon step lands as
@@ -10520,50 +9924,10 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
       expect(result.steps.discovery.services).toBeGreaterThanOrEqual(1)
       expect(result.steps.extraction.nodesAdded).toBeGreaterThanOrEqual(1)
       expect(result.steps.apply.skipped).toBe(true)
-      expect(result.steps.browser).toBe('skipped')
       // .gitignore line landed.
       const gi = await fs2.readFile(join(root, '.gitignore'), 'utf8').catch(() => '')
       expect(gi).toMatch(/^neat-out\/$/m)
     } finally {
-      if (prevHome === undefined) delete process.env.NEAT_HOME
-      else process.env.NEAT_HOME = prevHome
-    }
-  })
-
-  it('ADR-073 §1 — a bare run does NOT auto-open the dashboard, even in a TTY (opt-in only)', async () => {
-    // The point of the HN clean-first-run fix: `npx neat.is` must not launch a
-    // browser into the local dashboard. Force a TTY so the skip is proven by
-    // the opt-in gate (no `open` flag), not by the headless guard. No `open`
-    // is passed, so openBrowser is never reached and nothing is spawned.
-    const fs2 = await import('node:fs/promises')
-    const os2 = await import('node:os')
-    const root = await fs2.mkdtemp(join(os2.tmpdir(), 'orch-noautoopen-'))
-    await fs2.mkdir(join(root, 'svc'), { recursive: true })
-    await fs2.writeFile(
-      join(root, 'svc/package.json'),
-      JSON.stringify({ name: 'svc', main: 'index.js' }),
-    )
-    await fs2.writeFile(join(root, 'svc/index.js'), "console.log('hello')\n")
-    const prevHome = process.env.NEAT_HOME
-    const fakeHome = await fs2.mkdtemp(join(os2.tmpdir(), 'orch-home-'))
-    process.env.NEAT_HOME = fakeHome
-    const prevTTY = process.stdout.isTTY
-    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true })
-    try {
-      const { runOrchestrator } = await import('../../src/orchestrator.js')
-      const result = await runOrchestrator({
-        scanPath: root,
-        project: 'orch-noautoopen',
-        projectExplicit: true,
-        noInstrument: true,
-        // No `open` flag, `--no-open` not set — the default.
-        noOpen: false,
-        yes: true,
-        daemonReadyTimeoutMs: 200,
-      })
-      expect(result.steps.browser).toBe('skipped')
-    } finally {
-      Object.defineProperty(process.stdout, 'isTTY', { value: prevTTY, configurable: true })
       if (prevHome === undefined) delete process.env.NEAT_HOME
       else process.env.NEAT_HOME = prevHome
     }
@@ -10625,7 +9989,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
           project: 'D',
           projectExplicit: true,
           noInstrument: true,
-          noOpen: true,
           yes: true,
           daemonReadyTimeoutMs: 200,
         })
@@ -10650,7 +10013,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
           project: 'D',
           projectExplicit: true,
           noInstrument: true,
-          noOpen: true,
           yes: true,
           daemonReadyTimeoutMs: 200,
         } as const
@@ -10679,7 +10041,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
           project: 'D',
           projectExplicit: true,
           noInstrument: true,
-          noOpen: true,
           yes: true,
           daemonReadyTimeoutMs: 200,
         })
@@ -10707,15 +10068,15 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
   })
 
   // ── #377 / ADR-079 §2 — orchestrator probes ports before spawn ────────
-  // The daemon needs `:8080` (REST), `:4318` (OTLP), and `:6328` (web UI).
+  // The daemon needs `:8080` (REST) and `:4318` (OTLP).
   // When any of them is held by another process (a sibling daemon from
   // another terminal, or any unrelated listener) the spawn used to exit 1
   // with no actionable message. The probe surfaces the named port + the
   // recovery commands and exits 3 (environmental).
   describe('#377 — orchestrator probes ports before spawning the daemon', () => {
-    it('probePortsFree covers 8080, 4318, 6328', () => {
+    it('NEAT_PORTS covers 8080, 4318', () => {
       const src = readFileSync(join(__dirname, '../../src/orchestrator.ts'), 'utf8')
-      expect(src).toMatch(/NEAT_PORTS\s*=\s*\[\s*8080\s*,\s*4318\s*,\s*6328\s*\]/)
+      expect(src).toMatch(/NEAT_PORTS\s*=\s*\[\s*8080\s*,\s*4318\s*\]/)
     })
 
     it('ADR-096 — the orchestrator allocates ports (canonical first, stepping on collision) before spawning', () => {
@@ -10784,7 +10145,7 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
       const cli = readFileSync(join(__dirname, '../../src/cli.ts'), 'utf8')
       expect(cli).toMatch(/exit codes/)
       expect(cli).toMatch(/3\s+environmental/)
-      expect(cli).toMatch(/8080\s*\/\s*4318\s*\/\s*6328/)
+      expect(cli).toMatch(/8080\s*\/\s*4318/)
     })
   })
 
@@ -10812,7 +10173,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
       expect(yml).toMatch(/NEAT_AUTH_TOKEN/)
       expect(yml).toMatch(/"8080:8080"/)
       expect(yml).toMatch(/"4318:4318"/)
-      expect(yml).toMatch(/"6328:6328"/)
       expect(yml).toMatch(/ghcr\.io\/neat-technologies\/neat/)
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -14200,7 +13560,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'bundle install' })
     })
 
-    it('ADR-186 — a Go service surfaces `go mod download` instead of spawning npm', async () => {
+    it('ADR-186: a Go service surfaces `go mod tidy` instead of spawning npm', async () => {
       const fs2 = await import('node:fs/promises')
       const os2 = await import('node:os')
       const { applyInstallersOver } = await import('../../src/orchestrator.js')
@@ -14214,10 +13574,16 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
         } as Awaited<ReturnType<typeof import('../../src/extract/services.js').discoverServices>>[number],
       ]
       const runInstall = vi.fn()
-      const tally = await applyInstallersOver(services, 'demo', { runInstall })
+      // The default Go path attaches by eBPF (ADR-290): nothing staged, nothing run.
+      const attached = await applyInstallersOver(services, 'demo', { runInstall })
+      expect(runInstall).not.toHaveBeenCalled()
+      expect(attached.goAttach).toBe(1)
+      expect(attached.dependencyInstructions).toEqual([])
+      // Under --source-edit the go.mod edit resolves through the Go toolchain, never npm.
+      const tally = await applyInstallersOver(services, 'demo', { runInstall, sourceEdit: true })
       expect(runInstall).not.toHaveBeenCalled()
       expect(tally.packageManagerInstalls).toEqual([])
-      expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'go mod download' })
+      expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'go mod tidy' })
     })
   })
 
@@ -14846,7 +14212,7 @@ describe('every package that runs vitest sandboxes NEAT_HOME', () => {
 
   // Packages whose `test` script runs vitest. Anything here can reach the
   // registry through core, and anything that can, eventually does.
-  const vitestPackages = ['core', 'mcp', 'web', 'types', 'vscode', 'instrumentation-registry']
+  const vitestPackages = ['core', 'mcp', 'types', 'vscode', 'instrumentation-registry']
 
   it('the shared setup exists and points NEAT_HOME somewhere that is not the real home', async () => {
     const fs = await import('node:fs/promises')

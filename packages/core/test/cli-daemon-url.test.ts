@@ -72,7 +72,7 @@ async function writeDaemonRecord(over: Partial<DaemonRecord> = {}): Promise<void
     projectPath: '/tmp/harvest',
     pid: DEAD_PID,
     status: 'running',
-    ports: { rest: 8123, otlp: 4319, web: 6329 },
+    ports: { rest: 8123, otlp: 4319 },
     startedAt: '2026-06-27T00:00:00.000Z',
     neatVersion: '0.4.19',
     ...over,
@@ -161,7 +161,7 @@ describe('resolveClientTarget — profile precedence (client-profiles.md §3)', 
 
 describe('resolveClientTarget — sole-daemon shortcut for a bare verb (#1381)', () => {
   it('resolves the one running daemon when the cwd names no project', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     expect(await resolveClientTarget({})).toEqual({
       endpoint: 'http://localhost:8098',
       source: 'sole-daemon',
@@ -169,18 +169,18 @@ describe('resolveClientTarget — sole-daemon shortcut for a bare verb (#1381)',
   })
 
   it('does not fire for a non-live daemon record — falls to loopback', async () => {
-    await writeDaemonRecord({ project: 'dead', pid: DEAD_PID, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'dead', pid: DEAD_PID, ports: { rest: 8098, otlp: 4318 } })
     expect((await resolveClientTarget({})).source).toBe('default')
   })
 
   it('falls to loopback when several daemons are running (ambiguous)', async () => {
-    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
-    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320, web: 6330 } })
+    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
+    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320 } })
     expect(await resolveClientTarget({})).toEqual({ endpoint: 'http://localhost:8080', source: 'default' })
   })
 
   it('an env pin still wins over the sole-daemon shortcut', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     process.env.NEAT_API_URL = 'http://pin.example:9000'
     expect((await resolveClientTarget({})).source).toBe('env')
   })
@@ -192,8 +192,8 @@ describe('loopbackResolutionHint (#1381)', () => {
   })
 
   it('names the running daemons and the fixes when several are up', async () => {
-    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
-    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320, web: 6330 } })
+    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
+    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320 } })
     const hint = await loopbackResolutionHint()
     expect(hint).toMatch(/several daemons are running/)
     expect(hint).toContain('http://localhost:8098')
@@ -202,7 +202,7 @@ describe('loopbackResolutionHint (#1381)', () => {
   })
 
   it('returns nothing when exactly one is running (the shortcut handles it)', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     expect(await loopbackResolutionHint()).toBeUndefined()
   })
 })
