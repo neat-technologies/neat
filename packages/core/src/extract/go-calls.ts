@@ -66,6 +66,24 @@ export function goPackageDir(relPath: string): string {
   return dir === '.' ? '' : dir
 }
 
+/**
+ * Whether a file's build constraint excludes it from every build: `//go:build ignore`
+ * (or the older `// +build ignore`), the convention for generators and examples kept
+ * beside a package. Such a file is not part of the package: its `package` clause, its
+ * functions and its types say nothing about what the package's importers call.
+ */
+export function goBuildIgnored(content: string): boolean {
+  for (const raw of content.split('\n')) {
+    const line = raw.trim()
+    if (line === '' || (line.startsWith('//') && !/^\/\/\s*(go:build|\+build)\b/.test(line))) continue
+    const m = line.match(/^\/\/\s*(?:go:build|\+build)\s+(.*)$/)
+    if (!m) return false
+    // `ignore` as a term that isn't negated.
+    if (/(^|[\s(&|,])ignore($|[\s)&|,])/.test(m[1]!) && !/!\s*ignore\b/.test(m[1]!)) return true
+  }
+  return false
+}
+
 /** Index a module's (or a service's) Go files: per-package functions, methods and struct types. */
 export function buildGoModuleIndex(
   modulePath: string | null,
@@ -74,7 +92,14 @@ export function buildGoModuleIndex(
 ): GoModuleIndex {
   const packages = new Map<string, GoPackage>()
   const symbols = new Map<string, GoSymbolRef[]>()
+  // Every package clause name a package's built files declare: one name binds, two
+  // (a mismatch NEAT can't settle without the build) bind nothing.
+  const names = new Map<GoPackage, Set<string>>()
   for (const f of files) {
+    if (goBuildIgnored(f.content)) {
+      symbols.set(f.relPath, [])
+      continue
+    }
     const dir = goPackageDir(f.relPath)
     let pkg = packages.get(dir)
     if (!pkg) {
@@ -83,7 +108,7 @@ export function buildGoModuleIndex(
     }
     const clause = f.root.namedChildren.find((n) => n.type === 'package_clause')
     const name = clause?.namedChildren.find((n) => n.type === 'package_identifier')?.text ?? null
-    if (name && !name.endsWith('_test')) pkg.name ??= name
+    if (name && !name.endsWith('_test')) names.set(pkg, (names.get(pkg) ?? new Set()).add(name))
     const refs: GoSymbolRef[] = []
     for (const { def, disambiguator } of disambiguate(collectGoSymbolDefs(f.root))) {
       const sid = idFor(f.relPath, def.qualname, disambiguator)
@@ -101,6 +126,7 @@ export function buildGoModuleIndex(
       }
     }
   }
+  for (const [pkg, set] of names) pkg.name = set.size === 1 ? [...set][0]! : null
   return { modulePath, packages, symbols }
 }
 

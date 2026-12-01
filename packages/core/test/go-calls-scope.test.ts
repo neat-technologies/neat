@@ -10,6 +10,7 @@ import { foldAliases } from '../src/advisories/normalize.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
+import { goBuildIgnored } from '../src/extract/go-calls.js'
 import { splitAdvisorySymbol } from '../src/security/fix-diff-targets.js'
 import { buildSecurityCard } from '../src/security-card.js'
 
@@ -288,5 +289,76 @@ describe('Go reachability cards on shapes that used to guess', () => {
     const app = ['package main', '', 'import "example.com/gone"', '', 'func main() { gone.F() }', ''].join('\n')
     const { g } = await withModule('example.com/other', 'v1.0.0', app, { 'go.mod': 'module example.com/other\n', 'o.go': 'package other\n\nfunc F() {}\n' })
     expect(callsFrom(g, main('main'))).toEqual([])
+  })
+
+  const dsymOf = (g: NeatGraph, dep: string, file: string, q: string) => {
+    let id = ''
+    g.forEachOutNeighbor(dep, (n, a) => {
+      const s = a as { relPath?: string; qualname?: string }
+      if (s.relPath === file && s.qualname === q) id = n
+    })
+    expect(id).not.toBe('')
+    return id
+  }
+
+  it('takes the package name from built files only, not a //go:build ignore generator', async () => {
+    const MOD = 'example.com/genfirst'
+    const app = [
+      'package main',
+      '',
+      `import "${MOD}"`,
+      '',
+      'type T struct{}',
+      '',
+      'func (T) F() {}',
+      '',
+      'var main = T{}',
+      '',
+      'func run() {',
+      '\tmain.F()',
+      '\tlib.F()',
+      '}',
+      '',
+    ].join('\n')
+    const { g, dep } = await withModule(MOD, 'v1.0.0', app, {
+      'go.mod': `module ${MOD}\n`,
+      'a_gen.go': '//go:build ignore\n\npackage main\n\nfunc main() {}\n\nfunc F() {}\n',
+      'lib.go': 'package lib\n\nfunc F() {}\n',
+    })
+    // `main.F()` is a method on a package var, which stays unresolved; only `lib.F()`
+    // reaches the module, and nothing reaches the generator's F.
+    expect(callsFrom(g, main('run'))).toEqual([dsymOf(g, dep, 'lib.go', 'F')])
+  })
+
+  it('binds nothing when the built files disagree on the package name', async () => {
+    const MOD = 'example.com/split'
+    const app = ['package main', '', `import "${MOD}"`, '', 'func run() { lib.F(); other.G() }', ''].join('\n')
+    const { g } = await withModule(MOD, 'v1.0.0', app, {
+      'go.mod': `module ${MOD}\n`,
+      'a.go': 'package lib\n\nfunc F() {}\n',
+      'b.go': 'package other\n\nfunc G() {}\n',
+    })
+    expect(callsFrom(g, main('run'))).toEqual([])
+  })
+
+  it('applies the same rule to packages inside the module', async () => {
+    const root = await tree({
+      'go.mod': 'module example.com/shop\n\ngo 1.22\n',
+      'main.go': 'package main\n\nimport "example.com/shop/lib"\n\nfunc main() { lib.F() }\n',
+      'lib/gen.go': '// +build ignore\n\npackage main\n\nfunc F() {}\n',
+      'lib/lib.go': 'package lib\n\nfunc F() {}\n',
+    })
+    const g = newGraph()
+    await extractFromDirectory(g, root, { announce: false })
+    expect(callsFrom(g, main('main'))).toEqual([symbolId('shop', 'lib/lib.go', 'F')])
+  })
+
+  it('reads the build constraint before the package clause', () => {
+    expect(goBuildIgnored('//go:build ignore\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('// Copyright\n\n// +build ignore\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('//go:build ignore && linux\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('//go:build !ignore\n\npackage main\n')).toBe(false)
+    expect(goBuildIgnored('//go:build linux\n\npackage main\n')).toBe(false)
+    expect(goBuildIgnored('package main\n\n//go:build ignore\n')).toBe(false)
   })
 })
