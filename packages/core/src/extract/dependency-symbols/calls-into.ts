@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { callOptionsOf, moduleConsts } from './call-options.js'
+import { callOptionsOf } from './call-options.js'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge, GraphNode, SymbolKind } from '@neat.is/types'
 import {
@@ -131,6 +131,8 @@ export interface PackageScope {
   dep: DependencyNode
   exports: PackageExports
   kindOf: (sid: string) => SymbolKind | null
+  // The position of a package symbol's options parameter (call-options.ts), or null.
+  optionsParamOf?: (sid: string) => number | null
 }
 
 /**
@@ -187,10 +189,9 @@ export function callsIntoPackages(
 
   const edges: GraphEdge[] = []
   const seen = new Map<string, GraphEdge>()
-  const consts = moduleConsts(root)
-  const emit = (source: string, target: string, line: number, specifier: string, call: Parser.SyntaxNode) => {
+  const emit = (source: string, target: string, line: number, specifier: string, call: Parser.SyntaxNode, pkg: string) => {
     const id = extractedEdgeId(source, target, EdgeType.CALLS)
-    const options = callOptionsOf(call, consts)
+    const options = callOptionsOf(call, scopes.get(pkg)?.optionsParamOf?.(target) ?? null)
     const prior = seen.get(id)
     if (prior) {
       // Another call site with the same caller and target: its options count too.
@@ -238,7 +239,7 @@ export function callsIntoPackages(
         const target = resolve(b, member, want)
         if (target) {
           const line = node.startPosition.row + 1
-          emit(callerAt(line), target, line, b.subpath ? `${b.pkg}/${b.subpath}` : b.pkg, node)
+          emit(callerAt(line), target, line, b.subpath ? `${b.pkg}/${b.subpath}` : b.pkg, node, b.pkg)
         }
       }
     }

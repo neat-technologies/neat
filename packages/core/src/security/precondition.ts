@@ -2,7 +2,7 @@ import type { CallOptions, CallOptionValue, GraphEdge } from '@neat.is/types'
 import { EdgeType, Provenance, isDependencySymbolId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import type { FixPreconditions, OptionGuard, OptionLiteral } from '../advisories/option-guards.js'
-import { isServiceCode } from './reachability.js'
+import { importersOf, isServiceCode } from './reachability.js'
 
 // Whether an advisory's option precondition holds at a service's call sites
 // (#1840, ADR-292 tier 1). Pure over the graph and the fix-diff's preconditions.
@@ -13,7 +13,10 @@ import { isServiceCode } from './reachability.js'
 // - 'met' when any call site that reaches the fixed code meets it;
 // - 'unchecked' when none meets it but some site's options can't be read, or the
 //   advisory isn't gated (a hunk with no guard), or there are no preconditions;
-// - 'unmet' only when every reaching call site was read and fails every hunk.
+// - 'unmet' only when every resolved call site that reaches the fixed code was read
+//   and fails every hunk, and every file importing the package has a resolved call
+//   into it (a file that imports it with no resolved call may use it in a way the
+//   extractor can't follow, a callback or a re-export, so 'unmet' isn't claimed).
 
 export type SiteVerdict = 'met' | 'unmet' | 'unreadable'
 
@@ -31,7 +34,9 @@ export interface PreconditionResult {
   guards: string
   sites: CallSitePrecondition[]
   // Why the status is 'unchecked', when it is.
-  reason?: 'not-read' | 'not-gated' | 'unreadable-call-site' | 'no-call-site'
+  reason?: 'not-read' | 'not-gated' | 'unreadable-call-site' | 'no-call-site' | 'unresolved-importer'
+  // Files that import the package but have no resolved call into it, when that is why.
+  unresolved?: string[]
 }
 
 const MAX_SITES = 10
@@ -170,5 +175,17 @@ export function evaluatePrecondition(
   const shown = sites.slice(0, MAX_SITES)
   if (sites.some((s) => s.verdict === 'met')) return { status: 'met', guards, sites: shown }
   if (sites.some((s) => s.verdict === 'unreadable')) return { status: 'unchecked', guards, sites: shown, reason: 'unreadable-call-site' }
+  const owned = new Set(graph.outNeighbors(depId).filter(isDependencySymbolId))
+  const callingFiles = new Set<string>()
+  for (const sym of owned) {
+    graph.forEachInEdge(sym, (_e, attrs, source) => {
+      const e = attrs as GraphEdge
+      if (e.type === EdgeType.CALLS && e.provenance === Provenance.EXTRACTED && isServiceCode(source, serviceName) && e.evidence?.file) callingFiles.add(e.evidence.file)
+    })
+  }
+  const unresolved = importersOf(graph, serviceName, depId)
+    .map((i) => i.file)
+    .filter((f) => !callingFiles.has(f))
+  if (unresolved.length > 0) return { status: 'unchecked', guards, sites: shown, reason: 'unresolved-importer', unresolved: [...new Set(unresolved)].sort() }
   return { status: 'unmet', guards, sites: shown }
 }

@@ -95,10 +95,14 @@ export function buildSecurityCard(
         .join(', ')
     if (precondition.status === 'unmet') {
       limits.push(
-        `The code the fix changed runs only when ${precondition.guards}. Every call site that reaches it was read and none meets that (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
+        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, and every file that imports the package has a resolved call into it (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
       )
     } else if (precondition.status === 'met') {
       limits.push(`The code the fix changed runs only when ${precondition.guards}, and that holds at ${where('met')}.`)
+    } else if (precondition.reason === 'unresolved-importer') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} the package with no call NEAT resolved, so a use there could set it.`,
+      )
     } else if (precondition.reason === 'unreadable-call-site') {
       limits.push(
         `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and the options at ${where('unreadable')} are not literals NEAT can read.`,
@@ -180,7 +184,7 @@ export function buildSecurityCard(
       path,
       observed: [],
       supporting: [],
-      ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site')
+      ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site' || precondition.reason === 'unresolved-importer')
         ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
         : {}),
       method: 'call-graph, no dataflow',

@@ -119,6 +119,7 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     expect(card.reachability.precondition?.status).toBe('unmet')
     expect(card.reachability.precondition?.sites[0]?.verdict).toBe('unmet')
     expect(card.reachability.limits.join(' ')).toContain('`comma` is set')
+    expect(card.reachability.limits.join(' ')).toContain('Every resolved call site')
     expect(card.headline).toContain('no call site does that')
   })
 
@@ -137,6 +138,26 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     const card = cardOf(await scan(await project(`const qs = require('qsx')\nfunction handle(q) {\n${calls.join('\n')}\n}\nmodule.exports = { handle }\n`)))
     expect(card.reachability.level).toBe('reachable-static')
     expect(card.reachability.precondition?.status).toBe('unchecked')
+  })
+
+  // #1863 review, point 4: a file that imports the package with no resolved call could set it.
+  it('does not claim unmet while a file imports the package with no resolved call', async () => {
+    const root = await project("const qs = require('qsx')\nfunction handle(q) {\n  return qs.parse(q)\n}\nmodule.exports = { handle }\n")
+    await fs.writeFile(path.join(root, 'other.js'), "const qs = require('qsx')\nmodule.exports = { p: qs.parse }\n")
+    const card = cardOf(await scan(root))
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.precondition?.status).toBe('unchecked')
+    expect(card.reachability.limits.join(' ')).toContain('other.js')
+  })
+
+  it('reads a mutated or passed-through options object as unreadable end to end', async () => {
+    for (const app of [
+      "const qs = require('qsx')\nfunction handle(q) {\n  const opts = {}\n  opts.comma = true\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n",
+      "const qs = require('qsx')\nfunction handle(q, opts) {\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n",
+    ]) {
+      const card = cardOf(await scan(await project(app)))
+      expect(card.reachability.level).toBe('reachable-static')
+    }
   })
 
   it('keeps reachable-static and says so when the options are not readable', async () => {
