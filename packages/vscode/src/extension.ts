@@ -6,7 +6,7 @@
 //      writing the fork's own MCP config file on Cursor/Windsurf/Kiro.
 //   2. A status-bar item backed by one call to the local daemon's `/health`.
 //
-// It renders nothing of the graph — the dashboard in `packages/web` owns that
+// It renders nothing of the graph — the hosted dashboard owns that
 // surface. This is the only file that imports `vscode`; the logic it drives
 // lives in the pure modules beside it (host / mcp-config / health), which is
 // where the unit tests point.

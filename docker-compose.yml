@@ -14,9 +14,6 @@
 #
 #   REST API   http://localhost:8080   (try /health, then /graph)
 #   OTLP       http://localhost:4318   (point your OTel SDK exporters here)
-#   Web UI     http://localhost:6328   (serves once @neat.is/web is layered
-#                                       into the image; see the Dockerfile
-#                                       note on NEAT_WEB_DISABLED)
 #
 # Snapshots and the embeddings cache persist in the `neat-out` volume across
 # restarts. To watch the pg-mismatch demo showcase instead, use
@@ -37,7 +34,6 @@ services:
     ports:
       - '8080:8080' # REST graph API
       - '4318:4318' # OTLP receiver
-      - '6328:6328' # web UI (when @neat.is/web is layered in)
     volumes:
       # EDIT THIS — left side is the codebase NEAT extracts from.
       - ./:/workspace

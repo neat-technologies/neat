@@ -34,6 +34,9 @@ function wrapSocketIoOn(kit: FacadeKit, proto: SocketProto | undefined): void {
           } as ((...x: unknown[]) => unknown) & { __neatHandlerWrapped?: boolean }
           neatListener.__neatHandlerWrapped = true
           Object.defineProperty(neatListener, 'name', { value: fn.name, configurable: true })
+          // Preserve arity so a caller that reads the listener's length (an ack
+          // arg, middleware shape) sees the original and not 0 (#1853).
+          Object.defineProperty(neatListener, 'length', { value: fn.length, configurable: true })
           return originalOn.call(this, ev, neatListener, ...rest)
         }
       }
