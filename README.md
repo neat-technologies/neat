@@ -58,7 +58,7 @@ Every edge carries a `provenance` tag so a consumer knows exactly how much weigh
 - `INFERRED` by the trace stitcher where OTel coverage has gaps. Confidence is capped.
 - `STALE` because runtime stopped speaking. Preserves the original `lastObserved`.
 
-The graph is exposed to AI agents through twenty-five MCP tools. Fifteen read the graph (`ask`, `get_root_cause`, `get_blast_radius`, `get_dependencies`, `get_observed_dependencies`, `get_incident_history`, `get_incident_card`, `get_divergences`, `get_graph_diff`, `get_recent_stale_edges`, `check_policies`, `semantic_search`, `expand`, `relate`, `gate_verdict`), six (`neat extend`) let an agent close instrumentation gaps for libraries the bundled OTel set doesn't cover, driven by a versioned [instrumentation registry](./docs/installer-scope.md), and four connect a hosted project to a provider.
+The graph is exposed to AI agents through thirty-one MCP tools by default. Twenty-one read the graph (`investigate`, `get_incident_card`, `get_incident_history`, `get_root_cause`, `ask`, `get_blast_radius`, `get_dependencies`, `get_observed_dependencies`, `expand`, `relate`, `semantic_search`, `get_graph_diff`, `get_recent_stale_edges`, `get_divergences`, `check_policies`, `policy_read`, `get_reachable_cves`, `is_reachable`, `scan_diff`, `security_fix_plan`, `gate_verdict`), six (`neat extend`) let an agent close instrumentation gaps for libraries the bundled OTel set doesn't cover, driven by a versioned [instrumentation registry](./docs/installer-scope.md), and four connect a hosted project to a provider. Six more operational reads are opt-in (`NEAT_MCP_TOOLS=ops`).
 
 ## CLI
 
@@ -210,7 +210,7 @@ The plugin lives in this repo under [`plugin/`](./plugin) and is installed strai
 packages/
   types/          shared Zod schemas: node, edge, event, result types
   core/           graph engine, tree-sitter extraction, OTel ingest, REST API, neat CLI
-  mcp/            stdio MCP server exposing the twenty-five tools to AI agents
+  mcp/            stdio MCP server exposing thirty-one default tools to AI agents
   claude-skill/   Claude Code skill metadata
   neat.is/        umbrella package
 plugin/           Claude Code plugin, bundles the MCP server, hook, and skill (repo-hosted)
