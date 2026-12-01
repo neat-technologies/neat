@@ -95,7 +95,7 @@ A divergence is one of the questions the graph answers, and the one that's harde
   → dead path, feature flag, or an unshipped branch. The declared dependency is idle.
 ```
 
-Two findings, two different bugs. The first is a call your code makes without saying so, worth knowing before it surprises you. The second is a dependency your code carries but never uses, dead weight, or a path you thought was live and isn't. Both come from comparing the same file against itself: what it says, versus what it did.
+Two findings, two different bugs. The first is a call your code makes without saying so, worth knowing before it surprises you. The second is a dependency your code carries but never uses: dead weight, or a path you thought was live and isn't. Both come from comparing the same file against itself: what it says, versus what it did.
 
 ## Policies: rules over the graph
 
@@ -104,7 +104,7 @@ Divergence reports what *is*. Policies let you assert what *should be*. A `polic
 NEAT evaluates every policy continuously as the graph changes. When an edge violates a rule, the violation is surfaced, not buried in a one-off lint run. Two surfaces expose it:
 
 - **`neat policies`** lists what's currently violating, scoped to a node with `--node`, or dry-run a change with `--hypothetical-action`.
-- **`check_policies`** hands the same answer to an AI agent over MCP, so an agent writing a new feature can see which rules it would cross and the assertions it's working within, the rules previous features, other agents, or your engineers already set.
+- **`check_policies`** hands the same answer to an AI agent over MCP, so an agent writing a new feature can see which rules it would cross and the assertions it's working within: the rules previous features, other agents, or your engineers already set.
 
 A `block` action gates promotion of a `FrontierNode` (an external host the graph has newly seen) so unsanctioned external dependencies don't quietly settle into the model. The throughline: the graph already knows your architecture, so the rules you care about become assertions over it that stay true as the system moves.
 
