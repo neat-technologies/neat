@@ -11,8 +11,9 @@ const CONNECT_VERBS = ['use', 'get', 'post', 'put', 'delete', 'patch', 'all', 'o
 // `.handle` and `.set`. Express then stops treating it as a mounted app:
 // `sub.mountpath` falls back to "/" and `sub.parent` is left unset, and the
 // layer reads `__neatHandler` (#1868). An app or router carries its own handles,
-// so its routes are already instrumented through the wrapped prototype verbs;
-// leave the object itself alone.
+// so its own routes are stamped through the wrapped verbs instead (Express 5
+// keeps those verbs on `Router.prototype`, Express 4 on the `Router` function
+// itself, and wrapConnectStyle wraps both below); leave the object itself alone.
 function isAppOrRouter(fn: unknown): boolean {
   const f = fn as { handle?: unknown; set?: unknown; stack?: unknown }
   return typeof f.handle === 'function' || typeof f.set === 'function' || Array.isArray(f.stack)
@@ -55,11 +56,20 @@ export function wrapConnectStyle(kit: FacadeKit, mod: unknown, verbs: readonly s
       }
       target.__neatVerbsWrapped = true
     }
-    type ConnectExports = { Router?: { prototype?: Record<string, unknown> }; application?: Record<string, unknown>; prototype?: Record<string, unknown> }
+    type VerbTarget = Record<string, unknown> & { __neatVerbsWrapped?: boolean }
+    type ConnectExports = { Router?: VerbTarget & { prototype?: Record<string, unknown> }; application?: Record<string, unknown>; prototype?: Record<string, unknown> }
     // ESM imports arrive as a namespace whose default export is module.exports.
     const raw = mod as ConnectExports & { default?: ConnectExports }
     const m = raw && raw.default && !raw.application && !raw.Router ? raw.default : raw
-    if (m && m.Router && m.Router.prototype) wrapTarget(m.Router.prototype)
+    if (m && m.Router) {
+      // Express 5 hangs the router verbs on `Router.prototype`; Express 4 hangs
+      // them on the `Router` function itself (a router instance's prototype is
+      // set to it), where wrapping the prototype misses them and a mounted
+      // router's routes lose their code frame. Wrap both; each is a no-op on the
+      // version that does not use it.
+      wrapTarget(m.Router.prototype)
+      wrapTarget(m.Router)
+    }
     if (m && m.application) wrapTarget(m.application)
     if (m && m.prototype) wrapTarget(m.prototype)
   } catch {
