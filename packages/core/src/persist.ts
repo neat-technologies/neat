@@ -17,7 +17,7 @@ import { canonicalEngine } from './compat.js'
 import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export interface PersistedGraph {
   schemaVersion: number
@@ -517,6 +517,15 @@ function scrubSnapshotEdges(exported: PersistedGraph['graph']): number {
   return scrubbed
 }
 
+// v11 → v12: the node union gains `AgentSessionNode`, a recorded agent coding
+// session (ADR-287), and an edge gains the optional `agentActions` a session→file
+// TOUCHED edge carries. A v11 snapshot carries neither, and the session ingest
+// mints them when recording is on, so this is a version-only bump, the same shape
+// as the v6 → v7 ServerActionNode migration. Idempotent.
+function migrateV11ToV12(payload: PersistedGraph): PersistedGraph {
+  return { ...payload, schemaVersion: 12 }
+}
+
 export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
   return migrateAndScrub(input).payload
 }
@@ -552,6 +561,9 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   }
   if (payload.schemaVersion === 10) {
     payload = migrateV10ToV11(payload)
+  }
+  if (payload.schemaVersion === 11) {
+    payload = migrateV11ToV12(payload)
   }
   if (payload.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(

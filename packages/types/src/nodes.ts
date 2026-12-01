@@ -594,6 +594,42 @@ export const DependencyNodeSchema = z.object({
 })
 export type DependencyNode = z.infer<typeof DependencyNodeSchema>
 
+// The agents whose sessions NEAT can record as a graph source (ADR-287): Claude
+// Code, Codex, or any agent that submits a session over MCP.
+export const AgentKindSchema = z.enum(['claude-code', 'codex', 'mcp'])
+export type AgentKind = z.infer<typeof AgentKindSchema>
+
+// AgentSessionNode: one recorded agent coding session (ADR-287,
+// docs/contracts/agent-sessions.md). Identified by
+// `agentSessionId(agent, sessionId)` → `session:<agent>:<sessionId>`. It links to
+// the files it read and edited via `session ──TOUCHED──▶ file` edges, keyed to
+// FileNodes already in the graph; a touch to a file extraction never saw creates
+// no edge (file-awareness.md: evidence is never fabricated). The whole layer is
+// opt-in, credential-scrubbed and local only; like DependencyNode it sits outside
+// every first-party query (isAgentSessionNodeId), so adding it moves no existing
+// answer.
+export const AgentSessionNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
+  id: z.string(),
+  type: z.literal(NodeType.AgentSessionNode),
+  agent: AgentKindSchema,
+  // The agent's own id for the session (a UUID for Claude Code and Codex).
+  sessionId: z.string(),
+  gitBranch: z.string().optional(),
+  // A short, credential-scrubbed label (Claude Code's ai-title, Codex's
+  // thread_name) when the transcript carried one. Absent otherwise.
+  title: z.string().optional(),
+  startedAt: z.string().optional(),
+  endedAt: z.string().optional(),
+  // How many tool calls / messages the session recorded, a cheap "how active".
+  messageCount: z.number().int().nonnegative().optional(),
+  // Touches whose file did not resolve to a FileNode in this graph (a file in
+  // another repo, a path outside the scan root). Counted here, never an edge, so
+  // the layer never fabricates a FileNode.
+  touchesOutsideGraph: z.number().int().nonnegative().optional(),
+})
+export type AgentSessionNode = z.infer<typeof AgentSessionNodeSchema>
+
 export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServiceNodeSchema,
   DatabaseNodeSchema,
@@ -608,5 +644,6 @@ export const GraphNodeSchema = z.discriminatedUnion('type', [
   SymbolNodeSchema,
   ServerActionNodeSchema,
   DependencyNodeSchema,
+  AgentSessionNodeSchema,
 ])
 export type GraphNode = z.infer<typeof GraphNodeSchema>

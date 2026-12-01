@@ -3,6 +3,7 @@ import Parser from 'tree-sitter'
 import JavaScript from 'tree-sitter-javascript'
 import TypeScript from 'tree-sitter-typescript'
 import Python from 'tree-sitter-python'
+import Go from 'tree-sitter-go'
 import type { GraphEdge } from '@neat.is/types'
 import {
   EdgeType,
@@ -31,6 +32,10 @@ import { declared } from '../declare.js'
 // Python uses `string_content` inside a `string` node. Either way we want the
 // raw textual content (no quotes), so we accept both.
 const STRING_LITERAL_NODE_TYPES = new Set(['string_fragment', 'string_content'])
+
+// Go has no node for a string's interior: the literal node's text carries its delimiters,
+// double quotes for an interpreted string and backticks for a raw one, so they are cut off.
+const GO_STRING_LITERAL_NODE_TYPES = new Set(['interpreted_string_literal', 'raw_string_literal'])
 
 // ADR-065 #3 — JSX external-link exclusion. Tags whose URL-attr strings are
 // user-clickable hyperlinks, not service-to-service calls.
@@ -75,6 +80,12 @@ function collectStringLiterals(
   out: { text: string; node: Parser.SyntaxNode }[],
 ): void {
   if (STRING_LITERAL_NODE_TYPES.has(node.type)) out.push({ text: node.text, node })
+  else if (GO_STRING_LITERAL_NODE_TYPES.has(node.type)) {
+    // An import path is a string literal too, and never a URL.
+    if (node.parent?.type === 'import_spec') return
+    out.push({ text: node.text.slice(1, -1), node })
+    return
+  }
   for (let i = 0; i < node.namedChildCount; i++) {
     const child = node.namedChild(i)
     if (child) collectStringLiterals(child, out)
@@ -139,8 +150,9 @@ export function callsFromSource(
 // (issue #883). The JS grammar survives *most* TypeScript files but not all;
 // symbols.ts (ADR-158), drizzle.ts, zod-shapes.ts, and actions.ts already pick
 // their grammar by extension for the same reason. `.py` stays on
-// tree-sitter-python; anything else falls back to JavaScript, matching the
-// prior behaviour for non-mapped extensions.
+// tree-sitter-python and `.go` parses through tree-sitter-go (#1828), so a Go
+// URL literal is read from a real Go tree. Anything else falls back to
+// JavaScript, matching the prior behaviour for non-mapped extensions.
 const GRAMMAR_BY_EXT: Record<string, typeof JavaScript> = {
   '.ts': TypeScript.typescript,
   '.tsx': TypeScript.tsx,
@@ -149,6 +161,7 @@ const GRAMMAR_BY_EXT: Record<string, typeof JavaScript> = {
   '.mjs': JavaScript,
   '.cjs': JavaScript,
   '.py': Python,
+  '.go': Go,
 }
 
 // One Parser per grammar, created on first use and reused across files — a
@@ -166,7 +179,7 @@ function parserForExt(ext: string, cache: Map<unknown, Parser>): Parser {
 }
 
 // HTTP CALLS via URL hostname match. Parser is picked per file extension:
-// .py uses tree-sitter-python; everything else uses tree-sitter-javascript.
+// .py uses tree-sitter-python, .go tree-sitter-go; everything else a JS-family grammar.
 //
 // File-first (file-awareness.md §1): each matched call site originates a
 // `file:<svc>:<relPath> ──CALLS──▶ target` edge plus the owning service's

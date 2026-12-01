@@ -16,7 +16,7 @@ From inside your project:
 npx neat.is
 ```
 
-That single command does everything: it discovers your services, reads your source into a graph, wires OpenTelemetry into your app, starts the NEAT daemon, and opens the dashboard. You'll see the banner, then a summary like this:
+That single command does everything: it discovers your services, reads your source into a graph, wires OpenTelemetry into your app, and starts the NEAT daemon. You'll see the banner, then a summary like this:
 
 ```
 === summary ===
@@ -31,12 +31,9 @@ graph: 18 nodes, 19 edges
   CONTAINS: 11
   IMPORTS: 2
   RUNS_ON: 2
-
-dashboard: http://localhost:6328
-running locally — open the dashboard, no token needed
 ```
 
-The dashboard opens in your browser. Running locally, it needs no login — the daemon binds to loopback only, so there's nothing to gate. (When you [run NEAT on a server](../../README.md#run-neat-on-a-server), a token guards every public interface.)
+The run stays in your terminal. Query the graph from your coding agent over NEAT's MCP server, or straight from the CLI (`neat ask ...`). Running locally, the daemon binds to loopback only and needs no login. (When you [run NEAT on a server](../../README.md#run-neat-on-a-server), a token guards every public interface.) For a visual dashboard, log in to hosted NEAT.
 
 What you're looking at is the **static graph**: every source file is a node, imports between files are edges, and the calls your code makes to databases, queues, and external hosts are extracted straight from the source. Every edge here is `EXTRACTED` — read from your code, no runtime involved yet.
 
@@ -56,7 +53,7 @@ npm start      # or your dev command — node dist/index.js, etc.
 
 Then exercise it. Hit some endpoints, run a job, click through a flow — whatever makes your code actually call its databases and external services. Each call your app makes emits an OpenTelemetry span, and NEAT attributes that span back to the exact file and line that made the call.
 
-Within a few seconds, watch the dashboard. New edges appear, tagged `OBSERVED` — these are relationships NEAT *saw happen*, not just ones it read in your source. An `OBSERVED` edge carries a `lastObserved` timestamp and a `callCount`.
+Within a few seconds, query the graph again (`neat observed-dependencies <id>`, or ask your agent). New edges appear, tagged `OBSERVED` — these are relationships NEAT *saw happen*, not just ones it read in your source. An `OBSERVED` edge carries a `lastObserved` timestamp and a `callCount`.
 
 **What produces `OBSERVED` edges.** NEAT sees what OpenTelemetry instruments. Calls that cross a boundary mint OBSERVED edges: an HTTP call from one service to another becomes a service→service `CALLS` edge, and a query through an auto-instrumented database driver (Postgres/`pg` and the other drivers in the registry) becomes a service→database `CONNECTS_TO` — each with a real call count and, for a DB, the actual host it connected to. The fullest picture comes from an app that makes real cross-service and database calls under load. A single service that does its work in-process, without crossing a network boundary, will show mostly the static graph — there's little for the runtime layer to observe — and coverage for in-process work, message queues, and GraphQL/WebSocket surfaces is expanding.
 
@@ -64,7 +61,7 @@ Within a few seconds, watch the dashboard. New edges appear, tagged `OBSERVED` �
 
 ## 3. Ask the graph
 
-Now you have what NEAT is really about: one graph holding what your code *declares* and what your system *does*, side by side. The dashboard is the easiest way in — it's already open from step 1, and it shows the live graph with both kinds of edges drawn on it. From here the graph answers a range of questions:
+Now you have what NEAT is really about: one graph holding what your code *declares* and what your system *does*, side by side. Query it from your agent over MCP, or from the CLI — one graph with both kinds of edges. From here the graph answers a range of questions:
 
 - **Divergence** — where do declared intent and observed reality part ways? The question that needs both streams at once, so it's the natural one to start with.
 - **Root cause** — a node is failing; walk the failing calls to the component that broke first, across service boundaries when the failure originated downstream.
@@ -73,7 +70,7 @@ Now you have what NEAT is really about: one graph holding what your code *declar
 
 ### Your first divergence
 
-A divergence is a place where the static graph (what your code declares) and the observed graph (what production did) don't line up. The dashboard surfaces them on the graph itself — look for the flagged edges once your app has run. Two common shapes:
+A divergence is a place where the static graph (what your code declares) and the observed graph (what production did) don't line up. `neat get-divergences` surfaces them once your app has run. Two common shapes:
 
 ```
 [missing-extracted] src/services/prices.ts ──CALLS──▶ folio-api.example.com   confidence 0.87
@@ -107,6 +104,6 @@ npx neat.is divergences --project <your-project-name>
 
 - **No `OBSERVED` edges after running your app?** Confirm your app started cleanly and that you exercised code paths that cross a boundary — an HTTP call to another service or a query through an instrumented database driver. Work that stays in-process, or runs over a transport NEAT doesn't yet instrument (message queues, GraphQL resolvers, WebSocket handlers), won't mint OBSERVED edges yet — see "What produces `OBSERVED` edges" in step 2.
 - **`npx neat.is` printed help instead of running?** You're likely on an older version. NEAT's one-command behavior ships in `neat.is@0.4.16` and later — `npx neat.is@latest` pulls the current release.
-- **Daemon won't start?** NEAT prefers `:8080` (REST), `:4318` (OTLP), and `:6328` (dashboard), but steps to the next free port when one is taken and records the port it bound in `neat-out/daemon.json` — the CLI and your instrumentation both read the live ports from there. Set `PORT` / `OTEL_PORT` / `NEAT_WEB_PORT` to pin specific ports.
+- **Daemon won't start?** NEAT prefers `:8080` (REST) and `:4318` (OTLP), but steps to the next free port when one is taken and records the port it bound in `neat-out/daemon.json` — the CLI and your instrumentation both read the live ports from there. Set `PORT` / `OTEL_PORT` to pin specific ports.
 
 More in [Troubleshooting](./troubleshooting.md).

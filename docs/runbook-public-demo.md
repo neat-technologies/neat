@@ -1,6 +1,8 @@
 # Public-read reference deployment
 
-How to bring up a NEAT instance whose dashboard is publicly readable while writes and OTel ingest stay token-gated. Targets `try.neat.is` — the reference deployment NEAT runs against the dogfood app (northsea today) so visitors land on a live graph with no auth dance.
+> **Needs rework (ADR-289, 0.13.0).** This runbook's premise is a publicly readable local **dashboard**, which was removed with the local web UI. The `NEAT_PUBLIC_READ` read-anonymous / write-authenticated split still holds at the REST and OTLP layer (one-command-cli.md §3a), so the token-gating steps below remain valid, but the visitor-facing surface is now the hosted dashboard, not a dashboard the base-repo container serves. Retarget or retire this runbook before relying on it.
+
+How to bring up a NEAT instance whose reads are publicly available while writes and OTel ingest stay token-gated. Targets `try.neat.is` — the reference deployment NEAT runs against the dogfood app (northsea today) so visitors land on a live graph with no auth dance.
 
 The shape:
 
@@ -17,7 +19,6 @@ docker run -d \
   --restart=unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -p 127.0.0.1:4318:4318 \
-  -p 127.0.0.1:6328:6328 \
   -v /var/lib/neat:/neat-out \
   -e NEAT_PUBLIC_READ=true \
   -e NEAT_AUTH_TOKEN=$NEAT_AUTH_TOKEN \
@@ -38,7 +39,6 @@ try.neat.is {
     encode gzip
     reverse_proxy /api/* 127.0.0.1:8080
     reverse_proxy /events 127.0.0.1:8080
-    reverse_proxy 127.0.0.1:6328
 }
 
 otlp.neat.is {

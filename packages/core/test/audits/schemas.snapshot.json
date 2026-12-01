@@ -111,7 +111,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -165,6 +166,27 @@
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -330,7 +352,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -389,6 +412,27 @@
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -554,7 +598,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -594,7 +639,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -648,6 +694,27 @@
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -813,7 +880,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -933,6 +1001,27 @@
                       "evidence": {
                         "_optional": {
                           "_object": {
+                            "agentActions": {
+                              "_optional": {
+                                "_array": {
+                                  "_object": {
+                                    "action": {
+                                      "_enum": [
+                                        "edited",
+                                        "read",
+                                        "wrote"
+                                      ]
+                                    },
+                                    "count": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
+                            },
                             "approximate": {
                               "_optional": "_boolean"
                             },
@@ -1098,7 +1187,8 @@
                           "INHERITS",
                           "PUBLISHES_TO",
                           "REFERENCES",
-                          "RUNS_ON"
+                          "RUNS_ON",
+                          "TOUCHED"
                         ]
                       }
                     }
@@ -1202,7 +1292,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -1324,6 +1415,27 @@
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -1489,7 +1601,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -1718,7 +1831,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -1772,6 +1886,27 @@
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -1937,7 +2072,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -1996,6 +2132,27 @@
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -2161,7 +2318,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -2201,7 +2359,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -2255,6 +2414,27 @@
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -2420,7 +2600,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -2540,6 +2721,27 @@
                 "evidence": {
                   "_optional": {
                     "_object": {
+                      "agentActions": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "action": {
+                                "_enum": [
+                                  "edited",
+                                  "read",
+                                  "wrote"
+                                ]
+                              },
+                              "count": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
                       "approximate": {
                         "_optional": "_boolean"
                       },
@@ -2705,7 +2907,8 @@
                     "INHERITS",
                     "PUBLISHES_TO",
                     "REFERENCES",
-                    "RUNS_ON"
+                    "RUNS_ON",
+                    "TOUCHED"
                   ]
                 }
               }
@@ -2809,7 +3012,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -2931,6 +3135,27 @@
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -3096,7 +3321,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -3259,7 +3485,8 @@
       "INHERITS",
       "PUBLISHES_TO",
       "REFERENCES",
-      "RUNS_ON"
+      "RUNS_ON",
+      "TOUCHED"
     ]
   },
   "ErrorEventSchema": {
@@ -3390,6 +3617,27 @@
       "evidence": {
         "_optional": {
           "_object": {
+            "agentActions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "action": {
+                      "_enum": [
+                        "edited",
+                        "read",
+                        "wrote"
+                      ]
+                    },
+                    "count": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
             "approximate": {
               "_optional": "_boolean"
             },
@@ -3555,7 +3803,8 @@
           "INHERITS",
           "PUBLISHES_TO",
           "REFERENCES",
-          "RUNS_ON"
+          "RUNS_ON",
+          "TOUCHED"
         ]
       }
     }
@@ -4385,6 +4634,59 @@
             },
             "version": "_string"
           }
+        },
+        "AgentSessionNode": {
+          "_object": {
+            "agent": {
+              "_enum": [
+                "claude-code",
+                "codex",
+                "mcp"
+              ]
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
+            "endedAt": {
+              "_optional": "_string"
+            },
+            "gitBranch": {
+              "_optional": "_string"
+            },
+            "id": "_string",
+            "messageCount": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "sessionId": "_string",
+            "startedAt": {
+              "_optional": "_string"
+            },
+            "title": {
+              "_optional": "_string"
+            },
+            "touchesOutsideGraph": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "type": {
+              "_literal": "AgentSessionNode"
+            }
+          }
         }
       }
     }
@@ -5057,6 +5359,7 @@
   },
   "NodeTypeSchema": {
     "_enum": [
+      "AgentSessionNode",
       "ConfigNode",
       "DatabaseNode",
       "DependencyNode",
@@ -5119,11 +5422,13 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         },
                         "fromNodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -5141,6 +5446,7 @@
                         },
                         "toNodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -5193,7 +5499,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         },
                         "required": {
@@ -5235,6 +5542,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -5273,6 +5581,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -5301,6 +5610,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -5609,7 +5919,8 @@
                 "INHERITS",
                 "PUBLISHES_TO",
                 "REFERENCES",
-                "RUNS_ON"
+                "RUNS_ON",
+                "TOUCHED"
               ]
             },
             "nodeId": "_string",

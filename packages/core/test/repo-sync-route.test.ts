@@ -126,7 +126,7 @@ describe('POST /repo-sync', () => {
 // making the daemon go back and ask it again.
 describe('POST /repo-sync on a hosted daemon', () => {
   const ENV = ['NEAT_HOME', 'HOST', 'PORT', 'OTEL_PORT', 'NEAT_AUTH_TOKEN', 'NEAT_OTEL_TOKEN', 'NEAT_CP_URL',
-    'NEAT_CP_PROJECT_ID', 'NEAT_PROJECT', 'NEAT_PROJECT_PATH', 'NEAT_WEB_DISABLED', 'NEAT_WEB_PORT']
+    'NEAT_CP_PROJECT_ID', 'NEAT_PROJECT', 'NEAT_PROJECT_PATH']
   const pending: Array<() => Promise<void>> = []
   afterEach(async () => {
     while (pending.length > 0) await pending.pop()!().catch(() => {})
@@ -157,7 +157,6 @@ describe('POST /repo-sync on a hosted daemon', () => {
     Object.assign(process.env, {
       NEAT_HOME: home,
       HOST: '127.0.0.1',
-      NEAT_WEB_DISABLED: '1',
       NEAT_AUTH_TOKEN: 'daemon-token',
       NEAT_CP_URL: cpUrl,
       NEAT_CP_PROJECT_ID: 'prj_1',

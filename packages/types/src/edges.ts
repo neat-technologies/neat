@@ -28,6 +28,7 @@ export const EdgeTypeSchema = z.enum([
   EdgeType.INHERITS,
   EdgeType.IMPLEMENTS,
   EdgeType.REFERENCES,
+  EdgeType.TOUCHED,
 ])
 
 // Static-extraction evidence for an EXTRACTED edge (ADR-029, contract #5).
@@ -72,6 +73,13 @@ export const EdgeEvidenceSchema = z.object({
   // `file ──IMPORTS──▶ dep:` edge.
   specifier: z.string().optional(),
   bindings: z.array(z.string()).optional(),
+  // What an agent session did to a file (ADR-287, agent-sessions.md): the
+  // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
+  // edited / wrote, each with how many tool calls carried it. Present only on a
+  // TOUCHED edge; absent on every other edge.
+  agentActions: z
+    .array(z.object({ action: z.enum(['read', 'edited', 'wrote']), count: z.number().int().positive() }))
+    .optional(),
 })
 export type EdgeEvidence = z.infer<typeof EdgeEvidenceSchema>
 

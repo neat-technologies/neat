@@ -80,8 +80,8 @@ function formatDivergence(d: Divergence): string {
 //
 // Symbol grain, server routes, and the ORM data axis extract for many
 // languages; outbound HTTP client call recognition (calls/http.ts,
-// calls/route-match.ts) reads JS/TS only. So a caller written in any other
-// language mints no client→route CALLS edge, and its cross-service topology
+// calls/route-match.ts) reads JS/TS and Go, and Java through java-calls.ts. A
+// caller written in any other language mints no client→route CALLS edge, and its cross-service topology
 // comes from the OBSERVED layer instead. That degradation is graceful but
 // silent — a reader can't tell "thin because no such calls" from "thin
 // because the recognizer skipped this language". This block names it: per

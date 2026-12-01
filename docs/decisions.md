@@ -6417,3 +6417,126 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 - A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
 - `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
 
+## ADR-287 - Agent sessions as a graph source
+
+**Status:** Proposed. Lands in 0.13.0.
+**Contract:** `docs/contracts/agent-sessions.md`
+
+### Context
+
+NEAT does the investigation for a coding agent so the agent can spend its effort on the code. The agent's own work has been invisible to the graph: which sessions touched which files, and what they did, lived only in each agent's local transcript. Making that a source lets the graph answer "which agent sessions touched this file or symbol, and what did they do", from the same model that already carries code and runtime.
+
+The transcripts already exist locally, in two shapes reproduced before this record:
+
+- Claude Code writes one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`, one JSON object per line. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), and each line carries `sessionId`, `cwd`, `gitBranch` and `timestamp`.
+- Codex keeps a SQLite store in current versions (`~/.codex/thread_history_*.sqlite`, table `thread_items`, `item_type` including `fileChange`, `commandExecution`, `mcpToolCall`); older and archived sessions are `rollout-*.jsonl` (`{timestamp, ordinal, type, payload}`).
+
+### Decision (Deniz's rulings, 2026-11-29, recorded as stated)
+
+- Sources: Claude Code, Codex, and any agent over MCP.
+- Store the full transcript.
+- Always run the credential scrub.
+- Recording is opt-in: off until the user turns it on.
+- Transcripts stay local only.
+- Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default this record flags, not a ruling.
+
+### Mechanism
+
+1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`; no absolute path (the working directory) is stored.
+2. **A touch is an edge.** `session ──TOUCHED──▶ file`, EXTRACTED (read deterministically from the transcript), with the per-file read / edited / wrote counts in `evidence.agentActions`. A touch links only to a FileNode already in the graph; a touch to a file extraction never saw is counted on the node, never an edge, so the layer fabricates no FileNode.
+3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`, including the healthy-baseline hop distance. Divergences, root cause, blast radius, policies and incidents answer exactly as before. The layer-isolation test asserts this by running blast radius and root cause over a graph before and after a session is ingested, and by checking that neither a session nor a shared dependency bridges two services in the hop distance.
+4. **Opt-in at read time.** The ingest reads the enable flag before it opens `~/.claude` or `~/.codex`; with recording off, nothing is read.
+5. **Scrub and `.env`.** Every stored string passes the credential scrub. The model stores paths and action counts, never file contents, so an `.env` read is a path-only touch.
+6. **Retention and local-only.** A session past the window is not ingested; an existing session node past it is expired. NEAT expires its own nodes only and never deletes a transcript it read. Session nodes and edges are local only.
+7. **Surface (lands in PR 2).** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
+
+### Flagged for Deniz
+
+- The 30-day retention default is a default, not a ruling.
+- File grain lands first; symbol-grain touches (an edit's line range resolved to a SymbolNode) are a later addition.
+
+### Consequences
+
+- The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
+- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
+- Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.
+
+## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
+
+**Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives the seven web-only contracts `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md`, `web-completeness.md` and `web-debugging.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`, `project-daemon.md`, `client-profiles.md`, `logs.md` and `frontend-api.md`. `frontend-api.md` (ADR-051) was briefly archived and is restored: the `/events` SSE stream, the locked event taxonomy and `/projects` are daemon surfaces the hosted dashboard and any read client consume, not web-only, so only its web-UI clauses are stripped.
+
+### Context
+
+NEAT shipped a local Next.js dashboard (`packages/web`, ADR-059) that `neatd start` spawned beside the daemon, reachable on port 6328. For 0.13.0 the visual dashboard moves to hosted (neat-infra's hosted-web, which neat-14 owns), and the local surface is removed. Local NEAT is CLI-first and agent-first: an operator reads the graph from their coding agent over the MCP server (`neat skill --apply`) or straight from the CLI (`neat ask`), and ships through GitHub (`neat-action`, the gate). `npx neat.is` no longer opens a browser.
+
+### Decision
+
+1. **The package and its spawn are deleted.** `packages/web` and `packages/core/src/web-spawn.ts` are removed; `neatd` no longer spawns a web child; the orchestrator's browser-open step and its `--open` / `--no-open` flags are gone. `neat login --browser`, the hosted login, stays.
+2. **The daemon record's `ports.web` is removed from what NEAT writes, and readers stay tolerant.** An old `daemon.json` that still carries `ports.web` is read, never rejected; the field is ignored. The rest and otlp base offsets and the port stride do not change, so an existing project's rest and otlp ports do not move on upgrade, and no `daemon.json` migration is needed beyond the tolerant read.
+3. **`NEAT_WEB_DISABLED` is removed** from core, the Dockerfile, docker-compose, the e2e scripts and the tests. Hosted (neat-infra) still sets it on tenant daemons; with the web child gone, core ignores it and it is inert.
+4. **`@neat.is/web` leaves the publish lockstep.** The version-locked set goes from seven packages to six (`contracts.test.ts` asserts six), and the ADR-064 built-standalone-server assertion in `publish.yml` is removed. The npm package is deprecated after release (Deniz's step, `npm deprecate`), not unpublished, so an old `npm install -g neat.is` still resolves while the umbrella no longer depends on it.
+5. **The seven web-only contracts are archived** under `docs/contracts/archive/`, their `contracts.md` index rows repointed with a retired status, the way the autonomous-remediation contract was (ADR-217). `frontend-api.md` is not among them: its `/events` SSE surface is daemon-served and hosted-read, so it stays active with its web-UI clauses stripped.
+
+### Consequences
+
+- Local NEAT is terminal, GitHub and agent only. The visual dashboard is the hosted experience, surfaced by a single `neat login` pointer.
+- An existing project keeps its rest and otlp ports; only the unused web slot goes away. A daemon.json from an older build still reads.
+- The container image and its compose snippet no longer expose 6328.
+
+## ADR-290: Go reaches JS/TS parity: attached by eBPF, reachable at function grain
+
+### Status
+
+Proposed. Deniz's rulings of 2026-11-30, relayed by the orchestrator: Go at JS/TS parity in one pass, proven on a real Go service (fider, then mattermost) and checked by a second session.
+
+**Amends ADR-232 §1-2 for Go.** ADR-232 made attachment the default and counted Go's generated `neat_otel.go` (with its `go.mod` edit) as attachment. For Go that file instruments nothing on its own and is an edit to the module, so under this ADR Go's default is eBPF attach, which writes only `.env.neat`, and the generated file moves behind `--source-edit` with the rest of Go's in-source instrumentation.
+
+What is built where: decisions 1 to 3 in #1831, 4 and 5 in #1832, 7 in #1828. Decision 6 is not built yet (a follow-up on #1827).
+
+### Contracts
+
+`sdk-install.md` (the Go row and the delivery paragraph), `dependency-inventory.md` §5, `static-extraction.md` (symbol-edge extraction). Builds on ADR-232 (attachment by default), ADR-158 (symbol grain), ADR-184 and ADR-180 (Go SQL and GORM), ADR-285 (Python dependency reachability).
+
+### Context
+
+On main, Go is real on the static side and thin at runtime and at code grain:
+
+- **Attach.** `installers/go.ts` edits `go.mod` and writes `neat_otel.go` by default. Its `plan` takes no `PlanOptions`, so it never sees `sourceEdit` or `project`, and it sets no `OTEL_SERVICE_NAME`. The generated file sets a TracerProvider and wraps nothing, so an app that doesn't already use OpenTelemetry instrumentation libraries emits no spans. Only the first `cmd/*/main.go` is covered.
+- **Code grain.** `go-symbol-edges.ts` mints CALLS only for a bare call to a top-level function in the same file. `calls-into.ts` has no Go branch, so a Go module's advisory never gets past `imported`. OSV's `ecosystem_specific.imports[].symbols` are parsed (`advisories/normalize.ts`) and never used.
+- **Stdlib.** `go-mod.ts` leaves the standard library out of the inventory on purpose, because the toolchain that builds the binary isn't in the source.
+
+### Decision
+
+1. **Attach by eBPF, the ADR-232 default applied to Go.** On Linux, `neat` attaches OpenTelemetry Go automatic instrumentation (`go.opentelemetry.io/auto`, the `otel-go-instrumentation` binary) to the built service binary, editing no source. NEAT fetches the binary itself: the pinned release's image layer for the host architecture, from the registry by digest, sha256-checked, unpacked into `NEAT_HOME`, the same pattern as the Lean toolchain (ADR-281). It runs as root, upstream's documented requirement, and `neat attach go` checks for root (uid 0) before it fetches or runs anything. The bare run writes the service's `.env.neat` (decision 3) and prints the one command that attaches, `sudo neat attach go --exe <binary>` (`cli-surface.md`). The verb checks the privilege and the platform first. Without root, or on macOS or Windows, it attaches nothing and says why in one line, naming `--source-edit` as the alternative. Nothing falls back to editing source.
+2. **`--source-edit` instruments in source, explicitly.** Only with the flag: NEAT adds the OpenTelemetry requires to `go.mod`, writes one `neat_otel.go` beside each `cmd/*/main.go` (and a root `main.go`), and wraps `net/http` handlers with `otelhttp` and `database/sql` opens with `otelsql` in the user's source. Every edit is listed in the plan output before it is applied, including the import lines added or removed, and is idempotent. A call on a name a local shadows is never rewritten (the #1798 rule), and an existing alias for the wrapper package is used. An apply that fails part way restores every file it touched and writes `neat-rollback.patch` (ADR-047). An apply that completes is undone through version control, like every other installer's source edit. The call-site processor stamps SERVER spans as well as CLIENT and PRODUCER.
+3. **Service name and endpoint.** Both paths write `.env.neat` with `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the project's path on the daemon), so spans arrive under the extracted service's name. The name follows ADR-255: a module with two or more `cmd/<name>/main.go` runs as one service per binary, named `<name>`, so each binary gets its own `.env.neat` beside its main and its own name baked into its `neat_otel.go`. Otherwise the module is one service, named from `go.mod`, with `.env.neat` at its root. Because `.env.neat` is a file in the repository, `neat attach go` names an endpoint that isn't this machine before it attaches.
+4. **Go symbol edges** (built in #1832). Same-package calls across files resolve through a package symbol index, and `pkg.Func` calls resolve through the file's import binding (path or alias) to the target package's index. A method call resolves only when the receiver's type is a struct declared in the same package and the method is declared on it. A call on an interface, an embedded field's promoted method, a function value, or a receiver of unknown type stays unresolved.
+5. **Go dependency reachability** (built in #1832). First-party calls into a located module (Go module cache) become CALLS edges to the module's symbols, and package-internal edges come from the same producer, so a finding can reach `reachable`. A local that shadows an import binding is not that binding (the #1798 rule). When an OSV entry carries `imports[].symbols`, those are the authoritative fix targets. Otherwise the fix diff decides (ADR-285, #1799).
+6. **Stdlib advisories** (not built yet: a follow-up on #1827). The stdlib version is read from `go.mod`'s `toolchain` line, else its `go` line as a floor, and every stdlib finding says "version inferred from go.mod". OSV lists it as package `stdlib` in the `Go` ecosystem, and its entries carry `imports[].path` and `symbols`, so a first-party call into an affected package function is matched without stdlib source. Methods on stdlib types follow decision 4 and stay unresolved. The `toolchain` package (the `go` command itself) is out of scope: it is build-time, not part of the service.
+7. **Breadth** (built in #1828). A Go outbound HTTP client recognizer (`http.Get`/`Post`/`Head`/`PostForm`, `http.NewRequest` and `NewRequestWithContext` into `Client.Do`, resty) on a real `.go` grammar branch, URL literals only. Go stack frames and the `/pkg/mod/` and GOROOT markers in `stacktrace.ts`. pgx/pgxpool, go-redis and the mongo driver, with Go driver rows in `compat.json`. gorilla/mux routes including `.Methods()` and `PathPrefix` subrouters.
+
+### What eBPF sees, and what it doesn't
+
+The pinned release instruments `net/http` (server and client) and `database/sql` for Go 1.19 through 1.27.0, plus gRPC and kafka-go. Native pgx, go-redis and the mongo driver are not instrumented, so their calls reach the graph from static extraction only. eBPF spans carry no `code.*` attributes. A SERVER span reaches file grain through the extracted route that matches it, and DB and HTTP client spans stay at service grain unless `--source-edit` is used. The app's own OpenTelemetry SDK, if it uses `go.opentelemetry.io/otel` below v1.33.0, is not supported under Go 1.24 or later.
+
+### Evidence
+
+Measured on 2026-11-30:
+
+- `go.opentelemetry.io/auto` v0.25.0 (published 2026-11-20) ships no release binaries. The image `ghcr.io/open-telemetry/opentelemetry-go-instrumentation/autoinstrumentation-go:v0.25.0` has index digest `sha256:f0dc11d3…`. Its last layer holds a statically linked `otel-go-instrumentation` (`CGO_ENABLED=0`). That layer is 35.8 MB for linux/amd64 (`sha256:d7fc39d1…`) and 32.7 MB for linux/arm64 (`sha256:a8dd9462…`), and it unpacks to 85.0 MB and 79.8 MB. Fetched anonymously from the registry with no Docker, the digests matched.
+- Upstream's documented requirements: Linux kernel 4.19 or later, root (or a privileged container with the host PID namespace), and `OTEL_GO_AUTO_TARGET_EXE` naming the binary.
+- OSV: `stdlib` at Go 1.22.0 returns 83 advisories. `GO-2024-2598` names `crypto/x509` with symbols `Certificate.Verify` and `Certificate.buildChains`.
+- On main, `installers/go.ts`'s `plan(serviceDir)` has no options parameter, and `go-mod.ts` skips the stdlib with a comment saying it won't guess the toolchain.
+
+- Attach, measured three times in a privileged Linux container (kernel 6.12, arm64) against a running `net/http` server: the instrumenter found the process and loaded its probes 2.2 to 2.5 s after launch, most of it the instrumenter's 2 s process poll. The first span batch reached a stub OTLP receiver 7.1 to 7.4 s after launch, behind the exporter's 5 s batch delay, and a batch followed every 5 s after that.
+- A target binary on a host directory shared into a Docker Desktop VM can't take uprobes: probe creation fails with an I/O error. The same binary copied into the container's own filesystem attaches. `neat attach go` passes the instrumenter's own error through, so this case is visible.
+
+### Consequences
+
+- On a Linux box, a default `neat` run on a Go service yields spans with no source change. That is the path the fider and mattermost proof runs.
+- On a Mac, Go gets static extraction only unless the user passes `--source-edit`, and NEAT says so.
+- The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
+- A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
+- Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.

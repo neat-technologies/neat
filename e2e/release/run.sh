@@ -14,7 +14,7 @@
 set -u
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${HARNESS_DIR}/../.." && pwd)"
-PACKAGES="types core mcp neat.is claude-skill otel-node instrumentation-registry web"
+PACKAGES="types core mcp neat.is claude-skill otel-node instrumentation-registry"
 NODE_DIRS=${NODE_DIRS:-$(dirname "$(command -v node)")}
 W=$(mktemp -d /tmp/neat-release-XXXX)
 FAILED=0

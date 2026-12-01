@@ -386,6 +386,23 @@ The locked query allowlist is unchanged — `security` grows the config-command 
   - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
   - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: when the budget left a phase the security check reads with nothing to read (any phase outside the ones a security-scoped extraction skips, `NON_SECURITY_PHASES` in `extract/index.ts`, or one that can't be named), a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
 
+## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
+
+`neat attach go (--exe <path> | --pid <n>) [--service <dir>]` runs OpenTelemetry Go automatic instrumentation (eBPF) against a Go service's built binary, so its HTTP and `database/sql` traffic reaches the daemon with no change to the source. Like `security` and `gate`, it is a config-style command: it parses its own argv and stays off the locked allowlist.
+
+- **The target.** `--exe` names the binary the service runs as. The instrumenter waits for a process running it and attaches when one starts. `--pid` attaches to one running process instead. Exactly one of the two is given.
+- **The service.** `--service` is the Go service's directory, by default the working directory. The service name and the endpoint come from that directory's `.env.neat`, which the bare run writes (`sdk-install.md`), so spans arrive under the extracted service's name. A directory with no `.env.neat` is a usage error that names the bare run.
+- **The binary.** The pinned `otel-go-instrumentation` release is fetched by digest on first use, sha256-checked and kept under `NEAT_HOME`. A one-line notice with the download size goes to stderr before it downloads.
+- **Privilege.** eBPF needs root. Without it the verb attaches nothing and prints the same command prefixed with `sudo`. On anything but Linux it attaches nothing and says Go runtime attach needs Linux, naming `neat --source-edit` as the in-source alternative.
+- **Lifetime.** It runs in the foreground until the target exits or the verb is interrupted, and passes the instrumenter's own diagnostics through on stderr.
+
+| Code | Meaning |
+|---|---|
+| `0` | the target exited, or the verb was interrupted, after attaching |
+| `1` | the instrumenter could not be fetched or exited with an error |
+| `2` | misuse: neither or both of `--exe` and `--pid`, a missing `.env.neat`, an unknown flag |
+| `4` | not attachable here: not Linux, or not root |
+
 ## No demo-name hardcoding
 
 Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape ids (`service:<name>`, `database:<engine>:<host>`) without committing to specific demo names.
