@@ -38,7 +38,7 @@ export const MARKER: string
 export function loadGraph(path: string): ActionGraph
 export function graphFromExport(raw: unknown): ActionGraph
 export function diffGraphs(base: ActionGraph, head: ActionGraph): GraphDelta
-export function changedFileNodeIds(graph: ActionGraph, changedPaths: string[]): string[]
+export function changedFileNodeIds(graph: ActionGraph, changedPaths: string[], serviceRoots?: ReadonlyMap<string, string>): string[]
 export function changedNodeIds(base: ActionGraph | null, head: ActionGraph): string[]
 export function formatDivergences(data: unknown, changedIds: string[]): string[]
 export function observedBreakFrom(node: ScanNode, data: unknown): ObservedBreak | null

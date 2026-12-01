@@ -47,11 +47,20 @@ export function diffGraphs(base, head) {
 
 // Map changed paths (repo-relative) to FileNode ids, matching a FileNode's
 // service-relative `path` as a suffix so it works in both flat and monorepo repos.
-export function changedFileNodeIds(graph, changedPaths) {
+// With `serviceRoots` (service name -> its directory relative to the checkout, '' for
+// the root), a changed path matches a file only at that service's own root, so a file
+// that shares a relative path with another service's file is never counted there
+// (#1854). Without it, a changed path matches any file it ends with.
+export function changedFileNodeIds(graph, changedPaths, serviceRoots) {
   const ids = []
+  const changed = new Set(changedPaths)
   for (const [key, attrs] of graph.nodes) {
     if (attrs.type !== 'FileNode' || !attrs.path) continue
-    if (changedPaths.some((c) => c === attrs.path || c.endsWith('/' + attrs.path))) ids.push(key)
+    if (serviceRoots) {
+      const root = serviceRoots.get(attrs.service)
+      if (root === undefined) continue
+      if (changed.has(root ? `${root}/${attrs.path}` : attrs.path)) ids.push(key)
+    } else if (changedPaths.some((c) => c === attrs.path || c.endsWith('/' + attrs.path))) ids.push(key)
   }
   return ids
 }

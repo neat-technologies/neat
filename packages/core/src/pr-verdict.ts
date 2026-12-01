@@ -28,6 +28,7 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { discoverServices } from './extract/services.js'
 import {
   changedFileNodeIds,
   changedNodeIds,
@@ -256,7 +257,7 @@ async function computePrVerdict(
     )
     const delta = diffGraphs(base, head)
     const changedPaths = req.changedFiles ?? (await changedPathsBetween(baseDir, headDir))
-    const changedFiles = changedFileNodeIds(head, changedPaths)
+    const changedFiles = changedFileNodeIds(head, changedPaths, await serviceRootsOf(headDir))
 
     // The OBSERVED half, from the live graph — the same two questions the Action asks a host over HTTP
     // (action-hosted-seam.md), asked in process and handed to the same formatters.
@@ -578,7 +579,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     computeDivergences(headGraph).divergences,
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
-  const changedFiles = changedFileNodeIds(head, changedPaths)
+  const changedFiles = changedFileNodeIds(head, changedPaths, await serviceRootsOf(input.headDir))
   const affectedServices = new Set(
     changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
   ).size
@@ -611,4 +612,18 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     gate: input.gate,
     extra,
   })
+}
+
+/**
+ * Each discovered service's directory, relative to the checkout and slash-separated
+ * ('' for the checkout root), keyed by the name its FileNodes carry. The gate matches a
+ * changed path against a file only at its own service's root (#1854).
+ */
+export async function serviceRootsOf(checkoutDir: string): Promise<Map<string, string>> {
+  const roots = new Map<string, string>()
+  for (const s of await discoverServices(checkoutDir)) {
+    const rel = path.relative(checkoutDir, s.dir).split(path.sep).join('/')
+    roots.set(s.pkg.name, rel === '.' ? '' : rel)
+  }
+  return roots
 }
