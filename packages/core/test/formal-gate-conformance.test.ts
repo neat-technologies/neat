@@ -68,6 +68,8 @@ function generate(seed: number): GateVerdictInput {
     observedBreaks: Array.from({ length: n(2) }, (_, i) => ({ id: `service:x${i}` })),
     affectedFiles: n(30),
     affectedServices: n(8),
+    // Changed source files NEAT has no node for make blast radius unknown (#1855).
+    ...(pick([0, 0, 1]) === 1 ? { uncoveredPaths: ['backend/app.py'] } : {}),
     gate: {
       ...(pick([true, false]) ? { blastRadius: { maxFiles, maxServices } } : {}),
       ...(pick([0, 1, 2]) === 0 ? {} : { tests: pick(['pass', 'fail'] as const) }),
@@ -94,8 +96,9 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
       expect(model.has(k), `seed ${seed}: ${k}`).toBe(true)
       expect(verdict.passed, `seed ${seed}: ${k}`).toBe(model.get(k))
     }
-    // blast-radius and no-new-divergence are never unknown in the code, so 2 x 3 x 2 x 3.
-    expect(seen.size).toBe(36)
+    // no-new-divergence is never unknown in the code; blast-radius is when a changed
+    // source file has no node (#1855). So 3 x 3 x 2 x 3.
+    expect(seen.size).toBe(54)
   })
 
   it('observed-break findings never change the verdict', () => {

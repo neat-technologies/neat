@@ -28,8 +28,10 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { SERVICE_FILE_EXTENSIONS } from './extract/shared.js'
 import {
   changedFileNodeIds,
+  serviceRoots,
   changedNodeIds,
   changedNodesForObservedScan,
   diffGraphs,
@@ -300,6 +302,7 @@ async function computePrVerdict(
       observedBreaks,
       affectedFiles: changedFiles.length,
       affectedServices,
+      uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base]),
       gate: ctx.gate,
     })
 
@@ -442,6 +445,9 @@ export interface GateVerdictInput {
   observedBreaks: Array<{ id: string }>
   affectedFiles: number
   affectedServices: number
+  // Changed source files (an extension NEAT extracts) that match no file in either
+  // graph, so the change reaches code NEAT can't see (#1855). Absent or empty: none.
+  uncoveredPaths?: string[]
   gate?: GateInput
   // Conditions from gate providers (gate-providers.ts). One named after a built-in
   // replaces it in place and always counts; the rest follow the four, and only the
@@ -459,10 +465,19 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
   const introducedVulns = input.securityDiff?.introduced ?? []
 
+  // A count over the ceiling fails on what NEAT can see. Under it, a changed source file
+  // NEAT has no node for makes the count a lower bound, so the condition can't be
+  // evaluated: unknown, which fails closed (ADR-277), naming the files (#1855).
+  const uncovered = input.uncoveredPaths ?? []
+  const over = input.affectedFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
+  const seenCount = `${input.affectedFiles} file(s), ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`
   const blastRadius: GateCondition = {
     name: 'blast-radius',
-    status: input.affectedFiles <= ceiling.maxFiles && input.affectedServices <= ceiling.maxServices ? 'pass' : 'fail',
-    detail: `${input.affectedFiles} file(s), ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`,
+    status: over ? 'fail' : uncovered.length > 0 ? 'unknown' : 'pass',
+    detail:
+      !over && uncovered.length > 0
+        ? `${seenCount}; ${uncovered.length} changed source file(s) are not in NEAT's graph, so the reach is unknown: ${uncovered.slice(0, 5).join(', ')}${uncovered.length > 5 ? `, and ${uncovered.length - 5} more` : ''}`
+        : seenCount,
   }
   const tests: GateCondition = {
     name: 'tests',
@@ -579,6 +594,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
   const changedFiles = changedFileNodeIds(head, changedPaths)
+  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())])
   const affectedServices = new Set(
     changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
   ).size
@@ -608,8 +624,32 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     observedBreaks: [],
     affectedFiles: changedFiles.length,
     affectedServices,
+    uncoveredPaths,
     gate: input.gate,
     extra,
   })
 }
 
+/**
+ * Changed paths with an extension NEAT extracts that match a file in neither graph: the
+ * head's (a changed or added file) nor the base's (a deleted one). Each is code the
+ * change touches that NEAT has no node for (#1855). Matched the way changedFileNodeIds
+ * matches: at the service's own root, by suffix only for a service with no repoPath.
+ */
+export function uncoveredSourcePaths(
+  changedPaths: readonly string[],
+  graphs: ReadonlyArray<Parameters<typeof changedFileNodeIds>[0]>,
+): string[] {
+  const covered = new Set<string>()
+  for (const graph of graphs) {
+    const roots = serviceRoots(graph)
+    for (const [, attrs] of graph.nodes) {
+      const a = attrs as { type?: string; path?: string; service?: string }
+      if (a.type !== 'FileNode' || !a.path || !a.service) continue
+      const root = roots.get(a.service)
+      if (root !== undefined) covered.add(root ? `${root}/${a.path}` : a.path)
+      else for (const c of changedPaths) if (c === a.path || c.endsWith(`/${a.path}`)) covered.add(c)
+    }
+  }
+  return changedPaths.filter((p) => SERVICE_FILE_EXTENSIONS.has(path.posix.extname(p)) && !covered.has(p)).sort()
+}
