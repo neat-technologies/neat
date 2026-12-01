@@ -168,6 +168,43 @@ export type DependencyEdgeFacts = z.infer<typeof DependencyEdgeFactsSchema>
 // removes an element only when the ref's repository is its sole declarer.
 export const DeclaredBySchema = z.array(z.string().min(1)).optional()
 
+// The options a first-party call passed into a package (#1840, ADR-292): an option's
+// literal value, or a marker when it isn't a literal. Read at extraction so a
+// security card can check an advisory's option guard against them.
+export type CallOptionValue =
+  | string
+  | number
+  | boolean
+  | null
+  | CallOptionValue[]
+  | { nonLiteral: 'function' | 'expression' }
+export const CallOptionValueSchema: z.ZodType<CallOptionValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(CallOptionValueSchema),
+    z.object({ nonLiteral: z.enum(['function', 'expression']) }),
+  ]),
+)
+// One call site's options. `readable: false` when they can't be told for certain
+// (passed through a variable, spread, a computed key): never guessed.
+export const CallOptionsSchema = z.object({
+  readable: z.boolean(),
+  values: z.record(z.string(), CallOptionValueSchema).optional(),
+  // The call site's 1-based line, when it differs from the edge's evidence line.
+  line: z.number().int().nonnegative().optional(),
+  // A reference to the package at this line that isn't the callee of a resolved
+  // call (`const p = qs.parse`, `qs.parse.call(...)`): the package may be called
+  // there with options no edge records. Always `readable: false`.
+  unresolvedUse: z.literal(true).optional(),
+  // The file of an unresolved use, when it isn't the edge's own (a file with no
+  // resolved call into the package: a re-export, a dynamic import).
+  file: z.string().optional(),
+})
+export type CallOptions = z.infer<typeof CallOptionsSchema>
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -198,5 +235,8 @@ export const GraphEdgeSchema = z.object({
   // relationship. `introducedBy` names the direct dependencies whose subtree pulls
   // a transitive one in; it's empty for a direct dependency.
   dependency: DependencyEdgeFactsSchema.optional(),
+  // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
+  // passed, one entry per call site, capped (#1840, ADR-292).
+  callOptions: z.array(CallOptionsSchema).optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>

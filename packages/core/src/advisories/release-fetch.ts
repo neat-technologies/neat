@@ -6,6 +6,7 @@ import {
   fixDiffPair,
   isPackageSource,
   nameInAdvisory,
+  parseCommitPatch,
   releaseSymbols,
   scopeToFixCommits,
   type FixDiff,
@@ -14,6 +15,7 @@ import {
 } from './fixdiff.js'
 import type { Advisory, AffectedPackage } from './normalize.js'
 import { comparePep440, parsePep440 } from './pep440.js'
+import { readFixPreconditions } from './option-guards.js'
 
 // Fetching a package's releases and populating `advisory.fixDiff` (advisory-cache.md
 // §4). This is the I/O boundary for the fix-diff, the sibling of source.ts: the
@@ -432,9 +434,30 @@ async function scopeDiff(advisory: Advisory, diff: FixDiff, session: FixDiffSess
       const patch = await session.commitPatch(url)
       if (patch !== null) patches.push({ url, patch })
     }
-    return scopeToFixCommits(diff, patches)
+    const scoped = scopeToFixCommits(diff, patches)
+    return await withPreconditions(scoped, patches, session)
   } catch {
     return { ...diff, fixScope: 'release' }
+  }
+}
+
+// The option guards the advisory's own fix sits under (option-guards.ts, ADR-292),
+// read only when the fix commit matched: release-wide changes say nothing about one
+// advisory's precondition. JS/TS packages only, for now. Any failure here leaves the
+// diff without preconditions, which reads as "not checked", never as "not met".
+async function withPreconditions(
+  diff: FixDiff,
+  patches: Array<{ url: string; patch: string }>,
+  session: FixDiffSession,
+): Promise<FixDiff> {
+  if (diff.fixScope !== 'fix-commit' || session.ecosystem !== 'npm') return diff
+  try {
+    const [vulnerable, fixed] = await Promise.all([session.releaseFiles(diff.from), session.releaseFiles(diff.to)])
+    const parsed = patches.flatMap((p) => parseCommitPatch(p.patch))
+    const preconditions = readFixPreconditions(vulnerable, fixed, parsed, isPackageSource)
+    return preconditions ? { ...diff, preconditions } : diff
+  } catch {
+    return diff
   }
 }
 
@@ -472,7 +495,7 @@ async function releaseFixDiff(
  */
 export class FixDiffSession {
   private sourceP: Promise<ReleaseSource | null> | undefined
-  private readonly releases = new Map<string, Promise<{ symbols: ReleaseSymbols; files: number }>>()
+  private readonly releases = new Map<string, Promise<{ symbols: ReleaseSymbols; files: number; contents: Map<string, string> }>>()
   private readonly diffs = new Map<string, Promise<UnnamedChange[] | null>>()
   private readonly patches = new Map<string, Promise<string | null>>()
 
@@ -487,13 +510,15 @@ export class FixDiffSession {
     return this.sourceP
   }
 
-  private release(version: string): Promise<{ symbols: ReleaseSymbols; files: number }> {
+  private release(version: string): Promise<{ symbols: ReleaseSymbols; files: number; contents: Map<string, string> }> {
     let p = this.releases.get(version)
     if (!p) {
       p = this.source().then(async (source) => {
         if (!source) throw new Error(`no release source for ${this.ecosystem}/${this.name}`)
         const files = await source.fetchSource(version)
-        return { symbols: releaseSymbols(files), files: files.size }
+        // The contents stay for the session: the precondition reader (option-guards.ts)
+        // reads the fix commit's hunks against them. The session is dropped per package.
+        return { symbols: releaseSymbols(files), files: files.size, contents: files }
       })
       this.releases.set(version, p)
     }
@@ -513,6 +538,11 @@ export class FixDiffSession {
       this.patches.set(commitUrl, p)
     }
     return p
+  }
+
+  /** A release's source files, package-relative. Rejects on a fetch or read failure. */
+  async releaseFiles(version: string): Promise<Map<string, string>> {
+    return (await this.release(version)).contents
   }
 
   /** The changed set between two releases, or null when neither has source. Rejects on a fetch or read failure. */
