@@ -81,6 +81,11 @@ export interface InstallPlan {
   // path). Browser-side OTel support (`@opentelemetry/sdk-trace-web`) lands
   // in a future release.
   runtimeKind?: 'browser-bundle' | 'react-native' | 'bun' | 'deno' | 'cloudflare-workers' | 'electron'
+  // ADR-290: a Go service attached at runtime by eBPF. The plan writes only its
+  // `.env.neat`, and the orchestrator names the `neat attach go` command that attaches.
+  attach?: 'go-ebpf'
+  // The directories `neat attach go --service` takes, one per binary the module runs as.
+  attachDirs?: string[]
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -110,6 +115,8 @@ export type ApplyOutcome =
   | 'deno'
   | 'cloudflare-workers'
   | 'electron'
+  // ADR-290: a Go service ready for `neat attach go`; nothing in its source changed.
+  | 'go-attach'
 
 export interface ApplyResult {
   serviceDir: string

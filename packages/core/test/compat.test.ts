@@ -95,8 +95,11 @@ describe('checkCompatibility', () => {
   describe('compatPairs() export', () => {
     it('exposes the configured matrix for #4 to read', () => {
       const pairs = compatPairs()
-      expect(pairs.length).toBe(6)
+      expect(pairs.length).toBe(9)
       expect(pairs.map((p) => `${p.driver}/${p.engine}`).sort()).toEqual([
+        'github.com/go-sql-driver/mysql/mysql',
+        'github.com/jackc/pgx/postgresql',
+        'github.com/lib/pq/postgresql',
         'mongoose/mongodb',
         'mysql-connector-python/mysql',
         'mysql2/mysql',
