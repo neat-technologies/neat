@@ -1,0 +1,122 @@
+import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
+import { sendAll, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { readTraffic, type RecordedRequest } from './traffic.js'
+
+// The gate's `replay` condition (#1777): send the repo's recorded traffic to the base checkout's
+// app and to the head checkout's app, both in the sandbox, and fail on a request that head
+// answers differently. Both sides start from the same empty state and get the same requests in
+// the same order, so a difference comes from the change and not from the data.
+//
+// The traffic is base's recorded requests, then any head added. Base's always run, so a change
+// cannot drop a request it breaks. Only statuses are compared. Response bodies stay in the
+// sandbox.
+
+export interface SandboxReplayOptions {
+  exec?: Exec
+  limits?: Partial<SandboxLimits>
+  installScripts?: boolean
+}
+
+export interface ReplayDifference {
+  method: string
+  path: string
+  baseStatus: number | null
+  headStatus: number | null
+}
+
+export interface SandboxReplayEvidence {
+  outcome: 'passed' | 'failed' | 'no-traffic' | 'bad-traffic' | 'calls-failed' | 'base-not-bootable' | BootFailure
+  replayed: number
+  // The requests head answered differently from base. Capped.
+  changed: ReplayDifference[]
+  // Why base could not be booted, when that is the outcome.
+  baseFailure?: BootFailure
+}
+
+const CHANGED_CAP = 50
+const PATH_CAP = 200
+
+function toRequest(recorded: RecordedRequest): AppRequest {
+  const request: AppRequest = { method: (recorded.method ?? 'GET').toUpperCase(), path: recorded.path }
+  if (recorded.headers) request.headers = recorded.headers
+  if (recorded.body !== undefined) request.body = recorded.body
+  return request
+}
+
+export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateConditionProvider {
+  const exec = options.exec ?? spawnExec
+  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  const result = (
+    status: GateProviderResult['status'],
+    detail: string,
+    evidence: SandboxReplayEvidence,
+  ): GateProviderResult => ({ name: 'replay', status, detail, evidence })
+
+  return {
+    name: 'replay',
+    required: true,
+    section: 'sandbox',
+    async run(ctx) {
+      const none = { replayed: 0, changed: [] }
+      const requests: AppRequest[] = []
+      const seen = new Set<string>()
+      for (const side of ['base', 'head'] as const) {
+        const traffic = await readTraffic(side === 'base' ? ctx.baseDir : ctx.headDir)
+        if (!traffic.ok) return result('unknown', `${traffic.reason} (${side})`, { ...none, outcome: 'bad-traffic' })
+        for (const recorded of traffic.requests) {
+          const request = toRequest(recorded)
+          // A request head kept exactly as base had it is sent once.
+          const key = JSON.stringify(request)
+          if (seen.has(key)) continue
+          seen.add(key)
+          requests.push(request)
+        }
+      }
+      if (requests.length === 0) {
+        return result('unknown', 'no recorded traffic, so there was nothing to replay', { ...none, outcome: 'no-traffic' })
+      }
+
+      const appOptions = { exec, limits, installScripts: options.installScripts }
+      const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, requests))
+      if (!base.ok) {
+        return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
+          ...none,
+          outcome: 'base-not-bootable',
+          baseFailure: base.failure,
+        })
+      }
+      const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
+      if (!head.ok) {
+        return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure })
+      }
+      if (base.value === null || head.value === null) {
+        return result('unknown', 'the apps booted, but the recorded requests could not be sent', { ...none, outcome: 'calls-failed' })
+      }
+
+      const baseAnswers = base.value
+      const headAnswers = head.value
+      const changed = requests
+        .map((request, i) => ({
+          method: request.method,
+          path: request.path.slice(0, PATH_CAP),
+          baseStatus: baseAnswers[i]?.status ?? null,
+          headStatus: headAnswers[i]?.status ?? null,
+        }))
+        .filter((r) => r.baseStatus !== r.headStatus)
+      const noun = requests.length === 1 ? 'request' : 'requests'
+      if (changed.length === 0) {
+        return result('pass', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
+          replayed: requests.length,
+          changed: [],
+          outcome: 'passed',
+        })
+      }
+      return result('fail', `head answered ${changed.length} of ${requests.length} recorded ${noun} with a different status than base`, {
+        replayed: requests.length,
+        changed: changed.slice(0, CHANGED_CAP),
+        outcome: 'failed',
+      })
+    },
+  }
+}
