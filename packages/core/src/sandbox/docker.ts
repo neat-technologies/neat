@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { sandboxStopping, watchChild } from './cleanup.js'
 
 // The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
 // so a test can stand in for the docker binary; the runtime path always spawns the real
@@ -22,6 +23,11 @@ const OUTPUT_CAP = 64 * 1024
 
 export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
   new Promise((resolve) => {
+    // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
+    // the run stays where it is while everything it made is removed, and the process then
+    // ends on the signal. Returning here would let the run carry on to a verdict and an exit
+    // of its own before the removal is done.
+    if (sandboxStopping()) return
     const started = Date.now()
     let stdout = ''
     let stderr = ''
@@ -31,9 +37,11 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (sandboxStopping()) return
       resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
     }
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    watchChild(child)
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')

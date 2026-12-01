@@ -15,6 +15,7 @@ import {
   type Exec,
   type SandboxLimits,
 } from './docker.js'
+import { holdResources, type SandboxResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
@@ -166,10 +167,13 @@ export async function withSandboxedApp<T>(
   const network = `neat-sandbox-net-${id}`
   const appName = `neat-sandbox-app-${id}`
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+  const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], dirs: [scratch] }
+  const release = holdResources(resources)
   let driverRuns = 0
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
+    resources.containers.push(name)
     try {
       const result = await exec(
         'docker',
@@ -274,5 +278,6 @@ export async function withSandboxedApp<T>(
     await removeNetwork(exec, network)
     await removeImage(exec, image)
     await fs.rm(scratch, { recursive: true, force: true })
+    release()
   }
 }

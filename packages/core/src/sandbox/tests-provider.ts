@@ -1,3 +1,4 @@
+import { holdResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -87,6 +88,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
       // the build reads a filtered copy of the checkout, never the checkout (context.ts).
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+      // The image and the test container share the tag as their name.
+      const release = holdResources({ containers: [tag], networks: [], images: [tag], dirs: [scratch] })
       try {
         const dockerfile = path.join(scratch, 'Dockerfile')
         await fs.writeFile(dockerfile, plan.dockerfile)
@@ -153,6 +156,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       } finally {
         await removeImage(exec, tag)
         await fs.rm(scratch, { recursive: true, force: true })
+        release()
       }
     },
   }

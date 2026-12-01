@@ -22,7 +22,9 @@ import { configureScanGuard, scanGuardConfigFromEnv } from './extract/scan-guard
 // checkouts a diff or gate materializes are swept after a crash (the worker's own
 // cleanup never ran) and when the supervisor itself is done. SIGTERM and SIGINT
 // sent to the supervisor go on to the worker, and the directory is removed before
-// the supervisor exits on them.
+// the supervisor exits on them. That covers files only. What a sandboxed gate run has
+// in Docker (containers, a network, images) is removed by the worker's own handler for
+// the same two signals (sandbox/cleanup.ts), which finishes after the supervisor is gone.
 
 export const MAX_RESTARTS = 5
 const CRASH_SIGNALS = new Set(['SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGILL', 'SIGFPE'])
