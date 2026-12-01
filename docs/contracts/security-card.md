@@ -24,6 +24,7 @@ Each card has exactly one `level`, the highest step its evidence supports:
 |---|---|---|
 | `present` | The service resolves the vulnerable version (a `DEPENDS_ON` edge) | EXTRACTED |
 | `imported` | At least one non-test first-party file imports the package (`IMPORTS` edge) | EXTRACTED |
+| `precondition-unmet` | A `reachable-static` path whose every reaching call site was read and fails the option guard the fix commit's changed code runs under (§2d) | EXTRACTED |
 | `reachable-release-change` | The same EXTRACTED CALLS path, ending on a symbol the fix release changed that no fix commit ties to this advisory and the advisory doesn't name (§2c) | EXTRACTED |
 | `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's own change: one its fix commit touches, or, with no fix commit, one the advisory names (§2c) | EXTRACTED |
 | `reachable-observed` | Runtime evidence that the package's own code executed (§2a) | OBSERVED |
@@ -43,6 +44,8 @@ A frame that lands on a changed-set symbol is recorded as such; it's the stronge
 A fix commit never costs the card its fix-diff. A referenced commit that can't be fetched, parsed or matched leaves the release-scoped answer in place: advisory-named symbols still grade `reachable-static` and the rest `reachable-release-change`. The card never drops to package grain ("not yet analysed") because of a fix commit. Package grain means the release itself couldn't be diffed (advisory-cache.md §4).
 
 A path to a strong target always wins over one to a weak target. The by-name fallback of §2b applies to strong targets only (an in-commit symbol, or an advisory-named one). `reachable-release-change` is a finding everywhere `reachable-static` is (finding-triggers.md, the no-regression gate), ranked below it (§5).
+
+**2d. The option precondition (ADR-292).** When a path reaches a fix-commit target and the fix-diff carries `preconditions` (advisory-cache.md §4), the card checks every first-party call site in the service that reaches the targets. A site meets the precondition when, for some changed hunk, every option guard holds with the options the site passes (`callOptions` on its CALLS edge) merged over the library's defaults. Every resolved site read and none meeting it, with every file that imports the package holding a resolved call into it and no file using it any other way (an `unresolvedUse` entry, dependency-inventory.md §5), grades `precondition-unmet`. An importing file with no resolved call, or with such a use, keeps `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays, the headline says no call site sets the option, and `limits` names each site and the guard that fails there, and says options set outside the call aren't seen. A site that meets it keeps `reachable-static`, and `limits` names where the guard holds. No site meeting it but one unreadable keeps `reachable-static`, with "Precondition could not be checked" in `limits`. A fix with an ungated hunk, a fix-diff without `preconditions` and a release-scoped card are unchanged. `precondition-unmet` is never a finding (finding-triggers.md) and never fails the no-regression gate or the action's security check.
 
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
@@ -77,6 +80,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
     path:         [{ from, to, provenance }] | null,
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
     supporting:   [{ kind: 'importer-observed', symbol, at }],
+    precondition?: { status: 'met' | 'unmet' | 'unchecked', guards, sites: [{ file, line, verdict: 'met' | 'unmet' | 'unreadable', detail }] },  // §2d
     method: 'call-graph, no dataflow',
     limits: string[],
   },
@@ -92,10 +96,12 @@ Every claim on the card carries its provenance.
 ## 5. Ranking
 
 A list surface orders cards by:
-1. `level`: `reachable-observed` > `reachable-static` > `reachable-release-change` > `imported`. `present` cards are context and are never ranked as findings.
+1. `level`: `reachable-observed` > `reachable-static` > `reachable-release-change` > `precondition-unmet` > `imported`. `present` cards are context and are never ranked as findings.
 2. then `advisory.severity`;
 3. then `scope`: direct before transitive.
 
 ## 6. Surfaces
+
+A scan or diff run by the CLI carries `coverage` (`ScanCoverage`): whether every source file was read, which were skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). A card's grade is only as complete as that coverage. A daemon's live-graph answer isn't an extraction run, and leaves `coverage` absent.
 
 The MCP and REST surfaces that return cards (`get_cves`, `get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity) return this shape. Their names and parameters are set by the surface PR under mcp-tools.md and rest-api.md, against this card.

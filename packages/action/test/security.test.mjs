@@ -152,6 +152,14 @@ test('the gate fails only in fail mode, only on introduced findings, and never o
   assert.equal(securityGateFails(headOnly, 'fail'), false)
 })
 
+test('a precondition-unmet card is listed but never fails the gate (ADR-292)', () => {
+  const unmet = card({ reachability: { level: 'precondition-unmet' } })
+  const r = renderSecurity(diff({ introduced: [entry(null, unmet)] }))
+  assert.match(r.body, /no call site sets the option it runs under/)
+  assert.equal(r.introduced, 0)
+  assert.equal(securityGateFails(r, 'fail'), false)
+})
+
 // ── the scan runner: engine diff, then engine scan, then the connected host ──
 
 const { runSecurityScan } = await import('../src/main.mjs')

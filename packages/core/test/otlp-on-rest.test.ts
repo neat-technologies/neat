@@ -32,8 +32,6 @@ const ENV_KEYS = [
   'NEAT_PUBLIC_READ',
   'NEAT_PROJECT',
   'NEAT_PROJECT_PATH',
-  'NEAT_WEB_PORT',
-  'NEAT_WEB_DISABLED',
 ]
 
 const pending: Array<() => Promise<void>> = []
@@ -56,7 +54,6 @@ async function startTenant(tokens: { auth?: string; otel?: string }): Promise<Te
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'tenant-app', version: '0.0.0' }))
   process.env.NEAT_HOME = home
   process.env.HOST = '127.0.0.1'
-  process.env.NEAT_WEB_DISABLED = '1'
   if (tokens.auth) process.env.NEAT_AUTH_TOKEN = tokens.auth
   if (tokens.otel) process.env.NEAT_OTEL_TOKEN = tokens.otel
 

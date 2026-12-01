@@ -6,6 +6,7 @@ import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js
 import { changedTargetSets } from './security/fix-diff-targets.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
+import { evaluatePrecondition, type PreconditionResult } from './security/precondition.js'
 
 // The reachability ladder, fix-diff target resolution, headline and ranking each
 // live in ./security/*; the fix-action compute is in ./advisories/fix-action. The
@@ -63,8 +64,16 @@ export function buildSecurityCard(
   const strongHops = importers.length > 0 && sets.strong.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.strong) : null
   const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
   const hops = strongHops ?? weakHops
+  // A path to the advisory's own change, checked against the option guards that
+  // change runs under (§2d, ADR-292). Only a fix commit's hunks carry guards.
+  const precondition: PreconditionResult | null =
+    strongHops && fixDiff?.fixScope === 'fix-commit' && fixDiff.preconditions
+      ? evaluatePrecondition(graph, serviceName, match.dependencyId, sets.strong, fixDiff.preconditions)
+      : null
   const level = strongHops
-    ? 'reachable-static'
+    ? precondition?.status === 'unmet'
+      ? 'precondition-unmet'
+      : 'reachable-static'
     : weakHops
       ? 'reachable-release-change'
       : importers.length > 0
@@ -77,6 +86,28 @@ export function buildSecurityCard(
         ? "The advisory's fix commit could not be read or matched to the release, and the advisory does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about."
         : 'The advisory names no fix commit and does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about.',
     )
+  }
+  if (precondition && precondition.sites.length > 0) {
+    const where = (v: string) =>
+      precondition.sites
+        .filter((x) => x.verdict === v)
+        .map((x) => `${x.file}:${x.line}`)
+        .join(', ')
+    if (precondition.status === 'unmet') {
+      limits.push(
+        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, every file that imports the package has a resolved call into it, and none uses it any other way (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
+      )
+    } else if (precondition.status === 'met') {
+      limits.push(`The code the fix changed runs only when ${precondition.guards}, and that holds at ${where('met')}.`)
+    } else if (precondition.reason === 'unresolved-importer') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} or use${precondition.unresolved?.length === 1 ? 's' : ''} the package in a way NEAT did not resolve as a call (no resolved call, or the package passed around as a value), so a use there could set it.`,
+      )
+    } else if (precondition.reason === 'unreadable-call-site') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and the options at ${where('unreadable')} are not literals NEAT can read.`,
+      )
+    }
   }
   if (level === 'imported') {
     if (!fixDiff) limits.push('The fix release has not been diffed, so there is no changed code to reach; reachability past the import is unknown.')
@@ -153,6 +184,9 @@ export function buildSecurityCard(
       path,
       observed: [],
       supporting: [],
+      ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site' || precondition.reason === 'unresolved-importer')
+        ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
+        : {}),
       method: 'call-graph, no dataflow',
       limits,
     },

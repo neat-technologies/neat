@@ -466,7 +466,11 @@ export interface GateVerdictInput {
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
   const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
-  const introducedVulns = input.securityDiff?.introduced ?? []
+  // A card whose every call site fails the fix's option precondition is shown, never a
+  // gate fail (security-card.md §2d, ADR-292).
+  const introducedVulns = (input.securityDiff?.introduced ?? []).filter(
+    (e) => e.after?.reachability.level !== 'precondition-unmet',
+  )
 
   // A count over the ceiling fails on what NEAT can see. Under it, a changed source file
   // NEAT has no node for makes the count a lower bound, so the condition can't be

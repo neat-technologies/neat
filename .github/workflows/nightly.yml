@@ -45,7 +45,7 @@ jobs:
       - run: npx turbo lint
 
       # Prove the stamped build installs and works before any of it is
-      # published: pack all eight packages, install them fresh, and run
+      # published: pack all seven packages, install them fresh, and run
       # e2e/phase0 against the installed bins (e2e/release/README.md). A build
       # that only fails once installed never reaches @nightly.
       - name: Prove the artifact
@@ -64,7 +64,7 @@ jobs:
           # doesn't need a dependency resolvable to publish a dependent, only to
           # install it, so: publish every non-umbrella package, wait once for all
           # of them, then publish the umbrella last. A slow core no longer strands
-          # mcp/web/claude-skill/otel-node, and the umbrella's @nightly never
+          # mcp/claude-skill/otel-node, and the umbrella's @nightly never
           # points at deps that don't resolve yet. The job fails if they never do.
           WAIT_SECONDS=3600
           wait_resolvable() {
@@ -113,7 +113,7 @@ jobs:
           # Everything but the umbrella. `@neat.is/instrumentation-registry` is
           # NOT published here: it rides its own version line (publish.yml), and
           # a first publish under --tag nightly would leave its `latest` behind.
-          DEPS="packages/types packages/core packages/mcp packages/claude-skill packages/web packages/otel-node"
+          DEPS="packages/types packages/core packages/mcp packages/claude-skill packages/otel-node"
           for d in $DEPS; do publish_one "$d"; done
 
           echo

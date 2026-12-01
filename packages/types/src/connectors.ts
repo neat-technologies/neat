@@ -1,4 +1,4 @@
-// The connector status view (docs/contracts/web-shell.md, ADR-137) reads the same
+// The connector status view (the hosted dashboard) reads the same
 // shape the GET /:project/connectors endpoint returns (ADR-136). Those types are
 // the endpoint's contract, defined once in responses.ts; re-exported here under
 // the view's own names so the view and the endpoint can never drift.

@@ -154,7 +154,7 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 `NEAT_LEGACY_ROUTING=1` keeps the pre-ADR-273 probe (env pin → the directory's recorded REST port → loopback), as for every command (§7 of the identity contract).
 
-The dashboard/web-port probe and an index-readiness line are held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
+An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
 
 ## `neat up` — start or recover this project's daemon
 
@@ -251,7 +251,7 @@ In **every other case** the pre-existing behaviour is unchanged: a non-interacti
 
 The menu itself is dependency-injected (the login fn, the orchestrator fn, an output sink, a line reader, a **key reader**, and the cursor move the repaint uses), matching the `neat login` testing seam, so the whole flow — the arrow menu included — is unit-tested without a real TTY, login round-trip, or orchestration. The gate's registry read and snapshot check are injected the same way. No new runtime dependency: the line reader is `node:readline/promises`, keys come from `node`'s own raw mode, and the wordmark is hand-written block glyphs.
 
-**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** auto-open one — the local dashboard is opt-in via `--open`. Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost and the step-5 opt-in are specified in [`one-command-cli.md`](./one-command-cli.md) §1.
+**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** open one: the local dashboard was removed (ADR-289). Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost is specified in [`one-command-cli.md`](./one-command-cli.md) §1.
 
 ## `neat codex` — install NEAT into the OpenAI Codex CLI (ADR-163)
 
@@ -360,6 +360,31 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 | `0` | the gate passed |
 | `1` | the gate did not pass, including when the verdict could not be built |
 | `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
+
+
+### The scan guard: crash isolation, the time budget and `coverage` (#1821, #1822)
+
+`neat security scan`, `neat security diff` and `neat gate` run under the scan guard. `neat security fix` doesn't, because it writes files.
+
+- **Crash isolation.** The command runs as a worker process under a supervisor (`scan-supervisor.ts`). A native parser can abort the whole process with an assert in its C scanner, and no `try/catch` can catch that. Before a producer can hand a file to a parser, the worker records the file's content hash and path, synchronously (`scan-guard.ts`, through `loadSourceFiles`). If the worker dies on a signal (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE), the supervisor adds the last recorded file's content hash to a skip list and starts the worker again, up to 5 restarts.
+  - A file is skipped by its content, so the same file in a diff's base and head, or in a fresh temp checkout, is skipped too.
+  - The worker's stdout is passed through only from an attempt that exited normally. A worker killed by any other signal (SIGKILL, SIGTERM, an OOM kill) passes nothing through and exits `1`.
+  - SIGTERM and SIGINT sent to the supervisor are forwarded to the worker, and the supervisor's temp directory is removed before it exits on them.
+  - A worker that crashes with no file recorded, crashes again on a file already skipped, or passes the restart limit fails closed: stderr names what happened, and the exit code is `1`.
+  - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
+  - The worker's `TMPDIR` is inside the supervisor's temp directory, so the temp checkouts a crashed attempt leaves behind (its own cleanup never ran) are swept before the next attempt and when the supervisor finishes.
+  - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
+- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds (15 minutes)**, the default Deniz ruled on 2026-11-30.
+  - The deadline is fixed once, when the command starts, so restarts share it.
+  - Past it, `loadSourceFiles` hands the remaining phases no files, so the command finishes with what it has rather than running unbounded. The first phase cut short is recorded.
+  - Phases that don't read source through `loadSourceFiles` (the dependency inventory among them) still run.
+  - A malformed `--budget`, or one with no value (a trailing `--budget`, `--budget` followed by another flag, an empty `--budget=`), is a usage error, exit `2`. `--budget N` and `--budget=N` are both accepted, by every guarded command.
+- **`coverage`** (`ScanCoverage`, `@neat.is/types` `coverage.ts`) is on the scan result, the diff result and the gate verdict: `{ complete, skippedFiles?: [{ path, reason: 'native-abort' }], budget?: { limitMs, stoppedInPhase } }`.
+  - `complete` is false when a file was skipped or the budget ran out.
+  - A path is relative to the repository the file sits in (the nearest `.git`), never the cwd. A file in a diff's or gate's temp checkout is reported under the subdirectory the checkout came from, so it reads the same as the working tree's copy. With no repository, it falls back to the cwd, then to the absolute path.
+  - A file skipped on a restart stays listed even when the budget stops the walk before that file comes round again.
+  - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
+  - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: when the budget left a phase the security check reads with nothing to read (any phase outside the ones a security-scoped extraction skips, `NON_SECURITY_PHASES` in `extract/index.ts`, or one that can't be named), a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
 
 ## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
 
