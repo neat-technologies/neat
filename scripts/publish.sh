@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Local fallback for publishing the seven lockstep NEAT packages to npm.
+# Local fallback for publishing the six lockstep NEAT packages to npm.
 #
 # Preferred path: tag push to GitHub triggers `.github/workflows/publish.yml`.
 # Use this script only when CI isn't an option (offline, hotfix, debugging).
@@ -29,7 +29,6 @@ LOCKSTEP_PACKAGES=(
   "packages/core"
   "packages/mcp"
   "packages/claude-skill"
-  "packages/web"
   "packages/neat.is"
 )
 
@@ -43,7 +42,6 @@ PACKAGES=(
   "packages/core"
   "packages/mcp"
   "packages/claude-skill"
-  "packages/web"
   "packages/neat.is"
 )
 
@@ -94,7 +92,7 @@ UNIQUE_COUNT=$(printf '%s\n' "${VERSIONS[@]}" | sort -u | wc -l | tr -d ' ')
 if [ "$UNIQUE_COUNT" != "1" ]; then
   echo
   echo "ERROR: package versions are not in lockstep."
-  echo "All seven packages must share the same version. Bump and try again."
+  echo "All six packages must share the same version. Bump and try again."
   exit 1
 fi
 
