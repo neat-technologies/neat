@@ -6455,3 +6455,68 @@ Measured on 2026-11-30:
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
+
+## ADR-291: The gate says what it measures: dependency advisories, direct dependents, and runtime evidence as findings
+
+### Status
+
+Proposed, for Deniz. Options with a recommendation for #1856. Nothing in the code changes until this is ruled.
+
+### Contracts
+
+`no-regression-gate.md` (the four built-in conditions it inherits from ADR-277), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
+
+### Context
+
+Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks, GrowthBook, Langfuse; report at `Neat-box-runbook/results/gate-five-commits.md`). The independent check concluded the output could not carry an outreach message. Two of its findings are bugs, fixed in #1860 (a changed file matched other services' files by path suffix) and in #1855's PR (blast radius passed on a change NEAT had no node for). Three are about what the conditions claim:
+
+1. **`security` claims more than it measures.** It diffs dependency advisories between the base and head lockfiles. On Novu it printed "no known vulnerability introduced" on a commit that fixes an authorization vulnerability. No dependency changed, so the condition could not have said anything else.
+2. **`blast-radius` counts changed files, not reach.** It is the number of changed files NEAT has a node for, and their services. Nothing that depends on them is counted.
+3. **Runtime evidence never reaches the gate.** `gateFromCheckouts` builds both graphs from source and passes no OBSERVED evidence. The daemons that ran beside these services held runtime edges that appear nowhere in the verdict.
+
+### Options
+
+**1. The security condition.**
+- (a) Rename the condition (`security` becomes `dependency-advisories`). This is honest, but the name is on the wire: the `@neat.is/types` gate schema, neat-action, ADR-277, stored gate runs, and the Lean model's golden table all carry `security`.
+- (b) Keep the name and make what it measures explicit in every place it is shown. The detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", and the label the CLI and the action render reads "dependency advisories".
+- (c) Add a code-level security condition. NEAT has no such check today, so this is out of reach for this ADR.
+
+**2. Blast radius.**
+- (a) Keep changed files only, and rename the detail to "changed files".
+- (b) Count changed files plus their direct dependents: files with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, one hop. The ceiling applies to that total, and the detail gives both numbers.
+- (c) A bounded transitive traversal (two or three hops) against the ceiling.
+
+**3. Runtime evidence.**
+- (a) None in the gate, as today.
+- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the same rule ADR-277 gives observed-break findings.
+- (c) Make OBSERVED evidence a condition.
+
+### Recommendation
+
+1(b), 2(b) and 3(b).
+- 1(b) fixes the misreading without breaking the wire.
+- 2(b) is the smallest blast radius that counts reach, and the numbers below show it stays within the default ceiling on real commits. Two or three hops does not.
+- 3(b) puts runtime evidence in front of the reader without letting coverage gaps decide a verdict. None of the five commits had a single file-grain OBSERVED edge into a changed file, so a runtime condition would have been `unknown` on all five.
+
+### Evidence
+
+Measured on 2026-12-01 from the five services' saved graphs (`graph-rest.json`) and each commit's file list from the GitHub API. Changed files are matched at each service's own root (#1860). Dependents are counted over EXTRACTED and OBSERVED `IMPORTS` and `CALLS` edges at file grain, excluding the changed files themselves.
+
+| Commit | Changed paths | In the graph | Direct dependents (1 hop) | 2 hops | 3 hops | OBSERVED edges into changed files | OBSERVED edges on the changed services |
+|---|---|---|---|---|---|---|---|
+| Onyx `6ae4df1f` | 2 | 0 (2 uncovered `.py`) | 0 | 0 | 0 | 0 | 0 |
+| Novu `74271c76` | 6 | 6 | 9 files, 1 service | 24 | 55 | 0 | 36 |
+| Formbricks `f627af90` | 11 | 11 | 14 files, 1 service | 27 | 29 | 0 | 18 |
+| GrowthBook `c9dd597f` | 3 | 3 | 1 file, 1 service | 1 | 1 | 0 | 0 |
+| Langfuse `0c1e7443` | 4 | 4 | 23 files, 1 service | 62 | 165 | 0 | 49 |
+
+- Changed files plus one hop of dependents is at most 27 files (Langfuse: 4 + 23), within the default 50-file ceiling. Three hops reach 165 files on Langfuse and would fail it on a two-component refactor.
+- Every dependent found is inside the changed service. GrowthBook's back-end imports `shared/dialects` at runtime, but no edge from the back-end into `shared` exists in the graph, so cross-package reach is under-counted. Option 2(b) has to say so when a service imports a workspace package NEAT didn't link.
+- OBSERVED evidence exists only at service grain for these services (18 to 49 edges). None is at file grain on a changed file, which is why 3(b) adds findings and not a condition.
+
+### Consequences
+
+- If 1(b) is ruled, `security` stays on the wire, and every rendering says it covers dependency advisories only.
+- If 2(b) is ruled, blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
+- If 3(b) is ruled, the ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
+- Open: whether a workspace import NEAT couldn't link should make blast radius `unknown` (the #1855 rule extended to dependents) or only add a coverage note.
