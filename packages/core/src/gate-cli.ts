@@ -3,8 +3,16 @@ import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
-import { gateEvidence, type EvaluatedCondition } from './gate-providers.js'
+import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
+import { budgetCutAny, coverageNote, scanCoverage } from './extract/scan-guard.js'
+import { NON_SECURITY_PHASES } from './extract/index.js'
+import { readQaConfig } from './sandbox/qa-config.js'
+import { sandboxReplayProvider } from './sandbox/replay-provider.js'
+import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { sandboxStepsProvider } from './sandbox/steps-provider.js'
+import { sandboxTestsProvider } from './sandbox/tests-provider.js'
+import { readTraffic } from './sandbox/traffic.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -20,9 +28,10 @@ import { bold, dim, green, red, amber } from './style.js'
 //   bare verdict as JSON and nothing else, exactly as before the verb was public.
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests']
+// --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]]',
   '                 [--max-files <N>] [--max-services <N>] [--json]',
   '',
   '  One pass or fail verdict for a change: blast radius bounded, tests green, no new',
@@ -33,8 +42,15 @@ const USAGE = [
   '  --head <ref>        the change (default: the working tree, uncommitted changes included)',
   '  --tests pass|fail   the outcome of a test run your CI already made. Recorded as',
   '                      attested by the caller, not run by NEAT',
+  '  --sandbox           run the checks in a Docker sandbox: the repo\'s own tests, a call to',
+  '                      every extracted route, the QA steps in .neat/qa.json, and a replay',
+  '                      of .neat/traffic.json. The app has no network and nothing persists',
+  '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
+  '  --budget <seconds>  stop extracting after this long and report partial coverage',
+  '                      (default 900; 0 for none). Partial coverage is a note, except',
+  '                      that security is unknown (not passing) if the budget cut what it reads',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -62,9 +78,10 @@ export interface GateCommandDeps {
   post?: (run: GateRunRecord, cwd: string) => Promise<{ stored: boolean; reason?: string }>
 }
 
-function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean } | null {
+function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
   const flags = new Map<string, string>()
   let json = false
+  let sandbox = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === '--json') {
@@ -72,12 +89,46 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean 
       json = true
       continue
     }
+    if (a === '--sandbox') {
+      if (sandbox) return null
+      sandbox = true
+      continue
+    }
+    // --budget=N is read by the scan guard too; the gate takes it in either form.
+    if (a.startsWith('--budget=')) {
+      if (flags.has('--budget')) return null
+      flags.set('--budget', a.slice('--budget='.length))
+      continue
+    }
     const value = argv[i + 1]
     if (!FLAGS.includes(a) || !value || value.startsWith('--') || flags.has(a)) return null
     flags.set(a, value)
     i++
   }
-  return { flags, json }
+  return { flags, json, sandbox }
+}
+
+/**
+ * The sandboxed checks for one run (ADR-286). The tests check takes the place of the built-in
+ * tests condition. The methods the route calls may use come from the base checkout's QA file,
+ * so a change cannot opt itself into more. The steps check is only there when steps were
+ * declared, in either checkout's QA file or by the caller. The replay check is only there when
+ * a checkout has recorded traffic.
+ */
+async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown): Promise<GateConditionProvider[]> {
+  const providers = [sandboxTestsProvider()]
+  const base = await readQaConfig(baseDir)
+  const head = await readQaConfig(headDir)
+  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined }))
+  // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
+  const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
+  if (declared || callerSteps !== undefined) {
+    providers.push(sandboxStepsProvider(callerSteps !== undefined ? { steps: callerSteps } : {}))
+  }
+  const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
+  if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
+  const taken = new Set(providers.map((p) => p.name))
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
 }
 
 // undefined when absent, NaN when malformed.
@@ -125,12 +176,27 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     !parsed ||
     Number.isNaN(maxFiles) ||
     Number.isNaN(maxServices) ||
-    (tests !== undefined && tests !== 'pass' && tests !== 'fail')
+    (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
+    // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
+    (parsed.sandbox && tests !== undefined) ||
+    (!parsed.sandbox && parsed.flags.has('--steps'))
   ) {
     err(USAGE)
     return 2
   }
   const cwd = deps.cwd ?? process.cwd()
+  let callerSteps: unknown
+  if (parsed.flags.has('--steps')) {
+    try {
+      callerSteps = JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--steps')!), 'utf8'))
+    } catch {
+      err('neat gate: --steps must be a readable JSON file\n')
+      return 2
+    }
+  }
+  const providersFor = parsed.sandbox
+    ? (baseDir: string, headDir: string): Promise<GateConditionProvider[]> => sandboxProviders(baseDir, headDir, callerSteps)
+    : undefined
   const base = parsed.flags.get('--base')
   const head = parsed.flags.get('--head')
   const gateInput: GateInput = {
@@ -148,17 +214,21 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     }
     let verdict: NoRegressionGateVerdict
     try {
-      verdict = await silenced(() => gate({ baseDir: path.resolve(cwd, base!), headDir: path.resolve(cwd, head!), gate: gateInput }))
+      const baseDir = path.resolve(cwd, base!)
+      const headDir = path.resolve(cwd, head!)
+      const providers = providersFor ? await providersFor(baseDir, headDir) : undefined
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, ...(providers ? { providers } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
       err('neat gate: could not build the gate verdict from these checkouts\n')
       return 1
     }
+    verdict = withCoverage(verdict, err)
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, deps, out, err, providersFor })
 }
 
 async function runRefForm(a: {
@@ -171,6 +241,7 @@ async function runRefForm(a: {
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
+  providersFor?: (baseDir: string, headDir: string) => Promise<GateConditionProvider[]>
 }): Promise<number> {
   const { cwd, err, out } = a
   let repoRoot: string
@@ -230,8 +301,9 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await materializeRef(repoRoot, headSha, subdir, headDir)
     }
+    const providers = a.providersFor ? await a.providersFor(baseDir, headDir) : undefined
     verdict = await silenced(() =>
-      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e) }),
+      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e), ...(providers ? { providers } : {}) }),
     )
   } catch {
     err('neat gate: could not build the gate verdict, so the gate does not pass\n')
@@ -247,6 +319,7 @@ async function runRefForm(a: {
     : a.gateInput.tests
       ? ('attested' as const)
       : undefined
+  verdict = withCoverage(verdict, err)
   const run: GateRun = {
     verdict,
     baseSha,
@@ -286,7 +359,30 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
     '',
   ]
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s). --json lists them.`, '')
+  const note = coverageNote(v.coverage)
+  if (note) lines.push(`  ${amber(note)}`, '')
   const notPassing = v.conditions.filter((c) => c.status !== 'pass').length
   lines.push(v.passed ? green('passed.') : red(`did not pass: ${notPassing} condition(s) not passing.`), '')
   return lines.join('\n')
+}
+
+// The scan guard's coverage on the verdict (coverage.ts), when a guard ran, with a note
+// on stderr when it is incomplete. Partial coverage is a note for every condition but
+// one (ADR-282 decision 3): when the budget cut a phase the security check reads, a
+// passing `security` is unknown instead, so a tiny budget can't pass it on nothing
+// read (ruled by Deniz 2026-12-01). A security fail stands: what was read found it.
+const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT read the code and dependencies this check needs'
+function withCoverage(verdict: NoRegressionGateVerdict, err: (s: string) => void): NoRegressionGateVerdict {
+  const coverage = scanCoverage()
+  if (!coverage) return verdict
+  const note = coverageNote(coverage)
+  if (note) err(`neat gate: ${note}\n`)
+  if (!coverage.budget || !budgetCutAny(NON_SECURITY_PHASES)) return { ...verdict, coverage }
+  let changed = false
+  const conditions = verdict.conditions.map((c) => {
+    if (c.name !== 'security' || c.status !== 'pass') return c
+    changed = true
+    return { ...c, status: 'unknown' as const, detail: SECURITY_CUT_DETAIL }
+  })
+  return changed ? { ...verdict, conditions, passed: false, coverage } : { ...verdict, coverage }
 }

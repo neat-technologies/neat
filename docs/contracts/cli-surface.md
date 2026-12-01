@@ -344,11 +344,12 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 
 ## `neat gate`: one verdict for a change (ADR-277)
 
-`neat gate [--base <ref>] [--head <ref>] [--tests pass|fail] [--max-files <N>] [--max-services <N>] [--json]` is the no-regression gate as one pass or fail verdict with one exit code (Deniz, 2026-11-29). Like `security`, it is a config-style command, not a query verb: it parses its own argv, stays off the locked allowlist, and runs in-process, with no daemon and no REST round-trip. [`no-regression-gate.md`](./no-regression-gate.md) governs the verdict, the conditions and the CI seam.
+`neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]] [--max-files <N>] [--max-services <N>] [--json]` is the no-regression gate as one pass or fail verdict with one exit code (Deniz, 2026-11-29). Like `security`, it is a config-style command, not a query verb: it parses its own argv, stays off the locked allowlist, and runs in-process, with no daemon and no REST round-trip. [`no-regression-gate.md`](./no-regression-gate.md) governs the verdict, the conditions and the CI seam.
 
 - **The base** defaults to the fork point: the merge base of the head and the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that resolves. **The head** defaults to the working tree, uncommitted changes included, so an agent can gate what it is about to commit. Both take a ref name, a sha, or either with `~N` / `^`.
 - **Fail-closed.** A condition that could not be evaluated fails the gate, and so does a verdict that could not be built. With nothing supplying a test outcome, the tests condition is `unknown` and the gate fails.
 - **`--tests` is an attestation.** It is the CI path, where neat-action passes the real outcome of a workflow's test job. An outcome from the flag is the caller's claim, not a test run NEAT made, so the condition's detail says `(attested by caller, not run by NEAT)` and `--json` carries `testsSource: 'attested'`. When a `tests` gate provider runs the suite ([`no-regression-gate.md`](./no-regression-gate.md) section 5), its outcome replaces the built-in condition, so the flag cannot override it, and `testsSource` is `'provider'`.
+- **`--sandbox` runs the checks in Docker** (ADR-286, [`sandbox-qa.md`](./sandbox-qa.md)): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, and a replay of `.neat/traffic.json`. The tests it runs take the place of the tests condition (`testsSource: 'provider'`), so `--tests` with `--sandbox` is a usage error. `--steps <file>` adds QA steps from a JSON file, and is a usage error without `--sandbox` or when the file cannot be read. Both flags work in both forms. Without Docker, each sandboxed condition is `unknown` and the gate fails.
 - **Output.** Without `--json`: a short human summary on stdout, one line per condition, then `passed.` or `did not pass`. With `--json`: one JSON object, the `GateRunRecord` `{ verdict, baseSha, headSha?, computedAt, sandbox?, proofs?, sessions?, testsSource? }`. `headSha` is absent when the head is the working tree, and the evidence sections carry what gate providers returned. Diagnostics go to stderr.
 - **The run is stored** (ADR-282 decision 8). After printing, the ref form posts the run to the daemon this directory resolves to (`POST /gate/runs`, with the bearer that endpoint was resolved with), so `GET /gate/verdict` and the `gate_verdict` MCP tool can serve it. Posting is best-effort with a three-second timeout. A directory with no project, a daemon that isn't running, or a refusal prints one `run not stored` line on stderr and changes neither the output nor the exit code. The checkout form, the CI seam, posts nothing.
 - **The checkout form.** When `--base` and `--head` name directories, the verb is neat-action's CI seam ([`no-regression-gate.md`](./no-regression-gate.md) section 1): both ceilings required, the bare verdict printed as JSON.
@@ -360,6 +361,31 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 | `0` | the gate passed |
 | `1` | the gate did not pass, including when the verdict could not be built |
 | `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
+
+
+### The scan guard: crash isolation, the time budget and `coverage` (#1821, #1822)
+
+`neat security scan`, `neat security diff` and `neat gate` run under the scan guard. `neat security fix` doesn't, because it writes files.
+
+- **Crash isolation.** The command runs as a worker process under a supervisor (`scan-supervisor.ts`). A native parser can abort the whole process with an assert in its C scanner, and no `try/catch` can catch that. Before a producer can hand a file to a parser, the worker records the file's content hash and path, synchronously (`scan-guard.ts`, through `loadSourceFiles`). If the worker dies on a signal (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE), the supervisor adds the last recorded file's content hash to a skip list and starts the worker again, up to 5 restarts.
+  - A file is skipped by its content, so the same file in a diff's base and head, or in a fresh temp checkout, is skipped too.
+  - The worker's stdout is passed through only from an attempt that exited normally. A worker killed by any other signal (SIGKILL, SIGTERM, an OOM kill) passes nothing through and exits `1`.
+  - SIGTERM and SIGINT sent to the supervisor are forwarded to the worker, and the supervisor's temp directory is removed before it exits on them.
+  - A worker that crashes with no file recorded, crashes again on a file already skipped, or passes the restart limit fails closed: stderr names what happened, and the exit code is `1`.
+  - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
+  - The worker's `TMPDIR` is inside the supervisor's temp directory, so the temp checkouts a crashed attempt leaves behind (its own cleanup never ran) are swept before the next attempt and when the supervisor finishes.
+  - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
+- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds (15 minutes)**, the default Deniz ruled on 2026-11-30.
+  - The deadline is fixed once, when the command starts, so restarts share it.
+  - Past it, `loadSourceFiles` hands the remaining phases no files, so the command finishes with what it has rather than running unbounded. The first phase cut short is recorded.
+  - Phases that don't read source through `loadSourceFiles` (the dependency inventory among them) still run.
+  - A malformed `--budget`, or one with no value (a trailing `--budget`, `--budget` followed by another flag, an empty `--budget=`), is a usage error, exit `2`. `--budget N` and `--budget=N` are both accepted, by every guarded command.
+- **`coverage`** (`ScanCoverage`, `@neat.is/types` `coverage.ts`) is on the scan result, the diff result and the gate verdict: `{ complete, skippedFiles?: [{ path, reason: 'native-abort' }], budget?: { limitMs, stoppedInPhase } }`.
+  - `complete` is false when a file was skipped or the budget ran out.
+  - A path is relative to the repository the file sits in (the nearest `.git`), never the cwd. A file in a diff's or gate's temp checkout is reported under the subdirectory the checkout came from, so it reads the same as the working tree's copy. With no repository, it falls back to the cwd, then to the absolute path.
+  - A file skipped on a restart stays listed even when the budget stops the walk before that file comes round again.
+  - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
+  - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: when the budget left a phase the security check reads with nothing to read (any phase outside the ones a security-scoped extraction skips, `NON_SECURITY_PHASES` in `extract/index.ts`, or one that can't be named), a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
 
 ## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
 

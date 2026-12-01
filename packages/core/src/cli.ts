@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runGuarded } from './scan-supervisor.js'
 import { runProveCommand } from './prove-cli.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
@@ -1084,7 +1085,9 @@ export async function main(): Promise<void> {
   // before the help check. neat-action shells to its checkout form in CI. Exit 1
   // carries a failing verdict.
   if (cmd0 === 'gate') {
-    const code = await runGateCommand(argv.slice(1), { post: postGateRun })
+    // Under the scan guard (scan-supervisor.ts): a worker process that survives a
+    // native parser crash by skipping the file, inside a time budget.
+    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun }))
     if (code !== 0) process.exit(code)
     return
   }
@@ -1179,7 +1182,11 @@ export async function main(): Promise<void> {
   // so the neat-action gate runs self-contained on a fresh checkout. Results go to
   // stdout, diagnostics to stderr, exit 0 even with findings.
   if (cmd0 === 'security') {
-    const code = await runSecurityCommand(argv.slice(1))
+    // scan and diff run under the scan guard; fix writes files, so it isn't restarted.
+    const guarded = argv[1] === 'scan' || argv[1] === 'diff'
+    const code = guarded
+      ? await runGuarded(argv, () => runSecurityCommand(argv.slice(1)))
+      : await runSecurityCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
     return
   }

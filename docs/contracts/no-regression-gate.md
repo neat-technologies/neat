@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235]
+adr: [ADR-277, ADR-235, ADR-286]
 enforcement: [lint, review]
 ---
 
@@ -25,11 +25,12 @@ The build-out of ADR-277's opt-in, fail-closed pre-merge gate on the CI path. Th
 
 ```
 neat gate --base <checkout> --head <checkout> \
-  --max-files <N> --max-services <N> [--tests pass|fail]
+  --max-files <N> --max-services <N> [--tests pass|fail | --sandbox [--steps <file>]]
 ```
 
 - **Which form.** When `--base` or `--head` names a directory, the verb is in the checkout form, and both must then be directories. A directory mixed with a ref is a usage error. The checkout form is byte-compatible with the hidden verb it replaces, so an action pinned to an older release keeps working.
 - **Required flags.** `--base`, `--head` and the two ceilings are required, and the ceilings are positive integers. `--tests` is the one optional flag: when it is absent, the tests condition is `unknown`. When it is present, the outcome is the caller's attestation (in CI, the workflow's test job), and the condition's detail says `(attested by caller, not run by NEAT)`. `--json` is refused here, because the output is already JSON.
+- **`--sandbox`** adds the sandboxed checks as condition providers (ADR-286, [`sandbox-qa.md`](./sandbox-qa.md)): `tests`, which replaces the built-in, then `routes`, then `steps` and `replay` when the checkouts declare them. `--tests` cannot be given with it. `--steps <file>` is only valid with it.
 - **Checkouts, not graphs.** `--base` and `--head` are two checkouts on disk. The caller gives them the same leaf directory name, so a `package.json` with no name is the same service on both sides (#1557), not one removed and one added. The ref form does the same for the checkouts it writes.
 - **Usage errors.** A missing or malformed flag, or a checkout that is not a directory, exits 2.
 
@@ -44,7 +45,8 @@ The code follows the layer contract ([`substrate.md`](./substrate.md), `layers.j
 
 The verb writes nothing. Both graphs are scratch, registered under no project, and dropped when the process exits. Extraction runs with producers silenced, because the one line on stdout is the verdict.
 
-- **One JSON object on stdout**, the `NoRegressionGateVerdict` the caller decodes: `{ conditions, findings, passed }`. Finding fields carry identifiers and loci only, never messages, snippets or source.
+- **One JSON object on stdout**, the `NoRegressionGateVerdict` the caller decodes: `{ conditions, findings, passed, coverage? }`. Finding fields carry identifiers and loci only, never messages, snippets or source.
+- **`coverage`** says how much of the base and head the verdict covered: whether a file was skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). It is the coverage note ADR-282 decision 3 left open. Incomplete coverage is a note for every condition but `security`: when the time budget cut a phase the security check reads, a passing `security` is `unknown` instead, so the gate doesn't pass (ADR-282 amendment, ruled by Deniz 2026-12-01). The hosted `POST /pr-verdict` path, which runs no guard, leaves it absent.
 - **Where a vulnerability finding points** depends on how it is fixed (ruled by Deniz 2026-11-21, #1751). A `bump-to-fixedIn` is fixed in the dependency's manifest: `affectedNode` is the importing service (the graph has no node for a manifest file) and `locus` is the card's `dependency.manifest`. Anything else (`remove-or-replace`, or no fix action) means the calling code changes: `affectedNode` is the first first-party caller, the head of the call path for a `reachable-static` card or the first importer seen running for a `reachable-observed` one, and `locus` is that node's file and symbol. A card with no such caller points at the service with a null `locus`. The finding id does not depend on where it points. The findings ledger uses the same rule ([`finding-triggers.md`](./finding-triggers.md) §2).
 - **No live OBSERVED graph.** A CI run has no connected daemon, so observed breaks are empty here. A runtime break is a Sniper target on the hosted path, never a gate condition (ADR-277).
 - **Security is the one network step** (the advisory lookup). A failure, or advisories off, leaves the security condition `unknown`, never a pass.
