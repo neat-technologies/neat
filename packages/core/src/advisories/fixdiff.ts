@@ -1,3 +1,4 @@
+import type { FixPreconditions } from './option-guards.js'
 import path from 'node:path'
 import Parser from 'tree-sitter'
 import semver from 'semver'
@@ -45,6 +46,10 @@ export interface FixDiff {
   fixScope?: 'fix-commit' | 'release'
   // The fix commits that matched, when `fixScope` is 'fix-commit'.
   fixCommits?: string[]
+  // The option guards the fix commit's changes sit under, and the library's defaults
+  // for those options (option-guards.ts, ADR-292). Absent when not read (no matched
+  // fix commit, an ecosystem not read yet, or nothing placed): "not checked".
+  preconditions?: FixPreconditions
 }
 
 // What counts as the package's own source: no tests, examples, docs, vendored

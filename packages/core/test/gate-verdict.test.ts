@@ -125,6 +125,16 @@ describe('buildGateVerdict (ADR-277)', () => {
     expect(v.passed).toBe(false)
   })
 
+  it('a precondition-unmet vulnerability is never a gate fail or a finding (ADR-292)', () => {
+    const unmet = vulnEntry('GHSA-yyyy', 'qs', {
+      reachability: { level: 'precondition-unmet', importers: [], path: [], observed: [], supporting: [] },
+    })
+    const v = buildGateVerdict(input({ securityDiff: sdiff({ introduced: [unmet] }) }))
+    expect(v.conditions.find((c) => c.name === 'security')!.status).toBe('pass')
+    expect(v.findings.filter((fi) => fi.kind === 'vulnerability')).toEqual([])
+    expect(v.passed).toBe(true)
+  })
+
   // Where a vulnerability finding points depends on how it is fixed (#1751, ruled 2026-11-21).
   describe('a vulnerability finding points at code by fix type', () => {
     const finding = (card: Record<string, unknown>) =>

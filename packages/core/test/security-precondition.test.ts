@@ -1,0 +1,148 @@
+import { describe, it, expect, afterEach } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { SecurityCard, SecurityScanResult } from '@neat.is/types'
+import { normalizeOsv, type OsvRecord } from '../src/advisories/index.js'
+import type { FixDiff } from '../src/advisories/fixdiff.js'
+import { runSecurityCommand } from '../src/security-cli.js'
+
+// ADR-292 tier 1: a call path into the advisory's own change, checked against the
+// option guard that change runs under. Modelled on qs GHSA-w7fw: the fix commit
+// changes code inside `if (options.comma ...)`, and `comma` defaults to false.
+
+const ADVISORY = 'GHSA-test-prec-0001'
+const dirs: string[] = []
+afterEach(async () => {
+  while (dirs.length) await fs.rm(dirs.pop()!, { recursive: true, force: true })
+})
+async function tmp(prefix: string): Promise<string> {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
+  dirs.push(d)
+  return d
+}
+const noNetwork = (async (url: string) => {
+  throw new Error(`unexpected fetch: ${url}`)
+}) as typeof fetch
+
+const osv: OsvRecord = {
+  id: ADVISORY,
+  summary: 'Array limit bypass in comma parsing',
+  details: 'Parsing with comma enabled ignores arrayLimit.',
+  aliases: [],
+  modified: '2026-11-30T00:00:00Z',
+  published: '2026-11-01T00:00:00Z',
+  database_specific: { cwe_ids: ['CWE-20'], severity: 'MODERATE' },
+  affected: [
+    {
+      package: { name: 'qsx', ecosystem: 'npm', purl: 'pkg:npm/qsx' },
+      ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.0.1' }] }],
+    },
+  ],
+} as unknown as OsvRecord
+
+const fixDiff: FixDiff = {
+  from: '1.0.0',
+  to: '1.0.1',
+  fixScope: 'fix-commit',
+  changed: [{ file: 'lib/parse.js', symbol: 'parseValues', kind: 'function', status: 'modified', namedInAdvisory: false, inFixCommit: true }],
+  preconditions: { hunks: [[{ key: 'comma', test: { kind: 'truthy' } }]], defaults: { comma: false } },
+}
+
+const parseJs = [
+  "'use strict'",
+  'var defaults = { comma: false, arrayLimit: 20 }',
+  'function parseValues(str, options) {',
+  '  var val = str',
+  "  if (options.comma && val.indexOf(',') > -1) {",
+  "    val = val.split(',')",
+  '  }',
+  '  return val',
+  '}',
+  'function parse(str, opts) {',
+  '  var options = Object.assign({}, defaults, opts)',
+  '  return parseValues(str, options)',
+  '}',
+  'exports.parse = parse',
+  '',
+].join('\n')
+
+async function project(app: string): Promise<string> {
+  const root = await tmp('neat-1840-')
+  const files: Record<string, unknown> = {
+    'node_modules/qsx/package.json': { name: 'qsx', version: '1.0.0', main: 'lib/parse.js' },
+    'node_modules/qsx/lib/parse.js': parseJs,
+    'package.json': { name: 'shop', main: 'index.js', dependencies: { qsx: '1.0.0' } },
+    'package-lock.json': {
+      name: 'shop',
+      lockfileVersion: 3,
+      packages: { '': { name: 'shop', dependencies: { qsx: '1.0.0' } }, 'node_modules/qsx': { version: '1.0.0' } },
+    },
+    'index.js': app,
+  }
+  for (const [rel, body] of Object.entries(files)) {
+    const f = path.join(root, rel)
+    await fs.mkdir(path.dirname(f), { recursive: true })
+    await fs.writeFile(f, typeof body === 'string' ? body : JSON.stringify(body))
+  }
+  return root
+}
+
+async function scan(root: string): Promise<SecurityScanResult> {
+  const home = await tmp('neat-1840-home-')
+  const file = path.join(home, 'advisories', 'npm', 'qsx@1.0.0.json')
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify({ fetchedAt: new Date().toISOString(), advisories: [{ ...normalizeOsv(osv), fixDiff }] }))
+  const out: string[] = []
+  const err: string[] = []
+  const code = await runSecurityCommand(['scan', root, '--json'], {
+    env: { NEAT_HOME: home },
+    fetchImpl: noNetwork,
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+  })
+  if (code !== 0 && code !== 1) throw new Error(`scan exited ${code}: ${err.join('\n')}`)
+  return JSON.parse(out.join('\n')) as SecurityScanResult
+}
+
+const cardOf = (r: SecurityScanResult): SecurityCard => {
+  const c = [...r.findings, ...r.context].find((x) => x.advisory.id === ADVISORY)
+  if (!c) throw new Error(`no card: ${JSON.stringify(r)}`)
+  return c
+}
+
+describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
+  it('grades precondition-unmet when no call site sets the guarded option', async () => {
+    const card = cardOf(await scan(await project("const qs = require('qsx')\nfunction handle(q) {\n  return qs.parse(q, { arrayLimit: 5 })\n}\nmodule.exports = { handle }\n")))
+    expect(card.reachability.level).toBe('precondition-unmet')
+    expect(card.reachability.path?.length).toBeGreaterThan(0)
+    expect(card.reachability.precondition?.status).toBe('unmet')
+    expect(card.reachability.precondition?.sites[0]?.verdict).toBe('unmet')
+    expect(card.reachability.limits.join(' ')).toContain('`comma` is set')
+    expect(card.headline).toContain('no call site does that')
+  })
+
+  it('keeps reachable-static when a call site sets it', async () => {
+    const card = cardOf(
+      await scan(await project("const qs = require('qsx')\nfunction a(q) { return qs.parse(q) }\nfunction b(q) { return qs.parse(q, { comma: true }) }\nmodule.exports = { a, b }\n")),
+    )
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.precondition?.status).toBe('met')
+    expect(card.reachability.limits.join(' ')).toContain('that holds at')
+  })
+
+  it('never reads unmet past the recorded call sites', async () => {
+    const calls = Array.from({ length: 24 }, (_, i) => `  qs.parse(q, { arrayLimit: ${i} })`)
+    calls.push('  qs.parse(q, { comma: true })')
+    const card = cardOf(await scan(await project(`const qs = require('qsx')\nfunction handle(q) {\n${calls.join('\n')}\n}\nmodule.exports = { handle }\n`)))
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.precondition?.status).toBe('unchecked')
+  })
+
+  it('keeps reachable-static and says so when the options are not readable', async () => {
+    const card = cardOf(await scan(await project("const qs = require('qsx')\nfunction handle(q, opts) {\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n")))
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.precondition?.status).toBe('unchecked')
+    expect(card.reachability.limits.join(' ')).toContain('Precondition could not be checked')
+  })
+})

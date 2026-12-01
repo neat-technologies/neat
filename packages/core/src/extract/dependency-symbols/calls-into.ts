@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { callOptionsOf, moduleConsts } from './call-options.js'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge, GraphNode, SymbolKind } from '@neat.is/types'
 import {
@@ -122,6 +123,10 @@ export function collectPackageBindings(root: Parser.SyntaxNode): Map<string, Pac
   return out
 }
 
+// Call sites recorded per edge. Past this, a caller's further calls add nothing new
+// a card needs, and the edge stays small.
+const MAX_CALL_SITES = 20
+
 export interface PackageScope {
   dep: DependencyNode
   exports: PackageExports
@@ -181,12 +186,23 @@ export function callsIntoPackages(
   }
 
   const edges: GraphEdge[] = []
-  const seen = new Set<string>()
-  const emit = (source: string, target: string, line: number, specifier: string) => {
+  const seen = new Map<string, GraphEdge>()
+  const consts = moduleConsts(root)
+  const emit = (source: string, target: string, line: number, specifier: string, call: Parser.SyntaxNode) => {
     const id = extractedEdgeId(source, target, EdgeType.CALLS)
-    if (seen.has(id)) return
-    seen.add(id)
-    edges.push({
+    const options = callOptionsOf(call, consts)
+    const prior = seen.get(id)
+    if (prior) {
+      // Another call site with the same caller and target: its options count too.
+      // Past the cap the last entry turns unreadable, so a site that isn't recorded
+      // can never let a card read "no call site sets the option".
+      const sites = prior.callOptions
+      if (!sites) return
+      if (sites.length < MAX_CALL_SITES) sites.push({ ...options, line })
+      else sites[MAX_CALL_SITES - 1] = { readable: false, line }
+      return
+    }
+    const edge: GraphEdge = {
       id,
       source,
       target,
@@ -194,7 +210,10 @@ export function callsIntoPackages(
       provenance: Provenance.EXTRACTED,
       confidence: confidenceForExtracted('structural'),
       evidence: { file: relPath, line, snippet: snippet(content, line), specifier },
-    })
+      callOptions: [options],
+    }
+    seen.set(id, edge)
+    edges.push(edge)
   }
 
   const walk = (node: Parser.SyntaxNode): void => {
@@ -219,7 +238,7 @@ export function callsIntoPackages(
         const target = resolve(b, member, want)
         if (target) {
           const line = node.startPosition.row + 1
-          emit(callerAt(line), target, line, b.subpath ? `${b.pkg}/${b.subpath}` : b.pkg)
+          emit(callerAt(line), target, line, b.subpath ? `${b.pkg}/${b.subpath}` : b.pkg, node)
         }
       }
     }

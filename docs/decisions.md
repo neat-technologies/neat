@@ -6455,3 +6455,38 @@ Measured on 2026-11-30:
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
+
+## ADR-292: A reachable fix is checked against the option guard it runs under
+
+### Status
+
+Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched, with a new grade below `reachable-static` that never counts as exploitable or as a gate fail. The grade's name, `precondition-unmet`, is Deniz's to accept at merge.
+
+### Contracts
+
+`security-card.md` §2 (the ladder row and §2d), §4 (the `precondition` field) and §5 (ranking); `advisory-cache.md` §4 (the fix-diff's `preconditions`); `finding-triggers.md` (not recorded); `no-regression-gate.md` (not a gate fail). Builds on ADR-274 (the security card), ADR-285 and #1799 (fix-commit scoping).
+
+### Context
+
+`reachable-static` says a call path from first-party code reaches code the advisory's fix commit changed. Many advisories only apply when the caller turns an option on: qs GHSA-w7fw needs `comma: true`, csv-parse GHSA-8cw4 needs `group_columns_by_name: true` alongside `columns`. On main a call reaches the grade whatever options it passes, so a caller that never turns the option on reads as exposed.
+
+### Decision
+
+1. **Read the guard from the fix commit.** For an npm advisory whose card is scoped to a fix commit (`fixScope: 'fix-commit'`), each hunk of the commit's patch is placed in the vulnerable release, or in the fixed release for a pure addition, and parsed. For every changed row NEAT collects the `if` and ternary conditions that dominate it (including the left operands of a short-circuit when the change is in the condition itself), split into conjuncts, and keeps the conjuncts that test an option: `options.x` / `this.options.x`, or a local destructured or assigned from one (one hop). A hunk's guard is the conjunction common to all its changed rows. Defaults come from the module's `defaults`-style object and from normalizer assignments (`options.x = options.x ?? v`). A hunk with no option conjunct is ungated, and an ungated hunk makes the whole fix ungated.
+2. **Record the options each call site passes.** A first-party call into a package records on its CALLS edge the options it passes, when they are readable: an object literal argument, or an identifier bound to a module-level `const` object. A spread, a computed key, or a non-literal argument after the first (options passed through) makes the site unreadable. A non-literal first argument is data.
+3. **Grade.** Over the service's call sites that reach the fix-commit targets, a site meets the precondition when some hunk's guard holds with the site's options merged over the library's defaults. If every site was read and none meets it, the card is `precondition-unmet`: the path stays on the card, the headline says no call site sets the option, and `limits` names each site and the guard that fails there. If any site meets it, the card stays `reachable-static` and `limits` says where the guard holds. If no site meets it but one can't be read, the card stays `reachable-static` and `limits` says "Precondition could not be checked". An ungated fix, a fix-diff without `preconditions`, or a release-scoped fix leaves the card as it is today.
+4. **What the grade means.** `precondition-unmet` ranks below `reachable-release-change` and above `imported`. It is shown on every surface, is never recorded as a finding (finding-triggers.md), and never fails the no-regression gate or the action's security check.
+
+### Evidence
+
+Measured on 2026-12-01 (scratch research for #1840, not in the repository):
+
+- **The outreach set.** Verifier sessions checked every `reachable-static` finding NEAT main produced on Activepieces, Budibase and Botpress: 16 findings across 14 advisories, and in all 16 the advisory's precondition was not met at the call site. Reading the guard from the fix diff and the options at the call site decides 13 of the 16 (all 6 in Activepieces and Budibase, 7 of 10 in Botpress) once tier 2 (guards through library helpers, sanitize-html) and tier 3 (option values used without a branch, nodemailer) are built. Tier 1, this ADR, decides 2 of the 16 on its own: qs GHSA-w7fw (guard `comma` set, default false) and csv-parse GHSA-8cw4 at Budibase's `server/api` site (guard `group_columns_by_name === true` and `columns !== false`, both defaulting off).
+- **Run against the real releases.** The reader in decision 1, run on the fix commits and npm tarballs: w7fw and 8cw4 read as above; qs x5fp and 6rw7, lodash xxjr and nodemailer vvjj read as ungated, so their cards are unchanged (a miss on x5fp, never a wrong downgrade); nanoid xwg4 places no hunk.
+- **The unbiased sample.** The 16 most recent reviewed npm and PyPI library advisories: 3 of 16 depend on an option or argument shape (effect, wcmatch, django-docutils), and 1 of those is readable at tier 1. The other 13 trigger on attacker input under default use, so this grade doesn't touch them.
+
+### Consequences
+
+- A caller that never turns on the option a fix is about stops reading as exposed, without NEAT guessing: an unreadable site, an ungated fix or an unknown default keeps today's grade.
+- Options set outside the call (a global default, a wrapper that adds them) aren't seen. The `limits` line says so on every `precondition-unmet` card.
+- Coverage on real findings is small until tiers 2 and 3 land (2 of 16 here); the grade's shape doesn't change when they do.

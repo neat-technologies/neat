@@ -72,6 +72,9 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
       r.level === 'reachable-release-change'
         ? `called from ${card.service} into code changed in the fix release, fix commit unknown: ${chain} (${calls}; the release also carries changes unrelated to this advisory)`
         : `reachable from ${card.service}: ${chain}, ${r.fixScope === 'fix-commit' ? "changed by the advisory's fix commit" : 'changed in the fix release'} (${calls})`
+  } else if (r.level === 'precondition-unmet' && r.path?.length) {
+    const first = r.path[0]!
+    exposure = `called from ${card.service} into code the advisory's fix commit changed (${shortName(first.from)} calls ${shortName(first.to)}), but that code runs only when ${r.precondition?.guards ?? 'an option is set'}, and no call site does that`
   } else if (r.level === 'imported') {
     exposure =
       r.grainSource === 'fix-diff'
@@ -84,9 +87,10 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
 }
 
 const LEVEL_RANK: Record<SecurityCard['reachability']['level'], number> = {
-  'reachable-observed': 4,
-  'reachable-static': 3,
-  'reachable-release-change': 2,
+  'reachable-observed': 5,
+  'reachable-static': 4,
+  'reachable-release-change': 3,
+  'precondition-unmet': 2,
   imported: 1,
   present: 0,
 }
