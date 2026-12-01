@@ -190,5 +190,11 @@ export const GraphEdgeSchema = z.object({
   // relationship. `introducedBy` names the direct dependencies whose subtree pulls
   // a transitive one in; it's empty for a direct dependency.
   dependency: DependencyEdgeFactsSchema.optional(),
+  // The function a call reaches when the target is a node that holds no symbols of
+  // its own (ADR-290 decision 6, ruled 2026-12-01): an EXTRACTED `CALLS` from a
+  // first-party symbol to the Go `stdlib` DependencyNode carries the import path and
+  // function it calls, `crypto/x509.ParseCertificate`. The edge id carries it too
+  // (`calleeEdgeId`), so two calls from one caller stay two edges.
+  callee: z.string().min(1).optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>

@@ -71,6 +71,34 @@ export function goModuleResolver(scopes: ReadonlyMap<string, GoModuleScope>): Ex
   }
 }
 
+/**
+ * The Go standard library as a call target (ADR-290 decision 6, option A, ruled
+ * 2026-12-01). Its source is never loaded, so a call into it resolves to the `stdlib`
+ * DependencyNode with the callee named on the edge, and only for a callee a matched
+ * advisory names: `crypto/x509.ParseCertificate`. A standard-library import path has no
+ * dot in its first element. A call on a value of a stdlib type (a method) is not
+ * resolved, the same bar as everywhere else.
+ */
+export function goStdlibResolver(stdlibDepId: string, callees: ReadonlySet<string>): ExternalResolver {
+  return (importPath, name) => {
+    if (importPath.split('/')[0]!.includes('.')) return null
+    const callee = `${importPath}.${name}`
+    return callees.has(callee) ? { target: stdlibDepId, callee } : null
+  }
+}
+
+/** The first resolver that resolves the call wins. */
+export function firstResolver(...resolvers: Array<ExternalResolver | null>): ExternalResolver {
+  const live = resolvers.filter((r): r is ExternalResolver => r !== null)
+  return (importPath, name) => {
+    for (const r of live) {
+      const hit = r(importPath, name)
+      if (hit) return hit
+    }
+    return null
+  }
+}
+
 /** The module path in a service's go.mod, or null. */
 export async function serviceGoModulePath(dir: string): Promise<string | null> {
   const raw = await fs.readFile(path.join(dir, 'go.mod'), 'utf8').catch(() => null)

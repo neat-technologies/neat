@@ -20,7 +20,7 @@ import { collectSymbolDefs, disambiguate, parseSource } from '../symbols.js'
 import { symbolEdgeParserFor } from '../symbol-edges.js'
 import { DEFAULT_EXPORT, isEsmExports, type ExportTarget, type PackageExports } from './exports.js'
 import { pythonCallsIntoPackagesFromSource, type PythonPackageScope } from './python-calls-into.js'
-import { goModuleResolver, goParser, serviceGoModulePath, type GoModuleScope } from './go-calls-into.js'
+import { firstResolver, goModuleResolver, goParser, goStdlibResolver, serviceGoModulePath, type GoModuleScope } from './go-calls-into.js'
 import { buildGoModuleIndex, goCallEdgesOfFile, type GoFileInput } from '../go-calls.js'
 
 // First-party calls into a package's exported symbols (dependency-inventory.md
@@ -242,10 +242,20 @@ export async function writeCallsIntoPackages(
   scopes: Map<string, PackageScope>,
   pyScopes: Map<string, PythonPackageScope> = new Map(),
   goScopes: Map<string, GoModuleScope> = new Map(),
+  // The Go stdlib node and the callees matched advisories name (ADR-290 decision 6).
+  goStdlib: { depId: string; callees: ReadonlySet<string> } | null = null,
 ): Promise<{ edgesAdded: number; edgesRemoved: number }> {
   let edgesAdded = 0
   const depIds = new Set([...scopes.values(), ...pyScopes.values(), ...goScopes.values()].map((s) => s.dep.id))
-  const goResolve = goScopes.size > 0 ? goModuleResolver(goScopes) : null
+  if (goStdlib) depIds.add(goStdlib.depId)
+  const goResolve =
+    goScopes.size > 0 || goStdlib
+      ? firstResolver(
+          goScopes.size > 0 ? goModuleResolver(goScopes) : null,
+          goStdlib ? goStdlibResolver(goStdlib.depId, goStdlib.callees) : null,
+        )
+      : null
+  const isGoTarget = (target: string) => isDependencySymbolId(target) || target === goStdlib?.depId
 
   // This producer's edges: EXTRACTED CALLS from first-party code into these
   // packages' symbols. Kept when minted again, dropped otherwise.
@@ -253,7 +263,13 @@ export async function writeCallsIntoPackages(
   graph.forEachEdge((id, attrs, source, target) => {
     const e = attrs as GraphEdge
     if (e.type !== EdgeType.CALLS || e.provenance !== Provenance.EXTRACTED) return
-    if (!isDependencySymbolId(target) || isDependencySymbolId(source)) return
+    if (isDependencySymbolId(source)) return
+    // Calls into the stdlib land on its DependencyNode itself (GraphEdge.callee).
+    if (goStdlib && target === goStdlib.depId) {
+      stale.add(id)
+      return
+    }
+    if (!isDependencySymbolId(target)) return
     const owner = graph.inNeighbors(target).find((n) => depIds.has(n))
     if (owner) stale.add(id)
   })
@@ -290,7 +306,7 @@ export async function writeCallsIntoPackages(
         for (const input of inputs) {
           if (!importing.has(fileId(svcName, input.relPath))) continue
           for (const edge of goCallEdgesOfFile(input, index, goResolve)) {
-            if (!isDependencySymbolId(edge.target) || !graph.hasNode(edge.source) || !graph.hasNode(edge.target)) continue
+            if (!isGoTarget(edge.target) || !graph.hasNode(edge.source) || !graph.hasNode(edge.target)) continue
             stale.delete(edge.id)
             if (graph.hasEdge(edge.id)) graph.replaceEdgeAttributes(edge.id, edge)
             else {

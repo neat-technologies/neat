@@ -3,12 +3,15 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
-import { EdgeType, NodeType, dependencyId, fileId, serviceId, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, NodeType, calleeEdgeId, dependencyId, fileId, serviceId, symbolId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
 import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { goStdlibVersion, resolveGoMod } from '../src/extract/dependencies/go-mod.js'
 import { buildSecurityCard } from '../src/security-card.js'
+import { discoverServices } from '../src/extract/services.js'
+import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
+import { getBlastRadius, getRootCause, getTransitiveDependencies } from '../src/traverse.js'
 import { buildFixDiffOutcome } from '../src/advisories/release-fetch.js'
 
 // ADR-290 decision 6: the Go standard library is inventoried as OSV's `stdlib`, at the
@@ -99,5 +102,109 @@ describe('stdlib fix diffs', () => {
     const outcome = await buildFixDiffOutcome({ id: 'GO-1', affected: [] } as unknown as Advisory, { ecosystem: 'Go', name: 'stdlib' }, { fetchImpl })
     expect(outcome).toEqual({ transient: false })
     expect(fetched).toBe(0)
+  })
+})
+
+// Option A (ruled 2026-12-01): a call into a stdlib function an advisory names is an
+// EXTRACTED CALLS edge to the stdlib node, carrying its callee.
+const APP = [
+  'package main',
+  '',
+  'import (',
+  '\t"crypto/x509"',
+  '\t"fmt"',
+  '\trnd "math/rand/v2"',
+  ')',
+  '',
+  'func handle(b []byte) {',
+  '\tcert, _ := x509.ParseCertificate(b)',
+  '\t_, _ = cert.Verify(x509.VerifyOptions{}) // a method on a stdlib type: unresolved',
+  '\tfmt.Println(rnd.N(3))',
+  '}',
+  '',
+  'func shadow() {',
+  '\tx509 := struct{ ParseCertificate func([]byte) }{}',
+  '\t_ = x509.ParseCertificate // not a call',
+  '\tx509.ParseCertificate(nil) // the local shadows the import: no edge',
+  '}',
+  '',
+  'func main() { handle(nil); shadow() }',
+  '',
+].join('\n')
+
+function stdlibSnapshot(symbols: string[]): AdvisorySnapshot {
+  return {
+    asOf: '2099-01-02T00:00:00Z',
+    advisories: [
+      {
+        id: 'GO-2099-0003', aliases: [], summary: 'x509', details: '', severity: { label: 'high' }, cwe: [],
+        modified: '2099-01-01T00:00:00Z',
+        affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }], symbols }],
+        fixRefs: [],
+      } as unknown as Advisory,
+    ],
+  }
+}
+
+describe('calls into the stdlib (ADR-290 decision 6, option A)', () => {
+  const std = dependencyId('Go', 'stdlib', '1.22.0')
+  const named = ['crypto/x509.ParseCertificate', 'crypto/x509.Certificate.Verify', 'math/rand/v2.N']
+
+  async function graphWithCalls(): Promise<{ g: NeatGraph; root: string }> {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    await extractDependencyCode(g, await discoverServices(root), root, [std], process.env, new Set(named))
+    return { g, root }
+  }
+
+  it('mints one edge per named function the code calls, pinned to the call site', async () => {
+    const { g } = await graphWithCalls()
+    const calls: Array<[string, string | undefined, number | undefined]> = []
+    g.forEachInEdge(std, (_id, a, source) => {
+      const e = a as GraphEdge
+      if (e.type === EdgeType.CALLS) calls.push([source, e.callee, e.evidence?.line])
+    })
+    expect(calls.sort()).toEqual([
+      [symbolId('shop', 'main.go', 'handle'), 'crypto/x509.ParseCertificate', 10],
+      [symbolId('shop', 'main.go', 'handle'), 'math/rand/v2.N', 12],
+    ])
+    const id = calleeEdgeId(symbolId('shop', 'main.go', 'handle'), std, 'crypto/x509.ParseCertificate')
+    expect(g.hasEdge(id)).toBe(true)
+  })
+
+  it('mints nothing for functions no advisory names', async () => {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    await extractDependencyCode(g, await discoverServices(root), root, [std], process.env, new Set())
+    expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS)).toEqual([])
+  })
+
+  it('grades reachable-static on a call to a named function, and imported on a method only', async () => {
+    const { g } = await graphWithCalls()
+    const match = { advisoryId: 'GO-2099-0003', dependencyId: std, fixedIn: ['1.22.5'], asOf: '2099-01-02T00:00:00Z' }
+    const reached = buildSecurityCard(g, match, stdlibSnapshot(['crypto/x509.ParseCertificate']), serviceId('shop'))!
+    expect(reached.reachability.level).toBe('reachable-static')
+    expect(reached.reachability.grainSource).toBe('curated')
+    expect(reached.reachability.path).toEqual([{ from: symbolId('shop', 'main.go', 'handle'), to: std, provenance: 'EXTRACTED' }])
+    expect(reached.reachability.limits.join(' ')).toContain('inferred from go.mod')
+
+    const methodOnly = buildSecurityCard(g, match, stdlibSnapshot(['crypto/x509.Certificate.Verify']), serviceId('shop'))!
+    expect(methodOnly.reachability.level).toBe('imported')
+    expect(methodOnly.reachability.limits.join(' ')).toContain('methods of standard-library types')
+  })
+
+  it('leaves blast radius, dependencies and root cause exactly as they were', async () => {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    const handle = symbolId('shop', 'main.go', 'handle')
+    const answers = () => [getBlastRadius(g, handle), getBlastRadius(g, serviceId('shop')), getTransitiveDependencies(g, handle), getTransitiveDependencies(g, serviceId('shop')), getRootCause(g, handle, undefined, [], { now: 0 }), getRootCause(g, serviceId('shop'), undefined, [], { now: 0 })]
+    const before = answers()
+    await extractDependencyCode(g, await discoverServices(root), root, [std], process.env, new Set(named))
+    expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS).length).toBe(2)
+    const after = answers()
+    expect(JSON.stringify(after)).toBe(JSON.stringify(before))
   })
 })

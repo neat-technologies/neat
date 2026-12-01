@@ -126,6 +126,13 @@
                             ]
                           }
                         },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
@@ -346,6 +353,13 @@
                           "_optional": {
                             "_number": [
                               "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
                               "min"
                             ]
                           }
@@ -605,6 +619,13 @@
                           "_optional": {
                             "_number": [
                               "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
                               "min"
                             ]
                           }
@@ -890,6 +911,13 @@
                         "_optional": {
                           "_number": [
                             "int",
+                            "min"
+                          ]
+                        }
+                      },
+                      "callee": {
+                        "_optional": {
+                          "_string": [
                             "min"
                           ]
                         }
@@ -1281,6 +1309,13 @@
                           "_optional": {
                             "_number": [
                               "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
                               "min"
                             ]
                           }
@@ -1733,6 +1768,13 @@
                       ]
                     }
                   },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
@@ -1953,6 +1995,13 @@
                     "_optional": {
                       "_number": [
                         "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
                         "min"
                       ]
                     }
@@ -2212,6 +2261,13 @@
                     "_optional": {
                       "_number": [
                         "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
                         "min"
                       ]
                     }
@@ -2497,6 +2553,13 @@
                   "_optional": {
                     "_number": [
                       "int",
+                      "min"
+                    ]
+                  }
+                },
+                "callee": {
+                  "_optional": {
+                    "_string": [
                       "min"
                     ]
                   }
@@ -2888,6 +2951,13 @@
                     "_optional": {
                       "_number": [
                         "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
                         "min"
                       ]
                     }
@@ -3347,6 +3417,13 @@
         "_optional": {
           "_number": [
             "int",
+            "min"
+          ]
+        }
+      },
+      "callee": {
+        "_optional": {
+          "_string": [
             "min"
           ]
         }

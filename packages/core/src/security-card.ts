@@ -1,5 +1,5 @@
 import type { DependencyNode, GraphEdge, GraphNode, SecurityCard, ServiceNode } from '@neat.is/types'
-import { EdgeType, NodeType, Provenance, SecurityCardSchema, isDependencySymbolId, securityCardId } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, SecurityCardSchema, isDependencySymbolId, securityCardId, symbolId } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import type { AdvisoryMatch, AdvisorySnapshot } from './advisories/match.js'
 import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js'
@@ -70,7 +70,15 @@ export function buildSecurityCard(
   // A path to the advisory's own change (a fix-commit symbol, or one the advisory
   // names) first; only without one, a path to the rest of the release's changes,
   // which grades lower because it may be an unrelated change (§2c).
-  const strongHops = importers.length > 0 && sets.strong.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.strong) : null
+  // The Go stdlib has no symbols in the graph: a call into a function the advisory
+  // names is an edge to the stdlib node itself, naming its callee (ADR-290 decision 6).
+  const isStdlib = depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB
+  const stdlibHop = isStdlib && importers.length > 0 && named.length > 0 ? stdlibCallInto(graph, serviceName, match.dependencyId, new Set(named)) : null
+  const strongHops = stdlibHop
+    ? [stdlibHop]
+    : importers.length > 0 && sets.strong.size > 0
+      ? reachPath(graph, serviceName, match.dependencyId, sets.strong)
+      : null
   const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
   const hops = strongHops ?? weakHops
   const level = strongHops
@@ -102,7 +110,13 @@ export function buildSecurityCard(
         : 'The advisory names no fix commit and does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about.',
     )
   }
-  if (level === 'imported') {
+  if (level === 'imported' && isStdlib) {
+    limits.push(
+      named.length > 0
+        ? 'No call from first-party code to a function the advisory names was found. Calls on methods of standard-library types (such as Certificate.Verify), through function values and through reflection are not resolved, so this does not show the code is unreachable.'
+        : "The advisory names no functions and the standard library's source is not read, so reachability past the import is unknown.",
+    )
+  } else if (level === 'imported') {
     if (!fixDiff && named.length === 0) limits.push('The fix release has not been diffed, so there is no changed code to reach; reachability past the import is unknown.')
     else if (!codeInGraph && context.notInstalled?.has(match.dependencyId)) {
       limits.push(
@@ -173,7 +187,7 @@ export function buildSecurityCard(
     reachability: {
       level,
       grain: fixDiff ? 'symbol' : 'package',
-      grainSource: bySymbols ? 'curated' : fixDiff ? 'fix-diff' : 'package',
+      grainSource: bySymbols || (isStdlib && named.length > 0) ? 'curated' : fixDiff ? 'fix-diff' : 'package',
       changedInFix: (fixDiff?.changed ?? []).map((c) => ({
         symbol: c.symbol,
         file: c.file,
@@ -220,4 +234,19 @@ export function buildSecurityCards(
     .sort()
     .map((s) => buildSecurityCard(graph, match, snapshot, s, context))
     .filter((c): c is SecurityCard => c !== null)
+}
+
+// A first-party symbol of this service calling a stdlib function the advisory names:
+// an EXTRACTED CALLS edge into the stdlib node whose callee is named. The smallest edge
+// id wins, so the card is stable across runs.
+function stdlibCallInto(graph: NeatGraph, serviceName: string, depId: string, named: ReadonlySet<string>): GraphEdge | null {
+  const prefix = symbolId(serviceName, "", "").slice(0, -1)
+  let best: GraphEdge | null = null
+  graph.forEachInEdge(depId, (id, attrs, source) => {
+    const e = attrs as GraphEdge
+    if (e.type !== EdgeType.CALLS || e.provenance !== Provenance.EXTRACTED || !e.callee || !named.has(e.callee)) return
+    if (!source.startsWith(prefix)) return
+    if (!best || id < best.id) best = e
+  })
+  return best
 }

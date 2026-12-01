@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type Parser from 'tree-sitter'
 import type { GraphEdge, SymbolKind } from '@neat.is/types'
-import { EdgeType, Provenance, confidenceForExtracted, extractedEdgeId } from '@neat.is/types'
+import { EdgeType, Provenance, calleeEdgeId, confidenceForExtracted, extractedEdgeId } from '@neat.is/types'
 import { collectGoSymbolDefs, disambiguate } from './symbols.js'
 import { snippet } from './calls/shared.js'
 
@@ -52,8 +52,10 @@ export interface GoModuleIndex {
   symbols: Map<string, GoSymbolRef[]>
 }
 
-// Resolves `pkg.F` for an import outside this module, to a symbol id or null.
-export type ExternalResolver = (importPath: string, name: string) => string | null
+// Resolves `pkg.F` for an import outside this module: to a symbol id, to a node that
+// holds no symbols plus the callee it names (the Go stdlib, ADR-290 decision 6), or null.
+export type ExternalTarget = string | { target: string; callee: string }
+export type ExternalResolver = (importPath: string, name: string) => ExternalTarget | null
 
 export function goPackageDir(relPath: string): string {
   const dir = path.posix.dirname(relPath)
@@ -131,13 +133,23 @@ function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex): Map<stri
       const alias = spec.childForFieldName('name')?.text
       if (alias === '_' || alias === '.') continue
       const dir = internalDir(index, importPath)
-      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : null) ?? importPath.split('/').pop()!.replace(/\.v\d+$/, '')
+      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : null) ?? defaultPackageName(importPath)
       seen.set(name, seen.has(name) ? null : { importPath })
     }
   }
   const out = new Map<string, Binding>()
   for (const [k, v] of seen) if (v) out.set(k, v)
   return out
+}
+
+// The name an import path binds by default: its last element, without a `.vN` suffix,
+// and the element before a `/vN` major-version suffix (`math/rand/v2` binds `rand`).
+// A name that isn't a Go identifier (`go-redis`) never matches a call, so it binds nothing.
+function defaultPackageName(importPath: string): string {
+  const parts = importPath.split('/')
+  const last = parts.at(-1)!
+  const base = /^v\d+$/.test(last) && parts.length > 1 ? parts.at(-2)! : last
+  return base.replace(/\.v\d+$/, '')
 }
 
 const DECL_PARENTS = new Set(['parameter_declaration', 'variadic_parameter_declaration', 'var_spec', 'const_spec', 'range_clause', 'short_var_declaration', 'type_switch_statement'])
@@ -192,7 +204,7 @@ function resolveCall(
   bindings: Map<string, Binding>,
   index: GoModuleIndex,
   external: ExternalResolver | undefined,
-): string | null {
+): ExternalTarget | null {
   if (fnNode.type === 'identifier') {
     if (locals.declared.has(fnNode.text)) return null
     return only(pkg.funcs.get(fnNode.text))
@@ -237,8 +249,10 @@ export function goCallEdgesOfFile(file: GoFileInput, index: GoModuleIndex, exter
     for (const call of decl.descendantsOfType('call_expression')) {
       const fnNode = call.childForFieldName('function')
       if (!fnNode) continue
-      const target = resolveCall(fnNode, decl, scope, pkg, bindings, index, external)
-      if (!target) continue
+      const resolved = resolveCall(fnNode, decl, scope, pkg, bindings, index, external)
+      if (!resolved) continue
+      const target = typeof resolved === 'string' ? resolved : resolved.target
+      const callee = typeof resolved === 'string' ? undefined : resolved.callee
       const line = call.startPosition.row + 1
       // The innermost symbol whose span holds the call is the caller.
       let caller: GoSymbolRef | null = null
@@ -247,9 +261,10 @@ export function goCallEdgesOfFile(file: GoFileInput, index: GoModuleIndex, exter
         if (!caller || s.endLine - s.startLine < caller.endLine - caller.startLine) caller = s
       }
       if (!caller || caller.sid === target) continue
-      const id = extractedEdgeId(caller.sid, target, EdgeType.CALLS)
+      const id = callee ? calleeEdgeId(caller.sid, target, callee) : extractedEdgeId(caller.sid, target, EdgeType.CALLS)
       if (out.has(id)) continue
       out.set(id, {
+        ...(callee ? { callee } : {}),
         id,
         source: caller.sid,
         target,
