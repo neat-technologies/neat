@@ -31,11 +31,14 @@ const cleanDiff = (): SecurityDiff =>
     introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] },
   }) as SecurityDiff
 
-// A web package NEAT discovers, and a Python backend with no manifest it recognises.
+// A web package NEAT discovers, and a Python backend it doesn't: Onyx's layout, where
+// `backend/` holds a Dockerfile and a uv.lock and `backend/onyx/main.py` is the entry
+// point, but no manifest NEAT reads as a service.
 const repo = (extra: Record<string, string> = {}): Record<string, string> => ({
   'web/package.json': JSON.stringify({ name: 'web', main: 'index.js' }),
   'web/index.js': 'module.exports = 1\n',
   'web/old.js': 'module.exports = 2\n',
+  'backend/onyx/main.py': 'app = None\n',
   'backend/onyx/llm/multi_llm.py': 'def strip(schema):\n    return schema\n',
   'README.md': '# app\n',
   ...extra,
@@ -80,5 +83,36 @@ describe('blast radius when the change reaches code NEAT has no node for (#1855)
       { maxFiles: 0, maxServices: 10 },
     )
     expect(b.status).toBe('fail')
+  })
+
+  // A workspace monorepo: the root package.json is the workspace, not a service.
+  const mono = (extra: Record<string, string> = {}): Record<string, string> => ({
+    'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['packages/*'] }),
+    'eslint.config.js': 'module.exports = []\n',
+    'scripts/build.js': 'console.log(1)\n',
+    '.github/scripts/label.js': 'module.exports = 1\n',
+    'packages/a/package.json': JSON.stringify({ name: 'a', main: 'src/index.js' }),
+    'packages/a/src/index.js': 'module.exports = 1\n',
+    'packages/a/dist/index.js': 'module.exports = 1\n',
+    ...extra,
+  })
+
+  for (const [what, file] of [
+    ['a root config', 'eslint.config.js'],
+    ['a root script', 'scripts/build.js'],
+    ['a GitHub workflow script', '.github/scripts/label.js'],
+    ["a package's committed build output", 'packages/a/dist/index.js'],
+  ] as const) {
+    it(`passes a change to ${what} in a workspace monorepo`, async () => {
+      const { blast: b } = await blast(mono(), mono({ [file]: '// changed\nmodule.exports = 2\n' }))
+      expect(b.status).toBe('pass')
+    })
+  }
+
+  it('flags Onyx backend code in a workspace monorepo too', async () => {
+    const backend = { 'backend/Dockerfile': 'FROM python\n', 'backend/onyx/llm/multi_llm.py': 'x = 1\n' }
+    const { blast: b } = await blast(mono(backend), mono({ ...backend, 'backend/onyx/llm/multi_llm.py': 'x = 2\n' }))
+    expect(b.status).toBe('unknown')
+    expect(b.detail).toContain('backend/onyx/llm/multi_llm.py')
   })
 })

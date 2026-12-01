@@ -25,7 +25,7 @@
 
 import { resolveEnvironment } from './runtime-env.js'
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { SERVICE_FILE_EXTENSIONS } from './extract/shared.js'
@@ -305,7 +305,7 @@ async function computePrVerdict(
       observedBreaks,
       affectedFiles: changedFiles.length,
       affectedServices,
-      uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base]),
+      uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
 
@@ -601,7 +601,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
   const changedFiles = changedFileNodeIds(head, changedPaths)
-  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())])
+  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())], checkoutDirProbe([input.headDir, input.baseDir]))
   const affectedServices = new Set(
     changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
   ).size
@@ -637,26 +637,86 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   })
 }
 
+// Files that mark a directory as an app or service in some language: a manifest, a
+// lockfile, a container build. A directory holding one is code someone runs, so a
+// changed source file under it that NEAT has no node for is a gap in what NEAT saw.
+const APP_MANIFESTS = new Set([
+  'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile', 'uv.lock', 'poetry.lock',
+  'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Gemfile', 'composer.json', 'mix.exs', 'Dockerfile',
+])
+// An entry point beside the code: `main.py`, `main.go`, `__main__.py`.
+const isEntryPoint = (name: string): boolean => /^(main|__main__)\.[A-Za-z0-9]+$/.test(name)
+// Build output and repository tooling: never a service's own code.
+const OUTPUT_SEGMENTS = new Set(['dist', 'build', 'out', 'node_modules', 'vendor', '.next', 'coverage'])
+
+/** What a directory (repo-relative, '' for the root) holds: its file names in either checkout. */
+export type DirProbe = (dir: string) => ReadonlySet<string>
+
+/** A DirProbe over checkouts on disk, cached per directory. */
+export function checkoutDirProbe(checkouts: readonly string[]): DirProbe {
+  const cache = new Map<string, Set<string>>()
+  return (dir) => {
+    let names = cache.get(dir)
+    if (!names) {
+      names = new Set()
+      for (const root of checkouts) {
+        try {
+          for (const n of readdirSync(path.join(root, dir))) names.add(n)
+        } catch {
+          // Not in this checkout.
+        }
+      }
+      cache.set(dir, names)
+    }
+    return names
+  }
+}
+
 /**
- * Changed paths with an extension NEAT extracts that match a file in neither graph: the
- * head's (a changed or added file) nor the base's (a deleted one). Each is code the
- * change touches that NEAT has no node for (#1855). Matched the way changedFileNodeIds
+ * Changed paths with an extension NEAT extracts that match a file in neither graph (the
+ * head's for a changed or added file, the base's for a deleted one) and sit in code
+ * someone runs that NEAT didn't extract (#1855). Matched the way changedFileNodeIds
  * matches: at the service's own root, by suffix only for a service with no repoPath.
+ *
+ * A path counts only when a directory between it and the repository root marks an app
+ * (a manifest, a lockfile, a Dockerfile, or a `main.*` entry point) and no extracted
+ * service's root is nearer. So a change to repository tooling (a root config, a root
+ * `scripts/`, `.github/`), to build output (`dist/`, `build/`, `out/`) or to a file an
+ * extracted service chose not to read leaves the count as it is.
  */
 export function uncoveredSourcePaths(
   changedPaths: readonly string[],
   graphs: ReadonlyArray<Parameters<typeof changedFileNodeIds>[0]>,
+  probe: DirProbe,
 ): string[] {
   const covered = new Set<string>()
+  const roots = new Set<string>()
   for (const graph of graphs) {
-    const roots = serviceRoots(graph)
+    const byName = serviceRoots(graph)
+    for (const r of byName.values()) roots.add(r)
     for (const [, attrs] of graph.nodes) {
       const a = attrs as { type?: string; path?: string; service?: string }
       if (a.type !== 'FileNode' || !a.path || !a.service) continue
-      const root = roots.get(a.service)
+      const root = byName.get(a.service)
       if (root !== undefined) covered.add(root ? `${root}/${a.path}` : a.path)
       else for (const c of changedPaths) if (c === a.path || c.endsWith(`/${a.path}`)) covered.add(c)
     }
   }
-  return changedPaths.filter((p) => SERVICE_FILE_EXTENSIONS.has(path.posix.extname(p)) && !covered.has(p)).sort()
+  const inUnextractedApp = (p: string): boolean => {
+    const parts = p.split('/')
+    if (parts.length < 2 || parts[0] === '.github' || (parts[0] === 'scripts' && !roots.has('scripts'))) return false
+    if (parts.slice(0, -1).some((seg) => OUTPUT_SEGMENTS.has(seg))) return false
+    // From the file's own directory up to, not including, the repository root.
+    for (let depth = parts.length - 1; depth >= 1; depth--) {
+      const dir = parts.slice(0, depth).join('/')
+      if (roots.has(dir)) return false
+      // Under a service at the repository root, an entry point is that service's own
+      // layout; only a manifest marks a separate app inside it.
+      for (const n of probe(dir)) if (APP_MANIFESTS.has(n) || (!roots.has('') && isEntryPoint(n))) return true
+    }
+    return false
+  }
+  return changedPaths
+    .filter((p) => SERVICE_FILE_EXTENSIONS.has(path.posix.extname(p)) && !covered.has(p) && inUnextractedApp(p))
+    .sort()
 }
