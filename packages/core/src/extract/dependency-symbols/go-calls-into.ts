@@ -56,18 +56,24 @@ export function goModuleInternalEdges(dep: DependencyRef, files: Map<string, str
 }
 
 /**
- * Resolve `pkg.F` for an import path to the located module that owns it: the module whose
- * path is the longest prefix of the import path, then the exported function `F` of the
- * package at the rest of the path.
+ * Resolve imports against the located modules: the module whose path is the longest
+ * prefix of the import path owns it, and the package at the rest of the path gives both
+ * the name the import binds (its `package` clause) and `pkg.F`, its exported function F.
  */
 export function goModuleResolver(scopes: ReadonlyMap<string, GoModuleScope>): ExternalResolver {
   const byLength = [...scopes.values()].sort((a, b) => b.dep.name.length - a.dep.name.length)
-  return (importPath, name) => {
+  const packageOf = (importPath: string) => {
     const scope = byLength.find((s) => importPath === s.dep.name || importPath.startsWith(`${s.dep.name}/`))
     if (!scope) return null
     const dir = importPath === scope.dep.name ? '' : importPath.slice(scope.dep.name.length + 1)
-    const ids = scope.index.packages.get(dir)?.funcs.get(name)
-    return ids && ids.length === 1 ? ids[0]! : null
+    return scope.index.packages.get(dir) ?? null
+  }
+  return {
+    packageName: (importPath) => packageOf(importPath)?.name ?? null,
+    resolve: (importPath, name) => {
+      const ids = packageOf(importPath)?.funcs.get(name)
+      return ids && ids.length === 1 ? ids[0]! : null
+    },
   }
 }
 

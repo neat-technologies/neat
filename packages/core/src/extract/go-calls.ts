@@ -54,8 +54,12 @@ export interface GoModuleIndex {
   symbols: Map<string, GoSymbolRef[]>
 }
 
-// Resolves `pkg.F` for an import outside this module, to a symbol id or null.
-export type ExternalResolver = (importPath: string, name: string) => string | null
+// Imports outside this module: the `package` clause name an import path's package
+// declares, when its code is located (null otherwise), and `pkg.F` to a symbol id or null.
+export interface ExternalResolver {
+  packageName(importPath: string): string | null
+  resolve(importPath: string, name: string): string | null
+}
 
 export function goPackageDir(relPath: string): string {
   const dir = path.posix.dirname(relPath)
@@ -116,26 +120,16 @@ function internalDir(index: GoModuleIndex, importPath: string): string | null {
   return importPath.startsWith(`${mod}/`) ? importPath.slice(mod.length + 1) : null
 }
 
-/**
- * The name an import binds when the imported package's own `package` clause isn't
- * known: the path's last element, skipping a major-version element (`/v5`) and
- * dropping a `.vN` suffix (`gopkg.in/yaml.v3`).
- */
-export function defaultPackageName(importPath: string): string {
-  const parts = importPath.split('/')
-  let last = parts.at(-1)!
-  if (/^v\d+$/.test(last) && parts.length > 1) last = parts.at(-2)!
-  return last.replace(/\.v\d+$/, '')
-}
-
 interface Binding {
   importPath: string
 }
 
-// A file's import bindings: local name -> import path. The default name is the target
-// package's own `package` clause when it is in this module, else the path's last
-// element without a `.vN` suffix. A name bound twice resolves nothing.
-function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex): Map<string, Binding> {
+// A file's import bindings: local name -> import path. The name is the alias, else the
+// imported package's own `package` clause: from the index for a package in this module,
+// from the external resolver for a located one. An import whose package can't be read
+// binds nothing, since its name can differ from its path (`example.com/foo` may declare
+// `package bar`). A name bound twice resolves nothing.
+function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex, external: ExternalResolver | undefined): Map<string, Binding> {
   const seen = new Map<string, Binding | null>()
   for (const decl of root.namedChildren.filter((n) => n.type === 'import_declaration')) {
     for (const spec of decl.descendantsOfType('import_spec')) {
@@ -145,7 +139,8 @@ function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex): Map<stri
       const alias = spec.childForFieldName('name')?.text
       if (alias === '_' || alias === '.') continue
       const dir = internalDir(index, importPath)
-      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : null) ?? defaultPackageName(importPath)
+      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : external?.packageName(importPath)) ?? null
+      if (!name) continue
       seen.set(name, seen.has(name) ? null : { importPath })
     }
   }
@@ -291,7 +286,7 @@ function resolveCall(
   if (!b || !isExported(field)) return null
   const dir = internalDir(index, b.importPath)
   if (dir !== null) return only(index.packages.get(dir)?.funcs.get(field))
-  return external ? external(b.importPath, field) : null
+  return external ? external.resolve(b.importPath, field) : null
 }
 
 /**
@@ -303,7 +298,7 @@ export function goCallEdgesOfFile(file: GoFileInput, index: GoModuleIndex, exter
   const pkg = index.packages.get(goPackageDir(file.relPath))
   const locals = index.symbols.get(file.relPath) ?? []
   if (!pkg || locals.length === 0) return []
-  const bindings = importBindings(file.root, index)
+  const bindings = importBindings(file.root, index, external)
   const out = new Map<string, GraphEdge>()
   const decls = file.root.namedChildren.filter((n) => n.type === 'function_declaration' || n.type === 'method_declaration')
   for (const decl of decls) {

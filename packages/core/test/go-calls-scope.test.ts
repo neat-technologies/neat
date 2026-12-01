@@ -10,7 +10,6 @@ import { foldAliases } from '../src/advisories/normalize.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
-import { defaultPackageName } from '../src/extract/go-calls.js'
 import { splitAdvisorySymbol } from '../src/security/fix-diff-targets.js'
 import { buildSecurityCard } from '../src/security-card.js'
 
@@ -144,23 +143,33 @@ describe('Go names a local declaration hides', () => {
 
 // A first-party service calling into one located module, with an advisory that names
 // functions in it.
-async function withModule(mod: string, version: string, app: string, cache: Record<string, string>): Promise<{ g: NeatGraph; dep: string }> {
+async function withModules(
+  app: string,
+  modules: Array<{ mod: string; version: string; files: Record<string, string> }>,
+): Promise<{ g: NeatGraph; deps: Map<string, string> }> {
   const root = await tree({
-    'go.mod': `module example.com/shop\n\ngo 1.22\n\nrequire ${mod} ${version}\n`,
-    'go.sum': `${mod} ${version} h1:x=\n${mod} ${version}/go.mod h1:y=\n`,
+    'go.mod': `module example.com/shop\n\ngo 1.22\n\nrequire (\n${modules.map((m) => `\t${m.mod} ${m.version}\n`).join('')})\n`,
+    'go.sum': modules.map((m) => `${m.mod} ${m.version} h1:x=\n${m.mod} ${m.version}/go.mod h1:y=\n`).join(''),
     'main.go': app,
   })
-  const cacheRoot = await tree(Object.fromEntries(Object.entries(cache).map(([rel, body]) => [`${mod}@${version}/${rel}`, body])))
+  const cacheRoot = await tree(
+    Object.fromEntries(modules.flatMap((m) => Object.entries(m.files).map(([rel, body]) => [`${m.mod}@${m.version}/${rel}`, body]))),
+  )
   const g = newGraph()
   await extractFromDirectory(g, root, { announce: false })
-  let dep = ''
+  const deps = new Map<string, string>()
   g.forEachNode((id, attrs) => {
     const n = attrs as { type?: string; name?: string }
-    if (n.type === NodeType.DependencyNode && n.name === mod) dep = id
+    if (n.type === NodeType.DependencyNode && n.name && modules.some((m) => m.mod === n.name)) deps.set(n.name, id)
   })
-  expect(dep).not.toBe('')
-  await extractDependencyCode(g, await discoverServices(root), root, [dep], { ...process.env, GOMODCACHE: cacheRoot })
-  return { g, dep }
+  expect(deps.size).toBe(modules.length)
+  await extractDependencyCode(g, await discoverServices(root), root, [...deps.values()], { ...process.env, GOMODCACHE: cacheRoot })
+  return { g, deps }
+}
+
+async function withModule(mod: string, version: string, app: string, files: Record<string, string>): Promise<{ g: NeatGraph; dep: string }> {
+  const { g, deps } = await withModules(app, [{ mod, version, files }])
+  return { g, dep: deps.get(mod)! }
 }
 
 function goAdvisory(id: string, mod: string, fixed: string, extra: Partial<Advisory> & { symbols?: string[] }): Advisory {
@@ -247,14 +256,37 @@ describe('Go reachability cards on shapes that used to guess', () => {
     expect(c.reachability.grainSource).toBe('curated')
   })
 
-  it('binds a /vN import to the element before the major version', async () => {
-    expect(defaultPackageName('github.com/jackc/pgx/v5')).toBe('pgx')
-    expect(defaultPackageName('gopkg.in/yaml.v3')).toBe('yaml')
-    expect(defaultPackageName('net/http')).toBe('http')
+  it('binds a /vN import by its package clause, not its last element', async () => {
     const KIT = 'github.com/acme/kit/v5'
     const app = ['package main', '', `import "${KIT}"`, '', 'func main() { kit.Run() }', ''].join('\n')
     const { g, dep } = await withModule(KIT, 'v5.1.0', app, { 'go.mod': `module ${KIT}\n`, 'kit.go': 'package kit\n\nfunc Run() {}\n' })
     const c = card(g, dep, [goAdvisory('GO-2099-0005', KIT, '5.1.1', { symbols: [`${KIT}.Run`] })], 'GO-2099-0005', '5.1.1')
     expect(c.reachability.level).toBe('reachable-static')
+  })
+
+  it('binds an import by the package clause its code declares, not its path', async () => {
+    // example.com/foo declares `package bar` and example.com/baz declares `package foo`,
+    // so `foo.F()` calls baz's F (as `go run` does), never foo's.
+    const app = ['package main', '', 'import (', '\t"example.com/baz"', '\t"example.com/foo"', ')', '', 'func main() { foo.F(); bar.G() }', ''].join('\n')
+    const { g, deps } = await withModules(app, [
+      { mod: 'example.com/foo', version: 'v1.0.0', files: { 'go.mod': 'module example.com/foo\n', 'f.go': 'package bar\n\nfunc F() {}\n\nfunc G() {}\n' } },
+      { mod: 'example.com/baz', version: 'v1.0.0', files: { 'go.mod': 'module example.com/baz\n', 'f.go': 'package foo\n\nfunc F() {}\n' } },
+    ])
+    const dsym = (mod: string, q: string) => {
+      let id = ''
+      g.forEachOutNeighbor(deps.get(mod)!, (n, a) => {
+        if ((a as { qualname?: string }).qualname === q) id = n
+      })
+      return id
+    }
+    expect(callsFrom(g, main('main'))).toEqual([dsym('example.com/baz', 'F'), dsym('example.com/foo', 'G')].sort())
+    const c = card(g, deps.get('example.com/foo')!, [goAdvisory('GO-2099-0006', 'example.com/foo', '1.0.1', { symbols: ['example.com/foo.F'] })], 'GO-2099-0006', '1.0.1')
+    expect(c.reachability.level).toBe('imported')
+  })
+
+  it('binds nothing for an import whose code is not located', async () => {
+    const app = ['package main', '', 'import "example.com/gone"', '', 'func main() { gone.F() }', ''].join('\n')
+    const { g } = await withModule('example.com/other', 'v1.0.0', app, { 'go.mod': 'module example.com/other\n', 'o.go': 'package other\n\nfunc F() {}\n' })
+    expect(callsFrom(g, main('main'))).toEqual([])
   })
 })
