@@ -10,7 +10,7 @@ An agent must not be able to create a regression — in NEAT itself, or in the s
 
 ## What NEAT is
 
-NEAT is the gate between your agents and your users that allows them to ship code autonomously without your review. The canonical statement is the [README](../README.md). The mechanism underneath it: a live graph of a running software system, built for an agent to query instead of investigate. Every edge carries its provenance; fusion joins what the code declares, what the runtime did and what the system was given, at the same grain; every feature, the gate included, is a read of that one graph. No LLM anywhere in the product.
+Neat is the gate between your agents and your users that allows them to ship code autonomously without your review. The canonical statement is the [README](../README.md). The mechanism underneath it: a live graph of a running software system, built for an agent to query instead of investigate. Every edge carries its provenance; fusion joins what the code declares, what the runtime did and what the system was given, at the same grain; every feature, the gate included, is a read of that one graph. No LLM anywhere in the product.
 
 Features are products of the graph in the multiplying sense: graph × provenance × time × a question. Divergences, root cause, blast radius, dependencies, policies, incidents and grades are each a read of the same substrate. None of them is its own layer.
 
