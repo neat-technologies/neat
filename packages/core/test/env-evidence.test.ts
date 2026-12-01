@@ -199,7 +199,11 @@ describe('v10 → v11 snapshot migration (ADR-280 decision 10)', () => {
     )
     const after = migrateSnapshot(structuredClone(before))
     expect(after.schemaVersion).toBe(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe(11)
+    // The v10 -> v11 migration this test exercises (ADR-280 decision 10) stays in
+    // the chain, so a v10 snapshot migrates to at least v11; the folding below is
+    // what proves the step ran. The exact current SCHEMA_VERSION is pinned in
+    // persist.test.ts, so later bumps do not reach back into this test.
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(11)
     const g = after.graph as unknown as { nodes: Array<{ key: string }>; edges: Array<{ key: string; source: string; attributes: Record<string, unknown> }> }
     expect(g.nodes.map((n) => n.key).sort()).toEqual(['service:Orders', 'service:billing'])
     const byKey = new Map(g.edges.map((e) => [e.key, e]))

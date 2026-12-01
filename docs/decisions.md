@@ -6400,6 +6400,52 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 - A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
 - `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
 
+## ADR-287 - Agent sessions as a graph source
+
+**Status:** Proposed. Lands in 0.13.0.
+**Contract:** `docs/contracts/agent-sessions.md`
+
+### Context
+
+NEAT does the investigation for a coding agent so the agent can spend its effort on the code. The agent's own work has been invisible to the graph: which sessions touched which files, and what they did, lived only in each agent's local transcript. Making that a source lets the graph answer "which agent sessions touched this file or symbol, and what did they do", from the same model that already carries code and runtime.
+
+The transcripts already exist locally, in two shapes reproduced before this record:
+
+- Claude Code writes one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`, one JSON object per line. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), and each line carries `sessionId`, `cwd`, `gitBranch` and `timestamp`.
+- Codex keeps a SQLite store in current versions (`~/.codex/thread_history_*.sqlite`, table `thread_items`, `item_type` including `fileChange`, `commandExecution`, `mcpToolCall`); older and archived sessions are `rollout-*.jsonl` (`{timestamp, ordinal, type, payload}`).
+
+### Decision (Deniz's rulings, 2026-11-29, recorded as stated)
+
+- Sources: Claude Code, Codex, and any agent over MCP.
+- Store the full transcript.
+- Always run the credential scrub.
+- Recording is opt-in: off until the user turns it on.
+- Transcripts stay local only.
+- Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default this record flags, not a ruling.
+
+### Mechanism
+
+1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`; no absolute path (the working directory) is stored.
+2. **A touch is an edge.** `session ──TOUCHED──▶ file`, EXTRACTED (read deterministically from the transcript), with the per-file read / edited / wrote counts in `evidence.agentActions`. A touch links only to a FileNode already in the graph; a touch to a file extraction never saw is counted on the node, never an edge, so the layer fabricates no FileNode.
+3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`, including the healthy-baseline hop distance. Divergences, root cause, blast radius, policies and incidents answer exactly as before. The layer-isolation test asserts this by running blast radius and root cause over a graph before and after a session is ingested, and by checking that neither a session nor a shared dependency bridges two services in the hop distance.
+4. **Opt-in at read time.** The ingest reads the enable flag before it opens `~/.claude` or `~/.codex`; with recording off, nothing is read.
+5. **Scrub and `.env`.** Every stored string passes the credential scrub. The model stores paths and action counts, never file contents, so an `.env` read is a path-only touch.
+6. **Retention and local-only.** A session past the window is not ingested; an existing session node past it is expired. NEAT expires its own nodes only and never deletes a transcript it read. Session nodes and edges are local only.
+7. **Surface (lands in PR 2).** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
+
+### Flagged for Deniz
+
+- The 30-day retention default is a default, not a ruling.
+- File grain lands first; symbol-grain touches (an edit's line range resolved to a SymbolNode) are a later addition.
+
+### Consequences
+
+- The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
+- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
+- Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.
+
 ## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
 
 **Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives the seven web-only contracts `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md`, `web-completeness.md` and `web-debugging.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`, `project-daemon.md`, `client-profiles.md`, `logs.md` and `frontend-api.md`. `frontend-api.md` (ADR-051) was briefly archived and is restored: the `/events` SSE stream, the locked event taxonomy and `/projects` are daemon surfaces the hosted dashboard and any read client consume, not web-only, so only its web-UI clauses are stripped.

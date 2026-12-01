@@ -163,6 +163,25 @@ export function redactSecretValues(text: string): string {
   return out
 }
 
+// Home-directory path prefixes rewritten to `~`, so a stored string that embeds an
+// absolute home path does not carry the machine's username. Covers the Unix
+// `/Users/<user>/` and `/home/<user>/` forms, `/root/`, and the Windows
+// `<drive>:\Users\<user>\` form. Only the user-identifying prefix is dropped; the
+// path tail is kept. Used on free text a session carries (a title), where a plain
+// path is not a credential the value scrub would catch (#1182, ADR-287).
+const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\/(?:Users|home)\/[^/\s"']+\//g, '~/'],
+  [/\/root\//g, '~/'],
+  [/[A-Za-z]:\\Users\\[^\\\s"']+\\/g, '~\\'],
+]
+
+/** A string with any absolute home-directory path prefix inside it rewritten to `~`. */
+export function relativizeHomePaths(text: string): string {
+  let out = text
+  for (const [pattern, replacement] of HOME_PATH_PATTERNS) out = out.replace(pattern, replacement)
+  return out
+}
+
 // How far past a clip point the scrub still reads. A credential that starts
 // inside the kept text but ends after the cut must still be seen whole, or the
 // clip would keep its first characters unredacted (a URL cut before its `@`).
