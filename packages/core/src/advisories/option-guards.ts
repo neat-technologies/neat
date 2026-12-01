@@ -200,11 +200,14 @@ function negate(g: OptionGuard): OptionGuard | null {
   }
 }
 
-// The node a line starts with: its first non-whitespace column, so an indented line
-// lands on its statement, not on the block around it.
+// The node a line starts with: its first column past whitespace, closing brackets
+// and a leading `else`, so an indented line lands on its statement and `} else if
+// (...)` on its own `if` rather than the block it closes. A line of nothing but
+// closers keeps its first one.
 function nodeAtRow(root: Parser.SyntaxNode, row: number): Parser.SyntaxNode {
   const line = root.text.split('\n')[row] ?? ''
-  const column = Math.max(0, line.search(/\S/))
+  const lead = /^[\s})\]]*(?:else\b\s*)?/.exec(line)![0].length
+  const column = lead < line.length ? lead : Math.max(0, line.search(/\S/))
   return root.descendantForPosition({ row, column })
 }
 

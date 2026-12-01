@@ -62,6 +62,25 @@ describe('readFixPreconditions', () => {
     expect(pre?.hunks).toEqual([[]])
   })
 
+  // A changed `} else if (...)` line runs when the branch it closes didn't, so it is
+  // read under its own `if`, never under the block its `}` closes.
+  it('reads a changed else-if header under its own branch', () => {
+    const src = [
+      'function parse(str, options) {',
+      '  if (options.comma) {',
+      '    return 1;',
+      '  } else if (str.length > 10) {',
+      '    return 2;',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    const fixed = src.replace('str.length > 10', 'str.length > 5')
+    const p = parseCommitPatch(patch(['@@ -3,3 +3,3 @@', '     return 1;', '-  } else if (str.length > 10) {', '+  } else if (str.length > 5) {', '     return 2;'].join('\n')))
+    const pre = readFixPreconditions(new Map([['lib/parse.js', src]]), new Map([['lib/parse.js', fixed]]), p, isSource)
+    expect(pre?.hunks).toEqual([[{ key: 'comma', test: { kind: 'falsy' } }]])
+  })
+
   it('returns undefined when no hunk lands in package source', () => {
     const p = parseCommitPatch(patch('@@ -1,1 +1,1 @@\n-a\n+b').replace(/lib\/parse\.js/g, 'README.md'))
     expect(readFixPreconditions(new Map([['lib/parse.js', vulnerable]]), new Map(), p, isSource)).toBeUndefined()
