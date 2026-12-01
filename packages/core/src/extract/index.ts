@@ -188,6 +188,28 @@ async function runExtractionPass(
   }
 }
 
+// The phases a security-scoped pass skips, because the security engine never reads
+// what they produce (#1822). The gate's security condition is unknown when the time
+// budget leaves any other phase reading nothing (ADR-282 decision 3, ruled 2026-12-01),
+// so a phase added to the skip list below belongs here too.
+export const NON_SECURITY_PHASES: ReadonlySet<string> = new Set([
+  'addServerActions',
+  'addDatabasesAndCompat',
+  'addConfigNodes',
+  'addFlagStores',
+  'addRoutes',
+  'addJavaRoutes',
+  'addTornadoRoutes',
+  'addGatewayRoutes',
+  'addGrpcMethods',
+  'addCallEdges',
+  'addJavaCallEdges',
+  'addTableEdges',
+  'addInfra',
+  'addZodShapes',
+  'addFirestoreRules',
+])
+
 async function runCountedExtractionPass(
   liveGraph: NeatGraph,
   scanPath: string,

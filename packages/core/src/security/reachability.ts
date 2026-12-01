@@ -82,7 +82,7 @@ export function instrumented(graph: NeatGraph, serviceId: string, serviceName: s
 }
 
 // The service's own code: one of its files, or a first-party symbol of it.
-function isServiceCode(id: string, serviceName: string): boolean {
+export function isServiceCode(id: string, serviceName: string): boolean {
   if (id.startsWith(fileId(serviceName, ''))) return true
   return !isDependencySymbolId(id) && parseSymbolId(id)?.service === serviceName
 }

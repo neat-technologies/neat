@@ -8,7 +8,11 @@ import { dependencySymbolEdges, dependencySymbolGraph } from './extract.js'
 import { locateInstalledSource } from './locate.js'
 import { PackageExports } from './exports.js'
 import { writeCallsIntoPackages, type PackageScope } from './calls-into.js'
+import { optionParamIndexAt } from './call-options.js'
+import { symbolEdgeParserFor } from '../symbol-edges.js'
+import { parseSource } from '../symbols.js'
 import { pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
+import { goModuleScope, type GoModuleScope } from './go-calls-into.js'
 
 export { dependencySymbolEdges, dependencySymbolGraph, resolveInPackage, type DependencyRef } from './extract.js'
 export { DEFAULT_EXPORT, PackageExports, moduleExports, packageEntry, type ExportTarget } from './exports.js'
@@ -58,6 +62,8 @@ export async function extractDependencyCode(
   const scopes = new Map<string, PackageScope>()
   // PyPI packages, keyed by import root (yaml -> PyYAML), for the same.
   const pyScopes = new Map<string, PythonPackageScope>()
+  // Go modules, keyed by module path, for the same (ADR-290).
+  const goScopes = new Map<string, GoModuleScope>()
   const dirOf = new Map(services.map((s) => [s.node.id, s.dir]))
 
   for (const depId of [...new Set(dependencyIds)].sort()) {
@@ -139,19 +145,48 @@ export async function extractDependencyCode(
     }
     if (dep.ecosystem === 'npm') {
       const kinds = new Map(built.nodes.map((n) => [n.id, n.kind]))
+      const byId = new Map(built.nodes.map((n) => [n.id, n]))
+      const files = located.files
+      const roots = new Map<string, ReturnType<typeof parseSource>['rootNode'] | null>()
+      const optionsIndex = new Map<string, number | null>()
       scopes.set(dep.name, {
         dep,
-        exports: new PackageExports(located.manifest as never, located.files),
+        exports: new PackageExports(located.manifest as never, files),
         kindOf: (sid) => kinds.get(sid) ?? null,
+        // Read on demand, only for the symbols first-party code calls (ADR-292).
+        optionsParamOf: (sid) => {
+          if (optionsIndex.has(sid)) return optionsIndex.get(sid)!
+          let at: number | null = null
+          const node = byId.get(sid)
+          const rel = node?.relPath
+          if (node && rel && files.has(rel)) {
+            if (!roots.has(rel)) {
+              const parser = symbolEdgeParserFor(path.extname(rel))
+              let root = null
+              try {
+                root = parser ? parseSource(parser, files.get(rel)!).rootNode : null
+              } catch {
+                root = null
+              }
+              roots.set(rel, root)
+            }
+            const root = roots.get(rel)
+            if (root) at = optionParamIndexAt(root, node.span.startLine)
+          }
+          optionsIndex.set(sid, at)
+          return at
+        },
       })
     } else if (dep.ecosystem === 'PyPI') {
       const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)
       for (const top of topLevels) pyScopes.set(top, scope)
+    } else if (dep.ecosystem === 'Go') {
+      goScopes.set(dep.name, goModuleScope(dep, located.files))
     }
   }
 
   // First-party code calling into those packages' exports.
-  const into = await writeCallsIntoPackages(graph, services, scopes, pyScopes)
+  const into = await writeCallsIntoPackages(graph, services, scopes, pyScopes, goScopes)
   result.edgesAdded += into.edgesAdded
   result.edgesRemoved += into.edgesRemoved
   return result

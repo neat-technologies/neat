@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { FileNode, GraphEdge, GraphNode } from '@neat.is/types'
-import { NodeType, Provenance, isDependencyNodeId, fileId, parseSymbolId, parseServiceId } from '@neat.is/types'
+import { NodeType, Provenance, isAgentSessionNodeId, isDependencyNodeId, fileId, parseSymbolId, parseServiceId } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { declarersWithout } from './declare.js'
 
@@ -42,8 +42,9 @@ export function retireEdgesByFile(graph: NeatGraph, file: string): number {
     const edge = attrs as GraphEdge
     if (edge.provenance !== Provenance.EXTRACTED) return
     if (!edge.evidence?.file) return
-    // A dependency's own `index.js` isn't the repo file of that name.
-    if (isDependencyNodeId(edge.source)) return
+    // A dependency's own `index.js` isn't the repo file of that name, and an
+    // agent-session edge (ADR-287) is managed by retention, not this sweep.
+    if (isDependencyNodeId(edge.source) || isAgentSessionNodeId(edge.source)) return
     if (edge.evidence.file === normalized) toDrop.push(id)
   })
   for (const id of toDrop) graph.dropEdge(id)
@@ -199,7 +200,8 @@ export function retireExtractedEdgesByMissingFile(
     if (outOfScope(graph, edge, source, fileSourcesByService)) return
     // An edge out of dependency code (ADR-274) points at a file in the package,
     // not the repo, and the dependency-symbols phase replaces those edges itself.
-    if (isDependencyNodeId(edge.source)) return
+    // An agent-session edge (ADR-287) is managed by retention, not this sweep.
+    if (isDependencyNodeId(edge.source) || isAgentSessionNodeId(edge.source)) return
     const evidenceFile = edge.evidence?.file
     if (!evidenceFile) return
     if (path.isAbsolute(evidenceFile)) {

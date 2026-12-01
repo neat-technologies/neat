@@ -9,6 +9,7 @@
 
 import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
+import { ScanCoverageSchema } from './coverage.js'
 
 // The four built-in conditions. A condition provider (core's gate-providers.ts) can add
 // conditions under other names, so a condition's `name` is any non-empty string.
@@ -65,6 +66,9 @@ export const NoRegressionGateVerdictSchema = z.object({
   // True only when every built-in and every required provider condition is `pass`; any
   // unknown or fail among them makes it false (fail-closed). Whether a false verdict blocks a merge is the action's opt-in (G4).
   passed: z.boolean(),
+  // How much of the base and head the verdict covered (coverage.ts). Incomplete
+  // coverage is a note and never changes `passed` (ADR-282 decision 3).
+  coverage: ScanCoverageSchema.optional(),
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 

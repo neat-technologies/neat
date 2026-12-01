@@ -1,0 +1,215 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { GateContext } from '../src/gate-providers.js'
+import { makeGraph } from '../src/graph.js'
+import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { readQaConfig } from '../src/sandbox/qa-config.js'
+import { gradeStep, sandboxStepsProvider, type SandboxStepsEvidence } from '../src/sandbox/steps-provider.js'
+
+// The sandboxed QA steps (#1777), with Docker stood in for by a scripted `Exec`. The app
+// "answers" through `answer`, which sees each request as the request container received it.
+
+interface Sent {
+  method: string
+  path: string
+  headers?: Record<string, string>
+  body?: string
+  contains?: string
+}
+
+const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
+
+function fakeDocker(opts: { answer?: (r: Sent) => { status: number | null; body?: string }; driverFails?: boolean } = {}) {
+  const calls: string[][] = []
+  const sent: Sent[] = []
+  let probed = false
+  const exec: Exec = async (cmd, args) => {
+    calls.push([cmd, ...args])
+    if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+    if (args[0] === 'run' && !args.includes('--detach')) {
+      const requests = JSON.parse(args[args.length - 1]!) as Sent[]
+      // The first request-container run is the readiness probe.
+      if (!probed) {
+        probed = true
+        return ok({ stdout: '[200]\n' })
+      }
+      if (opts.driverFails) return ok({ code: 1 })
+      sent.push(...requests)
+      const out = requests.map((r) => {
+        const a = (opts.answer ?? (() => ({ status: 200 })))(r)
+        if (a.status === null) return null
+        return r.contains === undefined ? a.status : { status: a.status, contains: (a.body ?? '').includes(r.contains) }
+      })
+      return ok({ stdout: JSON.stringify(out) + '\n' })
+    }
+    return ok()
+  }
+  return { exec, calls, sent }
+}
+
+let dir: string
+let baseDir: string
+const ctx = (): GateContext => ({ baseDir, headDir: dir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] })
+const repo = async (qa?: unknown): Promise<void> => {
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+  if (qa === undefined) return
+  await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+  await fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify(qa))
+}
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-'))
+  baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-base-'))
+})
+afterEach(async () => {
+  await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(baseDir, { recursive: true, force: true })
+})
+const baseQa = async (qa: unknown): Promise<void> => {
+  await fs.mkdir(path.join(baseDir, '.neat'), { recursive: true })
+  await fs.writeFile(path.join(baseDir, '.neat/qa.json'), JSON.stringify(qa))
+}
+
+describe('the sandboxed steps provider', () => {
+  it('passes when every step in the QA file passes, and reports each one', async () => {
+    await repo({
+      steps: [
+        { name: 'health answers', request: { path: '/health' }, expect: { status: 200, bodyContains: 'ok' } },
+        { name: 'makes a user', request: { method: 'post', path: '/users', body: { name: 'a' } }, expect: { status: [200, 201] } },
+      ],
+    })
+    const docker = fakeDocker({ answer: (r) => (r.method === 'POST' ? { status: 201 } : { status: 200, body: '{"ok":true}' }) })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect((r.evidence as SandboxStepsEvidence).steps).toEqual([
+      { name: 'health answers', from: 'head', status: 'pass', httpStatus: 200 },
+      { name: 'makes a user', from: 'head', status: 'pass', httpStatus: 201 },
+    ])
+    expect(docker.sent[1]).toEqual({ method: 'POST', path: '/users', body: '{"name":"a"}', headers: { 'content-type': 'application/json' } })
+  })
+
+  it('fails when a step fails, runs the rest, and says why', async () => {
+    await repo({
+      steps: [
+        { name: 'wrong status', request: { path: '/a' }, expect: { status: 200 } },
+        { name: 'wrong body', request: { path: '/b' }, expect: { bodyContains: 'hello' } },
+        { name: 'no answer', request: { path: '/c' } },
+        { name: 'fine', request: { path: '/d' } },
+      ],
+    })
+    const docker = fakeDocker({
+      answer: (r) => (r.path === '/a' ? { status: 404 } : r.path === '/c' ? { status: null } : { status: 200, body: 'bye' }),
+    })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('fail')
+    expect(r.detail).toContain('3 of 4')
+    expect((r.evidence as SandboxStepsEvidence).steps.map((s) => [s.status, s.reason])).toEqual([
+      ['fail', 'answered 404, expected 200'],
+      ['fail', 'the response body did not contain the expected text'],
+      ['fail', 'the app did not answer'],
+      ['pass', undefined],
+    ])
+  })
+
+  it('never carries a response body into the evidence', async () => {
+    await repo({ steps: [{ name: 's', request: { path: '/' }, expect: { bodyContains: 'tok' } }] })
+    const docker = fakeDocker({ answer: () => ({ status: 200, body: 'token-abc123' }) })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(JSON.stringify(r)).not.toContain('abc123')
+  })
+
+  it('runs the caller\'s steps after the file\'s, never instead of them', async () => {
+    await repo({ steps: [{ name: 'from file', request: { path: '/file' } }] })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, steps: [{ name: 'from agent', request: { path: '/agent' } }] }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((s) => s.path)).toEqual(['/file', '/agent'])
+    expect((r.evidence as SandboxStepsEvidence).steps.map((s) => s.from)).toEqual(['head', 'caller'])
+  })
+
+  it('still runs a base step that head deleted or loosened, and runs an unchanged one once', async () => {
+    const kept = { name: 'kept', request: { path: '/kept' } }
+    await baseQa({
+      steps: [kept, { name: 'deleted', request: { path: '/deleted' } }, { name: 'strict', request: { path: '/s' }, expect: { status: 200 } }],
+    })
+    await repo({ steps: [kept, { name: 'strict', request: { path: '/s' } }, { name: 'added', request: { path: '/added' } }] })
+    const docker = fakeDocker({ answer: (r) => ({ status: r.path === '/s' ? 302 : 200 }) })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(docker.sent.map((s) => s.path)).toEqual(['/kept', '/deleted', '/s', '/s', '/added'])
+    expect(r.status).toBe('fail')
+    expect((r.evidence as SandboxStepsEvidence).steps.map((s) => [s.name, s.from, s.status])).toEqual([
+      ['kept', 'base', 'pass'],
+      ['deleted', 'base', 'pass'],
+      ['strict', 'base', 'fail'],
+      ['strict', 'head', 'pass'],
+      ['added', 'head', 'pass'],
+    ])
+  })
+
+  it('is unknown for supplied steps of the wrong shape, and boots nothing', async () => {
+    await repo()
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, steps: [{ request: { path: 'no-slash' } }] }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect((r.evidence as SandboxStepsEvidence).outcome).toBe('bad-steps')
+    expect(docker.calls).toEqual([])
+  })
+
+  it('is unknown with no steps, with a malformed file, and when the app cannot be booted', async () => {
+    await repo()
+    const none = await sandboxStepsProvider({ exec: fakeDocker().exec }).run(ctx())
+    expect((none.evidence as SandboxStepsEvidence).outcome).toBe('no-steps')
+    await repo({ steps: [{ name: 's', request: { method: 'GET', path: '/', body: 'x' } }] })
+    const bad = await sandboxStepsProvider({ exec: fakeDocker().exec }).run(ctx())
+    expect((bad.evidence as SandboxStepsEvidence).outcome).toBe('bad-qa-config')
+    await fs.rm(path.join(dir, '.neat'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'package.json'), '{}')
+    const noStart = await sandboxStepsProvider({ exec: fakeDocker().exec, steps: [{ name: 's', request: { path: '/' } }] }).run(ctx())
+    expect((noStart.evidence as SandboxStepsEvidence).outcome).toBe('no-start-command')
+    expect([none.status, bad.status, noStart.status]).toEqual(['unknown', 'unknown', 'unknown'])
+  })
+
+  it('is unknown when the steps cannot be sent, and still cleans up', async () => {
+    await repo({ steps: [{ name: 's', request: { path: '/' } }] })
+    const docker = fakeDocker({ driverFails: true })
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect((r.evidence as SandboxStepsEvidence).outcome).toBe('calls-failed')
+    expect(docker.calls.some((c) => c[1] === 'rmi')).toBe(true)
+  })
+
+  it('sends many steps in order across several request containers', async () => {
+    const steps = Array.from({ length: 23 }, (_, i) => ({ name: `s${i}`, request: { path: `/${i}` } }))
+    await repo({ steps })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((s) => s.path)).toEqual(steps.map((s) => s.request.path))
+  })
+})
+
+describe('grading a step', () => {
+  const step = { name: 's', request: { path: '/' } }
+  it('passes any status below 400 when none is named', () => {
+    expect(gradeStep(step, { status: 302, contains: null }).status).toBe('pass')
+    expect(gradeStep(step, { status: 400, contains: null }).status).toBe('fail')
+  })
+  it('lets a step expect an error status', () => {
+    expect(gradeStep({ ...step, expect: { status: 401 } }, { status: 401, contains: null }).status).toBe('pass')
+  })
+})
+
+describe('steps in the QA file', () => {
+  it('rejects unknown fields and oversized bodies', async () => {
+    await fs.mkdir(path.join(dir, '.neat'))
+    const write = (steps: unknown): Promise<void> => fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify({ steps }))
+    await write([{ name: 's', request: { path: '/' }, run: 'rm -rf /' }])
+    expect(await readQaConfig(dir)).toMatchObject({ ok: false })
+    await write([{ name: 's', request: { method: 'POST', path: '/', body: 'x'.repeat(9000) } }])
+    expect(await readQaConfig(dir)).toMatchObject({ ok: false })
+    await write([{ name: 's', request: { method: 'POST', path: '/', body: { a: 1 } } }])
+    expect(await readQaConfig(dir)).toMatchObject({ ok: true })
+  })
+})
