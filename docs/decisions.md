@@ -6381,6 +6381,10 @@ Evidence:
 - Under the guard, `neat security scan` and `neat gate` skip that file, finish, and report `coverage: { complete: false, skippedFiles: [{ path, reason: 'native-abort' }] }`. Without the guard, the process exits 134.
 - With `--budget 5`, a hoppscotch scan finishes with `budget: { limitMs: 5000, stoppedInPhase: 'addSymbols' }`.
 
+Ruled by Deniz 2026-12-01, relayed by the orchestrator after the checker's review: when the budget cuts a gate before NEAT has read the code and dependencies, the `security` condition reports `unknown`, which fails the gate. Otherwise a tiny budget would make `security` pass on nothing read. The other conditions keep deciding on what was read, with coverage as a note. In code: a phase the budget left reading nothing that a security-scoped extraction does not skip (`NON_SECURITY_PHASES`), or one that can't be named, turns a passing `security` into `unknown`. A `security` fail stands, because what was read found it.
+
+Shape for Deniz to confirm at merge: this amendment moved the coverage note from a per-condition field (what no-regression-gate.md section 5 proposed) to one `coverage` field on the verdict.
+
 ## ADR-285: Python dependency reachability is function-level
 
 ### Context

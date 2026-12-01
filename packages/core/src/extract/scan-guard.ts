@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { openSync, writeSync } from 'node:fs'
+import { existsSync, openSync, writeSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ScanCoverage } from '@neat.is/types'
@@ -33,6 +33,8 @@ interface GuardState {
   deadline: number | null
   limitMs: number | null
   budgetStoppedInPhase: string | null | undefined
+  // Every phase that asked for files after the budget ran out, and so read nothing.
+  budgetCutPhases: Set<string | null>
   skipped: SkippedByGuard[]
   lastWritten: string | null
 }
@@ -44,13 +46,22 @@ const state: GuardState = {
   deadline: null,
   limitMs: null,
   budgetStoppedInPhase: undefined,
+  budgetCutPhases: new Set(),
   skipped: [],
   lastWritten: null,
 }
 
+// A file a restart skips: its content hash, and the path it crashed on (for the
+// coverage report, so it is listed even when the budget stops the walk before
+// the file comes round again).
+export interface SkipEntry {
+  hash: string
+  path?: string
+}
+
 export interface ScanGuardConfig {
   progressFile?: string
-  skipHashes?: string[]
+  skipHashes?: Array<string | SkipEntry>
   deadline?: number
   limitMs?: number
 }
@@ -59,12 +70,18 @@ export interface ScanGuardConfig {
 export function configureScanGuard(config: ScanGuardConfig): void {
   state.configured = true
   state.progressFd = config.progressFile ? openSync(config.progressFile, 'a') : null
-  state.skipHashes = new Set(config.skipHashes ?? [])
+  const entries = (config.skipHashes ?? []).map((e) => (typeof e === 'string' ? { hash: e } : e))
+  state.skipHashes = new Set(entries.map((e) => e.hash))
   state.deadline = config.deadline ?? null
   state.limitMs = config.limitMs ?? null
   state.budgetStoppedInPhase = undefined
+  state.budgetCutPhases = new Set()
   state.skipped = []
+  for (const e of entries) {
+    if (e.path && !state.skipped.some((x) => x.path === e.path)) state.skipped.push({ path: e.path, reason: 'native-abort' })
+  }
   state.lastWritten = null
+  checkoutSubdir = ''
 }
 
 /** The guard's settings as a supervisor passes them to a worker, read from the environment. */
@@ -74,7 +91,16 @@ export function scanGuardConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Sc
   if (env.NEAT_SCAN_SKIP) {
     try {
       const parsed = JSON.parse(env.NEAT_SCAN_SKIP) as unknown
-      if (Array.isArray(parsed)) config.skipHashes = parsed.filter((h): h is string => typeof h === 'string')
+      if (Array.isArray(parsed)) {
+        config.skipHashes = parsed.flatMap((h): Array<string | SkipEntry> => {
+          if (typeof h === 'string') return [h]
+          if (h && typeof h === 'object' && typeof (h as SkipEntry).hash === 'string') {
+            const e = h as SkipEntry
+            return [{ hash: e.hash, ...(typeof e.path === 'string' ? { path: e.path } : {}) }]
+          }
+          return []
+        })
+      }
     } catch {
       // A malformed skip list skips nothing.
     }
@@ -90,18 +116,45 @@ export function contentHash(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
+// Where a diff's or gate's temp checkouts sit in the repository: the subdirectory
+// they were materialized from (security-diff.ts materializeRef sets it), so a file
+// read from a checkout is reported by the same repo-relative path as the working
+// tree's copy of it.
+let checkoutSubdir = ''
+export function setCheckoutSubdir(subdir: string): void {
+  checkoutSubdir = subdir.split(path.sep).join('/').replace(/\/+$/, '')
+}
+
+// The repository a file sits in: the nearest ancestor holding `.git` (a directory, or
+// a file in a worktree). Memoized per directory.
+const repoRoots = new Map<string, string | null>()
+function repoRootOf(dir: string): string | null {
+  if (repoRoots.has(dir)) return repoRoots.get(dir)!
+  const parent = path.dirname(dir)
+  const root = existsSync(path.join(dir, '.git')) ? dir : parent === dir ? null : repoRootOf(parent)
+  repoRoots.set(dir, root)
+  return root
+}
+
 // A path for the coverage report: relative to the temp checkout a diff or gate
-// materialized it in (…/base/<name>/<rel> or …/head/<name>/<rel>), else to the cwd,
-// else as given. Forward slashes.
+// materialized it in (…/base/<name>/<rel> or …/head/<name>/<rel>) under the
+// checkout's subdirectory, else to the repository it sits in, else to the cwd, else
+// as given. Forward slashes.
 export function displayPath(p: string): string {
   const tmp = path.resolve(os.tmpdir())
   const abs = path.resolve(p)
   if (abs.startsWith(tmp + path.sep)) {
     const m = /[\\/](?:base|head)[\\/][^\\/]+[\\/](.+)$/.exec(abs)
-    if (m) return m[1]!.split(path.sep).join('/')
+    if (m) {
+      const rel = m[1]!.split(path.sep).join('/')
+      return checkoutSubdir ? `${checkoutSubdir}/${rel}` : rel
+    }
   }
-  const rel = path.relative(process.cwd(), abs)
-  return (rel && !rel.startsWith('..') ? rel : abs).split(path.sep).join('/')
+  const root = repoRootOf(path.dirname(abs))
+  const fromRoot = root ? path.relative(root, abs) : ''
+  if (fromRoot && !fromRoot.startsWith('..')) return fromRoot.split(path.sep).join('/')
+  const fromCwd = path.relative(process.cwd(), abs)
+  return (fromCwd && !fromCwd.startsWith('..') ? fromCwd : abs).split(path.sep).join('/')
 }
 
 // The extraction phase calling loadSourceFiles, read from the stack: the first
@@ -115,8 +168,20 @@ function callingPhase(): string | null {
 /** True when the budget has run out. Records the first phase it cut short. */
 export function budgetSpent(): boolean {
   if (state.deadline === null || Date.now() < state.deadline) return false
-  if (state.budgetStoppedInPhase === undefined) state.budgetStoppedInPhase = callingPhase()
+  const phase = callingPhase()
+  if (state.budgetStoppedInPhase === undefined) state.budgetStoppedInPhase = phase
+  state.budgetCutPhases.add(phase)
   return true
+}
+
+/**
+ * Whether the budget left a phase outside `ignored` reading nothing. A phase that can't
+ * be named counts. The gate's security condition uses this with the phases the
+ * security engine never reads (ADR-282 decision 3, as ruled 2026-12-01).
+ */
+export function budgetCutAny(ignored: ReadonlySet<string>): boolean {
+  for (const p of state.budgetCutPhases) if (p === null || !ignored.has(p)) return true
+  return false
 }
 
 /**
@@ -128,8 +193,7 @@ export function admitSourceFile(filePath: string, content: string): boolean {
   if (state.skipHashes.size === 0 && state.progressFd === null) return true
   const hash = contentHash(content)
   if (state.skipHashes.has(hash)) {
-    const shown = displayPath(filePath)
-    if (!state.skipped.some((s) => s.path === shown)) state.skipped.push({ path: shown, reason: 'native-abort' })
+    if (!state.skipped.some((s) => s.path === filePath)) state.skipped.push({ path: filePath, reason: 'native-abort' })
     return false
   }
   return true
@@ -160,7 +224,14 @@ export function scanGuardReport(): {
     state.budgetStoppedInPhase !== undefined && state.limitMs !== null
       ? { limitMs: state.limitMs, stoppedInPhase: state.budgetStoppedInPhase }
       : null
-  return { skipped: [...state.skipped], budget }
+  // Paths are made presentable here, not when recorded: a checkout's subdirectory is
+  // known only once the checkout exists, and a restart passes the raw path.
+  const skipped: SkippedByGuard[] = []
+  for (const s of state.skipped) {
+    const shown = displayPath(s.path)
+    if (!skipped.some((x) => x.path === shown)) skipped.push({ path: shown, reason: s.reason })
+  }
+  return { skipped, budget }
 }
 
 /**

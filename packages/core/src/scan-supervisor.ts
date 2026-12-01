@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { configureScanGuard, scanGuardConfigFromEnv } from './extract/scan-guard.js'
@@ -16,7 +16,13 @@ import { configureScanGuard, scanGuardConfigFromEnv } from './extract/scan-guard
 // result's `coverage`. The deadline is fixed once, so restarts share one budget.
 //
 // The worker's stdout is held and written only once it has exited normally, so a
-// crashed attempt's partial output never reaches the caller.
+// crashed or killed attempt's partial output never reaches the caller.
+//
+// The worker's TMPDIR is a directory inside the supervisor's own, so the temp
+// checkouts a diff or gate materializes are swept after a crash (the worker's own
+// cleanup never ran) and when the supervisor itself is done. SIGTERM and SIGINT
+// sent to the supervisor go on to the worker, and the directory is removed before
+// the supervisor exits on them.
 
 export const MAX_RESTARTS = 5
 const CRASH_SIGNALS = new Set(['SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGILL', 'SIGFPE'])
@@ -41,12 +47,21 @@ interface Attempt {
   stdout: string
 }
 
-function runAttempt(argv: string[], env: NodeJS.ProcessEnv, opts: SuperviseOptions): Promise<Attempt> {
+const FORWARDED_SIGNALS = ['SIGTERM', 'SIGINT'] as const
+
+function runAttempt(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  opts: SuperviseOptions,
+  onChild: (c: ReturnType<typeof spawn> | null) => void,
+): Promise<Attempt> {
   return new Promise((resolve, reject) => {
     const child = spawn(opts.execPath ?? process.execPath, [opts.scriptPath ?? process.argv[1]!, ...argv], {
       env,
       stdio: ['inherit', 'pipe', 'inherit'],
     })
+    onChild(child)
+    child.on('exit', () => onChild(null))
     const chunks: Buffer[] = []
     child.stdout!.on('data', (c: Buffer) => chunks.push(c))
     child.on('error', reject)
@@ -78,35 +93,55 @@ export async function runSupervised(argv: string[], opts: SuperviseOptions = {})
   const out = opts.out ?? ((s: string) => void process.stdout.write(s))
   const err = opts.err ?? ((s: string) => void process.stderr.write(s))
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-scan-progress-'))
-  const skip: string[] = []
+  const workerTmp = path.join(dir, 'tmp')
+  const skip: Array<{ hash: string; path: string }> = []
+  let child: ReturnType<typeof spawn> | null = null
+  const onSignal = (sig: NodeJS.Signals) => {
+    child?.kill(sig)
+    rmSync(dir, { recursive: true, force: true })
+    for (const s of FORWARDED_SIGNALS) process.removeListener(s, onSignal)
+    process.kill(process.pid, sig)
+  }
+  for (const s of FORWARDED_SIGNALS) process.on(s, onSignal)
   try {
     for (let attempt = 0; attempt <= MAX_RESTARTS; attempt++) {
       const progressFile = path.join(dir, `attempt-${attempt}.log`)
+      // A fresh temp root per attempt: a crashed attempt's checkouts go with it.
+      await fs.rm(workerTmp, { recursive: true, force: true })
+      await fs.mkdir(workerTmp, { recursive: true })
       const env: NodeJS.ProcessEnv = {
         ...(opts.env ?? process.env),
         [WORKER_ENV]: '1',
+        TMPDIR: workerTmp,
         NEAT_SCAN_PROGRESS: progressFile,
         NEAT_SCAN_SKIP: JSON.stringify(skip),
         ...(opts.deadline ? { NEAT_SCAN_DEADLINE: String(opts.deadline) } : {}),
         ...(opts.limitMs ? { NEAT_SCAN_BUDGET_MS: String(opts.limitMs) } : {}),
       }
-      const result = await runAttempt(argv, env, opts)
+      const result = await runAttempt(argv, env, opts, (c) => (child = c))
       const crashed = (result.signal !== null && CRASH_SIGNALS.has(result.signal)) || result.code === 134 || result.code === 139
+      if (!crashed && result.signal !== null) {
+        // Killed from outside (SIGKILL, an OOM killer, SIGTERM): nothing to skip, and
+        // its output is partial, so none of it is passed on.
+        err(`neat: the scan was stopped by ${result.signal}\n`)
+        return 1
+      }
       if (!crashed) {
         out(result.stdout)
         return result.code ?? 1
       }
       const culprit = lastInHand(progressFile)
-      if (!culprit || skip.includes(culprit.hash)) {
+      if (!culprit || skip.some((s) => s.hash === culprit.hash)) {
         err(`neat: the scan crashed in a native parser${culprit ? ` again on ${culprit.path}` : ''}, and no file could be skipped to recover\n`)
         return 1
       }
       err(`neat: a native parser crashed on ${culprit.path}; skipping that file and retrying\n`)
-      skip.push(culprit.hash)
+      skip.push({ hash: culprit.hash, path: culprit.path })
     }
     err(`neat: the scan crashed ${MAX_RESTARTS + 1} times; giving up\n`)
     return 1
   } finally {
+    for (const s of FORWARDED_SIGNALS) process.removeListener(s, onSignal)
     await fs.rm(dir, { recursive: true, force: true })
   }
 }
@@ -123,8 +158,14 @@ export function scanBudgetMs(argv: string[], env: NodeJS.ProcessEnv = process.en
   let raw: string | undefined
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
-    if (a === '--budget') raw = argv[i + 1] ?? ''
-    else if (a.startsWith('--budget=')) raw = a.slice('--budget='.length)
+    if (a === '--budget') {
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) throw new ScanBudgetUsageError('--budget needs a value: whole seconds (0 for none)')
+      raw = next
+    } else if (a.startsWith('--budget=')) {
+      raw = a.slice('--budget='.length)
+      if (raw === '') throw new ScanBudgetUsageError('--budget needs a value: whole seconds (0 for none)')
+    }
   }
   raw ??= env.NEAT_SCAN_BUDGET_SECONDS
   if (raw === undefined || raw === '') return DEFAULT_SCAN_BUDGET_SECONDS * 1000
