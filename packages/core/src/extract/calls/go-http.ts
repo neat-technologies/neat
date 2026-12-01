@@ -196,8 +196,10 @@ export function goClientCallSitesFromSource(source: string, parser: Parser, know
       }
     } else if (node.type === 'field_declaration') {
       if (isClientType(node)) for (const name of node.childrenForFieldName('name')) clientFields.add(name.text)
-    } else if (node.type === 'range_clause') {
-      const left = node.childForFieldName('left')
+    } else if (node.type === 'range_clause' || node.type === 'receive_statement' || node.type === 'type_switch_statement') {
+      // Three more ways to declare a name from a runtime value: `for k, v := range m`,
+      // `case u := <-ch` in a select, and `switch u := v.(type)`.
+      const left = node.childForFieldName(node.type === 'type_switch_statement' ? 'alias' : 'left')
       for (let i = 0; i < (left?.namedChildCount ?? 0); i++) {
         const name = left!.namedChild(i)
         if (name?.type === 'identifier') declare(name.text, null)

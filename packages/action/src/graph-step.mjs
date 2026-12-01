@@ -14,6 +14,7 @@ import {
   renderVerdict,
   changedNodesForObservedScan,
   changedFileNodeIds,
+  pathsUnderScan,
   changedNodeIds as changedNodeIdsOf,
 } from './graph.mjs'
 import { fetchDivergences, fetchObservedBreaks } from './host.mjs'
@@ -46,7 +47,7 @@ export async function graphStep(owner, repo, prNumber, baseSha, changedPaths) {
   const delta = base
     ? diffGraphs(base, head)
     : { routesAdded: [], routesRemoved: [], tablesAdded: [], tablesRemoved: [] }
-  const changedFiles = changedFileNodeIds(head, changedPaths)
+  const changedFiles = changedFileNodeIds(head, pathsUnderScan(changedPaths, SCAN_SUBPATH))
   const changedNodeIds = changedNodeIdsOf(base, head)
   const connected = Boolean(apiUrl())
 

@@ -11,7 +11,7 @@ MCP=${MCP:-$REPO_ROOT/packages/mcp}
 FAILED=0
 NEAT="node $CORE/dist/cli.cjs"
 W=$(mktemp -d /tmp/neat-wo08-XXXX)
-export NEAT_HOME=$W/home NEAT_WEB_DISABLED=1 NO_COLOR=1
+export NEAT_HOME=$W/home NO_COLOR=1
 unset NEAT_API_URL NEAT_CORE_URL NEAT_PROFILE NEAT_PROJECT NEAT_AUTH_TOKEN NEAT_LEGACY_ROUTING
 mkdir -p $NEAT_HOME
 LOG=$W/log; : > $LOG
