@@ -186,7 +186,7 @@ export function evaluatePrecondition(
       const e = attrs as GraphEdge
       if (e.type !== EdgeType.CALLS || e.provenance !== Provenance.EXTRACTED || !isServiceCode(source, serviceName) || !e.evidence?.file) return
       callingFiles.add(e.evidence.file)
-      if (e.callOptions?.some((o) => o.unresolvedUse)) escaping.add(e.evidence.file)
+      for (const o of e.callOptions ?? []) if (o.unresolvedUse) escaping.add(o.file ?? e.evidence.file)
     })
   }
   const unresolved = [

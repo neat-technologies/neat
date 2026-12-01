@@ -147,10 +147,17 @@ export function callsIntoPackages(
   relPath: string,
   content: string,
   scopes: Map<string, PackageScope>,
+  // Receives this file's unresolved uses of a package it has no resolved call into,
+  // for the caller to record on another edge into that package.
+  orphanUses?: (pkg: string, line: number) => void,
 ): GraphEdge[] {
   const bindings = collectPackageBindings(root)
   for (const [local, b] of [...bindings]) if (!scopes.has(b.pkg)) bindings.delete(local)
-  if (bindings.size === 0) return []
+  const unbound = unboundUses(root, scopes)
+  if (bindings.size === 0) {
+    for (const u of unbound) orphanUses?.(u.pkg, u.line)
+    return []
+  }
 
   const defs = disambiguate(collectSymbolDefs(root))
   const callerAt = (line: number): string => {
@@ -255,14 +262,17 @@ export function callsIntoPackages(
     for (const c of node.namedChildren) walk(c)
   }
   walk(root)
-  markUnresolvedUses(root, bindings, consumed, edges, pkgOf)
+  markUnresolvedUses(root, bindings, consumed, unbound, edges, pkgOf, orphanUses)
   return edges
 }
 
 // Whether an identifier is the name an import or `require` binds, not a use of it.
+const IMPORT_PARTS = new Set(['import_specifier', 'named_imports', 'import_clause', 'namespace_import'])
+
 function isBindingSite(id: Parser.SyntaxNode): boolean {
   for (let n: Parser.SyntaxNode | null = id.parent; n; n = n.parent) {
     if (n.type === 'import_statement') return true
+    if (IMPORT_PARTS.has(n.type)) continue
     if (n.type === 'variable_declarator') {
       const name = n.childForFieldName('name')
       return !!name && id.startIndex >= name.startIndex && id.endIndex <= name.endIndex && requireOf(n.childForFieldName('value')) !== null
@@ -272,22 +282,57 @@ function isBindingSite(id: Parser.SyntaxNode): boolean {
   return false
 }
 
+// Uses of a package with no binding to follow: a re-export (`export { parse } from
+// 'qs'`, `export * from 'qs'`), a dynamic `import('qs')`, and a `require('qs')` that
+// isn't a declaration's whole value (`require('qs').parse(s, ...)`).
+function unboundUses(root: Parser.SyntaxNode, scopes: Map<string, PackageScope>): { pkg: string; line: number }[] {
+  const out: { pkg: string; line: number }[] = []
+  const add = (specifier: string | null, node: Parser.SyntaxNode) => {
+    const split = specifier ? splitSpecifier(specifier) : null
+    if (split && scopes.has(split.pkg)) out.push({ pkg: split.pkg, line: node.startPosition.row + 1 })
+  }
+  const bound = (call: Parser.SyntaxNode): boolean => {
+    let v: Parser.SyntaxNode = call
+    if (call.parent?.type === 'member_expression' && call.parent.childForFieldName('object')?.id === call.id) v = call.parent
+    const d = v.parent
+    if (d?.type !== 'variable_declarator' || d.childForFieldName('value')?.id !== v.id) return false
+    const name = d.childForFieldName('name')
+    return name?.type === 'identifier' || (name?.type === 'object_pattern' && v.id === call.id)
+  }
+  const visit = (n: Parser.SyntaxNode): void => {
+    if (n.type === 'export_statement') add(stringText(n.childForFieldName('source')), n)
+    else if (n.type === 'call_expression') {
+      const fn = n.childForFieldName('function')
+      const arg = n.childForFieldName('arguments')?.namedChild(0)
+      if (fn?.type === 'import') add(stringText(arg), n)
+      else if (fn?.text === 'require' && !bound(n)) add(stringText(arg), n)
+    }
+    for (const c of n.namedChildren) visit(c)
+  }
+  visit(root)
+  return out
+}
+
 /**
  * Every other reference to a package binding in the file (`const p = qs.parse`,
- * `{ p: qs.parse }`, `qs.parse.call(...)`, `Reflect.apply(qs.parse, ...)`) may call
- * into the package with options no edge records. Each one adds an unreadable
- * `unresolvedUse` entry to every edge from this file into that package, so the
- * option precondition never reads `unmet` past it (ADR-292). A same-named local
+ * `{ p: qs.parse }`, `qs.parse.call(...)`, `Reflect.apply(qs.parse, ...)`), and every
+ * unbound use above, may call into the package with options no edge records. Each one
+ * adds an unreadable `unresolvedUse` entry to every edge from this file into that
+ * package, so the option precondition never reads `unmet` past it (ADR-292). A use in
+ * a file with no such edge goes to `orphanUses`. A same-named local
  * that shadows the binding counts too: that only costs a precondition verdict.
  */
 function markUnresolvedUses(
   root: Parser.SyntaxNode,
   bindings: Map<string, PackageBinding>,
   consumed: Set<number>,
+  unbound: { pkg: string; line: number }[],
   edges: GraphEdge[],
   pkgOf: Map<GraphEdge, string>,
+  orphanUses?: (pkg: string, line: number) => void,
 ): void {
   const uses = new Map<string, number[]>()
+  for (const u of unbound) uses.set(u.pkg, [...(uses.get(u.pkg) ?? []), u.line])
   const visit = (node: Parser.SyntaxNode): void => {
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier') {
       const b = bindings.get(node.text)
@@ -301,6 +346,8 @@ function markUnresolvedUses(
   }
   visit(root)
   if (uses.size === 0) return
+  const withEdge = new Set(pkgOf.values())
+  for (const [pkg, lines] of uses) if (!withEdge.has(pkg)) orphanUses?.(pkg, lines[0]!)
   for (const edge of edges) {
     const lines = uses.get(pkgOf.get(edge)!)
     const sites = edge.callOptions
@@ -346,12 +393,17 @@ export async function writeCallsIntoPackages(
         if ((attrs as GraphEdge).type === EdgeType.IMPORTS && source.startsWith(fileId(svcName, ''))) importing.add(source)
       })
     }
-    if (importing.size === 0) continue
+    // Files that name a package in a string can use it with no IMPORTS edge (a
+    // re-export, `import('qs')`), so they're read too.
+    const pkgNames = [...scopes.keys()]
+    const mentions = (content: string) => pkgNames.some((p) => content.includes(`'${p}`) || content.includes(`"${p}`) || content.includes(`\`${p}`))
+    const orphans: { pkg: string; file: string; line: number }[] = []
+    const svcEdges: GraphEdge[] = []
     for (const file of await loadSourceFiles(service.dir, service.excludeDirs)) {
       if (isTestPath(file.path)) continue
       const relPath = toPosix(path.relative(service.dir, file.path))
-      if (!importing.has(fileId(svcName, relPath))) continue
       const ext = path.extname(file.path)
+      if (!importing.has(fileId(svcName, relPath)) && (ext === '.py' || !mentions(file.content))) continue
       let edges: GraphEdge[]
       try {
         if (ext === '.py') {
@@ -360,20 +412,35 @@ export async function writeCallsIntoPackages(
         } else {
           const parser = symbolEdgeParserFor(ext)
           if (!parser) continue
-          edges = callsIntoPackages(parseSource(parser, file.content).rootNode, svcName, relPath, file.content, scopes)
+          edges = callsIntoPackages(parseSource(parser, file.content).rootNode, svcName, relPath, file.content, scopes, (pkg, line) =>
+            orphans.push({ pkg, file: relPath, line }),
+          )
         }
       } catch (err) {
         recordExtractionError('calls into dependencies', file.path, err)
         continue
       }
-      for (const edge of edges) {
-        if (!graph.hasNode(edge.source)) continue
-        stale.delete(edge.id)
-        if (graph.hasEdge(edge.id)) graph.replaceEdgeAttributes(edge.id, edge)
-        else {
-          graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
-          edgesAdded++
-        }
+      for (const edge of edges) if (graph.hasNode(edge.source)) svcEdges.push(edge)
+    }
+    // A use in a file with no resolved call into its package is recorded on every
+    // edge into that package from this service, naming its file.
+    for (const o of orphans) {
+      const dep = scopes.get(o.pkg)?.dep
+      if (!dep) continue
+      for (const edge of svcEdges) {
+        const sites = edge.callOptions
+        if (!sites || graph.inNeighbors(edge.target).every((n) => n !== dep.id)) continue
+        const entry = { readable: false, line: o.line, file: o.file, unresolvedUse: true as const }
+        if (sites.length < MAX_CALL_SITES) sites.push(entry)
+        else sites[MAX_CALL_SITES - 1] = entry
+      }
+    }
+    for (const edge of svcEdges) {
+      stale.delete(edge.id)
+      if (graph.hasEdge(edge.id)) graph.replaceEdgeAttributes(edge.id, edge)
+      else {
+        graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
+        edgesAdded++
       }
     }
   }

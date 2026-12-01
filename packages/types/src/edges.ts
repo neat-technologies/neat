@@ -191,6 +191,9 @@ export const CallOptionsSchema = z.object({
   // call (`const p = qs.parse`, `qs.parse.call(...)`): the package may be called
   // there with options no edge records. Always `readable: false`.
   unresolvedUse: z.literal(true).optional(),
+  // The file of an unresolved use, when it isn't the edge's own (a file with no
+  // resolved call into the package: a re-export, a dynamic import).
+  file: z.string().optional(),
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 

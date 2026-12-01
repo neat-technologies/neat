@@ -166,6 +166,36 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     }
   })
 
+  // #1863 delta check 2: uses with no binding to follow, in the same file or another.
+  it('does not claim unmet past a re-export, an inline require or a dynamic import', async () => {
+    const plain = "const qs = require('qsx')\nfunction handle(q) {\n  return qs.parse(q)\n}\nmodule.exports = { handle }\n"
+    const cases: { files: Record<string, string>; names: string }[] = [
+      { files: { 'other.js': "export { parse } from 'qsx'\n", 'use.js': "import { parse } from './other.js'\nexport const u = (s) => parse(s, { comma: true })\n" }, names: 'other.js' },
+      { files: { 'inline.js': "module.exports = (s) => require('qsx').parse(s, { comma: true })\n" }, names: 'inline.js' },
+      { files: { 'dyn.js': "module.exports = async (s) => (await import('qsx')).parse(s, { comma: true })\n" }, names: 'dyn.js' },
+      { files: { 'index.js': plain.replace('module.exports', "function inl(s) { return require('qsx').parse(s, { comma: true }) }\nmodule.exports") }, names: 'index.js' },
+    ]
+    for (const c of cases) {
+      const root = await project(plain)
+      for (const [f, body] of Object.entries(c.files)) await fs.writeFile(path.join(root, f), body)
+      const card = cardOf(await scan(root))
+      expect(card.reachability.level, c.names).toBe('reachable-static')
+      expect(card.reachability.precondition?.status, c.names).toBe('unchecked')
+      expect(card.reachability.limits.join(' '), c.names).toContain(c.names)
+    }
+  })
+
+  it('still grades precondition-unmet through every ESM import form', async () => {
+    for (const app of [
+      "import { parse } from 'qsx'\nexport function handle(q) {\n  return parse(q, { arrayLimit: 5 })\n}\n",
+      "import qs from 'qsx'\nexport function handle(q) {\n  return qs.parse(q, { arrayLimit: 5 })\n}\n",
+      "import * as qs from 'qsx'\nexport function handle(q) {\n  return qs.parse(q, { arrayLimit: 5 })\n}\n",
+    ]) {
+      const card = cardOf(await scan(await project(app)))
+      expect(card.reachability.level, app).toBe('precondition-unmet')
+    }
+  })
+
   it('reads a mutated or passed-through options object as unreadable end to end', async () => {
     for (const app of [
       "const qs = require('qsx')\nfunction handle(q) {\n  const opts = {}\n  opts.comma = true\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n",

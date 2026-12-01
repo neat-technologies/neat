@@ -130,6 +130,9 @@
                           "_optional": {
                             "_array": {
                               "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
                                 "line": {
                                   "_optional": {
                                     "_number": [
@@ -139,6 +142,11 @@
                                   }
                                 },
                                 "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
                                 "values": {
                                   "_optional": {
                                     "_record": {
@@ -378,6 +386,9 @@
                           "_optional": {
                             "_array": {
                               "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
                                 "line": {
                                   "_optional": {
                                     "_number": [
@@ -387,6 +398,11 @@
                                   }
                                 },
                                 "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
                                 "values": {
                                   "_optional": {
                                     "_record": {
@@ -661,6 +677,9 @@
                           "_optional": {
                             "_array": {
                               "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
                                 "line": {
                                   "_optional": {
                                     "_number": [
@@ -670,6 +689,11 @@
                                   }
                                 },
                                 "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
                                 "values": {
                                   "_optional": {
                                     "_record": {
@@ -970,6 +994,9 @@
                         "_optional": {
                           "_array": {
                             "_object": {
+                              "file": {
+                                "_optional": "_string"
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -979,6 +1006,11 @@
                                 }
                               },
                               "readable": "_boolean",
+                              "unresolvedUse": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
                               "values": {
                                 "_optional": {
                                   "_record": {
@@ -1385,6 +1417,9 @@
                           "_optional": {
                             "_array": {
                               "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
                                 "line": {
                                   "_optional": {
                                     "_number": [
@@ -1394,6 +1429,11 @@
                                   }
                                 },
                                 "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
                                 "values": {
                                   "_optional": {
                                     "_record": {
@@ -1857,6 +1897,9 @@
                     "_optional": {
                       "_array": {
                         "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
                           "line": {
                             "_optional": {
                               "_number": [
@@ -1866,6 +1909,11 @@
                             }
                           },
                           "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
                           "values": {
                             "_optional": {
                               "_record": {
@@ -2105,6 +2153,9 @@
                     "_optional": {
                       "_array": {
                         "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
                           "line": {
                             "_optional": {
                               "_number": [
@@ -2114,6 +2165,11 @@
                             }
                           },
                           "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
                           "values": {
                             "_optional": {
                               "_record": {
@@ -2388,6 +2444,9 @@
                     "_optional": {
                       "_array": {
                         "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
                           "line": {
                             "_optional": {
                               "_number": [
@@ -2397,6 +2456,11 @@
                             }
                           },
                           "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
                           "values": {
                             "_optional": {
                               "_record": {
@@ -2697,6 +2761,9 @@
                   "_optional": {
                     "_array": {
                       "_object": {
+                        "file": {
+                          "_optional": "_string"
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2706,6 +2773,11 @@
                           }
                         },
                         "readable": "_boolean",
+                        "unresolvedUse": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
                         "values": {
                           "_optional": {
                             "_record": {
@@ -3112,6 +3184,9 @@
                     "_optional": {
                       "_array": {
                         "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
                           "line": {
                             "_optional": {
                               "_number": [
@@ -3121,6 +3196,11 @@
                             }
                           },
                           "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
                           "values": {
                             "_optional": {
                               "_record": {
@@ -3595,6 +3675,9 @@
         "_optional": {
           "_array": {
             "_object": {
+              "file": {
+                "_optional": "_string"
+              },
               "line": {
                 "_optional": {
                   "_number": [
@@ -3604,6 +3687,11 @@
                 }
               },
               "readable": "_boolean",
+              "unresolvedUse": {
+                "_optional": {
+                  "_literal": true
+                }
+              },
               "values": {
                 "_optional": {
                   "_record": {
