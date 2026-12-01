@@ -154,7 +154,7 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 `NEAT_LEGACY_ROUTING=1` keeps the pre-ADR-273 probe (env pin → the directory's recorded REST port → loopback), as for every command (§7 of the identity contract).
 
-The dashboard/web-port probe and an index-readiness line are held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
+An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
 
 ## `neat up` — start or recover this project's daemon
 
@@ -251,7 +251,7 @@ In **every other case** the pre-existing behaviour is unchanged: a non-interacti
 
 The menu itself is dependency-injected (the login fn, the orchestrator fn, an output sink, a line reader, a **key reader**, and the cursor move the repaint uses), matching the `neat login` testing seam, so the whole flow — the arrow menu included — is unit-tested without a real TTY, login round-trip, or orchestration. The gate's registry read and snapshot check are injected the same way. No new runtime dependency: the line reader is `node:readline/promises`, keys come from `node`'s own raw mode, and the wordmark is hand-written block glyphs.
 
-**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** auto-open one — the local dashboard is opt-in via `--open`. Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost and the step-5 opt-in are specified in [`one-command-cli.md`](./one-command-cli.md) §1.
+**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** open one: the local dashboard was removed (ADR-289). Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost is specified in [`one-command-cli.md`](./one-command-cli.md) §1.
 
 ## `neat codex` — install NEAT into the OpenAI Codex CLI (ADR-163)
 
@@ -360,6 +360,23 @@ The locked query allowlist is unchanged — `security` grows the config-command 
 | `0` | the gate passed |
 | `1` | the gate did not pass, including when the verdict could not be built |
 | `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
+
+## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
+
+`neat attach go (--exe <path> | --pid <n>) [--service <dir>]` runs OpenTelemetry Go automatic instrumentation (eBPF) against a Go service's built binary, so its HTTP and `database/sql` traffic reaches the daemon with no change to the source. Like `security` and `gate`, it is a config-style command: it parses its own argv and stays off the locked allowlist.
+
+- **The target.** `--exe` names the binary the service runs as. The instrumenter waits for a process running it and attaches when one starts. `--pid` attaches to one running process instead. Exactly one of the two is given.
+- **The service.** `--service` is the Go service's directory, by default the working directory. The service name and the endpoint come from that directory's `.env.neat`, which the bare run writes (`sdk-install.md`), so spans arrive under the extracted service's name. A directory with no `.env.neat` is a usage error that names the bare run.
+- **The binary.** The pinned `otel-go-instrumentation` release is fetched by digest on first use, sha256-checked and kept under `NEAT_HOME`. A one-line notice with the download size goes to stderr before it downloads.
+- **Privilege.** eBPF needs root. Without it the verb attaches nothing and prints the same command prefixed with `sudo`. On anything but Linux it attaches nothing and says Go runtime attach needs Linux, naming `neat --source-edit` as the in-source alternative.
+- **Lifetime.** It runs in the foreground until the target exits or the verb is interrupted, and passes the instrumenter's own diagnostics through on stderr.
+
+| Code | Meaning |
+|---|---|
+| `0` | the target exited, or the verb was interrupted, after attaching |
+| `1` | the instrumenter could not be fetched or exited with an error |
+| `2` | misuse: neither or both of `--exe` and `--pid`, a missing `.env.neat`, an unknown flag |
+| `4` | not attachable here: not Linux, or not root |
 
 ## No demo-name hardcoding
 

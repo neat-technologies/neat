@@ -18,7 +18,7 @@ const RECORD: DaemonRecord = {
   projectPath: '/tmp/demo',
   pid: 4321,
   status: 'running',
-  ports: { rest: 8080, otlp: 4318, web: 6328 },
+  ports: { rest: 8080, otlp: 4318 },
   startedAt: '2026-08-25T00:00:00.000Z',
   neatVersion: '0.9.4',
 }

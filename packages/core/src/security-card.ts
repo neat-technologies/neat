@@ -7,6 +7,7 @@ import { advisorySymbolTargets, changedTargetSets } from './security/fix-diff-ta
 import { GO_STDLIB } from './extract/dependencies/go-mod.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
+import { evaluatePrecondition, type PreconditionResult } from './security/precondition.js'
 
 // The reachability ladder, fix-diff target resolution, headline and ranking each
 // live in ./security/*; the fix-action compute is in ./advisories/fix-action. The
@@ -59,7 +60,11 @@ export function buildSecurityCard(
   // The functions the advisory names for this package are its own statement of the
   // vulnerable code: when it names any, they are the targets and the fix diff is not
   // consulted (ADR-290 decision 5). Otherwise the fix diff decides (§2b, §2c).
-  const named = advisory.affected.find((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name)?.symbols ?? []
+  // Every record folded into this advisory counts: a GO- record names symbols where
+  // its GHSA alias for the same issue doesn't, and either may be the primary.
+  const named = [
+    ...new Set(advisory.affected.filter((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name).flatMap((a) => a.symbols ?? [])),
+  ]
   const bySymbols = named.length > 0 && codeInGraph
   const sets = bySymbols
     ? { strong: advisorySymbolTargets(graph, depNode, named), weak: new Set<string>() }
@@ -73,6 +78,9 @@ export function buildSecurityCard(
   // The Go stdlib has no symbols in the graph: a call into a function the advisory
   // names is an edge to the stdlib node itself, naming its callee (ADR-290 decision 6).
   const isStdlib = depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB
+  // The targets are the functions the advisory names: as symbols in the graph, or as
+  // stdlib callees.
+  const curated = bySymbols || (isStdlib && named.length > 0)
   const stdlibHop = isStdlib && importers.length > 0 && named.length > 0 ? stdlibCallInto(graph, serviceName, match.dependencyId, new Set(named)) : null
   const strongHops = stdlibHop
     ? [stdlibHop]
@@ -81,15 +89,23 @@ export function buildSecurityCard(
       : null
   const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
   const hops = strongHops ?? weakHops
+  // A path to the advisory's own change, checked against the option guards that
+  // change runs under (§2d, ADR-292). Only a fix commit's hunks carry guards.
+  const precondition: PreconditionResult | null =
+    strongHops && fixDiff?.fixScope === 'fix-commit' && fixDiff.preconditions
+      ? evaluatePrecondition(graph, serviceName, match.dependencyId, sets.strong, fixDiff.preconditions)
+      : null
   const level = strongHops
-    ? 'reachable-static'
+    ? precondition?.status === 'unmet'
+      ? 'precondition-unmet'
+      : 'reachable-static'
     : weakHops
       ? 'reachable-release-change'
       : importers.length > 0
         ? 'imported'
         : 'present'
   const limits: string[] = []
-  if (level === 'reachable-static' && (bySymbols || (isStdlib && named.length > 0))) {
+  if (level === 'reachable-static' && curated) {
     // A call into a function the advisory names is the strongest static evidence NEAT
     // has, and still not exploitability: the advisory's own preconditions (the options
     // set, the input that reaches it) are not checked yet (#1840).
@@ -109,6 +125,28 @@ export function buildSecurityCard(
         ? "The advisory's fix commit could not be read or matched to the release, and the advisory does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about."
         : 'The advisory names no fix commit and does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about.',
     )
+  }
+  if (precondition && precondition.sites.length > 0) {
+    const where = (v: string) =>
+      precondition.sites
+        .filter((x) => x.verdict === v)
+        .map((x) => `${x.file}:${x.line}`)
+        .join(', ')
+    if (precondition.status === 'unmet') {
+      limits.push(
+        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, every file that imports the package has a resolved call into it, and none uses it any other way (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
+      )
+    } else if (precondition.status === 'met') {
+      limits.push(`The code the fix changed runs only when ${precondition.guards}, and that holds at ${where('met')}.`)
+    } else if (precondition.reason === 'unresolved-importer') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} or use${precondition.unresolved?.length === 1 ? 's' : ''} the package in a way NEAT did not resolve as a call (no resolved call, or the package passed around as a value), so a use there could set it.`,
+      )
+    } else if (precondition.reason === 'unreadable-call-site') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and the options at ${where('unreadable')} are not literals NEAT can read.`,
+      )
+    }
   }
   if (level === 'imported' && isStdlib) {
     limits.push(
@@ -186,8 +224,8 @@ export function buildSecurityCard(
     },
     reachability: {
       level,
-      grain: fixDiff ? 'symbol' : 'package',
-      grainSource: bySymbols || (isStdlib && named.length > 0) ? 'curated' : fixDiff ? 'fix-diff' : 'package',
+      grain: curated || fixDiff ? 'symbol' : 'package',
+      grainSource: curated ? 'curated' : fixDiff ? 'fix-diff' : 'package',
       changedInFix: (fixDiff?.changed ?? []).map((c) => ({
         symbol: c.symbol,
         file: c.file,
@@ -199,6 +237,9 @@ export function buildSecurityCard(
       path,
       observed: [],
       supporting: [],
+      ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site' || precondition.reason === 'unresolved-importer')
+        ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
+        : {}),
       method: 'call-graph, no dataflow',
       limits,
     },

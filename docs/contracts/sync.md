@@ -30,7 +30,6 @@ The verb is **distinct from `neat <path>`** — its consent shape is "the projec
 
 - **Project registration** ([`project-registry.md`](./project-registry.md)). The project is already registered; re-registering would either no-op or surface as a confusing "already registered" warning. `neat sync` refuses to run against an unregistered path with exit code 1 and a message pointing the operator at `neat <path>` or `neat init`.
 - **Daemon spawn**. `neat sync` neither starts the daemon nor restarts it. The daemon is the operator's long-running surface; spawning it from a sync call would confuse the lifecycle.
-- **Browser open**. The operator already has the dashboard open from the first-run `neat <path>` invocation. Re-opening on every sync would be aggressive.
 - **First-run summary block**. The orchestrator's one-screen summary (per ADR-073 §1) targets the cold-clone experience. `neat sync` emits a one-line delta summary instead — counts of services / edges added or removed — and exits.
 
 ## 3. Behaviour branches on whether the daemon is running

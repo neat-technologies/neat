@@ -83,6 +83,24 @@ function resolveChanged(
 }
 
 /**
+ * One advisory-named function split into its package directory inside the module and
+ * its qualname there, or null when it isn't in the module. The module path is matched
+ * as a prefix, since it may itself hold dots after its last slash (`gopkg.in/yaml.v3`).
+ */
+export function splitAdvisorySymbol(modulePath: string, full: string): { dir: string; qualname: string } | null {
+  if (full.startsWith(`${modulePath}.`)) {
+    const qualname = full.slice(modulePath.length + 1)
+    return qualname ? { dir: '', qualname } : null
+  }
+  if (!full.startsWith(`${modulePath}/`)) return null
+  const rest = full.slice(modulePath.length + 1)
+  const slash = rest.lastIndexOf('/')
+  const dot = rest.indexOf('.', slash + 1)
+  if (dot < 0 || dot === rest.length - 1) return null
+  return { dir: rest.slice(0, dot), qualname: rest.slice(dot + 1) }
+}
+
+/**
  * The functions an advisory names for this package (OSV `ecosystem_specific.imports`,
  * published for Go by vuln.go.dev), as this installed version's SymbolNodes. Each name
  * is `<import path>.<symbol>`, the symbol a function (`Parse`) or a method
@@ -94,16 +112,11 @@ function resolveChanged(
 export function advisorySymbolTargets(graph: NeatGraph, dep: DependencyNode, symbols: readonly string[]): Set<string> {
   const wanted = new Map<string, Set<string>>()
   for (const full of symbols) {
-    const slash = full.lastIndexOf('/')
-    const dot = full.indexOf('.', slash + 1)
-    if (dot < 0) continue
-    const importPath = full.slice(0, dot)
-    const qualname = full.slice(dot + 1)
-    const dir = importPath === dep.name ? '' : importPath.startsWith(`${dep.name}/`) ? importPath.slice(dep.name.length + 1) : null
-    if (dir === null || !qualname) continue
-    const names = wanted.get(dir) ?? new Set<string>()
-    names.add(qualname)
-    wanted.set(dir, names)
+    const split = splitAdvisorySymbol(dep.name, full)
+    if (!split) continue
+    const names = wanted.get(split.dir) ?? new Set<string>()
+    names.add(split.qualname)
+    wanted.set(split.dir, names)
   }
   const out = new Set<string>()
   if (wanted.size === 0 || !graph.hasNode(dep.id)) return out

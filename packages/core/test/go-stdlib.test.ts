@@ -13,6 +13,7 @@ import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
 import { getBlastRadius, getRootCause, getTransitiveDependencies } from '../src/traverse.js'
 import { buildFixDiffOutcome } from '../src/advisories/release-fetch.js'
+import { goStdlibPackageName } from '../src/extract/dependency-symbols/go-calls-into.js'
 
 // ADR-290 decision 6: the Go standard library is inventoried as OSV's `stdlib`, at the
 // version go.mod implies, and a first-party file importing a stdlib package imports it.
@@ -207,5 +208,14 @@ describe('calls into the stdlib (ADR-290 decision 6, option A)', () => {
     expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS).length).toBe(2)
     const after = answers()
     expect(JSON.stringify(after)).toBe(JSON.stringify(before))
+  })
+})
+
+describe('the name a standard-library import binds', () => {
+  it('is the last element, or the one before a /vN suffix', () => {
+    expect(goStdlibPackageName('crypto/x509')).toBe('x509')
+    expect(goStdlibPackageName('net/http')).toBe('http')
+    expect(goStdlibPackageName('math/rand/v2')).toBe('rand')
+    expect(goStdlibPackageName('fmt')).toBe('fmt')
   })
 })

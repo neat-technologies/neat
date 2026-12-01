@@ -55,6 +55,7 @@ import { requestStaticLayer, resolveView, type BuildLayerDeps, type RefView } fr
 import { RefRegistry } from './ref-registry.js'
 import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.js'
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
+import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
 import {
   expandNode,
@@ -123,6 +124,9 @@ export interface BuildApiOptions {
   // The findings ledger the finding trigger stream replays (ADR-279). Absent
   // leaves that stream unavailable for the legacy single project.
   findingsPath?: string
+  // The extractions ledger the project feed reads (persistence.md). Absent leaves
+  // extraction passes out of the legacy single project's feed.
+  extractionsPath?: string
   // The gate-runs ledger behind POST /gate/runs and GET /gate/verdict (ADR-282).
   // Absent leaves both unavailable for the legacy single project.
   gateRunsPath?: string
@@ -308,6 +312,7 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
       embeddingsCachePath: paths.embeddingsCachePath,
       policyViolationsPath: paths.policyViolationsPath,
       ...(opts.findingsPath !== undefined ? { findingsPath: opts.findingsPath } : {}),
+      ...(opts.extractionsPath !== undefined ? { extractionsPath: opts.extractionsPath } : {}),
       ...(opts.gateRunsPath !== undefined ? { gateRunsPath: opts.gateRunsPath } : {}),
     },
     searchIndex: opts.searchIndex,
@@ -469,6 +474,32 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       handleSse(req, reply, { project: proj.name, incidentOnly: true, incidentReplay: replay })
     },
   )
+
+  // The project feed (rest-api.md): one newest-first page across the incident,
+  // finding and extraction ledgers, for the hosted News page through the control
+  // plane's GET-only proxy. Identifiers and counts only. An unreadable ledger is
+  // listed in `unavailable` rather than failing the page.
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string; before?: string } }>('/feed', (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    let query: ReturnType<typeof parseFeedQuery>
+    try {
+      query = parseFeedQuery(req.query ?? {})
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message })
+    }
+    return reply.send(
+      buildFeed(
+        {
+          errorsPath: errorsPathFor(proj),
+          ...(proj.paths.findingsPath ? { findingsPath: proj.paths.findingsPath } : {}),
+          ...(proj.paths.extractionsPath ? { extractionsPath: proj.paths.extractionsPath } : {}),
+          ...(proj.paths.gateRunsPath ? { gateRunsPath: proj.paths.gateRunsPath } : {}),
+        },
+        query,
+      ),
+    )
+  })
 
   // The finding trigger stream (ADR-279, finding-triggers.md §6), beside the
   // incident one and under the same rules: the dedicated stream bearer, checked
@@ -1720,10 +1751,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // GET /instrumentation — the web ObservedOverlay's honesty probe (#823).
+  // GET /instrumentation — the instrumentation honesty probe (#823).
   //
-  // The overlay (packages/web/app/components/ObservedOverlay.tsx), through its
-  // proxy (packages/web/app/api/instrumentation/route.ts), reads the daemon
+  // The hosted overlay reads the daemon
   // ROOT `/instrumentation` to pick Mode A (instrumentation wired, idle — run
   // your app) vs Mode B (didn't engage — here's the one fix) and to pull the
   // specific Mode B diagnosis. This fuses the static hook state

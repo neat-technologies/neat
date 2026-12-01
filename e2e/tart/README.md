@@ -1,5 +1,7 @@
 # e2e/tart — fresh-macOS-VM install pipeline
 
+> **Pending rework (ADR-289, 0.13.0).** This harness screenshots the local dashboard on `:6328`, which was removed with the local web UI. Its daemon + install steps still hold, but the dashboard-open and screenshot steps are dead until the scenario is reworked to capture terminal/MCP output instead. This is a manual harness (not wired into CI).
+
 A throwaway-VM harness that runs NEAT's genuine **first-install** experience on a
 virgin Mac, every time, from a clean baseline.
 

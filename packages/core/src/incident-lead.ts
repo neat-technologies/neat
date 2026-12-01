@@ -4,6 +4,7 @@ import {
   NodeType,
   Provenance,
   serviceId,
+  isAgentSessionNodeId,
   isDependencyNodeId,
   type ErrorEvent,
   type GraphEdge,
@@ -158,7 +159,7 @@ function declaredDependenciesOfVictims(
         if (e.type !== EdgeType.CALLS && e.type !== EdgeType.CONNECTS_TO) continue
         // A call into a package's code (ADR-274) isn't a declared dependency of the
         // system, and the walk doesn't descend into the package's call graph.
-        if (isDependencyNodeId(e.target)) continue
+        if (isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
         const dep = owningService(graph, e.target)
         if (dep !== victim) {
           const set = reached.get(dep) ?? new Set<string>()

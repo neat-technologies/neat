@@ -56,46 +56,79 @@ export function goModuleInternalEdges(dep: DependencyRef, files: Map<string, str
 }
 
 /**
- * Resolve `pkg.F` for an import path to the located module that owns it: the module whose
- * path is the longest prefix of the import path, then the exported function `F` of the
- * package at the rest of the path.
+ * Resolve imports against the located modules: the module whose path is the longest
+ * prefix of the import path owns it, and the package at the rest of the path gives both
+ * the name the import binds (its `package` clause) and `pkg.F`, its exported function F.
  */
 export function goModuleResolver(scopes: ReadonlyMap<string, GoModuleScope>): ExternalResolver {
   const byLength = [...scopes.values()].sort((a, b) => b.dep.name.length - a.dep.name.length)
-  return (importPath, name) => {
+  const packageOf = (importPath: string) => {
     const scope = byLength.find((s) => importPath === s.dep.name || importPath.startsWith(`${s.dep.name}/`))
     if (!scope) return null
     const dir = importPath === scope.dep.name ? '' : importPath.slice(scope.dep.name.length + 1)
-    const ids = scope.index.packages.get(dir)?.funcs.get(name)
-    return ids && ids.length === 1 ? ids[0]! : null
+    return scope.index.packages.get(dir) ?? null
   }
+  return {
+    packageName: (importPath) => packageOf(importPath)?.name ?? null,
+    resolve: (importPath, name) => {
+      const ids = packageOf(importPath)?.funcs.get(name)
+      return ids && ids.length === 1 ? ids[0]! : null
+    },
+  }
+}
+
+/**
+ * The name a standard-library import binds: its last element, or the element before a
+ * `/vN` major-version suffix (`math/rand/v2` binds `rand`). Every importable package in
+ * the Go 1.26 standard library is named this way (`go list std`).
+ */
+export function goStdlibPackageName(importPath: string): string {
+  const parts = importPath.split('/')
+  const last = parts.at(-1)!
+  return /^v\d+$/.test(last) && parts.length > 1 ? parts.at(-2)! : last
+}
+
+// A standard-library import path has no dot in its first element.
+function isStdlibImport(importPath: string): boolean {
+  return !importPath.split('/')[0]!.includes('.')
 }
 
 /**
  * The Go standard library as a call target (ADR-290 decision 6, option A, ruled
  * 2026-12-01). Its source is never loaded, so a call into it resolves to the `stdlib`
  * DependencyNode with the callee named on the edge, and only for a callee a matched
- * advisory names: `crypto/x509.ParseCertificate`. A standard-library import path has no
- * dot in its first element. A call on a value of a stdlib type (a method) is not
- * resolved, the same bar as everywhere else.
+ * advisory names: `crypto/x509.ParseCertificate`. A call on a value of a stdlib type (a
+ * method) is not resolved, the same bar as everywhere else.
  */
 export function goStdlibResolver(stdlibDepId: string, callees: ReadonlySet<string>): ExternalResolver {
-  return (importPath, name) => {
-    if (importPath.split('/')[0]!.includes('.')) return null
-    const callee = `${importPath}.${name}`
-    return callees.has(callee) ? { target: stdlibDepId, callee } : null
+  return {
+    packageName: (importPath) => (isStdlibImport(importPath) ? goStdlibPackageName(importPath) : null),
+    resolve: (importPath, name) => {
+      if (!isStdlibImport(importPath)) return null
+      const callee = `${importPath}.${name}`
+      return callees.has(callee) ? { target: stdlibDepId, callee } : null
+    },
   }
 }
 
-/** The first resolver that resolves the call wins. */
+/** The first resolver that knows the import wins, for its name and its calls. */
 export function firstResolver(...resolvers: Array<ExternalResolver | null>): ExternalResolver {
   const live = resolvers.filter((r): r is ExternalResolver => r !== null)
-  return (importPath, name) => {
-    for (const r of live) {
-      const hit = r(importPath, name)
-      if (hit) return hit
-    }
-    return null
+  return {
+    packageName: (importPath) => {
+      for (const r of live) {
+        const name = r.packageName(importPath)
+        if (name) return name
+      }
+      return null
+    },
+    resolve: (importPath, name) => {
+      for (const r of live) {
+        const hit = r.resolve(importPath, name)
+        if (hit) return hit
+      }
+      return null
+    },
   }
 }
 
