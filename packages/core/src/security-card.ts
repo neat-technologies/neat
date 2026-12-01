@@ -58,7 +58,11 @@ export function buildSecurityCard(
   // The functions the advisory names for this package are its own statement of the
   // vulnerable code: when it names any, they are the targets and the fix diff is not
   // consulted (ADR-290 decision 5). Otherwise the fix diff decides (§2b, §2c).
-  const named = advisory.affected.find((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name)?.symbols ?? []
+  // Every record folded into this advisory counts: a GO- record names symbols where
+  // its GHSA alias for the same issue doesn't, and either may be the primary.
+  const named = [
+    ...new Set(advisory.affected.filter((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name).flatMap((a) => a.symbols ?? [])),
+  ]
   const bySymbols = named.length > 0 && codeInGraph
   const sets = bySymbols
     ? { strong: advisorySymbolTargets(graph, depNode, named), weak: new Set<string>() }
@@ -165,7 +169,7 @@ export function buildSecurityCard(
     },
     reachability: {
       level,
-      grain: fixDiff ? 'symbol' : 'package',
+      grain: bySymbols || fixDiff ? 'symbol' : 'package',
       grainSource: bySymbols ? 'curated' : fixDiff ? 'fix-diff' : 'package',
       changedInFix: (fixDiff?.changed ?? []).map((c) => ({
         symbol: c.symbol,

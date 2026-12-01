@@ -12,13 +12,15 @@ import { snippet } from './calls/shared.js'
 // symbol from what the code itself declares.
 //
 // - `f()`: a function of the same package, in this file or another, unless `f` is
-//   declared as a local of the enclosing function (a local shadows it).
+//   declared anywhere in the enclosing function: a variable, a parameter, a type, a
+//   type parameter, or a name a select case receives (a local shadows it).
 // - `pkg.F()`: `pkg` is an import binding of this file, not shadowed by a local, and
 //   `F` is an exported function of that package: one in the same module, or one the
 //   caller can resolve outside it (a located dependency).
 // - `x.M()`: only when `x`'s struct type is declared in the same package and `M` is
 //   declared on it. `x` is the method's own receiver, or a local bound once, to a
-//   composite literal of that struct (`x := T{}`, `x := &T{}`). Anything else (an
+//   composite literal of that struct (`x := T{}`, `x := &T{}`), and only after the
+//   declaration inside the block that holds it. Anything else (an
 //   interface, a promoted method of an embedded field, a function value, a value of
 //   any other type) stays unresolved.
 
@@ -114,6 +116,18 @@ function internalDir(index: GoModuleIndex, importPath: string): string | null {
   return importPath.startsWith(`${mod}/`) ? importPath.slice(mod.length + 1) : null
 }
 
+/**
+ * The name an import binds when the imported package's own `package` clause isn't
+ * known: the path's last element, skipping a major-version element (`/v5`) and
+ * dropping a `.vN` suffix (`gopkg.in/yaml.v3`).
+ */
+export function defaultPackageName(importPath: string): string {
+  const parts = importPath.split('/')
+  let last = parts.at(-1)!
+  if (/^v\d+$/.test(last) && parts.length > 1) last = parts.at(-2)!
+  return last.replace(/\.v\d+$/, '')
+}
+
 interface Binding {
   importPath: string
 }
@@ -131,7 +145,7 @@ function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex): Map<stri
       const alias = spec.childForFieldName('name')?.text
       if (alias === '_' || alias === '.') continue
       const dir = internalDir(index, importPath)
-      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : null) ?? importPath.split('/').pop()!.replace(/\.v\d+$/, '')
+      const name = alias ?? (dir !== null ? index.packages.get(dir)?.name : null) ?? defaultPackageName(importPath)
       seen.set(name, seen.has(name) ? null : { importPath })
     }
   }
@@ -140,31 +154,89 @@ function importBindings(root: Parser.SyntaxNode, index: GoModuleIndex): Map<stri
   return out
 }
 
-const DECL_PARENTS = new Set(['parameter_declaration', 'variadic_parameter_declaration', 'var_spec', 'const_spec', 'range_clause', 'short_var_declaration', 'type_switch_statement'])
+// Every node kind that declares a local name: parameters (of the function, its
+// type parameters, and any function literal inside), var/const/type declarations,
+// `:=` in all its forms (statements, range clauses, select receive cases, type
+// switches). Over-counting only ever drops an edge.
+const DECL_PARENTS = new Set([
+  'parameter_declaration',
+  'variadic_parameter_declaration',
+  'type_parameter_declaration',
+  'var_spec',
+  'const_spec',
+  'type_spec',
+  'type_alias',
+  'range_clause',
+  'short_var_declaration',
+  'receive_statement',
+  'type_switch_statement',
+])
+
+// The nodes that open a scope in Go: a name declared inside one is invisible outside it.
+const SCOPES = new Set([
+  'block',
+  'if_statement',
+  'for_statement',
+  'expression_switch_statement',
+  'type_switch_statement',
+  'select_statement',
+  'expression_case',
+  'type_case',
+  'default_case',
+  'communication_case',
+  'func_literal',
+  'function_declaration',
+  'method_declaration',
+])
+
+function scopeOf(n: Parser.SyntaxNode): Parser.SyntaxNode | null {
+  for (let p = n.parent; p; p = p.parent) if (SCOPES.has(p.type)) return p
+  return null
+}
+
+function listOf(n: Parser.SyntaxNode | null): Parser.SyntaxNode[] {
+  return n?.type === 'expression_list' ? n.namedChildren : n ? [n] : []
+}
+
+interface LiteralBinding {
+  type: string
+  // The scope the binding is visible in, and where the declaration ends: a use outside
+  // that scope, or before the declaration, is some other name.
+  scope: Parser.SyntaxNode
+  after: number
+}
+
+interface Locals {
+  declared: Map<string, number>
+  literalType: Map<string, LiteralBinding>
+}
 
 // Every name the function declares locally, with how many times, and the names bound
 // once to a same-package struct literal (`x := T{}`, `x := &T{}`).
-function localsOf(fn: Parser.SyntaxNode, structs: ReadonlySet<string>): { declared: Map<string, number>; literalType: Map<string, string> } {
+function localsOf(fn: Parser.SyntaxNode, structs: ReadonlySet<string>): Locals {
   const declared = new Map<string, number>()
-  const literalType = new Map<string, string>()
+  const literalType = new Map<string, LiteralBinding>()
   const add = (name: string) => declared.set(name, (declared.get(name) ?? 0) + 1)
   const visit = (n: Parser.SyntaxNode): void => {
     if (DECL_PARENTS.has(n.type)) {
-      const left = n.type === 'short_var_declaration' || n.type === 'range_clause' ? n.childForFieldName('left') : n.type === 'type_switch_statement' ? n.childForFieldName('alias') : n
-      const names =
-        n.type === 'short_var_declaration' || n.type === 'range_clause' || n.type === 'type_switch_statement'
-          ? (left?.type === 'expression_list' ? left.namedChildren : left ? [left] : []).filter((x) => x.type === 'identifier')
-          : n.childrenForFieldName('name').filter((x) => x.type === 'identifier')
-      for (const id of names) add(id.text)
+      let names: Parser.SyntaxNode[]
+      if (n.type === 'short_var_declaration' || n.type === 'range_clause' || n.type === 'receive_statement') {
+        names = listOf(n.childForFieldName('left'))
+      } else if (n.type === 'type_switch_statement') {
+        names = listOf(n.childForFieldName('alias'))
+      } else {
+        names = n.childrenForFieldName('name')
+      }
+      for (const id of names) if (id.type === 'identifier' || id.type === 'type_identifier') add(id.text)
       if (n.type === 'short_var_declaration') {
-        const lhs = left?.type === 'expression_list' ? left.namedChildren : left ? [left] : []
-        const right = n.childForFieldName('right')
-        const rhs = right?.type === 'expression_list' ? right.namedChildren : right ? [right] : []
-        if (lhs.length === 1 && rhs.length === 1 && lhs[0]!.type === 'identifier') {
+        const lhs = listOf(n.childForFieldName('left'))
+        const rhs = listOf(n.childForFieldName('right'))
+        const scope = scopeOf(n)
+        if (lhs.length === 1 && rhs.length === 1 && lhs[0]!.type === 'identifier' && scope) {
           let v = rhs[0]!
           if (v.type === 'unary_expression' && v.childForFieldName('operator')?.text === '&') v = v.childForFieldName('operand') ?? v
           const t = v.type === 'composite_literal' ? v.childForFieldName('type') : null
-          if (t?.type === 'type_identifier' && structs.has(t.text)) literalType.set(lhs[0]!.text, t.text)
+          if (t?.type === 'type_identifier' && structs.has(t.text)) literalType.set(lhs[0]!.text, { type: t.text, scope, after: n.endIndex })
         }
       }
     }
@@ -187,7 +259,7 @@ function receiverOf(fn: Parser.SyntaxNode): { name: string; type: string } | nul
 function resolveCall(
   fnNode: Parser.SyntaxNode,
   enclosing: Parser.SyntaxNode,
-  locals: ReturnType<typeof localsOf>,
+  locals: Locals,
   pkg: GoPackage,
   bindings: Map<string, Binding>,
   index: GoModuleIndex,
@@ -209,9 +281,11 @@ function resolveCall(
     return pkg.structs.has(recv.type) ? only(pkg.methods.get(`${recv.type}.${field}`)) : null
   }
   if (locals.declared.has(x)) {
-    const t = locals.literalType.get(x)
-    if (!t || locals.declared.get(x) !== 1) return null
-    return only(pkg.methods.get(`${t}.${field}`))
+    const lit = locals.literalType.get(x)
+    if (!lit || locals.declared.get(x) !== 1) return null
+    // Only inside the block that declared it, after the declaration.
+    if (fnNode.startIndex < lit.after || fnNode.startIndex < lit.scope.startIndex || fnNode.endIndex > lit.scope.endIndex) return null
+    return only(pkg.methods.get(`${lit.type}.${field}`))
   }
   const b = bindings.get(x)
   if (!b || !isExported(field)) return null

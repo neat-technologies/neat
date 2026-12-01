@@ -1,0 +1,260 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { MultiDirectedGraph } from 'graphology'
+import { EdgeType, NodeType, serviceId, symbolId, type GraphEdge, type GraphNode } from '@neat.is/types'
+import type { NeatGraph } from '../src/graph.js'
+import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
+import { foldAliases } from '../src/advisories/normalize.js'
+import { extractFromDirectory } from '../src/extract.js'
+import { discoverServices } from '../src/extract/services.js'
+import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
+import { defaultPackageName } from '../src/extract/go-calls.js'
+import { splitAdvisorySymbol } from '../src/security/fix-diff-targets.js'
+import { buildSecurityCard } from '../src/security-card.js'
+
+// The never-guess bar on Go names that a local declaration hides: a block-scoped
+// local, a select receive case, a local type, a type parameter. Each one is a shape
+// that used to resolve to the package-level or imported function of the same name.
+
+const dirs: string[] = []
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
+})
+
+async function tree(files: Record<string, string>): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-goscope-'))
+  dirs.push(root)
+  for (const [rel, body] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+    await fs.writeFile(path.join(root, rel), body)
+  }
+  return root
+}
+
+function newGraph(): NeatGraph {
+  return new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+}
+
+function callsFrom(g: NeatGraph, source: string): string[] {
+  const out: string[] = []
+  g.forEachOutEdge(source, (_id, a, _s, target) => {
+    if ((a as GraphEdge).type === EdgeType.CALLS) out.push(target)
+  })
+  return out.sort()
+}
+
+const main = (q: string) => symbolId('shop', 'main.go', q)
+
+describe('Go names a local declaration hides', () => {
+  async function firstParty(body: string): Promise<NeatGraph> {
+    const root = await tree({
+      'go.mod': 'module example.com/shop\n\ngo 1.22\n',
+      'main.go': body,
+      'store/store.go': 'package store\n\nfunc Open() {}\n',
+    })
+    const g = newGraph()
+    await extractFromDirectory(g, root, { announce: false })
+    return g
+  }
+
+  const header = ['package main', '', 'import "example.com/shop/store"', '', 'type T struct{}', '', 'func (T) Run() {}', '', 'func Open() {}', '']
+
+  it('a struct-literal local only inside the block that declares it', async () => {
+    const g = await firstParty(
+      [
+        ...header,
+        'var other interface{ Run() }',
+        '',
+        'func outside(ok bool) {',
+        '\tif ok {',
+        '\t\tother := T{}',
+        '\t\t_ = other',
+        '\t}',
+        '\tother.Run() // the package var, not the block-scoped literal',
+        '}',
+        '',
+        'func inside(ok bool) {',
+        '\tif ok {',
+        '\t\tx := &T{}',
+        '\t\tx.Run()',
+        '\t}',
+        '}',
+        '',
+        'func main() { store.Open() }',
+        '',
+      ].join('\n'),
+    )
+    expect(callsFrom(g, main('outside'))).toEqual([])
+    expect(callsFrom(g, main('inside'))).toEqual([main('T.Run')])
+  })
+
+  it('a name bound by a select receive case', async () => {
+    const g = await firstParty(
+      [
+        ...header,
+        'func recvFunc(ch chan func()) {',
+        '\tselect {',
+        '\tcase Open := <-ch:',
+        '\t\tOpen()',
+        '\t}',
+        '}',
+        '',
+        'type opener interface{ Open() }',
+        '',
+        'func recvImport(ch chan opener) {',
+        '\tselect {',
+        '\tcase store := <-ch:',
+        '\t\tstore.Open()',
+        '\t}',
+        '}',
+        '',
+        'func main() { store.Open() }',
+        '',
+      ].join('\n'),
+    )
+    expect(callsFrom(g, main('recvFunc'))).toEqual([])
+    expect(callsFrom(g, main('recvImport'))).toEqual([])
+    expect(callsFrom(g, main('main'))).toEqual([symbolId('shop', 'store/store.go', 'Open')])
+  })
+
+  it('a local type and a type parameter named like a function', async () => {
+    const g = await firstParty(
+      [
+        ...header,
+        'func localType() {',
+        '\ttype Open int',
+        '\t_ = Open(3)',
+        '}',
+        '',
+        'func typeParam[Open ~int](x int) Open {',
+        '\treturn Open(x)',
+        '}',
+        '',
+        'func main() { Open() }',
+        '',
+      ].join('\n'),
+    )
+    expect(callsFrom(g, main('localType'))).toEqual([])
+    expect(callsFrom(g, main('typeParam'))).toEqual([])
+    expect(callsFrom(g, main('main'))).toEqual([main('Open')])
+  })
+})
+
+// A first-party service calling into one located module, with an advisory that names
+// functions in it.
+async function withModule(mod: string, version: string, app: string, cache: Record<string, string>): Promise<{ g: NeatGraph; dep: string }> {
+  const root = await tree({
+    'go.mod': `module example.com/shop\n\ngo 1.22\n\nrequire ${mod} ${version}\n`,
+    'go.sum': `${mod} ${version} h1:x=\n${mod} ${version}/go.mod h1:y=\n`,
+    'main.go': app,
+  })
+  const cacheRoot = await tree(Object.fromEntries(Object.entries(cache).map(([rel, body]) => [`${mod}@${version}/${rel}`, body])))
+  const g = newGraph()
+  await extractFromDirectory(g, root, { announce: false })
+  let dep = ''
+  g.forEachNode((id, attrs) => {
+    const n = attrs as { type?: string; name?: string }
+    if (n.type === NodeType.DependencyNode && n.name === mod) dep = id
+  })
+  expect(dep).not.toBe('')
+  await extractDependencyCode(g, await discoverServices(root), root, [dep], { ...process.env, GOMODCACHE: cacheRoot })
+  return { g, dep }
+}
+
+function goAdvisory(id: string, mod: string, fixed: string, extra: Partial<Advisory> & { symbols?: string[] }): Advisory {
+  const { symbols, ...rest } = extra
+  return {
+    id,
+    aliases: [],
+    summary: 'crafted input',
+    details: '',
+    severity: { label: 'high' },
+    cwe: [],
+    modified: '2099-01-01T00:00:00Z',
+    affected: [{ ecosystem: 'Go', name: mod, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed }] }], ...(symbols ? { symbols } : {}) }],
+    fixRefs: [],
+    ...rest,
+  } as unknown as Advisory
+}
+
+function card(g: NeatGraph, dep: string, advisories: Advisory[], id: string, fixed: string) {
+  const snapshot: AdvisorySnapshot = { asOf: '2099-01-02T00:00:00Z', advisories }
+  return buildSecurityCard(g, { advisoryId: id, dependencyId: dep, fixedIn: [fixed], asOf: snapshot.asOf }, snapshot, serviceId('shop'))!
+}
+
+describe('Go reachability cards on shapes that used to guess', () => {
+  it('a select-bound local named like the import gives no path (App C)', async () => {
+    const NET = 'golang.org/x/net'
+    const app = [
+      'package main',
+      '',
+      'import "golang.org/x/net/html"',
+      '',
+      'type doc interface{ Parse(b []byte) }',
+      '',
+      'func read(ch chan doc) {',
+      '\tselect {',
+      '\tcase html := <-ch:',
+      '\t\thtml.Parse(nil)',
+      '\t}',
+      '}',
+      '',
+      'func main() { _ = html.ErrBufferExceeded; read(nil) }',
+      '',
+    ].join('\n')
+    const { g, dep } = await withModule(NET, 'v0.20.0', app, {
+      'go.mod': `module ${NET}\n`,
+      'html/parse.go': 'package html\n\nimport "errors"\n\nvar ErrBufferExceeded = errors.New("x")\n\nfunc Parse(b []byte) {}\n',
+    })
+    const c = card(g, dep, [goAdvisory('GO-2024-3333', NET, '0.33.0', { symbols: [`${NET}/html.Parse`] })], 'GO-2024-3333', '0.33.0')
+    expect(c.reachability.level).toBe('imported')
+    expect(c.reachability.path ?? []).toEqual([])
+  })
+
+  it('names in a module whose path ends in .vN (gopkg.in/yaml.v3)', async () => {
+    const YAML = 'gopkg.in/yaml.v3'
+    expect(splitAdvisorySymbol(YAML, `${YAML}.Unmarshal`)).toEqual({ dir: '', qualname: 'Unmarshal' })
+    expect(splitAdvisorySymbol(YAML, `${YAML}.Decoder.Decode`)).toEqual({ dir: '', qualname: 'Decoder.Decode' })
+    expect(splitAdvisorySymbol('github.com/a/b', 'github.com/a/b/c/d.F')).toEqual({ dir: 'c/d', qualname: 'F' })
+    expect(splitAdvisorySymbol('github.com/a/b', 'github.com/a/bc.F')).toBeNull()
+    const app = ['package main', '', 'import "gopkg.in/yaml.v3"', '', 'func main() { _ = yaml.Unmarshal(nil, nil) }', ''].join('\n')
+    const { g, dep } = await withModule(YAML, 'v3.0.0', app, {
+      'go.mod': `module ${YAML}\n`,
+      'yaml.go': 'package yaml\n\nfunc Unmarshal(in []byte, out interface{}) error { return nil }\n',
+    })
+    const c = card(g, dep, [goAdvisory('GO-2022-0603', YAML, '3.0.1', { symbols: [`${YAML}.Unmarshal`] })], 'GO-2022-0603', '3.0.1')
+    expect(c.reachability.level).toBe('reachable-static')
+    expect(c.reachability.grain).toBe('symbol')
+    expect(c.reachability.grainSource).toBe('curated')
+  })
+
+  it('uses the symbols a folded GO- record names when its GHSA alias names none', async () => {
+    const YAML = 'gopkg.in/yaml.v3'
+    const app = ['package main', '', 'import "gopkg.in/yaml.v3"', '', 'func main() { _ = yaml.Unmarshal(nil, nil) }', ''].join('\n')
+    const { g, dep } = await withModule(YAML, 'v3.0.0', app, {
+      'go.mod': `module ${YAML}\n`,
+      'yaml.go': 'package yaml\n\nfunc Unmarshal(in []byte, out interface{}) error { return nil }\n',
+    })
+    const folded = foldAliases([
+      goAdvisory('GO-2022-0603', YAML, '3.0.1', { aliases: ['GHSA-hp87-p4gw-j4gq'], symbols: [`${YAML}.Unmarshal`] }),
+      goAdvisory('GHSA-hp87-p4gw-j4gq', YAML, '3.0.1', { aliases: ['GO-2022-0603'] }),
+    ])
+    expect(folded.map((a) => a.id)).toEqual(['GHSA-hp87-p4gw-j4gq'])
+    const c = card(g, dep, folded, 'GHSA-hp87-p4gw-j4gq', '3.0.1')
+    expect(c.reachability.level).toBe('reachable-static')
+    expect(c.reachability.grainSource).toBe('curated')
+  })
+
+  it('binds a /vN import to the element before the major version', async () => {
+    expect(defaultPackageName('github.com/jackc/pgx/v5')).toBe('pgx')
+    expect(defaultPackageName('gopkg.in/yaml.v3')).toBe('yaml')
+    expect(defaultPackageName('net/http')).toBe('http')
+    const KIT = 'github.com/acme/kit/v5'
+    const app = ['package main', '', `import "${KIT}"`, '', 'func main() { kit.Run() }', ''].join('\n')
+    const { g, dep } = await withModule(KIT, 'v5.1.0', app, { 'go.mod': `module ${KIT}\n`, 'kit.go': 'package kit\n\nfunc Run() {}\n' })
+    const c = card(g, dep, [goAdvisory('GO-2099-0005', KIT, '5.1.1', { symbols: [`${KIT}.Run`] })], 'GO-2099-0005', '5.1.1')
+    expect(c.reachability.level).toBe('reachable-static')
+  })
+})
