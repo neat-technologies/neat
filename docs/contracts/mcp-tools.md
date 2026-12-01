@@ -3,7 +3,7 @@ name: mcp-tools
 description: MCP tool surface — manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
 governs:
   - "packages/mcp/src/**"
-adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259]
+adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287]
 enforcement: [lint, review]
 ---
 
@@ -126,6 +126,10 @@ Four tools — `neat_list_connectable`, `neat_connect`, `neat_connection_status`
 They map 1:1 onto the control plane's connect-broker routes (INFRA-ADR-009/010): `GET /me/connectable`, `POST` and `DELETE /me/projects/:id/connections/:provider`, `GET /me/projects/:id/connections`. Project scope for the three project-scoped tools resolves from `NEAT_CP_PROJECT_ID`, or — when unset — the sole project on `GET /me`; an account with several projects and no `NEAT_CP_PROJECT_ID` gets a clear error naming the fix, never a wrong guess. When `NEAT_CP_URL`/`NEAT_API_KEY` are unset the tools degrade to a plain "hosted connectors aren't configured" message rather than erroring, so a local-only MCP server still starts clean.
 
 `neat_connect` and `neat_disconnect` **write** — but they write provider-connection state on the control plane (seal a credential, drop it), never the graph. The credential rides in as a tool argument, is sent only in the POST body, and is never logged or echoed back (the control plane returns a redacted view). These tools route through `formatToolResponse` like every other; connection state is operational, not a graph claim, so the footer reads `n/a · n/a`.
+
+## Agent session tools (ADR-287)
+
+Two tools (both landing in PR 2) surface the agent-session layer ([`agent-sessions.md`](./agent-sessions.md)). A read tool answers "which agent sessions touched this file, and what did they do" over a REST GET, read-only like the rest of the graph surface. A submit tool lets any agent POST its own session to the daemon, which scrubs and ingests it behind the opt-in gate. The submit tool writes session-layer data in core over REST, the documented sibling of the connector tools' control-plane writes above: the MCP server itself calls no graph mutation method, so the no-graph-mutation invariant below still holds. Both join an opt-in `sessions` family, off the default surface, and route through `formatToolResponse`.
 
 ## Stdio only
 

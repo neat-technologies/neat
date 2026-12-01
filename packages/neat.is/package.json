@@ -28,7 +28,6 @@
   "dependencies": {
     "@neat.is/core": "^0.12.0",
     "@neat.is/mcp": "^0.12.0",
-    "@neat.is/claude-skill": "^0.12.0",
-    "@neat.is/web": "^0.12.0"
+    "@neat.is/claude-skill": "^0.12.0"
   }
 }

@@ -23,6 +23,7 @@ import { addRoutes } from './extract/routes.js'
 import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
+import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
   makeSpanHandler,
@@ -319,12 +320,6 @@ export async function runExtractPhases(
     durationMs: Date.now() - started,
   }
 }
-
-// The canonical dashboard port recorded in daemon.json. `neat watch` binds no
-// dashboard of its own, but the DaemonRecord shape requires a web port; only
-// ports.otlp is load-bearing for the OBSERVED endpoint resolution this record
-// exists to serve. Mirrors DEFAULT_WEB_PORT in web-spawn.ts.
-const DEFAULT_WATCH_WEB_PORT = 6328
 
 export interface WatchOptions {
   scanPath: string
@@ -655,9 +650,6 @@ export async function startWatch(
     ports: {
       rest: boundRestPort,
       otlp: boundOtelPort,
-      // watch serves no dashboard of its own; record the canonical web port so
-      // the record shape is valid. Only ports.otlp is load-bearing here.
-      web: DEFAULT_WATCH_WEB_PORT,
     },
     startedAt: new Date().toISOString(),
     neatVersion: resolveNeatVersion(),
@@ -715,9 +707,16 @@ export async function startWatch(
       // idempotent re-extract recreates only the edges that still apply.
       // Without this, edges from deleted code would survive forever
       // (docs/contracts/static-extraction.md §Ghost-edge cleanup).
+      const drops = countGraphDrops(graph)
       let retired = 0
-      for (const p of paths) retired += retireEdgesByFile(graph, p)
-      const result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      let result: Awaited<ReturnType<typeof runExtractPhases>>
+      try {
+        for (const p of paths) retired += retireEdgesByFile(graph, p)
+        result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      } finally {
+        drops.stop()
+      }
+      const removed = drops.stop()
       console.log(
         `[watch] re-extract phases=${result.phases.join(',')} retired=${retired} +${result.nodesAdded}n/+${result.edgesAdded}e in ${result.durationMs}ms`,
       )
@@ -732,6 +731,8 @@ export async function startWatch(
           fileCount: paths.size,
           nodesAdded: result.nodesAdded,
           edgesAdded: result.edgesAdded,
+          nodesRemoved: removed.nodesRemoved,
+          edgesRemoved: removed.edgesRemoved,
         },
       })
       if (searchIndex) {

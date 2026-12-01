@@ -65,6 +65,10 @@ export interface ExtractionCompletePayload {
   fileCount: number
   nodesAdded: number
   edgesAdded: number
+  // Nodes and edges the pass dropped from the graph (ghost-edge retirement, the
+  // sweep, re-keys), counted from the graph's own drop events.
+  nodesRemoved: number
+  edgesRemoved: number
 }
 export interface PolicyViolationPayload {
   violation: PolicyViolation
