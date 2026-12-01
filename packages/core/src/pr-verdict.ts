@@ -78,7 +78,10 @@ export interface PrVerdictRequest {
   headSha: string
   /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
   cloneUrl: string
-  /** Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. */
+  /**
+   * Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. Both
+   * clones are extracted at the repo root, so repo-relative is also graph-relative here.
+   */
   changedFiles?: string[]
   tone?: 'loud' | 'professional'
 }

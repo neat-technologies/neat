@@ -59,6 +59,16 @@ export function serviceRoots(graph) {
   return roots
 }
 
+// `git diff --name-only` paths are relative to the checkout root, while a graph
+// extracted at `scan-path` holds paths relative to that directory. Re-base each path
+// onto the scan directory and drop the ones outside it.
+export function pathsUnderScan(changedPaths, scanPath) {
+  const dir = (scanPath ?? '').split('\\').join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+  if (dir === '' || dir === '.') return [...changedPaths]
+  const prefix = `${dir}/`
+  return changedPaths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length))
+}
+
 // A changed path matches a file only at its own service's root: the service's
 // `repoPath` plus the file's service-relative path. So a file that shares a relative
 // path with another service's file is never counted there (#1854). A service with no

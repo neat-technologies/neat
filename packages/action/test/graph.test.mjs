@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadGraph, diffGraphs, blastRadius, renderComment, MARKER, changedFileNodeIds } from '../src/graph.mjs'
+import { loadGraph, diffGraphs, blastRadius, renderComment, MARKER, changedFileNodeIds, pathsUnderScan } from '../src/graph.mjs'
 
 // Fixtures are two real NEAT snapshots — a "shop-api" service and a PR that adds
 // an items route + order_items table and removes the customers route + table.
@@ -72,4 +72,37 @@ test('changedFileNodeIds counts a file only at its own service root (#1854)', ()
   assert.deepEqual(changedFileNodeIds(graph, ['packages/shared/test/experiments.test.ts']), ['file:shared:test/experiments.test.ts'])
   // A service with no repoPath (an older graph) still matches by suffix.
   assert.deepEqual(changedFileNodeIds(graph, ['old/legacy/src/a.ts']), ['file:legacy:src/a.ts'])
+})
+
+// The graph is extracted at scan-path, so its repoPaths are relative to it, while
+// `git diff --name-only` paths are relative to the checkout root. These repoPaths are
+// what extraction records at each scan-path (core gate-changed-file-roots.test.ts).
+test('changed paths are re-based onto scan-path before matching', () => {
+  const changed = ['apps/web/src/index.js', 'apps/web-admin/src/index.js', 'README.md', 'apps/webx/a.js']
+  const atApps = {
+    nodes: new Map([
+      ['service:web', { type: 'ServiceNode', name: 'web', repoPath: 'web' }],
+      ['service:web-admin', { type: 'ServiceNode', name: 'web-admin', repoPath: 'web-admin' }],
+      ['file:web:src/index.js', { type: 'FileNode', service: 'web', path: 'src/index.js' }],
+      ['file:web-admin:src/index.js', { type: 'FileNode', service: 'web-admin', path: 'src/index.js' }],
+    ]),
+    edges: [],
+  }
+  assert.deepEqual(pathsUnderScan(changed, 'apps'), ['web/src/index.js', 'web-admin/src/index.js', 'webx/a.js'])
+  assert.deepEqual(changedFileNodeIds(atApps, pathsUnderScan(changed, 'apps')), ['file:web:src/index.js', 'file:web-admin:src/index.js'])
+  assert.deepEqual(changedFileNodeIds(atApps, pathsUnderScan(changed, './apps/')), ['file:web:src/index.js', 'file:web-admin:src/index.js'])
+  // Without the re-basing nothing matches: the regression this guards.
+  assert.deepEqual(changedFileNodeIds(atApps, changed), [])
+
+  const atWeb = {
+    nodes: new Map([
+      ['service:web', { type: 'ServiceNode', name: 'web', repoPath: '' }],
+      ['file:web:src/index.js', { type: 'FileNode', service: 'web', path: 'src/index.js' }],
+    ]),
+    edges: [],
+  }
+  assert.deepEqual(pathsUnderScan(changed, 'apps/web'), ['src/index.js'])
+  assert.deepEqual(changedFileNodeIds(atWeb, pathsUnderScan(changed, 'apps/web')), ['file:web:src/index.js'])
+  // No scan-path: the paths pass through.
+  assert.deepEqual(pathsUnderScan(changed, ''), changed)
 })

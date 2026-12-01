@@ -40,6 +40,7 @@ export function graphFromExport(raw: unknown): ActionGraph
 export function diffGraphs(base: ActionGraph, head: ActionGraph): GraphDelta
 export function serviceRoots(graph: ActionGraph): Map<string, string>
 export function changedFileNodeIds(graph: ActionGraph, changedPaths: string[]): string[]
+export function pathsUnderScan(changedPaths: string[], scanPath: string | undefined): string[]
 export function changedNodeIds(base: ActionGraph | null, head: ActionGraph): string[]
 export function formatDivergences(data: unknown, changedIds: string[]): string[]
 export function observedBreakFrom(node: ScanNode, data: unknown): ObservedBreak | null
