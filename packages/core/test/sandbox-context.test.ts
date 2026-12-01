@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -92,6 +93,48 @@ describe('the filtered copy a build reads', () => {
     await fs.symlink(outside, path.join(dir, 'link'))
     await copyBuildContext(dir, path.join(out, 'ctx'))
     expect((await fs.lstat(path.join(out, 'ctx', 'link'))).isSymbolicLink()).toBe(true)
+  })
+
+  describe('in a git checkout', () => {
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' })
+    }
+    let savedGlobal: string | undefined
+    beforeEach(() => {
+      savedGlobal = process.env.GIT_CONFIG_GLOBAL
+    })
+    afterEach(() => {
+      if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = savedGlobal
+    })
+
+    it('leaves out a path ignored only through .git/info/exclude', async () => {
+      git('init', '-q')
+      await fs.appendFile(path.join(dir, '.git', 'info', 'exclude'), 'local-token.txt\nscratch/\nodd*\n')
+      for (const rel of ['server.js', 'local-token.txt', 'sub/local-token.txt', 'scratch/notes/key', 'odd\nname.key']) await write(rel)
+      await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual(['server.js'])
+    })
+
+    it('leaves out a path ignored only through the global excludes file', async () => {
+      const excludes = path.join(out, 'global-ignore')
+      const config = path.join(out, 'gitconfig')
+      await fs.writeFile(excludes, '*.pem\n')
+      await fs.writeFile(config, `[core]\n\texcludesFile = ${excludes}\n`)
+      process.env.GIT_CONFIG_GLOBAL = config
+      git('init', '-q')
+      for (const rel of ['server.js', 'deploy.pem', 'certs/server.pem']) await write(rel)
+      await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual(['server.js'])
+    })
+
+    it('still copies an untracked file git does not ignore', async () => {
+      git('init', '-q')
+      await write('.gitignore', 'dist/\n')
+      for (const rel of ['server.js', 'newfile.js', 'dist/out.js']) await write(rel)
+      await copyBuildContext(dir, path.join(out, 'ctx'))
+      expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'newfile.js', 'server.js'])
+    })
   })
 })
 
