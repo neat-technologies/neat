@@ -12,7 +12,6 @@ export type SandboxRuntime = 'node' | 'python'
 export interface SandboxImagePlan {
   runtime: SandboxRuntime
   dockerfile: string
-  dockerignore: string
   testCommand: string[] | null
   // Why there is no test command, for the condition's detail.
   noTestsReason: string | null
@@ -22,7 +21,6 @@ export interface SandboxImagePlan {
 export interface SandboxPlan {
   runtime: SandboxRuntime
   dockerfile: string
-  dockerignore: string
   testCommand: string[]
 }
 
@@ -35,19 +33,6 @@ export interface PlanOptions {
   // the build container, which has no host mounts and no host environment and is thrown away.
   installScripts?: boolean
 }
-
-// Kept out of the image: installed dependencies from the host (the wrong platform, and stale),
-// version control, and env files, which hold secrets a test run should not be handed.
-export const DOCKERIGNORE = [
-  '.git',
-  '**/node_modules',
-  '**/.venv',
-  '**/venv',
-  '**/__pycache__',
-  '**/.env',
-  '**/.env.*',
-  '',
-].join('\n')
 
 const DEFAULT_NODE_MAJOR = 20
 const DEFAULT_PYTHON = '3.12'
@@ -128,7 +113,6 @@ async function planNode(dir: string, opts: PlanOptions): Promise<SandboxImagePla
     plan: {
       runtime: 'node',
       dockerfile,
-      dockerignore: DOCKERIGNORE,
       testCommand: hasTests ? [pm, 'test'] : null,
       noTestsReason: hasTests ? null : 'package.json has no test script',
       startCommand: hasStart ? [pm, 'start'] : null,
@@ -183,7 +167,6 @@ async function planPython(dir: string): Promise<SandboxImagePlanResult | null> {
     plan: {
       runtime: 'python',
       dockerfile,
-      dockerignore: DOCKERIGNORE,
       testCommand: hasTests ? testCommand : null,
       noTestsReason: hasTests ? null : 'no Python tests were found',
       // A Python checkout does not name a start command anywhere NEAT can read it.
@@ -208,7 +191,7 @@ export async function planImage(dir: string, opts: PlanOptions = {}): Promise<Sa
 export async function planTests(dir: string, opts: PlanOptions = {}): Promise<SandboxPlanResult> {
   const image = await planImage(dir, opts)
   if (!image.ok) return image
-  const { runtime, dockerfile, dockerignore, testCommand, noTestsReason } = image.plan
+  const { runtime, dockerfile, testCommand, noTestsReason } = image.plan
   if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found' }
-  return { ok: true, plan: { runtime, dockerfile, dockerignore, testCommand } }
+  return { ok: true, plan: { runtime, dockerfile, testCommand } }
 }

@@ -1,4 +1,4 @@
-import { buildIgnoreFile } from './context.js'
+import { copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -83,15 +83,16 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       const { plan } = planned
       const id = randomBytes(6).toString('hex')
       const tag = `neat-sandbox-${id}`
-      // The Dockerfile lives outside the checkout, so the gate still writes nothing to it.
-      // BuildKit reads `<Dockerfile>.dockerignore` from beside the Dockerfile.
+      // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
+      // the build reads a filtered copy of the checkout, never the checkout (context.ts).
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
       try {
         const dockerfile = path.join(scratch, 'Dockerfile')
         await fs.writeFile(dockerfile, plan.dockerfile)
-        await fs.writeFile(`${dockerfile}.dockerignore`, await buildIgnoreFile(exec, ctx.headDir))
+        const contextDir = path.join(scratch, 'context')
+        await copyBuildContext(ctx.headDir, contextDir)
 
-        const build = await buildImage(exec, { contextDir: ctx.headDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
+        const build = await buildImage(exec, { contextDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
         const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
         if (build.timedOut) {
           return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {

@@ -204,16 +204,18 @@ export function appArgs(opts: {
 export const UNPRIVILEGED_USER = '65534:65534'
 
 /**
- * Whether an image runs as root: it declares no user, or declares root. A planned image always
- * declares an unprivileged user. A repo's own Dockerfile may not, and then the sandbox does not
- * let it keep root. An image that cannot be inspected is treated as root.
+ * Whether an image may run as root: it declares no user, uid 0, or a user by name. A repo's own
+ * Dockerfile may do any of those, and then the sandbox does not let it keep its user. An image
+ * that cannot be inspected is treated the same way.
  */
 export async function imageRunsAsRoot(exec: Exec, image: string): Promise<boolean> {
   try {
     const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Config.User}}', image], { timeoutMs: 30_000 })
     const user = inspected.code === 0 ? inspected.stdout.trim() : ''
-    const name = user.split(':')[0] ?? ''
-    return name === '' || name === 'root' || name === '0'
+    // Only a numeric, non-zero uid is known not to be root. A named user can be mapped to
+    // uid 0 inside the image, so a name is treated as root.
+    const uid = user.split(':')[0] ?? ''
+    return !/^\d+$/.test(uid) || Number(uid) === 0
   } catch {
     return true
   }

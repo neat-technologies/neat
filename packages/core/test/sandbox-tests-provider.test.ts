@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { runArgs, DEFAULT_LIMITS, type Exec, type ExecResult } from '../src/sandbox/docker.js'
-import { planTests, DOCKERIGNORE } from '../src/sandbox/runtime.js'
+import { planTests } from '../src/sandbox/runtime.js'
 import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // The sandboxed tests condition (#1777). Docker is stood in for by a scripted `Exec`, so
@@ -206,7 +206,4 @@ describe('planning a test run', () => {
     expect(await planTests(dir)).toEqual({ ok: false, reason: 'no Python tests were found' })
   })
 
-  it('keeps env files, version control and host dependencies out of the image', () => {
-    for (const line of ['.git', '**/node_modules', '**/.env', '**/.env.*']) expect(DOCKERIGNORE.split('\n')).toContain(line)
-  })
 })

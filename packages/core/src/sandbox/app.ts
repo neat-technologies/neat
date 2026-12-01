@@ -15,7 +15,7 @@ import {
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { buildIgnoreFile } from './context.js'
+import { copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
 
@@ -220,13 +220,14 @@ export async function withSandboxedApp<T>(
   }
 
   try {
-    // The Dockerfile is always built from the scratch directory, the repo's own included, so
-    // the ignore file beside it is ours. BuildKit reads `<Dockerfile>.dockerignore` first.
+    // The build reads a filtered copy of the checkout, never the checkout (context.ts). The
+    // Dockerfile sits outside that copy, the repo's own included.
+    const contextDir = path.join(scratch, 'context')
+    await copyBuildContext(dir, contextDir)
     const dockerfile = path.join(scratch, 'Dockerfile')
     if (useRepoDockerfile) await fs.copyFile(repoDockerfile, dockerfile)
     else if (planned.ok) await fs.writeFile(dockerfile, planned.plan.dockerfile)
-    await fs.writeFile(`${dockerfile}.dockerignore`, await buildIgnoreFile(exec, dir))
-    const build = await buildImage(exec, { contextDir: dir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
+    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 

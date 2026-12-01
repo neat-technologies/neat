@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { NodeType } from '@neat.is/types'
@@ -34,7 +34,8 @@ function fakeDocker(
   const exec: Exec = async (cmd, args) => {
     calls.push([cmd, ...args])
     if (args[0] === 'build') {
-      side = args.includes(baseDir) ? 'base' : 'head'
+      // The build reads a copy of the checkout; the marker file says which one.
+      side = readFileSync(path.join(args[args.length - 1]!, 'side'), 'utf8') === 'base' ? 'base' : 'head'
       if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
     }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
@@ -80,6 +81,8 @@ const startable = async (): Promise<void> => {
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-'))
   baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-base-'))
+  await fs.writeFile(path.join(baseDir, 'side'), 'base')
+  await fs.writeFile(path.join(dir, 'side'), 'head')
 })
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })

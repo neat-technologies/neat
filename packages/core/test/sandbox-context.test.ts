@@ -5,61 +5,144 @@ import path from 'node:path'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
-import { buildIgnoreFile } from '../src/sandbox/context.js'
+import { clearIgnoreCache } from '../src/extract/gitignore.js'
+import { copyBuildContext } from '../src/sandbox/context.js'
 import { imageRunsAsRoot, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
+import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
 // What a sandbox build may read, and who a booted container runs as (#1777, sandbox-qa.md §1).
 
 const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...over })
 
 let dir: string
+let out: string
+const write = async (rel: string, content = 'x'): Promise<void> => {
+  await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+  await fs.writeFile(path.join(dir, rel), content)
+}
+const copied = async (root: string): Promise<string[]> => {
+  const found: string[] = []
+  const walk = async (current: string): Promise<void> => {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else found.push(path.relative(root, full).split(path.sep).join('/'))
+    }
+  }
+  await walk(root)
+  return found.sort()
+}
+
 beforeEach(async () => {
+  clearIgnoreCache()
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-'))
+  out = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-test-out-'))
 })
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
+  await fs.rm(out, { recursive: true, force: true })
 })
 
-describe('the build ignore file', () => {
-  const git = (stdout: string, code = 0): Exec => async () => ok({ stdout, code })
-
-  it('always ends with the fixed list, so env files stay out whatever the repo says', async () => {
-    await fs.writeFile(path.join(dir, '.dockerignore'), 'docs\n!.env\n')
-    const lines = (await buildIgnoreFile(git(''), dir)).split('\n')
-    expect(lines.slice(0, 2)).toEqual(['docs', '!.env'])
-    expect(lines.indexOf('**/.env')).toBeGreaterThan(lines.indexOf('!.env'))
-    expect(lines).toContain('**/.env.*')
-    expect(lines).toContain('.git')
-  })
-
-  it('adds every path git ignores, as a literal pattern', async () => {
-    const lines = (await buildIgnoreFile(git('secrets.txt\0build/\0we[ir]d*.pem\0#notes\0'), dir)).split('\n')
-    expect(lines).toContain('secrets.txt')
-    expect(lines).toContain('build')
-    expect(lines).toContain('we\\[ir\\]d\\*.pem')
-    expect(lines).toContain('\\#notes')
-  })
-
-  it('drops a cut-off last entry, and falls back to the fixed list when git cannot answer', async () => {
-    expect((await buildIgnoreFile(git('a.key\0half-a-pa'), dir)).split('\n')).not.toContain('half-a-pa')
-    const notARepo = await buildIgnoreFile(git('', 128), dir)
-    expect(notARepo.split('\n')[0]).toBe('.git')
-    const noGit: Exec = async () => {
-      throw new Error('spawn git ENOENT')
+describe('the filtered copy a build reads', () => {
+  it('leaves out env files, version control, installed dependencies and everything git ignores', async () => {
+    await write('.gitignore', 'secrets.txt\nprivate/\n*.pem\n')
+    for (const rel of [
+      'server.js',
+      'src/app.js',
+      'newfile.js',
+      '.env',
+      '.env.local',
+      'config/.env.production',
+      'secrets.txt',
+      'private/key',
+      'certs/server.pem',
+      '.git/config',
+      'node_modules/dep/index.js',
+      'packages/a/node_modules/dep/index.js',
+      '.venv/bin/python',
+    ]) {
+      await write(rel)
     }
-    expect(await buildIgnoreFile(noGit, dir)).toBe(notARepo)
+    await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'newfile.js', 'server.js', 'src/app.js'])
+  })
+
+  it('does not let the repo\'s own .dockerignore bring an env file back', async () => {
+    await write('.dockerignore', '*\n!.env\n!server.js\n')
+    await write('.env', 'TOKEN=abc')
+    await write('server.js')
+    await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['.dockerignore', 'server.js'])
+  })
+
+  it('reads a nested .gitignore, and keeps a path with a newline in its name out when ignored', async () => {
+    await write('pkg/.gitignore', 'local.json\n')
+    await write('pkg/local.json')
+    await write('pkg/index.js')
+    await write('.gitignore', 'odd*\n')
+    await write('odd\nname.key')
+    await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'pkg/.gitignore', 'pkg/index.js'])
+  })
+
+  it('copies a symbolic link as a link, never the file it points at', async () => {
+    const outside = path.join(out, 'host-secret')
+    await fs.writeFile(outside, 'secret')
+    await fs.symlink(outside, path.join(dir, 'link'))
+    await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect((await fs.lstat(path.join(out, 'ctx', 'link'))).isSymbolicLink()).toBe(true)
+  })
+})
+
+describe('what the build is handed', () => {
+  const record = (): { exec: Exec; calls: string[][]; contexts: string[][] } => {
+    const calls: string[][] = []
+    const contexts: string[][] = []
+    const exec: Exec = async (cmd, args) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'build') contexts.push(await copied(args[args.length - 1]!))
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && !args.includes('--detach') && args.includes('--network') && args[args.indexOf('--network') + 1] !== 'none') {
+        return ok({ stdout: JSON.stringify((JSON.parse(args[args.length - 1]!) as unknown[]).map(() => 200)) + '\n' })
+      }
+      return ok()
+    }
+    return { exec, calls, contexts }
+  }
+  const ctx = (): GateContext => {
+    const headGraph = makeGraph()
+    headGraph.addNode('route:svc:GET /', { id: 'route:svc:GET /', type: NodeType.RouteNode, name: '/', service: 'svc', method: 'GET', pathTemplate: '/' } as never)
+    return { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
+  }
+
+  it('is the filtered copy for the tests check, a planned app and a repo Dockerfile alike, and never the checkout', async () => {
+    await write('package.json', JSON.stringify({ scripts: { test: 'node --test', start: 'node server.js' } }))
+    await write('.env', 'TOKEN=abc')
+    const tests = record()
+    await sandboxTestsProvider({ exec: tests.exec }).run(ctx())
+    const planned = record()
+    await sandboxRoutesProvider({ exec: planned.exec }).run(ctx())
+    await write('package.json', '{}')
+    await write('Dockerfile', 'FROM node:20-slim\nCOPY . .\nCMD ["node", "server.js"]\n')
+    const own = record()
+    await sandboxRoutesProvider({ exec: own.exec }).run(ctx())
+    for (const run of [tests, planned, own]) {
+      const build = run.calls.find((c) => c[1] === 'build')!
+      expect(build[build.length - 1]!.startsWith(dir)).toBe(false)
+      expect(build[build.indexOf('--file') + 1]!.startsWith(dir)).toBe(false)
+      expect(run.contexts[0]).not.toContain('.env')
+      expect(run.contexts[0]).toContain('package.json')
+    }
   })
 })
 
 describe('who a container runs as', () => {
-  it('reads root from an image with no user, a root user, or no answer', async () => {
+  it('trusts only a numeric, non-zero uid', async () => {
     const image = (stdout: string, code = 0): Exec => async () => ok({ stdout, code })
-    expect(await imageRunsAsRoot(image('\n'), 'i')).toBe(true)
-    expect(await imageRunsAsRoot(image('root\n'), 'i')).toBe(true)
-    expect(await imageRunsAsRoot(image('0:0\n'), 'i')).toBe(true)
+    for (const user of ['', 'root', '0', '0:0', 'app', 'node:node']) expect(await imageRunsAsRoot(image(`${user}\n`), 'i')).toBe(true)
     expect(await imageRunsAsRoot(image('', 1), 'i')).toBe(true)
-    expect(await imageRunsAsRoot(image('node\n'), 'i')).toBe(false)
+    expect(await imageRunsAsRoot(image('1000\n'), 'i')).toBe(false)
     expect(await imageRunsAsRoot(image('1000:1000\n'), 'i')).toBe(false)
   })
 
@@ -76,33 +159,20 @@ describe('who a container runs as', () => {
     }
     const headGraph = makeGraph()
     headGraph.addNode('route:svc:GET /', { id: 'route:svc:GET /', type: NodeType.RouteNode, name: '/', service: 'svc', method: 'GET', pathTemplate: '/' } as never)
-    const ctx: GateContext = { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
-    await sandboxRoutesProvider({ exec }).run(ctx)
+    await sandboxRoutesProvider({ exec }).run({ baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] })
     return calls
   }
   const userOf = (call: string[] | undefined): string | undefined => (call && call.includes('--user') ? call[call.indexOf('--user') + 1] : undefined)
 
-  it('forces an unprivileged user on a repo Dockerfile that would run as root, and leaves a declared one alone', async () => {
-    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20-slim\nEXPOSE 8000\nCMD ["node", "server.js"]\n')
-    const asRoot = await boot('')
-    expect(userOf(asRoot.find((c) => c.includes('--detach')))).toBe(UNPRIVILEGED_USER)
-    const declared = await boot('app')
-    expect(userOf(declared.find((c) => c.includes('--detach')))).toBeUndefined()
-  })
-
-  it('builds a repo Dockerfile from a copy with our ignore file beside it, never from the checkout', async () => {
-    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20-slim\nCMD ["node", "server.js"]\n')
-    const calls = await boot('')
-    const build = calls.find((c) => c[1] === 'build')!
-    const dockerfile = build[build.indexOf('--file') + 1]!
-    expect(dockerfile.startsWith(dir)).toBe(false)
-    expect(build[build.length - 1]).toBe(dir)
+  it('forces an unprivileged user on a repo Dockerfile unless it declares a numeric one', async () => {
+    await write('Dockerfile', 'FROM node:20-slim\nEXPOSE 8000\nCMD ["node", "server.js"]\n')
+    for (const user of ['', 'root', 'app']) expect(userOf((await boot(user)).find((c) => c.includes('--detach')))).toBe(UNPRIVILEGED_USER)
+    expect(userOf((await boot('1001')).find((c) => c.includes('--detach')))).toBeUndefined()
   })
 
   it('runs the request container capped and unprivileged', async () => {
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
-    const calls = await boot('')
-    const driver = calls.find((c) => c[1] === 'run' && !c.includes('--detach'))!
+    await write('package.json', JSON.stringify({ scripts: { start: 'node server.js' } }))
+    const driver = (await boot('')).find((c) => c[1] === 'run' && !c.includes('--detach'))!
     for (const flag of ['--memory', '--memory-swap', '--cpus', '--pids-limit', '--cap-drop', '--security-opt']) expect(driver).toContain(flag)
     expect(userOf(driver)).toBe('node')
   })
