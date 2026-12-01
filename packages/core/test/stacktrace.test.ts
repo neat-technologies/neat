@@ -166,4 +166,12 @@ describe('deepestApplicationFrame', () => {
     ].join('\n')
     expect(deepestApplicationFrame(trace)).toBeNull()
   })
+
+  it('reads a trimmed frame under a standard-library directory name as toolchain code, even for a module of that name', () => {
+    // With trimmed paths a module named `net` and the standard library's `net` print the
+    // same path. Nothing in the frame tells them apart, so it is not attributed: the
+    // caller keeps its service-level attribution and no code node is claimed.
+    const trace = ['net.handle(0xc000128000)', '\tnet/handler.go:12 +0x1d'].join('\n')
+    expect(deepestApplicationFrame(trace)).toBeNull()
+  })
 })
