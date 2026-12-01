@@ -6400,6 +6400,28 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 - A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
 - `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
 
+## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
+
+**Status:** Proposed. Records Deniz's ruling of 2026-11-30 (relayed by the orchestrator): remove the local web UI in 0.13.0. **Supersedes** the web ADRs (ADR-052, ADR-057, ADR-059, ADR-062, ADR-064, ADR-096's web port, ADR-097, ADR-098, ADR-099, ADR-101). **Contracts:** archives the seven web-only contracts `web-bootstrap.md`, `web-multi-project.md`, `web-shell.md`, `canvas-layout.md`, `design-system.md`, `web-completeness.md` and `web-debugging.md`; amends `one-command-cli.md`, `cli-surface.md`, `daemon.md`, `publish-system.md`, `project-daemon.md`, `client-profiles.md`, `logs.md` and `frontend-api.md`. `frontend-api.md` (ADR-051) was briefly archived and is restored: the `/events` SSE stream, the locked event taxonomy and `/projects` are daemon surfaces the hosted dashboard and any read client consume, not web-only, so only its web-UI clauses are stripped.
+
+### Context
+
+NEAT shipped a local Next.js dashboard (`packages/web`, ADR-059) that `neatd start` spawned beside the daemon, reachable on port 6328. For 0.13.0 the visual dashboard moves to hosted (neat-infra's hosted-web, which neat-14 owns), and the local surface is removed. Local NEAT is CLI-first and agent-first: an operator reads the graph from their coding agent over the MCP server (`neat skill --apply`) or straight from the CLI (`neat ask`), and ships through GitHub (`neat-action`, the gate). `npx neat.is` no longer opens a browser.
+
+### Decision
+
+1. **The package and its spawn are deleted.** `packages/web` and `packages/core/src/web-spawn.ts` are removed; `neatd` no longer spawns a web child; the orchestrator's browser-open step and its `--open` / `--no-open` flags are gone. `neat login --browser`, the hosted login, stays.
+2. **The daemon record's `ports.web` is removed from what NEAT writes, and readers stay tolerant.** An old `daemon.json` that still carries `ports.web` is read, never rejected; the field is ignored. The rest and otlp base offsets and the port stride do not change, so an existing project's rest and otlp ports do not move on upgrade, and no `daemon.json` migration is needed beyond the tolerant read.
+3. **`NEAT_WEB_DISABLED` is removed** from core, the Dockerfile, docker-compose, the e2e scripts and the tests. Hosted (neat-infra) still sets it on tenant daemons; with the web child gone, core ignores it and it is inert.
+4. **`@neat.is/web` leaves the publish lockstep.** The version-locked set goes from seven packages to six (`contracts.test.ts` asserts six), and the ADR-064 built-standalone-server assertion in `publish.yml` is removed. The npm package is deprecated after release (Deniz's step, `npm deprecate`), not unpublished, so an old `npm install -g neat.is` still resolves while the umbrella no longer depends on it.
+5. **The seven web-only contracts are archived** under `docs/contracts/archive/`, their `contracts.md` index rows repointed with a retired status, the way the autonomous-remediation contract was (ADR-217). `frontend-api.md` is not among them: its `/events` SSE surface is daemon-served and hosted-read, so it stays active with its web-UI clauses stripped.
+
+### Consequences
+
+- Local NEAT is terminal, GitHub and agent only. The visual dashboard is the hosted experience, surfaced by a single `neat login` pointer.
+- An existing project keeps its rest and otlp ports; only the unused web slot goes away. A daemon.json from an older build still reads.
+- The container image and its compose snippet no longer expose 6328.
+
 ## ADR-290: Go reaches JS/TS parity: attached by eBPF, reachable at function grain
 
 ### Status
