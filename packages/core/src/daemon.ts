@@ -59,6 +59,7 @@ import {
 } from './connectors/kubernetes/substrate.js'
 import { startDependencyCodeLoop } from './dependency-code-loop.js'
 import { startFindingsLoop } from './findings-ledger.js'
+import { startExtractionLedger } from './extraction-ledger.js'
 import { startProjectConnectorsPlane } from './daemon-project-plane.js'
 import { startMachinePlane } from './daemon-machine-plane.js'
 import {
@@ -720,7 +721,22 @@ async function bootstrapProject(
         console.warn(`neatd: findings for project "${entry.name}" not recorded: ${err.message}`)
       },
     })
-    stopFindings = findings.stop
+    // The extractions ledger (persistence.md): one row per extraction pass of this
+    // slot, so the project feed has pass history on a cold load.
+    let warnedExtractions = false
+    const extractionLedger = startExtractionLedger({
+      project: entry.name,
+      ledgerPath: paths.extractionsPath ?? path.join(entry.path, 'neat-out', 'extractions.ndjson'),
+      onError: (err) => {
+        if (warnedExtractions) return
+        warnedExtractions = true
+        console.warn(`neatd: extraction passes for project "${entry.name}" not recorded: ${err.message}`)
+      },
+    })
+    stopFindings = () => {
+      findings.stop()
+      extractionLedger.stop()
+    }
     const stopDependencyCode = startDependencyCodeLoop({
       project: entry.name,
       graph,
