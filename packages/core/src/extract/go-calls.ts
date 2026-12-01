@@ -66,22 +66,115 @@ export function goPackageDir(relPath: string): string {
   return dir === '.' ? '' : dir
 }
 
+type BuildExpr = { tag: string } | { not: BuildExpr } | { and: [BuildExpr, BuildExpr] } | { or: [BuildExpr, BuildExpr] }
+
+// A `//go:build` expression: tags, `!`, `&&`, `||` and parentheses. Null when it
+// doesn't parse, which counts as a file that may be built.
+function parseGoBuild(src: string): BuildExpr | null {
+  const toks = src.match(/&&|\|\||[!()]|[A-Za-z0-9_.]+|\S/g) ?? []
+  let i = 0
+  const or = (): BuildExpr | null => {
+    let l = and()
+    while (l && toks[i] === '||') {
+      i++
+      const r = and()
+      l = r ? { or: [l, r] } : null
+    }
+    return l
+  }
+  const and = (): BuildExpr | null => {
+    let l = unary()
+    while (l && toks[i] === '&&') {
+      i++
+      const r = unary()
+      l = r ? { and: [l, r] } : null
+    }
+    return l
+  }
+  const unary = (): BuildExpr | null => {
+    const t = toks[i++]
+    if (t === '!') {
+      const x = unary()
+      return x ? { not: x } : null
+    }
+    if (t === '(') {
+      const x = or()
+      return toks[i++] === ')' ? x : null
+    }
+    return t && /^[A-Za-z0-9_.]+$/.test(t) ? { tag: t } : null
+  }
+  const e = or()
+  return e && i === toks.length ? e : null
+}
+
+// The older `// +build` lines: a space is OR, a comma AND, `!` negates, and the lines
+// are ANDed together.
+function parsePlusBuild(lines: readonly string[]): BuildExpr | null {
+  const fold = (xs: BuildExpr[], op: 'and' | 'or'): BuildExpr | null =>
+    xs.length === 0 ? null : xs.reduce((l, r) => (op === 'and' ? { and: [l, r] } : { or: [l, r] }))
+  const perLine: BuildExpr[] = []
+  for (const line of lines) {
+    const options: BuildExpr[] = []
+    for (const opt of line.split(/\s+/).filter(Boolean)) {
+      const terms: BuildExpr[] = []
+      for (const term of opt.split(',')) {
+        const m = term.match(/^(!?)([A-Za-z0-9_.]+)$/)
+        if (!m) return null
+        terms.push(m[1] ? { not: { tag: m[2]! } } : { tag: m[2]! })
+      }
+      options.push(fold(terms, 'and')!)
+    }
+    const e = fold(options, 'or')
+    if (!e) return null
+    perLine.push(e)
+  }
+  return fold(perLine, 'and')
+}
+
+function tagsOf(e: BuildExpr, out: Set<string>): Set<string> {
+  if ('tag' in e) out.add(e.tag)
+  else if ('not' in e) tagsOf(e.not, out)
+  else for (const x of 'and' in e ? e.and : e.or) tagsOf(x, out)
+  return out
+}
+
+function evalBuild(e: BuildExpr, on: ReadonlySet<string>): boolean {
+  if ('tag' in e) return on.has(e.tag)
+  if ('not' in e) return !evalBuild(e.not, on)
+  if ('and' in e) return evalBuild(e.and[0], on) && evalBuild(e.and[1], on)
+  return evalBuild(e.or[0], on) || evalBuild(e.or[1], on)
+}
+
 /**
- * Whether a file's build constraint excludes it from every build: `//go:build ignore`
- * (or the older `// +build ignore`), the convention for generators and examples kept
- * beside a package. Such a file is not part of the package: its `package` clause, its
- * functions and its types say nothing about what the package's importers call.
+ * Whether a file's build constraint excludes it from every build: true only when the
+ * constraint is false for every setting of its other tags with `ignore` unset, as in
+ * `//go:build ignore` (the convention for generators kept beside a package) or
+ * `ignore && linux`. `ignore || linux` builds on linux, so it counts. Such a file is
+ * not part of the package: its `package` clause, its functions and its types say
+ * nothing about what the package's importers call. Anything NEAT can't read counts as
+ * built, which only ever drops an edge (a twin, or a package name in dispute).
  */
 export function goBuildIgnored(content: string): boolean {
+  let goBuild: string | null = null
+  const plus: string[] = []
   for (const raw of content.split('\n')) {
     const line = raw.trim()
-    if (line === '' || (line.startsWith('//') && !/^\/\/\s*(go:build|\+build)\b/.test(line))) continue
-    const m = line.match(/^\/\/\s*(?:go:build|\+build)\s+(.*)$/)
-    if (!m) return false
-    // `ignore` as a term that isn't negated.
-    if (/(^|[\s(&|,])ignore($|[\s)&|,])/.test(m[1]!) && !/!\s*ignore\b/.test(m[1]!)) return true
+    if (line === '') continue
+    if (!line.startsWith('//')) break
+    const gb = line.match(/^\/\/go:build\s+(.*)$/)
+    if (gb) goBuild ??= gb[1]!
+    const pb = line.match(/^\/\/\s*\+build\s+(.*)$/)
+    if (pb) plus.push(pb[1]!)
   }
-  return false
+  const expr = goBuild !== null ? parseGoBuild(goBuild) : plus.length > 0 ? parsePlusBuild(plus) : null
+  if (!expr) return false
+  const tags = [...tagsOf(expr, new Set())].filter((t) => t !== 'ignore')
+  // Past 12 free tags the check is not worth its cost; the file counts as built.
+  if (tags.length > 12) return false
+  for (let mask = 0; mask < 1 << tags.length; mask++) {
+    if (evalBuild(expr, new Set(tags.filter((_t, k) => mask & (1 << k))))) return false
+  }
+  return true
 }
 
 /** Index a module's (or a service's) Go files: per-package functions, methods and struct types. */

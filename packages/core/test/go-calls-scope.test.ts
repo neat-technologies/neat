@@ -360,5 +360,26 @@ describe('Go reachability cards on shapes that used to guess', () => {
     expect(goBuildIgnored('//go:build !ignore\n\npackage main\n')).toBe(false)
     expect(goBuildIgnored('//go:build linux\n\npackage main\n')).toBe(false)
     expect(goBuildIgnored('package main\n\n//go:build ignore\n')).toBe(false)
+    // OR with another tag builds when that tag is set.
+    expect(goBuildIgnored('//go:build ignore || linux\n\npackage main\n')).toBe(false)
+    expect(goBuildIgnored('// +build ignore linux\n\npackage main\n')).toBe(false)
+    expect(goBuildIgnored('// +build ignore,linux\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('// +build linux\n// +build ignore\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('//go:build (ignore || linux) && ignore\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('//go:build linux && !linux\n\npackage main\n')).toBe(true)
+    expect(goBuildIgnored('//go:build ignore ||\n\npackage main\n')).toBe(false)
+  })
+
+  it('keeps a file whose constraint ORs ignore with a tag, so its twin stays unresolved', async () => {
+    for (const linux of ['//go:build ignore || linux', '// +build ignore linux']) {
+      const MOD = 'example.com/ol'
+      const app = ['package main', '', `import "${MOD}"`, '', 'func run() { ol.P() }', ''].join('\n')
+      const { g } = await withModule(MOD, 'v1.0.0', app, {
+        'go.mod': `module ${MOD}\n`,
+        'p_linux.go': `${linux}\n\npackage ol\n\nfunc P() {}\n`,
+        'p_windows.go': '//go:build windows\n\npackage ol\n\nfunc P() {}\n',
+      })
+      expect(callsFrom(g, main('run'))).toEqual([])
+    }
   })
 })
