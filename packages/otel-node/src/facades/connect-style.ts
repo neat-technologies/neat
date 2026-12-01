@@ -5,6 +5,19 @@ import type { Facade, FacadeKit } from './kit.js'
 // runs. Koa's routers reuse it with their own verb list (koa-router.ts).
 const CONNECT_VERBS = ['use', 'get', 'post', 'put', 'delete', 'patch', 'all', 'options', 'head']
 
+// An Express/connect app and an Express router are themselves callables of
+// length 3, so the handler loop below would otherwise wrap a mounted sub-app
+// (`app.use('/sub', subApp)`) or a mounted router in __neatHandler and hide its
+// `.handle` and `.set`. Express then stops treating it as a mounted app:
+// `sub.mountpath` falls back to "/" and `sub.parent` is left unset, and the
+// layer reads `__neatHandler` (#1868). An app or router carries its own handles,
+// so its routes are already instrumented through the wrapped prototype verbs;
+// leave the object itself alone.
+function isAppOrRouter(fn: unknown): boolean {
+  const f = fn as { handle?: unknown; set?: unknown; stack?: unknown }
+  return typeof f.handle === 'function' || typeof f.set === 'function' || Array.isArray(f.stack)
+}
+
 export function wrapConnectStyle(kit: FacadeKit, mod: unknown, verbs: readonly string[] = CONNECT_VERBS): void {
   try {
     const wrapTarget = (target: (Record<string, unknown> & { __neatVerbsWrapped?: boolean }) | undefined) => {
@@ -19,7 +32,7 @@ export function wrapConnectStyle(kit: FacadeKit, mod: unknown, verbs: readonly s
           if (frame) {
             for (let a = 0; a < args.length; a++) {
               const h = args[a] as (((...x: unknown[]) => unknown) & { __neatHandlerWrapped?: boolean; length: number }) | undefined
-              if (typeof h === 'function' && !h.__neatHandlerWrapped && h.length <= 4) {
+              if (typeof h === 'function' && !h.__neatHandlerWrapped && h.length <= 4 && !isAppOrRouter(h)) {
                 const inner = h
                 const neatHandler = function __neatHandler(this: unknown, ...hargs: unknown[]) {
                   const self = this

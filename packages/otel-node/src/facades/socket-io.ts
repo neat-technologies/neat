@@ -22,6 +22,11 @@ function wrapSocketIo(kit: FacadeKit, mod: unknown): void {
 function wrapSocketIoOn(kit: FacadeKit, proto: SocketProto | undefined): void {
   try {
     if (!proto || proto.__neatOnWrapped || typeof proto.on !== 'function') return
+    // Remember which wrapper replaced each user listener, so `socket.off(ev, fn)`
+    // and `removeListener` can find and detach it. Without this the user removes
+    // by their own function, the emitter is holding our wrapper, nothing matches,
+    // and the listener stays attached (#1868).
+    const wrappers = new WeakMap<object, (...a: unknown[]) => unknown>()
     const originalOn = proto.on as (...a: unknown[]) => unknown
     proto.on = function __neatSocketOn(this: unknown, ev: unknown, listener: unknown, ...rest: unknown[]) {
       const fn = listener as (((...x: unknown[]) => unknown) & { __neatHandlerWrapped?: boolean }) | undefined
@@ -33,6 +38,7 @@ function wrapSocketIoOn(kit: FacadeKit, proto: SocketProto | undefined): void {
             return kit.stampHandler(frame, () => fn.apply(self, largs))
           } as ((...x: unknown[]) => unknown) & { __neatHandlerWrapped?: boolean }
           neatListener.__neatHandlerWrapped = true
+          wrappers.set(fn, neatListener)
           Object.defineProperty(neatListener, 'name', { value: fn.name, configurable: true })
           // Preserve arity so a caller that reads the listener's length (an ack
           // arg, middleware shape) sees the original and not 0 (#1853).
@@ -41,6 +47,20 @@ function wrapSocketIoOn(kit: FacadeKit, proto: SocketProto | undefined): void {
         }
       }
       return originalOn.call(this, ev, listener, ...rest)
+    }
+    // A remove by the user's own function has to become a remove of our wrapper.
+    // The argument count is preserved so `off(ev)` with no listener still clears
+    // every listener for the event rather than being read as "remove undefined".
+    for (const name of ['off', 'removeListener'] as const) {
+      const originalRemove = proto[name]
+      if (typeof originalRemove !== 'function') continue
+      proto[name] = function __neatSocketOff(this: unknown, ...args: unknown[]) {
+        if (args.length >= 2 && typeof args[1] === 'function') {
+          const wrapper = wrappers.get(args[1] as object)
+          if (wrapper) args[1] = wrapper
+        }
+        return (originalRemove as (...a: unknown[]) => unknown).apply(this, args)
+      }
     }
     proto.__neatOnWrapped = true
   } catch {
