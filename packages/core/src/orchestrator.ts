@@ -47,6 +47,7 @@ import {
   type InstallPlan,
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
+import { goAttachMessage } from './installers/go.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -200,6 +201,8 @@ export interface ApplyInstallersTally {
   deno: number
   cloudflareWorkers: number
   electron: number
+  // ADR-290: Go services ready for `neat attach go`.
+  goAttach: number
   // Issue #381 — package-manager invocations the orchestrator ran after
   // apply() mutated package.json. One entry per distinct lockfile-owning
   // directory (monorepos share a single install run regardless of how
@@ -243,6 +246,8 @@ export async function applyInstallersOver(
   let deno = 0
   let cloudflareWorkers = 0
   let electron = 0
+  let goAttach = 0
+  const goAttachPrinted = new Set<string>()
   // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
   // multiple instrumented sub-packages still runs install exactly once at
   // its workspace root. The first plan that landed a dep edit for a given
@@ -255,7 +260,7 @@ export async function applyInstallersOver(
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
     const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
-    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined) {
+    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
       continue
     }
@@ -363,6 +368,15 @@ export async function applyInstallersOver(
           `  Set OTEL_SERVICE_NAME=${svcName}\n` +
           `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
       )
+    } else if (outcome.outcome === 'go-attach') {
+      goAttach++
+      // ADR-290: the Go default is eBPF attach, which edits no source and needs root
+      // on Linux. Every binary service of one module shares its directory, so the
+      // command is printed once per module, one line per binary it runs as.
+      if (!goAttachPrinted.has(svc.dir)) {
+        goAttachPrinted.add(svc.dir)
+        console.log(goAttachMessage(svc.dir, plan.attachDirs ?? [svc.dir]))
+      }
     }
 
     // Issue #546 — a service can be fully instrumented and still produce an
@@ -430,6 +444,7 @@ export async function applyInstallersOver(
     deno,
     cloudflareWorkers,
     electron,
+    goAttach,
     packageManagerInstalls,
     dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
   }

@@ -13560,7 +13560,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'bundle install' })
     })
 
-    it('ADR-186 — a Go service surfaces `go mod download` instead of spawning npm', async () => {
+    it('ADR-186: a Go service surfaces `go mod tidy` instead of spawning npm', async () => {
       const fs2 = await import('node:fs/promises')
       const os2 = await import('node:os')
       const { applyInstallersOver } = await import('../../src/orchestrator.js')
@@ -13574,10 +13574,16 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
         } as Awaited<ReturnType<typeof import('../../src/extract/services.js').discoverServices>>[number],
       ]
       const runInstall = vi.fn()
-      const tally = await applyInstallersOver(services, 'demo', { runInstall })
+      // The default Go path attaches by eBPF (ADR-290): nothing staged, nothing run.
+      const attached = await applyInstallersOver(services, 'demo', { runInstall })
+      expect(runInstall).not.toHaveBeenCalled()
+      expect(attached.goAttach).toBe(1)
+      expect(attached.dependencyInstructions).toEqual([])
+      // Under --source-edit the go.mod edit resolves through the Go toolchain, never npm.
+      const tally = await applyInstallersOver(services, 'demo', { runInstall, sourceEdit: true })
       expect(runInstall).not.toHaveBeenCalled()
       expect(tally.packageManagerInstalls).toEqual([])
-      expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'go mod download' })
+      expect(tally.dependencyInstructions).toContainEqual({ dir: root, command: 'go mod tidy' })
     })
   })
 
