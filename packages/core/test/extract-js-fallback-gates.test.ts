@@ -47,3 +47,29 @@ describe('JS-grammar fallbacks are gated', () => {
     expect(edges.some((e) => e.type === EdgeType.IMPORTS && e.source.endsWith('src/index.ts'))).toBe(true)
   })
 })
+
+describe('the SQLAlchemy cross-file reader parses only Python files', () => {
+  const model = 'from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n\nclass Order(Base):\n    __tablename__ = "orders"\n'
+  const query = 'from sqlalchemy import select\nfrom models import Order\n\ndef load(session):\n    return session.query(Order).all()\n'
+
+  it('attributes a query only from a .py file, never from a .js file holding the same text', async () => {
+    const { pythonOrmCrossFileEndpoints } = await import('../src/extract/calls/sqlalchemy.js')
+    const files = [
+      { path: '/svc/models.py', content: model },
+      { path: '/svc/query.py', content: query },
+      { path: '/svc/query.js', content: query },
+    ]
+    const out = pythonOrmCrossFileEndpoints(files as never, '/svc')
+    expect(out.map((e) => e.evidence.file)).toEqual(['query.py'])
+    expect(out[0]!.infraId).toBe('infra:sql-table:orders')
+  })
+
+  it('registers no model from a .js file, so nothing resolves against it', async () => {
+    const { pythonOrmCrossFileEndpoints } = await import('../src/extract/calls/sqlalchemy.js')
+    const files = [
+      { path: '/svc/models.js', content: model },
+      { path: '/svc/query.py', content: query },
+    ]
+    expect(pythonOrmCrossFileEndpoints(files as never, '/svc')).toEqual([])
+  })
+})
