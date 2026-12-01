@@ -49,7 +49,7 @@ const USAGE = [
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
   '  --budget <seconds>  stop extracting after this long and report partial coverage',
   '                      (default 900; 0 for none). Partial coverage is a note, except',
-  '                      that security is unknown (not passing) if the budget cut what it reads',
+  '                      that security is unknown (not passing) if the budget ran out',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',

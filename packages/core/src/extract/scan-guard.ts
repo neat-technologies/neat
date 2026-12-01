@@ -169,7 +169,6 @@ export function budgetSpent(): boolean {
   return true
 }
 
-
 /**
  * Decide whether loadSourceFiles keeps a file, and record it as the file in hand when
  * a supervisor is watching. Returns false for a file whose content a restart named as
