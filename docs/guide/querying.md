@@ -14,12 +14,11 @@ neat divergences: fetch failed. Is the daemon running? (NEAT_API_URL=http://loca
 
 ## Node ids: where they come from
 
-Most verbs take a node id — something like `service:checkout`, `database:postgresql:payments-db`, or `src/services/billing.ts`. You don't have to memorize the format. Two ways to get one:
+Most verbs take a node id — something like `service:checkout`, `database:postgresql:payments-db`, or `src/services/billing.ts`. You don't have to memorize the format. One way to get one:
 
 - **`neat search <query>`** — type what you're looking for in plain language and it hands back the matching ids.
-- **the dashboard** — every node on the graph at `http://localhost:6328` shows its id when you select it.
 
-Grab the id from either, then feed it to the verb you want.
+Grab the id, then feed it to the verb you want.
 
 ## The verbs
 

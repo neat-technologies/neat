@@ -18,7 +18,8 @@ import { addHttpCallEdges } from './http.js'
 import { addRouteCallEdges } from './route-match.js'
 import { ensureFileNode, loadSourceFiles, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
 import { kafkaEndpointsFromFile } from './kafka.js'
-import { redisEndpointsFromFile } from './redis.js'
+import { goRedisEndpointsFromFile, redisEndpointsFromFile } from './redis.js'
+import { mongoGoEndpointsFromFile } from './mongo-go.js'
 import { awsEndpointsFromFile } from './aws.js'
 import { grpcEndpointsFromFile } from './grpc.js'
 import { supabaseEndpointsFromFile } from './supabase.js'
@@ -118,6 +119,14 @@ async function addExternalEndpointEdges(
       // masked copy), so Go `//` comments are excluded structurally as `comment`
       // nodes. Wrapped because tree-sitter-go is a native module — a per-file
       // failure must not abort the phase (ADR-055).
+      // go-redis and the MongoDB Go driver (#1828). Both parse the raw file with
+      // tree-sitter-go, like the GORM reader below, so Go comments drop out as nodes.
+      try {
+        endpoints.push(...goRedisEndpointsFromFile(file, service.dir))
+        endpoints.push(...mongoGoEndpointsFromFile(file, service.dir))
+      } catch (err) {
+        recordExtractionError('go datastore call extraction', file.path, err)
+      }
       try {
         endpoints.push(...gormEndpointsFromFile(file, service.dir))
       } catch (err) {

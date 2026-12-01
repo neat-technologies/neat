@@ -1751,10 +1751,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // GET /instrumentation — the web ObservedOverlay's honesty probe (#823).
+  // GET /instrumentation — the instrumentation honesty probe (#823).
   //
-  // The overlay (packages/web/app/components/ObservedOverlay.tsx), through its
-  // proxy (packages/web/app/api/instrumentation/route.ts), reads the daemon
+  // The hosted overlay reads the daemon
   // ROOT `/instrumentation` to pick Mode A (instrumentation wired, idle — run
   // your app) vs Mode B (didn't engage — here's the one fix) and to pull the
   // specific Mode B diagnosis. This fuses the static hook state

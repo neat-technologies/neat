@@ -86,7 +86,7 @@ describe('resolveBaseUrl daemon.json resolution', () => {
     projectPath: root,
     pid: 4242,
     status: 'running',
-    ports: { rest, otlp: 4318, web: 6328 },
+    ports: { rest, otlp: 4318 },
     startedAt: '2026-06-13T00:00:00.000Z',
     neatVersion: '0.4.17',
   })
@@ -133,7 +133,7 @@ describe('resolveBaseUrl daemon.json resolution', () => {
     writeDaemonJson(root, {
       project: 'alpha',
       status: 'running',
-      ports: { otlp: 4318, web: 6328 },
+      ports: { otlp: 4318 },
     })
     expect(resolveBaseUrl({}, root)).toBe('http://localhost:8080')
   })
@@ -157,7 +157,7 @@ describe('resolveBaseUrl registered project resolution', () => {
     projectPath,
     pid: process.pid,
     status: 'running',
-    ports: { rest, otlp: 4318, web: 6328 },
+    ports: { rest, otlp: 4318 },
     startedAt: '2026-01-01T00:00:00Z',
     neatVersion: '0.10.5',
   })

@@ -46,7 +46,7 @@ npm test --workspace @neat.is/types       # one package
 npm run build --workspace @neat.is/core   # build only one
 ```
 
-`@neat.is/mcp` and `@neat.is/web` use `vitest run --passWithNoTests` until real test files land.
+`@neat.is/mcp` uses `vitest run --passWithNoTests` until real test files land.
 
 ## Smoke-test the MCP server
 

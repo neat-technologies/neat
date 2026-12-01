@@ -28,7 +28,7 @@ Edges are the relationships:
 | `CONFIGURED_BY` | A file is configured by a config file. |
 | `RUNS_ON` | A service runs on an infrastructure target. |
 
-You don't have to memorize these — the dashboard draws them and the [API reference](../api-reference.md) lists the full schema. The thing to hold onto: **a relationship runs from a file to its target.** `src/billing.ts ──CALLS──▶ api.stripe.com`, not "the billing service does something with Stripe."
+You don't have to memorize these — the [API reference](../api-reference.md) lists the full schema. The thing to hold onto: **a relationship runs from a file to its target.** `src/billing.ts ──CALLS──▶ api.stripe.com`, not "the billing service does something with Stripe."
 
 ## Provenance: how NEAT knows what it knows
 
@@ -75,10 +75,9 @@ Practically: when NEAT finds something, it hands you a file path and a line, not
 
 ## How it all runs
 
-NEAT runs as a daemon (`neatd`) that holds the graph for one or more projects and serves it three ways:
+NEAT runs as a daemon (`neatd`) that holds the graph for one or more projects and serves it two ways:
 
 - a **REST API** on `:8080` (the [API reference](../api-reference.md) has every endpoint),
-- a **dashboard** on `:6328` that draws the live graph,
 - an **OTLP receiver** on `:4318` that ingests your app's spans.
 
 It also speaks **MCP**, so an AI agent can query the graph as a set of tools — see [Using NEAT with an AI agent](./ai-agents.md). The static graph updates as your files change; the observed graph updates as your spans arrive; divergences are computed on demand by comparing the two; and policies are evaluated continuously against the live model.

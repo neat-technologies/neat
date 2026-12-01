@@ -42,6 +42,30 @@
     },
     {
       "kind": "driver-engine",
+      "driver": "github.com/lib/pq",
+      "engine": "postgresql",
+      "minDriverVersion": "1.1.0",
+      "minEngineVersion": "14",
+      "reason": "PostgreSQL 14+ requires scram-sha-256 auth by default; lib/pq < 1.1.0 only speaks md5."
+    },
+    {
+      "kind": "driver-engine",
+      "driver": "github.com/jackc/pgx",
+      "engine": "postgresql",
+      "minDriverVersion": "3.4.0",
+      "minEngineVersion": "14",
+      "reason": "PostgreSQL 14+ requires scram-sha-256 auth by default; pgx < 3.4.0 only speaks md5. pgx v4 and v5 live at their own module paths and all speak it."
+    },
+    {
+      "kind": "driver-engine",
+      "driver": "github.com/go-sql-driver/mysql",
+      "engine": "mysql",
+      "minDriverVersion": "1.4.0",
+      "minEngineVersion": "8",
+      "reason": "MySQL 8 defaults to caching_sha2_password; go-sql-driver/mysql < 1.4.0 doesn't negotiate it."
+    },
+    {
+      "kind": "driver-engine",
       "driver": "mysql-connector-python",
       "engine": "mysql",
       "minDriverVersion": "8.0.0",

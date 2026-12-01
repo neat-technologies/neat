@@ -70,7 +70,7 @@ describe('#884 — /projects marks which projects this daemon hosts', () => {
         projectPath: path.join(home, 'elsewhere-repo'),
         pid: process.pid, // a live pid → live:true
         status: 'running',
-        ports: { rest: 8091, otlp: 4329, web: 6329 },
+        ports: { rest: 8091, otlp: 4329 },
         startedAt: new Date().toISOString(),
         neatVersion: '0.6.3',
       }),

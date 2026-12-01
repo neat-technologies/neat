@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/extract/index.ts"
   - "packages/core/src/watch.ts"
   - "packages/core/src/policy.ts"
-adr: [ADR-051, ADR-040, ADR-026, ADR-048]
+adr: [ADR-051, ADR-040, ADR-026, ADR-048, ADR-289]
 enforcement: [lint, review]
 ---
 
@@ -17,9 +17,11 @@ enforcement: [lint, review]
 
 The second of two v0.2.8 contracts. Sibling: [`cli-surface.md`](./cli-surface.md).
 
-The existing REST surface (ADR-040) is request-response — fine for initial render, insufficient for live views. Jed's v0.3.0 frontend track needs two things the existing surface doesn't cover: live update streaming, multi-project enumeration. WebSocket-style symmetric subscription is plausibly needed but not surfaced yet.
+The existing REST surface (ADR-040) is request-response, fine for initial render, insufficient for live views. Live views need two things it doesn't cover: live update streaming and multi-project enumeration. WebSocket-style symmetric subscription is plausibly needed but not surfaced yet.
 
-This contract is **speculative** — it covers the obvious gaps and explicitly defers what isn't surfaced. Sections labeled **(deferred)** wait for v0.3.0 to surface a concrete ask.
+The local web UI that first drove this surface was removed in 0.13.0 (ADR-289). The `/events` stream, the event taxonomy, `/projects` and the event bus all stay: the daemon serves them, and the hosted dashboard and any read client consume them. Only the in-repo browser consumer is gone.
+
+Sections labeled **(deferred)** wait for a successor ADR to surface a concrete ask.
 
 ## SSE stream at `/events`
 
@@ -67,7 +69,7 @@ Every 30 seconds: a comment line (`:heartbeat\n\n`) keeps proxies / load balance
 GET /projects
 ```
 
-Returns `Array<{ name, path, status, registeredAt, lastSeenAt?, languages }>` — direct passthrough of `listProjects()` from `registry.ts` (ADR-048). Distinct from the dual-mount routing in ADR-026 (which exposes per-project endpoints); this exposes the registry itself for a project picker UI.
+Returns `Array<{ name, path, status, registeredAt, lastSeenAt?, languages }>` — direct passthrough of `listProjects()` from `registry.ts` (ADR-048). Distinct from the dual-mount routing in ADR-026 (which exposes per-project endpoints); this exposes the registry itself for a project picker.
 
 ## Backpressure
 
