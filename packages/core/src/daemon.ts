@@ -94,7 +94,6 @@ import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
 export interface DaemonPorts {
   rest: number
   otlp: number
-  web: number
 }
 
 export interface DaemonRecord {
@@ -159,8 +158,7 @@ export async function readDaemonRecord(scanPath: string): Promise<DaemonRecord |
       typeof parsed.project === 'string' &&
       parsed.ports &&
       typeof parsed.ports.rest === 'number' &&
-      typeof parsed.ports.otlp === 'number' &&
-      typeof parsed.ports.web === 'number'
+      typeof parsed.ports.otlp === 'number'
     ) {
       return parsed as DaemonRecord
     }
@@ -258,10 +256,6 @@ export interface DaemonOptions {
   // multi-project daemon behaviour.
   project?: string
   projectPath?: string
-  // Dashboard/web port to record in daemon.json. The daemon doesn't bind this
-  // itself (neatd spawns the web UI), but it owns the record, so it stamps the
-  // allocated value the orchestrator passed through.
-  webPort?: number
   // ADR-063 — bind targets. Defaults to PORT (8080) / OTEL_PORT (4318) env
   // vars, matching server.ts. Tests pass 0 to get ephemeral ports.
   restPort?: number
@@ -807,18 +801,6 @@ function resolveOtlpPort(opts: DaemonOptions): number {
     if (Number.isFinite(n)) return n
   }
   return 4318
-}
-
-// The web/dashboard port the daemon records in daemon.json. The daemon never
-// binds it (neatd spawns the web child), but it owns the self-description, so
-// it stamps the resolved value. NEAT_WEB_PORT overrides the canonical 6328.
-function resolveWebPort(): number {
-  const env = process.env.NEAT_WEB_PORT
-  if (env && env.length > 0) {
-    const n = Number.parseInt(env, 10)
-    if (Number.isFinite(n)) return n
-  }
-  return 6328
 }
 
 // Read the real bound port off a Fastify listen address (`http://host:port`).
@@ -1502,10 +1484,6 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       const ports: DaemonPorts = {
         rest: portFromListenAddress(restAddress, restPort),
         otlp: portFromListenAddress(otlpAddress, otlpPort),
-        // The daemon doesn't bind the web port itself (neatd spawns the web
-        // child); it records the allocated value passed through so the
-        // dashboard and `neat ps` agree on where to look.
-        web: typeof opts.webPort === 'number' ? opts.webPort : resolveWebPort(),
       }
       const projectIdentity = await projectIdentityAtRoot(singleProjectPath)
       daemonRecord = {
@@ -1521,7 +1499,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       try {
         await writeDaemonRecord(daemonRecord, home)
         console.log(
-          `neatd: project "${singleProject}" → REST ${ports.rest} / OTLP ${ports.otlp} / web ${ports.web} (daemon.json written)`,
+          `neatd: project "${singleProject}" → REST ${ports.rest} / OTLP ${ports.otlp} (daemon.json written)`,
         )
       } catch (err) {
         // The neat-out/ record is load-bearing — without it the instrumented

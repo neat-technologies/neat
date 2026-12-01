@@ -59,7 +59,7 @@ The Kubernetes observed leg attaches a faulted workload's process stdout tail to
 
 ## Authority
 
-`otel-logs.ts` and `logs-store.ts` own ingestion and storage. `api.ts` owns the REST endpoint. `packages/mcp/src/` owns `get_logs`. `cli.ts` owns `neat logs`. `packages/web/` owns the Logs page. No module bypasses the REST endpoint to read the store directly. The k8s incident process-log tail (§7) is outside this surface entirely — it is incident context, not a `LogEntry`.
+`otel-logs.ts` and `logs-store.ts` own ingestion and storage. `api.ts` owns the REST endpoint. `packages/mcp/src/` owns `get_logs`. `cli.ts` owns `neat logs`. No module bypasses the REST endpoint to read the store directly. The k8s incident process-log tail (§7) is outside this surface entirely — it is incident context, not a `LogEntry`.
 
 ## Enforcement
 

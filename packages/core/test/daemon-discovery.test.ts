@@ -49,7 +49,7 @@ function record(over: Partial<DaemonRecord> = {}): DaemonRecord {
     projectPath: '/tmp/alpha',
     pid: 4242,
     status: 'running',
-    ports: { rest: 8080, otlp: 4318, web: 6328 },
+    ports: { rest: 8080, otlp: 4318 },
     startedAt: '2026-06-13T00:00:00.000Z',
     neatVersion: '0.4.17',
     ...over,
@@ -73,7 +73,7 @@ describe('discoverDaemons', () => {
     expect(found).toHaveLength(1)
     expect(found[0]!.record.project).toBe('alpha')
     expect(found[0]!.live).toBe(true)
-    expect(found[0]!.record.ports).toEqual({ rest: 8080, otlp: 4318, web: 6328 })
+    expect(found[0]!.record.ports).toEqual({ rest: 8080, otlp: 4318 })
   })
 
   it('reports a running record whose pid is dead as not live (a ghost daemon)', async () => {
@@ -142,7 +142,7 @@ describe('listMachineProjects — discovery + legacy migration fold (ADR-096 §8
     expect(rows[0]).toMatchObject({
       project: 'alpha',
       state: 'running',
-      ports: { rest: 8080, otlp: 4318, web: 6328 },
+      ports: { rest: 8080, otlp: 4318 },
       pid: 4242,
     })
   })
