@@ -7,7 +7,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
 import { clearIgnoreCache } from '../src/extract/gitignore.js'
-import { copyBuildContext } from '../src/sandbox/context.js'
+import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
 import { imageRunsAsRoot, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
@@ -58,7 +58,6 @@ describe('the filtered copy a build reads', () => {
       'secrets.txt',
       'private/key',
       'certs/server.pem',
-      '.git/config',
       'node_modules/dep/index.js',
       'packages/a/node_modules/dep/index.js',
       '.venv/bin/python',
@@ -177,6 +176,34 @@ describe('what the build is handed', () => {
       expect(run.contexts[0]).not.toContain('.env')
       expect(run.contexts[0]).toContain('package.json')
     }
+  })
+
+  it('makes no copy and no build when git cannot answer inside a git checkout, and every check reports unknown', async () => {
+    // A `.git` git does not accept, standing in for dubious ownership or a damaged checkout.
+    await write('.git/HEAD', 'not a repository')
+    await write('package.json', JSON.stringify({ scripts: { test: 'node --test', start: 'node server.js' } }))
+    await write('.gitignore', 'dist/\n')
+    await write('local-token.txt')
+    await expect(copyBuildContext(dir, path.join(out, 'ctx'))).rejects.toBeInstanceOf(BuildContextError)
+    expect(await fs.stat(path.join(out, 'ctx')).catch(() => null)).toBeNull()
+
+    const tests = record()
+    const testsResult = await sandboxTestsProvider({ exec: tests.exec }).run(ctx())
+    expect(testsResult.status).toBe('unknown')
+    expect(testsResult.detail).toMatch(/git could not say which files are ignored \(.*not a git repository/)
+    expect((testsResult.evidence as { outcome: string }).outcome).toBe('context-failed')
+    const routes = record()
+    const routesResult = await sandboxRoutesProvider({ exec: routes.exec }).run(ctx())
+    expect(routesResult.status).toBe('unknown')
+    expect(routesResult.detail).toMatch(/git could not say which files are ignored/)
+    for (const run of [tests, routes]) expect(run.calls.some((c) => c[1] === 'build')).toBe(false)
+  })
+
+  it('still reads .gitignore alone for a directory that is not a git checkout', async () => {
+    await write('.gitignore', 'dist/\n')
+    for (const rel of ['server.js', 'dist/out.js']) await write(rel)
+    await copyBuildContext(dir, path.join(out, 'ctx'))
+    expect(await copied(path.join(out, 'ctx'))).toEqual(['.gitignore', 'server.js'])
   })
 })
 

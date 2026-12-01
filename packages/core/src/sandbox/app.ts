@@ -15,7 +15,7 @@ import {
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { copyBuildContext } from './context.js'
+import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
 
@@ -56,6 +56,7 @@ export type BootFailure =
   | 'bad-qa-config'
   | 'no-plan'
   | 'no-start-command'
+  | 'context-failed'
   | 'build-failed'
   | 'build-timed-out'
   | 'start-failed'
@@ -223,7 +224,12 @@ export async function withSandboxedApp<T>(
     // The build reads a filtered copy of the checkout, never the checkout (context.ts). The
     // Dockerfile sits outside that copy, the repo's own included.
     const contextDir = path.join(scratch, 'context')
-    await copyBuildContext(dir, contextDir)
+    try {
+      await copyBuildContext(dir, contextDir)
+    } catch (err) {
+      if (err instanceof BuildContextError) return fail('context-failed', err.message)
+      throw err
+    }
     const dockerfile = path.join(scratch, 'Dockerfile')
     if (useRepoDockerfile) await fs.copyFile(repoDockerfile, dockerfile)
     else if (planned.ok) await fs.writeFile(dockerfile, planned.plan.dockerfile)

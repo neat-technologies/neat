@@ -1,4 +1,4 @@
-import { copyBuildContext } from './context.js'
+import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -31,6 +31,7 @@ export type SandboxTestsOutcome =
   | 'no-docker'
   | 'no-plan'
   | 'build-failed'
+  | 'context-failed'
   | 'build-timed-out'
   | 'timed-out'
   | 'out-of-memory'
@@ -90,7 +91,18 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         const dockerfile = path.join(scratch, 'Dockerfile')
         await fs.writeFile(dockerfile, plan.dockerfile)
         const contextDir = path.join(scratch, 'context')
-        await copyBuildContext(ctx.headDir, contextDir)
+        try {
+          await copyBuildContext(ctx.headDir, contextDir)
+        } catch (err) {
+          if (!(err instanceof BuildContextError)) throw err
+          return result('unknown', `the tests could not run: ${err.message}`, {
+            runtime: plan.runtime,
+            exitCode: null,
+            buildMs: null,
+            runMs: null,
+            outcome: 'context-failed',
+          })
+        }
 
         const build = await buildImage(exec, { contextDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
         const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
