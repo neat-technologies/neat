@@ -20,6 +20,7 @@ const WEBSOCKET_CHANNEL_PREFIX = 'ws:'
 const SYMBOL_PREFIX = 'symbol:'
 const SERVER_ACTION_PREFIX = 'action:'
 const DEPENDENCY_PREFIX = 'dep:'
+const AGENT_SESSION_PREFIX = 'session:'
 
 // ServiceNode id: `service:<name>` for env-unknown nodes (the default,
 // produced by static extraction or by ingest when the span carries no env
@@ -625,6 +626,34 @@ export function parseDependencySymbolId(id: string): {
 
 export function isDependencySymbolId(id: string): boolean {
   return parseDependencySymbolId(id) !== null
+}
+
+// AgentSessionNode id: `session:<agent>:<sessionId>` (ADR-287,
+// docs/contracts/agent-sessions.md). `agent` is the producing agent (one of
+// `claude-code`, `codex`, `mcp`) and carries no colon, so the id splits on the
+// first colon after the prefix; `sessionId` is the agent's own id for the
+// session (a UUID for Claude Code and Codex; agent-supplied over MCP) and may
+// itself contain colons, which the first-colon split preserves.
+export function agentSessionId(agent: string, sessionId: string): string {
+  return `${AGENT_SESSION_PREFIX}${agent}:${sessionId}`
+}
+
+// Parse an agent-session id into its (agent, sessionId) tuple. Returns null when
+// the input isn't an agent-session id.
+export function parseAgentSessionId(id: string): { agent: string; sessionId: string } | null {
+  if (!id.startsWith(AGENT_SESSION_PREFIX)) return null
+  const rest = id.slice(AGENT_SESSION_PREFIX.length)
+  const colon = rest.indexOf(':')
+  if (colon <= 0 || colon === rest.length - 1) return null
+  return { agent: rest.slice(0, colon), sessionId: rest.slice(colon + 1) }
+}
+
+// True for a node in the agent-session layer (ADR-287): an AgentSessionNode.
+// First-party queries skip these nodes and every edge that touches one, exactly
+// as they skip the dependency layer, so adding the layer leaves their answers
+// unchanged.
+export function isAgentSessionNodeId(id: string): boolean {
+  return id.startsWith(AGENT_SESSION_PREFIX)
 }
 
 // True for a node in the dependency layer (ADR-274): a DependencyNode, or a

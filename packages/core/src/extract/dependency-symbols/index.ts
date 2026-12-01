@@ -8,6 +8,9 @@ import { dependencySymbolEdges, dependencySymbolGraph } from './extract.js'
 import { locateInstalledSource } from './locate.js'
 import { PackageExports } from './exports.js'
 import { writeCallsIntoPackages, type PackageScope } from './calls-into.js'
+import { optionParamIndexAt } from './call-options.js'
+import { symbolEdgeParserFor } from '../symbol-edges.js'
+import { parseSource } from '../symbols.js'
 import { pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
 
 export { dependencySymbolEdges, dependencySymbolGraph, resolveInPackage, type DependencyRef } from './extract.js'
@@ -139,10 +142,37 @@ export async function extractDependencyCode(
     }
     if (dep.ecosystem === 'npm') {
       const kinds = new Map(built.nodes.map((n) => [n.id, n.kind]))
+      const byId = new Map(built.nodes.map((n) => [n.id, n]))
+      const files = located.files
+      const roots = new Map<string, ReturnType<typeof parseSource>['rootNode'] | null>()
+      const optionsIndex = new Map<string, number | null>()
       scopes.set(dep.name, {
         dep,
-        exports: new PackageExports(located.manifest as never, located.files),
+        exports: new PackageExports(located.manifest as never, files),
         kindOf: (sid) => kinds.get(sid) ?? null,
+        // Read on demand, only for the symbols first-party code calls (ADR-292).
+        optionsParamOf: (sid) => {
+          if (optionsIndex.has(sid)) return optionsIndex.get(sid)!
+          let at: number | null = null
+          const node = byId.get(sid)
+          const rel = node?.relPath
+          if (node && rel && files.has(rel)) {
+            if (!roots.has(rel)) {
+              const parser = symbolEdgeParserFor(path.extname(rel))
+              let root = null
+              try {
+                root = parser ? parseSource(parser, files.get(rel)!).rootNode : null
+              } catch {
+                root = null
+              }
+              roots.set(rel, root)
+            }
+            const root = roots.get(rel)
+            if (root) at = optionParamIndexAt(root, node.span.startLine)
+          }
+          optionsIndex.set(sid, at)
+          return at
+        },
       })
     } else if (dep.ecosystem === 'PyPI') {
       const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)

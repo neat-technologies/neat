@@ -35,6 +35,7 @@ import {
   TransitiveDependenciesResultSchema,
   fileId,
   frontierEdgeId,
+  isAgentSessionNodeId,
   isDependencyNodeId,
   parseSymbolId,
 } from '@neat.is/types'
@@ -187,7 +188,7 @@ function bestEdgeBySource(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.source) || isFrontierEdge(e) || isDependencyNodeId(e.source)) continue
+    if (isFrontierNode(graph, e.source) || isFrontierEdge(e) || isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
     const cur = best.get(e.source)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.source, e)
@@ -200,7 +201,7 @@ function bestEdgeByTarget(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.target) || isFrontierEdge(e) || isDependencyNodeId(e.target)) continue
+    if (isFrontierNode(graph, e.target) || isFrontierEdge(e) || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
     const cur = best.get(e.target)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.target, e)
@@ -1170,7 +1171,7 @@ export function getObservedDependencies(
       // CONTAINS is structural ownership, never a runtime dependency. An edge into
       // the dependency layer (a file importing a package, ADR-274) isn't one of the
       // system's own dependencies either.
-      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target)) continue
+      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       if (e.provenance === Provenance.OBSERVED) {
         if (edgeEnv(e) !== env) continue
         if (!seenEdge.has(e.id)) {
@@ -1329,8 +1330,9 @@ export function nodeContext(
       // carries no observed traffic and must not feed classification context.
       if (isFrontierEdge(e)) continue
       // Nor does the dependency layer (ADR-274): a package's code is answered by
-      // the security card, and classification reads the same without it.
-      if (isDependencyNodeId(e.source)) continue
+      // the security card, and classification reads the same without it. The
+      // agent-session layer (ADR-287) is excluded the same way.
+      if (isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
       errorsFromCallers += e.signal?.errorCount ?? 0
       inboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true
@@ -1357,7 +1359,7 @@ export function nodeContext(
         continue
       }
       if (isFrontierEdge(e)) continue
-      if (isDependencyNodeId(e.target)) continue
+      if (isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       outboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.type === EdgeType.CALLS) outboundErrors += e.signal?.errorCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true

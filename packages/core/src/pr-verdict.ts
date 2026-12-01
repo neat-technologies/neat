@@ -76,7 +76,10 @@ export interface PrVerdictRequest {
   headSha: string
   /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
   cloneUrl: string
-  /** Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. */
+  /**
+   * Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. Both
+   * clones are extracted at the repo root, so repo-relative is also graph-relative here.
+   */
   changedFiles?: string[]
   tone?: 'loud' | 'professional'
 }
@@ -457,7 +460,11 @@ export interface GateVerdictInput {
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
   const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
-  const introducedVulns = input.securityDiff?.introduced ?? []
+  // A card whose every call site fails the fix's option precondition is shown, never a
+  // gate fail (security-card.md §2d, ADR-292).
+  const introducedVulns = (input.securityDiff?.introduced ?? []).filter(
+    (e) => e.after?.reachability.level !== 'precondition-unmet',
+  )
 
   const blastRadius: GateCondition = {
     name: 'blast-radius',
@@ -612,3 +619,4 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     extra,
   })
 }
+
