@@ -80,7 +80,16 @@ function wrapSocketIoOn(kit: FacadeKit, proto: SocketProto | undefined): void {
           const frame = kit.pickUserFrame(new Error().stack)
           if (frame) {
             const emitter = this
+            let fired = false
             const neatOnce = function __neatHandler(this: unknown, ...largs: unknown[]) {
+              // Fire once even if the detach below does not take. Under the full
+              // OTel preload we register through the instrumentation's patched
+              // `on`, so the emitter stores its wrapper, not neatOnce, and removing
+              // neatOnce by identity matches nothing; without this guard the
+              // handler would run on every later emit. The wrapper then leaks the
+              // same way the upstream `on`-wrap leaks (#1874).
+              if (fired) return undefined
+              fired = true
               if (originalRemove) {
                 try {
                   originalRemove.call(emitter, ev, neatOnce)
