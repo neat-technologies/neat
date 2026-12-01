@@ -4,6 +4,7 @@ import JavaScript from 'tree-sitter-javascript'
 import { parseCommitPatch } from '../src/advisories/fixdiff.js'
 import { readFixPreconditions } from '../src/advisories/option-guards.js'
 import { callOptionsOf, optionParamIndexAt } from '../src/extract/dependency-symbols/call-options.js'
+import { sanitizePatch, sanitizeSrc } from './helpers/sanitize-shape.js'
 
 // ADR-292 tier 1: the option guards a fix commit's changed code runs under, read from
 // the patch placed in the release, and the options a call site passes.
@@ -84,6 +85,57 @@ describe('readFixPreconditions', () => {
   it('returns undefined when no hunk lands in package source', () => {
     const p = parseCommitPatch(patch('@@ -1,1 +1,1 @@\n-a\n+b').replace(/lib\/parse\.js/g, 'README.md'))
     expect(readFixPreconditions(new Map([['lib/parse.js', vulnerable]]), new Map(), p, isSource)).toBeUndefined()
+  })
+})
+
+const g = (key: string, kind: string, value?: unknown) => ({ key, test: value === undefined ? { kind } : { kind, value } })
+
+describe('readFixPreconditions, tier 2', () => {
+  const read = (src: string) => readFixPreconditions(new Map([['index.js', src]]), new Map([['index.js', src.replace('out += html.text;', 'out += escape(html.text);')]]), sanitizePatch(), isSource)
+
+  it('reads a local helper through a pinned literal into list tests, with list defaults', () => {
+    const pre = read(sanitizeSrc)
+    const mode = ['discard', 'completelyDiscard']
+    const expected = [
+      ...mode.map((m) => [g('allowedTags', 'equals', false), g('disallowedTagsMode', 'equals', m)]),
+      ...['textarea', 'xmp'].flatMap((t) => mode.map((m) => [g('allowedTags', 'includes', t), g('disallowedTagsMode', 'equals', m)])),
+    ]
+    expect(pre?.hunks).toHaveLength(expected.length)
+    for (const e of expected) expect(pre?.hunks).toContainEqual(e)
+    expect(pre?.defaults).toEqual({ allowedTags: ['b', 'i', 'p'], disallowedTagsMode: 'discard' })
+  })
+
+  // Any write after the pinning condition drops the pin, even one past the changed
+  // line: a loop could carry it back.
+  it('drops a pin when the local is written to after the condition that pins it', () => {
+    const src = sanitizeSrc
+      .replace('  return out;', '  tag = html.other;\n  return out;')
+      .replace('const tag = html.tag;', 'let tag = html.tag;')
+    const pre = read(src)
+    expect(pre).toBeDefined()
+    expect(pre?.hunks.some((h) => h.some((x) => x.test.kind === 'includes'))).toBe(false)
+  })
+
+  it('does not read a helper that is not a const one-expression function', () => {
+    const pre = read(sanitizeSrc.replace('const tagAllowed = function', 'let tagAllowed = function'))
+    expect(pre?.hunks.some((h) => h.some((x) => x.key === 'allowedTags'))).toBe(false)
+  })
+
+  it('does not read a helper whose parameter is named like options, or one a parameter shadows', () => {
+    const named = read(sanitizeSrc.replace('const tagAllowed = function (name) {', 'const tagAllowed = function (opts) {').replace('indexOf(name)', 'indexOf(opts)'))
+    expect(named?.hunks.some((h) => h.some((x) => x.key === 'allowedTags'))).toBe(false)
+    const shadowed = read(
+      sanitizeSrc
+        .replace('  let out = "";', '  return (function (tagAllowed) {\n  let out = "";')
+        .replace('  return out;\n}', '  return out;\n  })(() => true);\n}'),
+    )
+    expect(shadowed).toBeDefined()
+    expect(shadowed?.hunks.some((h) => h.some((x) => x.key === 'allowedTags'))).toBe(false)
+  })
+
+  it('reads a list default only when every member is a literal', () => {
+    const pre = read(sanitizeSrc.replace("allowedTags: ['b', 'i', 'p'],", "allowedTags: ['b', extra],"))
+    expect(pre?.defaults.allowedTags).toBe('?')
   })
 })
 

@@ -11,11 +11,18 @@ import TypeScript from 'tree-sitter-typescript'
 // those branches from the vulnerable release, the code the installed version runs,
 // so a call site's options can later be checked against them.
 //
-// Tier 1 only: a condition on an option property (`options.comma`,
-// `this.options.name`), or on a local assigned from one in the same function
-// (`const { group_columns_by_name } = options`, `const x = options.x`). Helper calls
-// (`tagAllowed(tag)`), numeric limits and argument values are not read here. A hunk
-// with no such guard leaves the advisory ungated: it can trigger with any options.
+// Tier 1: a condition on an option property (`options.comma`, `this.options.name`),
+// or on a local assigned from one in the same function (`const { group_columns_by_name }
+// = options`, `const x = options.x`). Tier 2 (sanitize-html's GHSA-jxwj shape):
+// - a call to a local one-expression helper is read through its body, so
+//   `tagAllowed(tag)` with `tagAllowed = n => options.allowedTags === false ||
+//   (options.allowedTags || []).indexOf(n) > -1` reads as that disjunction;
+// - a sibling `tag === 'textarea' || tag === 'xmp'` pins the helper's argument, one
+//   alternative per literal, so the test becomes `allowedTags` includes "textarea";
+// - an `||` of option tests is kept as alternatives rather than dropped.
+// A condition is read as an OR of conjunctions; anything it can't read counts as
+// true, which only widens when the code runs. Numeric limits and argument values are
+// not read. A hunk with no guard leaves the advisory ungated.
 
 // One file of a fix commit's patch (fixdiff.ts parseCommitPatch's shape, kept
 // structural here so fixdiff.ts can carry FixPreconditions without a cycle).
@@ -31,20 +38,28 @@ export type OptionTest =
   | { kind: 'falsy' }
   | { kind: 'equals'; value: OptionLiteral }
   | { kind: 'notEquals'; value: OptionLiteral }
+  // The option is a list holding `value` (`(options.k || []).indexOf(v) > -1`, `options.k.includes(v)`).
+  | { kind: 'includes'; value: OptionLiteral }
+  | { kind: 'notIncludes'; value: OptionLiteral }
 
 export interface OptionGuard {
   key: string
   test: OptionTest
 }
 
+// A library default: a literal, a list of literals, or '?' when it isn't one.
+export type OptionDefault = OptionLiteral | OptionLiteral[] | '?'
+
 export interface FixPreconditions {
-  // One conjunction per changed hunk of package source: every guard in it must hold
-  // for that hunk's code to run. The advisory's changed code runs when any hunk's
-  // conjunction holds. An empty conjunction means that hunk is ungated.
+  // Conjunctions, one or more per changed hunk of package source: a hunk's code runs
+  // only when one of its conjunctions holds (every guard in it), and the advisory's
+  // changed code runs when any conjunction holds. An empty conjunction means a hunk
+  // is ungated.
   hunks: OptionGuard[][]
   // The library's defaults for the guarded keys, read from the vulnerable release:
-  // a literal, '?' when the default isn't a literal, absent when none was found.
-  defaults: Record<string, OptionLiteral | '?'>
+  // a literal or a list of literals, '?' when the default isn't one, absent when none
+  // was found.
+  defaults: Record<string, OptionDefault>
 }
 
 const GRAMMARS: Record<string, unknown> = {
@@ -59,6 +74,8 @@ const GRAMMARS: Record<string, unknown> = {
 // Names that hold a caller's options object inside a library.
 const OPTION_OBJECTS = /^(?:options|opts|option|config|cfg|settings|o|_options|_opts)$/
 const MAX_HUNKS = 40
+// Alternatives one condition may expand to. Past this it reads as true (ungated).
+const MAX_ALTERNATIVES = 16
 
 function parse(file: string, content: string): Parser.SyntaxNode | null {
   const grammar = GRAMMARS[path.extname(file)]
@@ -197,6 +214,10 @@ function negate(g: OptionGuard): OptionGuard | null {
       return { key: g.key, test: { kind: 'notEquals', value: g.test.value } }
     case 'notEquals':
       return { key: g.key, test: { kind: 'equals', value: g.test.value } }
+    case 'includes':
+      return { key: g.key, test: { kind: 'notIncludes', value: g.test.value } }
+    case 'notIncludes':
+      return { key: g.key, test: { kind: 'includes', value: g.test.value } }
   }
 }
 
@@ -213,18 +234,216 @@ function nodeAtRow(root: Parser.SyntaxNode, row: number): Parser.SyntaxNode {
 
 const guardKey = (g: OptionGuard) => `${g.key}\u0000${JSON.stringify(g.test)}`
 
-// Every option guard the code at `row` sits under, walking out to the top.
-function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[] {
-  let node: Parser.SyntaxNode | null = nodeAtRow(root, row)
-  const out: OptionGuard[] = []
-  let localsCache: Map<string, string> | null = null
-  const localsFor = (n: Parser.SyntaxNode): Map<string, string> => {
-    if (localsCache) return localsCache
-    let fn: Parser.SyntaxNode | null = n
-    while (fn && !/^(function_declaration|function_expression|function|arrow_function|method_definition|generator_function_declaration)$/.test(fn.type)) fn = fn.parent
-    localsCache = fn ? optionLocals(fn) : new Map()
-    return localsCache
+// A condition read as an OR of alternatives. Each alternative is a conjunction of
+// option guards, plus pins: locals a sibling conjunct fixes to a literal
+// (`tag === 'textarea'`). An `includes` test on a local (`tagAllowed(tag)`) waits for
+// its pin, and is dropped when none comes. `TRUE` is an alternative with nothing in
+// it: the code runs whatever the options are.
+type PendingGuard = { key: string; test: { kind: 'includes' | 'notIncludes'; local: string } }
+interface Alternative {
+  guards: (OptionGuard | PendingGuard)[]
+  pins: Record<string, OptionLiteral>
+}
+type Dnf = Alternative[]
+const TRUE = (): Dnf => [{ guards: [], pins: {} }]
+const isTrue = (d: Dnf) => d.some((a) => a.guards.length === 0 && Object.keys(a.pins).length === 0)
+const one = (g: OptionGuard | PendingGuard): Dnf => [{ guards: [g], pins: {} }]
+
+function and(a: Dnf, b: Dnf): Dnf {
+  const out: Dnf = []
+  for (const x of a) {
+    for (const y of b) {
+      const pins = { ...x.pins }
+      let clash = false
+      for (const [k, v] of Object.entries(y.pins)) {
+        if (k in pins && pins[k] !== v) clash = true
+        pins[k] = v
+      }
+      // Two different literals pinned on one local can't both hold.
+      if (!clash) out.push({ guards: [...x.guards, ...y.guards], pins })
+    }
   }
+  if (out.length > MAX_ALTERNATIVES) return TRUE()
+  return out
+}
+
+function or(a: Dnf, b: Dnf): Dnf {
+  if (isTrue(a) || isTrue(b)) return TRUE()
+  const out = [...a, ...b]
+  return out.length > MAX_ALTERNATIVES ? TRUE() : out
+}
+
+const FUNCTION_TYPES = /^(function_declaration|function_expression|function|arrow_function|method_definition|generator_function_declaration)$/
+
+// What a helper's parameter stands for at one call: a literal, or a caller's local.
+type Arg = { literal: OptionLiteral } | { local: string }
+
+interface ReadContext {
+  locals: Map<string, string>
+  // Inside a helper's body: its parameters, mapped to the call's arguments.
+  params: Map<string, Arg | null> | null
+  // The node a helper is looked up from.
+  at: Parser.SyntaxNode
+  // Whether pins may be read here (only inside the changed row's own function).
+  pins: boolean
+}
+
+// A value standing in for a list member or a compared value: a literal or a local.
+function argOf(n: Parser.SyntaxNode | null, ctx: ReadContext): Arg | null {
+  if (!n) return null
+  if (n.type === 'parenthesized_expression' && n.namedChildren.length === 1) return argOf(n.namedChildren[0]!, ctx)
+  if (n.type === 'identifier' && n.text !== 'undefined') {
+    if (ctx.params) return ctx.params.get(n.text) ?? null
+    return ctx.locals.has(n.text) ? null : { local: n.text }
+  }
+  const lit = literalOf(n)
+  return lit === '?' ? null : { literal: lit }
+}
+
+// The option list a `.indexOf` / `.includes` is called on: `options.k`, `(options.k || [])`.
+function listKeyOf(n: Parser.SyntaxNode | null, ctx: ReadContext): string | null {
+  if (!n) return null
+  if (n.type === 'parenthesized_expression' && n.namedChildren.length === 1) return listKeyOf(n.namedChildren[0]!, ctx)
+  if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '||') {
+    const r = n.childForFieldName('right')
+    if (r?.type !== 'array' || r.namedChildren.length !== 0) return null
+    return listKeyOf(n.childForFieldName('left'), ctx)
+  }
+  if (n.type === 'identifier' && !ctx.params) return ctx.locals.get(n.text) ?? null
+  return optionKeyOf(n)
+}
+
+// `<list>.indexOf(x) > -1` and its spellings, or `<list>.includes(x)`: the list's key
+// and x. `positive` is false for `=== -1` and `< 0`.
+function membershipOf(n: Parser.SyntaxNode, ctx: ReadContext): { key: string; arg: Arg; positive: boolean } | null {
+  const callOf = (c: Parser.SyntaxNode | null, method: string) => {
+    if (c?.type !== 'call_expression') return null
+    const fn = c.childForFieldName('function')
+    if (fn?.type !== 'member_expression' || fn.childForFieldName('property')?.text !== method) return null
+    const args = c.childForFieldName('arguments')?.namedChildren.filter((x) => x.type !== 'comment') ?? []
+    if (args.length !== 1) return null
+    const key = listKeyOf(fn.childForFieldName('object'), ctx)
+    const arg = argOf(args[0]!, ctx)
+    return key && arg ? { key, arg } : null
+  }
+  const inc = callOf(n, 'includes')
+  if (inc) return { ...inc, positive: true }
+  if (n.type !== 'binary_expression') return null
+  const op = n.childForFieldName('operator')?.text
+  const idx = callOf(n.childForFieldName('left'), 'indexOf')
+  const r = n.childForFieldName('right')?.text.replace(/\s+/g, '')
+  if (!idx || !op || r === undefined) return null
+  if ((op === '>' && r === '-1') || (op === '!==' && r === '-1') || (op === '!=' && r === '-1') || (op === '>=' && r === '0')) return { ...idx, positive: true }
+  if ((op === '===' && r === '-1') || (op === '==' && r === '-1') || (op === '<' && r === '0')) return { ...idx, positive: false }
+  return null
+}
+
+// A local one-expression helper the name is bound to where it's called: `const f =
+// function (a) { return EXPR }`, `const f = (a) => EXPR`, or `function f(a) { return
+// EXPR }`. Its parameters and that expression, or null.
+function helperAt(at: Parser.SyntaxNode, name: string): { params: string[]; body: Parser.SyntaxNode } | null {
+  const shape = (fn: Parser.SyntaxNode | null) => {
+    if (!fn || !FUNCTION_TYPES.test(fn.type)) return null
+    const ps = fn.childForFieldName('parameters') ?? fn.childForFieldName('parameter')
+    if (!ps) return null
+    const params = ps.type === 'identifier' ? [ps.text] : ps.namedChildren.filter((c) => c.type !== 'comment').map((c) => (c.type === 'identifier' ? c.text : ''))
+    // A parameter named like options would read as the caller's options: not read.
+    if (params.some((p) => !p || OPTION_OBJECTS.test(p))) return null
+    const body = fn.childForFieldName('body')
+    if (!body) return null
+    if (body.type !== 'statement_block') return { params, body }
+    const stmts = body.namedChildren.filter((c) => c.type !== 'comment')
+    const ret = stmts.length === 1 && stmts[0]!.type === 'return_statement' ? stmts[0]!.namedChildren[0] : null
+    return ret ? { params, body: ret } : null
+  }
+  for (let scope: Parser.SyntaxNode | null = at.parent; scope; scope = scope.parent) {
+    // A function between here and the helper whose parameter has its name shadows it.
+    if (FUNCTION_TYPES.test(scope.type)) {
+      const ps = scope.childForFieldName('parameters') ?? scope.childForFieldName('parameter')
+      if (ps && new RegExp(`(^|[^\\w$])${name.replace(/\$/g, '\\$')}([^\\w$]|$)`).test(ps.text)) return null
+    }
+    if (scope.type !== 'statement_block' && scope.type !== 'program') continue
+    for (const st of scope.namedChildren) {
+      if (st.type === 'function_declaration' && st.childForFieldName('name')?.text === name) return shape(st)
+      if (st.type !== 'lexical_declaration' || !st.text.startsWith('const')) continue
+      for (const d of st.namedChildren) {
+        if (d.type === 'variable_declarator' && d.childForFieldName('name')?.text === name) return shape(d.childForFieldName('value'))
+      }
+    }
+  }
+  return null
+}
+
+// A condition as an OR of conjunctions. What isn't read counts as true.
+function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
+  if (n.type === 'parenthesized_expression' && n.namedChildren.length === 1) return dnfOf(n.namedChildren[0]!, ctx, depth)
+  if (n.type === 'binary_expression') {
+    const op = n.childForFieldName('operator')?.text
+    const l = n.childForFieldName('left')
+    const r = n.childForFieldName('right')
+    if (op === '&&' && l && r) return and(dnfOf(l, ctx, depth), dnfOf(r, ctx, depth))
+    if (op === '||' && l && r) return or(dnfOf(l, ctx, depth), dnfOf(r, ctx, depth))
+  }
+  const member = membershipOf(n, ctx)
+  if (member) {
+    const kind = member.positive ? ('includes' as const) : ('notIncludes' as const)
+    if ('literal' in member.arg) {
+      const value = member.arg.literal
+      return one({ key: member.key, test: member.positive ? { kind: 'includes', value } : { kind: 'notIncludes', value } })
+    }
+    return ctx.pins ? one({ key: member.key, test: { kind, local: member.arg.local } }) : TRUE()
+  }
+  // A pin: a local (or a helper parameter standing for one) compared to a literal.
+  if (n.type === 'binary_expression' && (n.childForFieldName('operator')?.text === '===' || n.childForFieldName('operator')?.text === '==')) {
+    const l = n.childForFieldName('left')
+    const r = n.childForFieldName('right')
+    for (const [a, b] of [[l, r], [r, l]] as const) {
+      if (a?.type !== 'identifier') continue
+      const arg = argOf(a, ctx)
+      const lit = literalOf(b)
+      if (arg && 'local' in arg && lit !== '?' && ctx.pins) return [{ guards: [], pins: { [arg.local]: lit } }]
+    }
+  }
+  // A local helper's body, one level deep, with its parameters bound to the arguments.
+  if (n.type === 'call_expression' && depth === 0 && !ctx.params) {
+    const fn = n.childForFieldName('function')
+    const helper = fn?.type === 'identifier' ? helperAt(ctx.at, fn.text) : null
+    if (helper) {
+      const args = n.childForFieldName('arguments')?.namedChildren.filter((c) => c.type !== 'comment') ?? []
+      const params = new Map(helper.params.map((p, i) => [p, args[i] ? argOf(args[i]!, ctx) : { literal: null }] as const))
+      return dnfOf(helper.body, { ...ctx, params, locals: new Map() }, depth + 1)
+    }
+  }
+  const g = ctx.params && n.type === 'identifier' ? null : guardOf(n, ctx.locals)
+  return g ? one(g) : TRUE()
+}
+
+// Pins a local can be trusted for: none written to it between the condition that pins
+// it and the changed row would make it stand for something else.
+function assignedAfter(fn: Parser.SyntaxNode | null, local: string, from: number): boolean {
+  if (!fn) return true
+  const stack = [fn]
+  while (stack.length) {
+    const n = stack.pop()!
+    if (n.startIndex > from && (n.type === 'assignment_expression' || n.type === 'augmented_assignment_expression' || n.type === 'update_expression')) {
+      const target = n.childForFieldName('left') ?? n.childForFieldName('argument')
+      if (target?.type === 'identifier' && target.text === local) return true
+    }
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return false
+}
+
+// Every option guard the code at `row` sits under, walking out to the top, as
+// alternatives: the code runs only when one of them holds. `[[]]` when it's ungated.
+function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
+  let node: Parser.SyntaxNode | null = nodeAtRow(root, row)
+  let own: Parser.SyntaxNode | null = node
+  while (own && !FUNCTION_TYPES.test(own.type)) own = own.parent
+  const locals = own ? optionLocals(own) : new Map<string, string>()
+  const inOwn = (n: Parser.SyntaxNode) => !!own && n.startIndex >= own.startIndex && n.endIndex <= own.endIndex
+  let acc = TRUE()
+  let earliest = Number.MAX_SAFE_INTEGER
   let child: Parser.SyntaxNode | null = null
   for (; node; child = node, node = node.parent) {
     if (node.type !== 'if_statement' && node.type !== 'ternary_expression') continue
@@ -235,29 +454,49 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[] {
     const inCons = cons && child.startIndex >= cons.startIndex && child.endIndex <= cons.endIndex
     const inAlt = alt && child.startIndex >= alt.startIndex && child.endIndex <= alt.endIndex
     const inCond = child.startIndex >= cond.startIndex && child.endIndex <= cond.endIndex
+    const ctx: ReadContext = { locals, params: null, at: node, pins: inOwn(node) }
     if (inCond) {
       // A changed line inside the condition runs only after the `&&` conjuncts to
       // its left held (short-circuit), so those still guard it.
-      const locals = localsFor(node)
       for (const c of conjuncts(cond)) {
         if (c.endPosition.row >= row) break
-        const g = guardOf(c, locals)
-        if (g) out.push(g)
+        acc = and(acc, dnfOf(c, ctx))
       }
+      earliest = Math.min(earliest, cond.startIndex)
       continue
     }
     if (!inCons && !inAlt) continue
-    const locals = localsFor(node)
-    const parts = conjuncts(cond).map((c) => guardOf(c, locals))
+    earliest = Math.min(earliest, cond.startIndex)
     if (inCons) {
-      for (const g of parts) if (g) out.push(g)
-    } else if (parts.length === 1 && parts[0]) {
+      acc = and(acc, dnfOf(cond, ctx))
+    } else {
       // In the else branch, only a single-option condition says anything: its negation.
-      const n = negate(parts[0])
-      if (n) out.push(n)
+      const parts = conjuncts(cond).map((c) => guardOf(c, locals))
+      const n = parts.length === 1 && parts[0] ? negate(parts[0]) : null
+      if (n) acc = and(acc, one(n))
     }
   }
-  return out
+  // Resolve pending tests through the pins; a pin on a local written to after its
+  // condition is dropped, and a test left without a pin is dropped.
+  const out = new Map<string, OptionGuard[]>()
+  for (const a of acc) {
+    const guards: OptionGuard[] = []
+    for (const g of a.guards) {
+      if (!('local' in g.test)) {
+        guards.push(g as OptionGuard)
+        continue
+      }
+      const local = g.test.local
+      if (!(local in a.pins) || assignedAfter(own, local, earliest)) continue
+      const value = a.pins[local]!
+      guards.push({ key: g.key, test: g.test.kind === 'includes' ? { kind: 'includes', value } : { kind: 'notIncludes', value } })
+    }
+    if (guards.length === 0) return [[]]
+    const uniq = [...new Map(guards.map((g) => [guardKey(g), g])).values()]
+    out.set(uniq.map(guardKey).sort().join('\u0001'), uniq)
+  }
+  // Every alternative clashed: the reading is off somewhere, so claim nothing.
+  return out.size === 0 ? [[]] : [...out.values()]
 }
 
 // Where a block of lines sits in a file, compared trimmed. -1 when it isn't there.
@@ -315,10 +554,12 @@ function postImageRows(content: string, hunk: string[]): number[] | null {
   return rows.length > 0 ? rows : null
 }
 
-// The guard of a hunk: what every changed line sits under. A changed `if` line whose
+// The guard of a hunk: what its changed lines sit under. A changed `if` line whose
 // body holds other changed lines is a new or rewritten branch header; its body's
-// lines carry the guard, so it doesn't count on its own.
-function hunkGuard(root: Parser.SyntaxNode, rows: number[]): OptionGuard[] {
+// lines carry the guard, so it doesn't count on its own. When every line reads as one
+// conjunction, the guards common to all of them; otherwise every line's alternatives,
+// since the hunk's code runs when any line's does.
+function hunkGuard(root: Parser.SyntaxNode, rows: number[]): OptionGuard[][] {
   const rowSet = new Set(rows)
   // A blank line, or one that only closes a block, carries no behaviour.
   const text = root.text.split('\n')
@@ -336,13 +577,24 @@ function hunkGuard(root: Parser.SyntaxNode, rows: number[]): OptionGuard[] {
     }
     return true
   })
-  let common: Map<string, OptionGuard> | null = null
-  for (const row of effective.length > 0 ? effective : behavioural.length > 0 ? behavioural : rows) {
-    const here = new Map(guardsAt(root, row).map((g) => [guardKey(g), g]))
-    if (common === null) common = here
-    else for (const k of [...common.keys()]) if (!here.has(k)) common.delete(k)
+  const perRow = (effective.length > 0 ? effective : behavioural.length > 0 ? behavioural : rows).map((row) => guardsAt(root, row))
+  if (perRow.every((alts) => alts.length === 1)) {
+    let common: Map<string, OptionGuard> | null = null
+    for (const [conj] of perRow) {
+      const here = new Map(conj!.map((g) => [guardKey(g), g]))
+      if (common === null) common = here
+      else for (const k of [...common.keys()]) if (!here.has(k)) common.delete(k)
+    }
+    return [[...(common ?? new Map()).values()]]
   }
-  return [...(common ?? new Map()).values()]
+  const all = new Map<string, OptionGuard[]>()
+  for (const alts of perRow) {
+    for (const conj of alts) {
+      if (conj.length === 0) return [[]]
+      all.set(conj.map(guardKey).sort().join('\u0001'), conj)
+    }
+  }
+  return [...all.values()]
 }
 
 function hunksOf(text: string): string[][] {
@@ -361,13 +613,26 @@ function samePath(repoPath: string, file: string): boolean {
   return repoPath === file || repoPath.endsWith(`/${file}`)
 }
 
+// A default's value: a literal, or an array of nothing but literals.
+function defaultOf(node: Parser.SyntaxNode | null): OptionDefault {
+  if (node?.type !== 'array') return literalOf(node)
+  const items: OptionLiteral[] = []
+  for (const c of node.namedChildren) {
+    if (c.type === 'comment') continue
+    const v = literalOf(c)
+    if (v === '?') return '?'
+    items.push(v)
+  }
+  return items
+}
+
 // Defaults for `keys` in the vulnerable release: a property of an object literal
 // bound to a name that says default (`defaults`, `DEFAULT_OPTIONS`, `defaultOpts`).
-function defaultsFor(files: Map<string, string>, keys: Set<string>, isSource: (relPath: string) => boolean): Record<string, OptionLiteral | '?'> {
-  const out: Record<string, OptionLiteral | '?'> = {}
+function defaultsFor(files: Map<string, string>, keys: Set<string>, isSource: (relPath: string) => boolean): Record<string, OptionDefault> {
+  const out: Record<string, OptionDefault> = {}
   if (keys.size === 0) return out
   // A literal default wins over a non-literal one found elsewhere ('?').
-  const set = (key: string, v: OptionLiteral | '?') => {
+  const set = (key: string, v: OptionDefault) => {
     if (!(key in out) || (out[key] === '?' && v !== '?')) out[key] = v
   }
   for (const [file, content] of files) {
@@ -404,7 +669,7 @@ function defaultsFor(files: Map<string, string>, keys: Set<string>, isSource: (r
             const k = p.childForFieldName('key')
             const keyText = k ? k.text.replace(/^['"]|['"]$/g, '') : ''
             if (!keys.has(keyText)) continue
-            set(keyText, literalOf(p.childForFieldName('value')))
+            set(keyText, defaultOf(p.childForFieldName('value')))
           }
         }
       }
@@ -477,7 +742,7 @@ export function readFixPreconditions(
         continue
       }
       placedAny = true
-      hunks.push(hunkGuard(placed.root, placed.rows))
+      hunks.push(...hunkGuard(placed.root, placed.rows))
     }
   }
   if (!placedAny) return undefined

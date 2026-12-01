@@ -121,6 +121,25 @@ function mutated(scope: Parser.SyntaxNode, name: string): boolean {
   return false
 }
 
+const LIST_MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'copyWithin'])
+
+// Whether a const array's members can change in `scope`: written to as `mutated` says,
+// a mutating method called on it, or handed to a call that could do either.
+function listTouched(scope: Parser.SyntaxNode, name: string): boolean {
+  if (mutated(scope, name)) return true
+  const stack: Parser.SyntaxNode[] = [scope]
+  while (stack.length) {
+    const n = stack.pop()!
+    if (n.type === 'identifier' && n.text === name) {
+      const p = n.parent
+      if (p?.type === 'arguments') return true
+      if (p?.type === 'member_expression' && p.childForFieldName('object')?.id === n.id && LIST_MUTATORS.has(p.childForFieldName('property')?.text ?? '')) return true
+    }
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return false
+}
+
 // The const object an identifier names where it is used, or null for anything else.
 function constObjectAt(ident: Parser.SyntaxNode): Parser.SyntaxNode | null {
   const b = resolveBinding(ident, ident.text)
@@ -156,7 +175,9 @@ function literal(node: Parser.SyntaxNode, depth = 0): CallOptionValue {
       if (depth > 0) return { nonLiteral: 'expression' }
       // A same-scope const primitive or array is followed once.
       const b = resolveBinding(n, n.text)
-      if (b.kind === 'const' && (b.value.type === 'array' || LITERAL_ARG.has(b.value.type))) return literal(b.value, depth + 1)
+      if (b.kind === 'const' && LITERAL_ARG.has(b.value.type)) return literal(b.value, depth + 1)
+      // A const array is followed only when nothing can change what it holds.
+      if (b.kind === 'const' && b.value.type === 'array' && !listTouched(b.scope, n.text)) return literal(b.value, depth + 1)
       return { nonLiteral: 'expression' }
     }
     default:
