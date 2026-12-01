@@ -7662,14 +7662,18 @@ describe('Publish system contract (ADR-052)', () => {
 
   it('publish workflow no longer references the removed @neat.is/web package (ADR-289)', () => {
     // The local web UI was removed in 0.13.0. A lingering `packages/web` entry
-    // in the lockstep check or the publish loop fails a real tag publish with
-    // ENOENT before anything ships, so the workflow must not name it.
+    // in the lockstep check, a publish loop, or an e2e pack loop fails a real
+    // tag publish or an e2e run with ENOENT, so no automation may name it.
     const yml = readFileSync(join(REPO_ROOT, '.github/workflows/publish.yml'), 'utf8')
     expect(yml).not.toContain('packages/web')
     expect(yml).not.toContain("'web'")
     expect(yml).not.toContain('@neat.is/web')
     const sh = readFileSync(join(REPO_ROOT, 'scripts/publish.sh'), 'utf8')
     expect(sh).not.toContain('packages/web')
+    const winYml = readFileSync(join(REPO_ROOT, '.github/workflows/e2e-windows.yml'), 'utf8')
+    expect(winYml).not.toContain('packages/web')
+    const releaseSh = readFileSync(join(REPO_ROOT, 'e2e/release/run.sh'), 'utf8')
+    expect(releaseSh).not.toContain('packages/web')
   })
 
   it('local publish script encodes the canonical dependency order (ADR-052 #4)', () => {
