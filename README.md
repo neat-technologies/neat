@@ -5,15 +5,22 @@
 [![Release](https://img.shields.io/github/v/release/NEAT-Technologies/Neat)](https://github.com/NEAT-Technologies/Neat/releases)
 [![Website](https://img.shields.io/badge/website-neat.is-black)](https://neat.is)
 
-Agents are not good at investigation, and they are not good at reasoning. Given the right context, they are very good at writing code. NEAT does the investigation and the reasoning, so your agent can do the coding.
+**NEAT is the gate between your agents and your users that allows them to ship code autonomously without your review.**
 
-The clearest example is the **incident card**. When something in your system fails, NEAT assembles one work order for it: where the failure is (down to the file and line when the runtime recorded one), the chain of what caused it, everything a fix will reach, the architectural rules that govern that code, and where the code and production disagree. Every claim carries how NEAT knows it — read from source, seen at runtime, or inferred — and nothing is guessed: a cause NEAT can't reach is left blank, not filled in. The agent reads the card and writes the fix, instead of grepping files and guessing at the cause.
+An agent proposes a change; NEAT runs the gate on it and returns one verdict, so a change that would make something worse does not reach your users. The gate runs the same way in three places:
 
-How NEAT does the investigation: it keeps a live graph of your running system. The real things in it are nodes — files and the symbols inside them, services, databases, routes, config, and infrastructure — joined by edges that each record how NEAT learned them: `EXTRACTED` from source, `OBSERVED` from OpenTelemetry, `INFERRED` by the stitcher that bridges gaps, `STALE` when the runtime stopped confirming an edge, and `FRONTIER` for a staged proposal. Fusion joins what the code declares to what production does at the same grain — file and line, symbol, host, database table — and those joins are where the answers are. The graph is deterministic and calls no LLM anywhere in the product: method, not model.
+- **Locally.** `neat gate` gives one verdict and one exit code for a change, comparing it against its base.
+- **As a GitHub check.** [neat-action](./packages/action) runs the gate on a pull request, and can merge it on a pass when you ask it to.
+- **As an agent hook.** The gate runs before an agent pushes or merges, and says so loudly when a change does not pass.
 
-Every NEAT capability is a read of that one graph, not a layer on top of it — root cause, blast radius, dependencies, the divergence between code and production, policy checks, incidents, and grades. When you are working a task of your own, ask the graph first — incidents, divergences, root cause, blast radius, dependencies — before you grep. The incident card above is the one NEAT hands you when it finds a failure worth it, not something you fetch.
+The gate is built on four things NEAT does with one live graph of your system:
 
-NEAT is in active development. Capability ships as patch releases on the `npx neat.is` surface; see [open issues](https://github.com/NEAT-Technologies/Neat/issues) for what's on deck.
+1. **Automated QA with Sandboxing.** The gate checks that a change's tests pass before it counts as safe; a check that could not run is a fail, never a silent pass.
+2. **Maths (Formal Verification, Heuristic Analysis).** The gate's properties are proven over NEAT's graph in Lean (ADR-281), on top of the heuristic checks over blast radius and divergence.
+3. **Cybersecurity Checks.** The gate fails on a newly introduced known vulnerability. NEAT grades a dependency finding by whether a change reaches the code the fix changed, at function grain, and names the bump that clears it.
+4. **Omniscient Memory across your entire product (Reading Code, Runtime Telemetry, Agent Indexing & Logs).** One live graph fuses what your code declares with what your runtime does, at the same grain (file and line, symbol, host, table), so every check above reads one model rather than guessing. No LLM anywhere in the product.
+
+A visual view of the graph is the hosted dashboard; local NEAT is the terminal, the MCP server and the CLI. NEAT is in active development; see [open issues](https://github.com/NEAT-Technologies/Neat/issues) for what's on deck.
 
 ## One command
 
@@ -37,8 +44,8 @@ and gets the locus, the cause chain with per-hop provenance, the blast radius, t
 
 At the center of NEAT is **one live graph** of your system, fused from two streams into a single model you can query many ways:
 
-- **Static analysis** — tree-sitter over your source, `package.json`, and yaml / env config. Eleven languages parse to symbol grain: JavaScript, TypeScript, Python, Go, Ruby, PHP, C#, Java, Kotlin, Rust and C++. Routes and database calls are recognised in most of them; runtime-to-code fusion covers JavaScript, TypeScript and Python; outbound HTTP calls between services are read from JavaScript and TypeScript only, so other languages rely on runtime telemetry for cross-service edges. Every source file becomes a node; imports between them become edges; the calls each file makes to databases, queues, and external hosts are extracted from the code.
-- **Runtime telemetry** — OpenTelemetry spans, attributed back to the exact file and line that made the call. NEAT wires the instrumentation for you, so the runtime edge lands on the same file node the static edge does.
+- **Static analysis** — tree-sitter over your source, `package.json`, and yaml / env config. Eleven languages parse to symbol grain: JavaScript, TypeScript, Python, Go, Ruby, PHP, C#, Java, Kotlin, Rust and C++. Routes and database calls are recognised in most of them; runtime-to-code fusion covers JavaScript, TypeScript and Python; outbound HTTP calls between services are read from JavaScript, TypeScript and Go, so the remaining languages rely on runtime telemetry for cross-service edges. Every source file becomes a node; imports between them become edges; the calls each file makes to databases, queues, and external hosts are extracted from the code.
+- **Runtime telemetry** — OpenTelemetry spans, attributed back to the exact file and line that made the call. NEAT wires the instrumentation for you, so the runtime edge lands on the same file node the static edge does. On Linux, a Go service is attached by eBPF instead, with no source change (`neat attach go`, run as root).
 
 Both streams land on the same nodes, so the graph holds what your code *declares* and what your system *does* side by side. From there, the useful questions fall out of one model: what would break if this node dies (blast radius), what broke first (root cause), which architectural rules a change would violate (policies), and where declared intent and observed reality part ways (divergence). Same graph, different traversals.
 
