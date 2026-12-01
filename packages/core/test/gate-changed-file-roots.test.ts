@@ -59,3 +59,33 @@ describe('the gate counts a changed file only in its own service (#1854)', () =>
     expect(blast.detail).toMatch(/^1 file\(s\), 1 service\(s\)/)
   })
 })
+
+// The Action extracts at `scan-path` and matches `git diff` paths after re-basing them
+// onto it (pathsUnderScan in packages/action/src/graph.mjs). That re-basing holds only
+// because a service's repoPath is relative to the directory extracted, not the repo.
+describe('repoPath is relative to the directory extracted', () => {
+  const nested = {
+    'apps/web/package.json': JSON.stringify({ name: 'web', main: 'src/index.js' }),
+    'apps/web/src/index.js': 'module.exports = {}\n',
+    'apps/web-admin/package.json': JSON.stringify({ name: 'web-admin', main: 'src/index.js' }),
+    'apps/web-admin/src/index.js': 'module.exports = {}\n',
+  }
+  const repoPaths = async (dir: string): Promise<Record<string, string>> => {
+    const { makeGraph } = await import('../src/graph.js')
+    const { extractFromDirectory } = await import('../src/extract.js')
+    const g = makeGraph()
+    await extractFromDirectory(g, dir, { announce: false })
+    const out: Record<string, string> = {}
+    g.forEachNode((_id, a) => {
+      const n = a as { type?: string; name?: string; repoPath?: string }
+      if (n.type === 'ServiceNode' && n.name && n.repoPath !== undefined) out[n.name] = n.repoPath
+    })
+    return out
+  }
+
+  it('at scan-path=apps and scan-path=apps/web', async () => {
+    const root = await tree(nested)
+    expect(await repoPaths(path.join(root, 'apps'))).toEqual({ web: 'web', 'web-admin': 'web-admin' })
+    expect(await repoPaths(path.join(root, 'apps/web'))).toEqual({ web: '' })
+  })
+})
