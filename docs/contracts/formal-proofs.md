@@ -38,7 +38,7 @@ enforcement: [lint, review]
 | Gate verdict | `Gate.lean` | passed means every required condition ran and passed; non-required conditions never change it | n/a (a model theorem) |
 | No new policy violation | `Policy.lean` `check_sound` | every structural, provenance or ownership violation in head was one in base | the violating node, or the edge as a path, each confirmed by the kernel |
 | No call path | `Graph.lean` `no_path` | no path from start to target over the followed edge types | the path, checked by `isPath_reach` |
-| Stated conditions | `Conditions.lean` `holds_sound` | each condition's plain meaning over base and head | a witness for each refuted condition, confirmed by the kernel (section 6) |
+| Stated conditions | `Conditions.lean` `holds_sound` | each condition's plain meaning over base and head | a witness for each refuted condition, confirmed by the kernel (section 6, from the #1885 code PR) |
 
 `buildGateVerdict` is bound to the gate model by `test/formal-gate-conformance.test.ts` and the Lean-generated `test/fixtures/formal/gate-verdict.golden.json`, which CI regenerates and diffs.
 
@@ -95,7 +95,7 @@ A missing `--conditions` file is a usage error before anything runs, as before.
 
 **Types and ids.** `nodeType`, `edgeType` and `edgeTypes` are checked against NEAT's schema (`NodeType` and `EdgeType` in `@neat.is/types`), so a mistyped type is a malformed entry and never a vacuous pass. A real type that the repo happens not to have is fine: `no-new-node-of-type DatabaseNode` in a repo with no databases holds.
 
-A node id that neither base nor head has would otherwise hold or fail vacuously: a mistyped `no-path` target holds. So that condition is `unproven` and the condition is unknown, so the gate fails. The detail reads `condition 1: to service:admn is in neither base nor head`.
+A node id that neither base nor head has would otherwise hold or fail vacuously: a mistyped `no-path` target holds. So that condition is `unproven`, and `stated-conditions` is unknown, so the gate fails. The detail reads `condition 1: to service:admn is in neither base nor head`.
 
 **A witness for every refuted condition.** Each refuted condition carries a witness drawn from the head graph. A second kernel run confirms each claim the witness makes, as the policy counterexamples are confirmed (section 3). A witness the kernel does not confirm, or one NEAT can't build, leaves the condition `unproven`.
 
@@ -118,4 +118,4 @@ Witnesses carry node ids, edge types, files and lines, never source text, so the
 | `no-new-edge` | Remove these calls, or narrow the pattern if they are intended. |
 | `no-new-node-of-type` | Remove these, or drop the condition if adding them is intended. |
 
-An `unproven` condition says why: a missing toolchain (section 1), a timeout, a proof Lean did not accept, or a node or type that neither graph has.
+An `unproven` condition says why: a missing toolchain (section 1), a timeout, a proof Lean did not accept, or a node id that neither base nor head has.

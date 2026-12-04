@@ -36,7 +36,7 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 
 ## `gate_verdict` (ADR-282)
 
-`gate_verdict` wraps `GET /gate/verdict` and is one of the two tools in the `gate` family, which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+`gate_verdict` wraps `GET /gate/verdict` and is one of the two tools in the `gate` family (two with the #1885 code PR), which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
 
 ## `check_conditions` (ADR-281 target 4)
 
@@ -157,6 +157,6 @@ HTTP / SSE / WebSocket transports remain post-MVP.
 
 ## Authority
 
-The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST (as the `/neat extend` tools already write local files over REST), but neither touches the graph, so the invariant holds. `check_conditions` (from the #1885 code PR) writes one local file itself, `.neat/conditions.json` in the directory the agent names, under the guards in its section. That is an exception to ADR-039's REST-only path, recorded in ADR-281's amendment. The file is the agent's own statement about its change, not graph state, so the invariant holds there too.
+The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST (as the `/neat extend` tools already write local files over REST), but neither touches the graph, so the invariant holds. `check_conditions` (from the #1885 code PR) writes one local file itself, `.neat/conditions.json` at the root of the git working tree that holds the `dir` the agent names, under the guards in its section. That is an exception to ADR-039's REST-only path, recorded in ADR-281's amendment. The file is the agent's own statement about its change, not graph state, so the invariant holds there too.
 
 Full rationale: [ADR-039](../decisions.md#adr-039--mcp-tool-surface-contract), [ADR-228](../decisions.md#adr-228--hosted-connector-control-over-mcp).
