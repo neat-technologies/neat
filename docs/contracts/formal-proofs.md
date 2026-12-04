@@ -62,33 +62,51 @@ neat prove conditions --base <dir> --head <dir> --conditions <file.json> [--proo
 
 ## 6. Conditions an agent states (ADR-281 target 4)
 
-An agent states what its change keeps true, and the gate holds the change to it.
+An agent states what its change keeps true, and the gate holds the change to it. This section lands with the #1885 code PR. Until then the gate reads only `--conditions`, and an empty list is not refused.
 
 **Where the conditions come from.**
 
-- `.neat/conditions.json` at the root of the head the gate checks. In the default ref form that is the working tree, uncommitted changes included. The file is a JSON array of conditions in the `--conditions` shape: `no-path`, `no-new-edge`, `keeps-edge`, `no-new-node-of-type`, with nodes named by id.
-- The file belongs to one change. It is written by the `check_conditions` MCP tool ([`mcp-tools.md`](./mcp-tools.md)) or by hand, and it is not meant to be committed. The tool's answer says so. A committed copy is read like any other head file, so CI holds a change to it too.
-- `--conditions <file>` is read as well. The two lists are joined, the file's conditions first, and a condition listed in both counts once. `--proof` indices still refer to positions in the `--conditions` file.
-- `stated-conditions` is registered when either source exists. Once registered, it is required.
+- **The file.** `.neat/conditions.json` lives in the directory the gate checks: the head checkout, or the working tree in the default ref form. It's a JSON array of conditions in the `--conditions` shape, with nodes named by id. Indices count from 0.
+- **It is committed with the change.** The gate applies the file only when its contents differ between base and head: the change added it or edited it. A later change that doesn't touch the file ignores it, so a stale file is harmless, and the next change that states conditions overwrites it. The local gate and the ship hook apply the same rule, comparing the working tree with the base. A change that deletes the file states nothing through it.
+- **`--conditions <file>`** is read as well, and always applied.
+- **Joining the two.** The two lists are joined, the file's conditions first. Two conditions are the same when they are structurally equal, after `edgeTypes` defaults to `["CALLS"]` and is sorted. An absent `from`, `to` or `edgeType` is a wildcard, and equals only another absent one. A repeat is dropped, and the first copy is kept.
+- **`--proof`** still needs `--conditions`. Its keys are 0-based positions in the `--conditions` file, and a proof for a dropped repeat applies to the copy that was kept.
+- **Registration.** `stated-conditions` is registered only when one of the two sources applies. Once registered, it is required.
 
-**A list that states nothing is refused.** An empty array, in the file or from `--conditions`, is not a vacuous pass. `parseConditions` rejects it, and so does a malformed entry. The condition is then `unknown`, so the gate fails, and its detail names the source and the problem: `.neat/conditions.json: no conditions stated; list at least one, or delete the file`, or `.neat/conditions.json: condition 2: from must be a node id`. These details carry the file name, the index and the field, never the file's contents.
+**What makes the condition `unknown`.** Each of these fails the gate. The detail names the source (`.neat/conditions.json` or `--conditions`) and, where there is one, the 0-based index and the field, never the file's contents:
 
-**A witness for every refuted condition.** Each refuted condition carries a witness drawn from the head graph, and a second kernel run confirms it, as the policy counterexamples are confirmed (section 3). A witness the kernel does not confirm leaves the condition `unproven`.
+| Problem | Detail |
+|---|---|
+| a source that went missing | `<source>: file not found` |
+| a source that can't be read | `<source>: could not be read` |
+| a source that isn't JSON | `<source>: not valid JSON` |
+| an empty list | `<source>: no conditions stated; list at least one`, and for the file `, or delete the file` |
+| a malformed entry | `<source>: condition 2: to must be a non-empty string` |
+| more than 50 conditions after joining | `more than 50 conditions stated (73); state fewer` |
+
+A missing `--conditions` file is a usage error before anything runs, as before.
+
+A condition naming a node id, or a node type, that neither base nor head has would otherwise hold or fail vacuously: a mistyped `no-path` target holds. So that condition is `unproven`, and the gate is `unknown`, with the detail `condition 1: to service:admn is in neither base nor head`.
+
+**A witness for every refuted condition.** Each refuted condition carries a witness drawn from the head graph. A second kernel run confirms each claim the witness makes, as the policy counterexamples are confirmed (section 3). A witness the kernel does not confirm, or one NEAT can't build, leaves the condition `unproven`.
 
 | Condition | Witness |
 |---|---|
-| `no-path` | the path, hop by hop: each edge's source, target and type, with the file and line of its evidence when it has one |
-| `keeps-edge` | the edge that was in base and is not in head |
+| `no-path` | a shortest path, hop by hop: each edge's source, target and type, with the file and line of its evidence when it has one |
+| `keeps-edge` | the edge, which head lacks, and whether base had it |
 | `no-new-edge` | the head edges matching the pattern that base did not have, with file and line, at most 20, and a count of the rest |
 | `no-new-node-of-type` | the head nodes of that type that base did not have, with their file, at most 20, and a count of the rest |
 
 Witnesses carry node ids, edge types, files and lines, never source text, so they may appear in a verdict posted on a public pull request.
 
-**What the agent is told.** Each refuted condition reaches the agent in the gate's output and in the ship hook's note ([`cli-surface.md`](./cli-surface.md), the ship gate), as three lines: the condition as stated, its witness, and what to change. The rows are these:
+**What the agent is told.** Each refuted condition reaches the agent in the gate's output and in the ship hook's note ([`cli-surface.md`](./cli-surface.md), the ship gate), as three lines: the condition as stated, its witness, and what to change.
 
-- `no-path`: break the path by removing or rerouting one of these calls.
-- `keeps-edge`: restore this call, which the change removed.
-- `no-new-edge`: remove these calls, or narrow the pattern if they are intended.
-- `no-new-node-of-type`: remove these, or drop the condition if adding them is intended.
+| Condition | What to change |
+|---|---|
+| `no-path` | Break the path by removing or rerouting one of these calls. |
+| `keeps-edge`, base had the edge | Restore this call, which the change removed. |
+| `keeps-edge`, base had no such edge | Base had no such edge either; check the ids and the edge type. |
+| `no-new-edge` | Remove these calls, or narrow the pattern if they are intended. |
+| `no-new-node-of-type` | Remove these, or drop the condition if adding them is intended. |
 
-An `unproven` condition says why: a missing toolchain (section 1), a timeout, or a proof Lean did not accept.
+An `unproven` condition says why: a missing toolchain (section 1), a timeout, a proof Lean did not accept, or a node or type that neither graph has.
