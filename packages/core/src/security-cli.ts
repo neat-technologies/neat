@@ -112,7 +112,7 @@ const realScan: SecurityScanFn = async (target, opts) => {
   // far as the daemon does (dependency-inventory.md §5).
   return scanProjectCves(graph, {
     ...toScanOpts(opts),
-    loadDependencyCode: (g, ids) => loadMatchedDependencyCode(g, target, ids, opts.env),
+    loadDependencyCode: (g, ids, callees) => loadMatchedDependencyCode(g, target, ids, opts.env, callees),
   })
 }
 const realDiff: SecurityDiffFn = (target, refs, opts) => scanDiffLocal(target, refs, toScanOpts(opts))

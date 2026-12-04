@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type Parser from 'tree-sitter'
 import type { GraphEdge, SymbolKind } from '@neat.is/types'
-import { EdgeType, Provenance, confidenceForExtracted, extractedEdgeId } from '@neat.is/types'
+import { EdgeType, Provenance, calleeEdgeId, confidenceForExtracted, extractedEdgeId } from '@neat.is/types'
 import { collectGoSymbolDefs, disambiguate } from './symbols.js'
 import { snippet } from './calls/shared.js'
 
@@ -55,10 +55,13 @@ export interface GoModuleIndex {
 }
 
 // Imports outside this module: the `package` clause name an import path's package
-// declares, when its code is located (null otherwise), and `pkg.F` to a symbol id or null.
+// declares, when it can be known (null otherwise), and `pkg.F` to a symbol id, to a node
+// that holds no symbols plus the callee it names (the Go stdlib, ADR-290 decision 6), or
+// null.
+export type ExternalTarget = string | { target: string; callee: string }
 export interface ExternalResolver {
   packageName(importPath: string): string | null
-  resolve(importPath: string, name: string): string | null
+  resolve(importPath: string, name: string): ExternalTarget | null
 }
 
 export function goPackageDir(relPath: string): string {
@@ -378,7 +381,7 @@ function resolveCall(
   bindings: Map<string, Binding>,
   index: GoModuleIndex,
   external: ExternalResolver | undefined,
-): string | null {
+): ExternalTarget | null {
   if (fnNode.type === 'identifier') {
     if (locals.declared.has(fnNode.text)) return null
     return only(pkg.funcs.get(fnNode.text))
@@ -425,8 +428,10 @@ export function goCallEdgesOfFile(file: GoFileInput, index: GoModuleIndex, exter
     for (const call of decl.descendantsOfType('call_expression')) {
       const fnNode = call.childForFieldName('function')
       if (!fnNode) continue
-      const target = resolveCall(fnNode, decl, scope, pkg, bindings, index, external)
-      if (!target) continue
+      const resolved = resolveCall(fnNode, decl, scope, pkg, bindings, index, external)
+      if (!resolved) continue
+      const target = typeof resolved === 'string' ? resolved : resolved.target
+      const callee = typeof resolved === 'string' ? undefined : resolved.callee
       const line = call.startPosition.row + 1
       // The innermost symbol whose span holds the call is the caller.
       let caller: GoSymbolRef | null = null
@@ -435,9 +440,10 @@ export function goCallEdgesOfFile(file: GoFileInput, index: GoModuleIndex, exter
         if (!caller || s.endLine - s.startLine < caller.endLine - caller.startLine) caller = s
       }
       if (!caller || caller.sid === target) continue
-      const id = extractedEdgeId(caller.sid, target, EdgeType.CALLS)
+      const id = callee ? calleeEdgeId(caller.sid, target, callee) : extractedEdgeId(caller.sid, target, EdgeType.CALLS)
       if (out.has(id)) continue
       out.set(id, {
+        ...(callee ? { callee } : {}),
         id,
         source: caller.sid,
         target,
