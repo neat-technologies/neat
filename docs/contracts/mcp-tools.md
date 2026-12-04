@@ -36,7 +36,7 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 
 ## `gate_verdict` (ADR-282)
 
-`gate_verdict` wraps `GET /gate/verdict` and is one of the two tools in the `gate` family (two with the #1885 code PR), which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+`gate_verdict` wraps `GET /gate/verdict` and is the one tool in the `gate` family today (two with the #1885 code PR), which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
 
 ## `check_conditions` (ADR-281 target 4)
 
