@@ -7,20 +7,75 @@
 
 **Neat is the gate between your agents and your users that allows them to ship code autonomously without your review.**
 
-An agent proposes a change; NEAT runs the gate on it and returns one verdict, so a change that fails the gate's conditions does not reach your users. The gate runs the same way in three places:
+An agent proposes a change; NEAT runs the gate on it and returns one verdict. By default the gate reports that verdict; with blocking turned on (the agent hook's `--block-ship` or `NEAT_SHIP_BLOCK=1`, or the action's `gate` and `merge-on-pass` inputs), a change that fails the gate's conditions does not reach your users. The gate runs the same way in three places:
 
+- **As an agent hook.** The gate runs before an agent pushes or merges. Install it with `neat skill --apply`; by default it warns loudly when a change does not pass, and `--block-ship` makes it deny the push or merge instead.
+- **As a GitHub check.** [neat-action](./packages/action) runs the gate on a pull request; with its `no-regression-gate` and `merge-on-pass` inputs turned on it fails the check, or merges on a pass, when you ask it to.
 - **Locally.** `neat gate` gives one verdict and one exit code for a change, comparing it against its base.
-- **As a GitHub check.** [neat-action](./packages/action) runs the gate on a pull request, and can merge it on a pass when you ask it to.
-- **As an agent hook.** The gate runs before an agent pushes or merges, and says so loudly when a change does not pass.
 
 The gate is built on four things NEAT does with one live graph of your system:
 
-1. **Automated QA with Sandboxing.** The gate takes a change's test result from CI (its `--tests` input) and fails when a required result is missing, so a check that did not run is never a silent pass. It can also run the change in a Docker sandbox (`neat gate --sandbox`): NEAT runs the repo's own test suite, boots the head app and calls every extracted route, replays recorded traffic against base and head, and runs the QA steps in `.neat/qa.json`, with the sandbox's network cut off after the image builds (#1836).
+1. **Automated QA with Sandboxing.** The gate takes a change's test result from CI (the action's `tests-result` input) and fails when a required result is missing, so a check that did not run is never a silent pass. It can also run the change in a Docker sandbox (`neat gate --sandbox`): NEAT runs the repo's own test suite, boots the head app and calls its extracted GET and HEAD routes, replays recorded traffic against base and head, and runs the QA steps in `.neat/qa.json`, with the sandbox's network cut off after the image builds (#1836).
 2. **Maths (Formal Verification, Heuristic Analysis).** The gate's properties are proven over NEAT's graph in Lean (ADR-281), on top of the heuristic checks over blast radius and divergence.
 3. **Cybersecurity Checks.** The gate fails on a newly introduced known vulnerability in a dependency. NEAT grades a dependency finding by whether a change reaches the code the fix changed, at function grain in JS, TS, Python and Go, and names the bump that clears it.
 4. **Omniscient Memory across your entire product.** One live graph fuses what your code declares with what your runtime does, at the same grain (file and line, symbol, host, table), so NEAT's investigation reads one model rather than guessing. The gate itself compares the static graph at base and head, so its verdict rests on what the code declares. No LLM anywhere in the product.
 
 A visual view of the graph is the hosted dashboard; local NEAT is the terminal, the MCP server and the CLI. NEAT is in active development; see [open issues](https://github.com/NEAT-Technologies/Neat/issues) for what's on deck.
+
+## Wire NEAT into your agent
+
+NEAT's MCP server is listed in the official [MCP Registry](https://github.com/modelcontextprotocol/registry) as `io.github.neat-technologies/neat`, so registry-aware editors can install it in one click:
+
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=neat&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBuZWF0LmlzL21jcCJdfQ%3D%3D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Add_NEAT-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_NEAT-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D&quality=insiders)
+
+Each button wires the `@neat.is/mcp` server via `npx -y @neat.is/mcp` and points it at your local daemon; set `NEAT_CORE_URL` to target a non-default one. For Claude Code:
+
+```bash
+claude mcp add neat -- neat-mcp
+```
+
+Or edit `~/.claude/settings.json` by hand:
+
+```json
+{
+  "mcpServers": {
+    "neat": {
+      "command": "neat-mcp",
+      "env": { "NEAT_CORE_URL": "http://localhost:8080" }
+    }
+  }
+}
+```
+
+The `neat-mcp` binary above assumes a global install. Without one, run `neat skill --apply` instead, which writes the same `mcpServers.neat` entry using `npx -y @neat.is/mcp` so the server resolves without a global binary. Either form reads `NEAT_CORE_URL` for the daemon URL; set it to point the agent at a non-default daemon.
+
+In any Claude Code session, ask: *"Why is checkout-svc failing?"* NEAT walks the graph and answers with a traversal path, edge provenances, a confidence score, and a recommended fix.
+
+### Reach for the graph before grepping
+
+```bash
+neat hooks --apply
+```
+
+This installs two nudges so your agent queries the graph before it falls back to raw text search:
+
+- **A Claude Code search-nudge hook.** A `PreToolUse` hook that, when the agent reaches for `Grep`/`Glob` or a Bash `grep`/`rg`/`find`, injects a note pointing it at `semantic_search`, `get_dependencies`, and `get_divergences` first. It is a gentle, non-blocking nudge: the search still runs. It merges into `~/.claude/settings.json` without touching your other hooks, and re-running is idempotent.
+- **Agent-agnostic graph-first guidance.** A markdown block (`GRAPH_FIRST.md`, also written to `~/.neat/neat-graph-first.md`) to paste into `CLAUDE.md` / `AGENTS.md` / `.cursorrules`, so agents on any harness get the same steer.
+
+The hook is specific to Claude Code; other harnesses (Codex, Gemini, Cursor) rely on the guidance block instead. `neat hooks --print-hook`, `--print-guide`, and `--print-settings` show each piece without installing.
+
+### The Claude Code plugin, the one-install path
+
+The `neat skill` and `neat hooks` commands above are the à-la-carte way to wire NEAT in. On Claude Code you can get all of it (the MCP graph tools, the graph-first search-nudge hook, and the skill) in one install, as a plugin:
+
+```bash
+claude plugin marketplace add NEAT-Technologies/Neat
+claude plugin install neat@neat
+```
+
+The plugin lives in this repo under [`plugin/`](./plugin) and is installed straight from GitHub, nothing extra to publish. It bundles exactly the same MCP server config and search-nudge hook the à-la-carte commands write, so both paths behave identically; pick whichever you prefer. Set `NEAT_CORE_URL` (default `http://localhost:8080`) to point the bundled MCP server at a non-default daemon.
 
 ## One command
 
@@ -148,61 +203,6 @@ neat.example.com {
 ```
 
 Then `docker run … -e NEAT_AUTH_TOKEN=… -e NEAT_AUTH_PROXY=true …` and let Caddy gate the public surface.
-
-## Wire NEAT into your agent
-
-NEAT's MCP server is listed in the official [MCP Registry](https://github.com/modelcontextprotocol/registry) as `io.github.neat-technologies/neat`, so registry-aware editors can install it in one click:
-
-[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=neat&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBuZWF0LmlzL21jcCJdfQ%3D%3D)
-[![Install in VS Code](https://img.shields.io/badge/VS_Code-Add_NEAT-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D)
-[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_NEAT-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=neat&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40neat.is%2Fmcp%22%5D%7D&quality=insiders)
-
-Each button wires the `@neat.is/mcp` server via `npx -y @neat.is/mcp` and points it at your local daemon; set `NEAT_CORE_URL` to target a non-default one. For Claude Code:
-
-```bash
-claude mcp add neat -- neat-mcp
-```
-
-Or edit `~/.claude/settings.json` by hand:
-
-```json
-{
-  "mcpServers": {
-    "neat": {
-      "command": "neat-mcp",
-      "env": { "NEAT_CORE_URL": "http://localhost:8080" }
-    }
-  }
-}
-```
-
-The `neat-mcp` binary above assumes a global install. Without one, run `neat skill --apply` instead, which writes the same `mcpServers.neat` entry using `npx -y @neat.is/mcp` so the server resolves without a global binary. Either form reads `NEAT_CORE_URL` for the daemon URL; set it to point the agent at a non-default daemon.
-
-In any Claude Code session, ask: *"Why is checkout-svc failing?"* NEAT walks the graph and answers with a traversal path, edge provenances, a confidence score, and a recommended fix.
-
-### Reach for the graph before grepping
-
-```bash
-neat hooks --apply
-```
-
-This installs two nudges so your agent queries the graph before it falls back to raw text search:
-
-- **A Claude Code search-nudge hook.** A `PreToolUse` hook that, when the agent reaches for `Grep`/`Glob` or a Bash `grep`/`rg`/`find`, injects a note pointing it at `semantic_search`, `get_dependencies`, and `get_divergences` first. It is a gentle, non-blocking nudge: the search still runs. It merges into `~/.claude/settings.json` without touching your other hooks, and re-running is idempotent.
-- **Agent-agnostic graph-first guidance.** A markdown block (`GRAPH_FIRST.md`, also written to `~/.neat/neat-graph-first.md`) to paste into `CLAUDE.md` / `AGENTS.md` / `.cursorrules`, so agents on any harness get the same steer.
-
-The hook is specific to Claude Code; other harnesses (Codex, Gemini, Cursor) rely on the guidance block instead. `neat hooks --print-hook`, `--print-guide`, and `--print-settings` show each piece without installing.
-
-### The Claude Code plugin, the one-install path
-
-The `neat skill` and `neat hooks` commands above are the à-la-carte way to wire NEAT in. On Claude Code you can get all of it (the MCP graph tools, the graph-first search-nudge hook, and the skill) in one install, as a plugin:
-
-```bash
-claude plugin marketplace add NEAT-Technologies/Neat
-claude plugin install neat@neat
-```
-
-The plugin lives in this repo under [`plugin/`](./plugin) and is installed straight from GitHub, nothing extra to publish. It bundles exactly the same MCP server config and search-nudge hook the à-la-carte commands write, so both paths behave identically; pick whichever you prefer. Set `NEAT_CORE_URL` (default `http://localhost:8080`) to point the bundled MCP server at a non-default daemon.
 
 ## Repository layout
 
