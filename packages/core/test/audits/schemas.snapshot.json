@@ -265,6 +265,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -550,6 +555,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -871,6 +881,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -1217,6 +1232,11 @@
                             },
                             "specifier": {
                               "_optional": "_string"
+                            },
+                            "specifiers": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             }
                           }
                         }
@@ -1670,6 +1690,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -2180,6 +2205,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -2465,6 +2495,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -2786,6 +2821,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -3132,6 +3172,11 @@
                       },
                       "specifier": {
                         "_optional": "_string"
+                      },
+                      "specifiers": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       }
                     }
                   }
@@ -3585,6 +3630,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -4106,6 +4156,11 @@
             },
             "specifier": {
               "_optional": "_string"
+            },
+            "specifiers": {
+              "_optional": {
+                "_array": "_string"
+              }
             }
           }
         }

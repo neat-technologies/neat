@@ -70,8 +70,11 @@ export const EdgeEvidenceSchema = z.object({
   // A first-party import of a package (ADR-274, dependency-inventory.md §4).
   // `specifier` is the import string as written (`lodash/template`,
   // `jinja2.filters`); `bindings` the names it binds locally. Present only on a
-  // `file ──IMPORTS──▶ dep:` edge.
+  // `file ──IMPORTS──▶ dep:` edge. One edge stands for every import of the package in
+  // the file: `specifier` is the earliest, and `specifiers` lists them all, sorted,
+  // when there is more than one (`crypto/x509` and `net/http` into the Go stdlib).
   specifier: z.string().optional(),
+  specifiers: z.array(z.string()).optional(),
   bindings: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /

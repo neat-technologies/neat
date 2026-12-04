@@ -54,7 +54,13 @@ export function buildSecurityCard(
   const depNode = dep as DependencyNode
   const serviceName = (svc as ServiceNode).name
 
-  const importers = importersOf(graph, serviceName, match.dependencyId)
+  const isStdlib = depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB
+  const ownEntries = advisory.affected.filter((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name)
+  // The standard library is one node for every package in it, so a stdlib finding
+  // concerns a service only through the packages the advisory names (OSV
+  // imports[].path). An advisory that names none falls back to any stdlib import.
+  const stdlibPaths = isStdlib ? new Set(ownEntries.flatMap((a) => a.importPaths ?? [])) : null
+  const importers = importersOf(graph, serviceName, match.dependencyId, stdlibPaths && stdlibPaths.size > 0 ? stdlibPaths : undefined)
   const fixDiff = advisory.fixDiff
   const codeInGraph = graph.outNeighbors(match.dependencyId).some(isDependencySymbolId)
   // The functions the advisory names for this package are its own statement of the
@@ -63,7 +69,7 @@ export function buildSecurityCard(
   // Every record folded into this advisory counts: a GO- record names symbols where
   // its GHSA alias for the same issue doesn't, and either may be the primary.
   const named = [
-    ...new Set(advisory.affected.filter((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name).flatMap((a) => a.symbols ?? [])),
+    ...new Set(ownEntries.flatMap((a) => a.symbols ?? [])),
   ]
   const bySymbols = named.length > 0 && codeInGraph
   const sets = bySymbols
@@ -77,7 +83,6 @@ export function buildSecurityCard(
   // which grades lower because it may be an unrelated change (§2c).
   // The Go stdlib has no symbols in the graph: a call into a function the advisory
   // names is an edge to the stdlib node itself, naming its callee (ADR-290 decision 6).
-  const isStdlib = depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB
   // The targets are the functions the advisory names: as symbols in the graph, or as
   // stdlib callees.
   const curated = bySymbols || (isStdlib && named.length > 0)

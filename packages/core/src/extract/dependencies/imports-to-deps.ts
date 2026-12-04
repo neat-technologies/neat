@@ -262,9 +262,13 @@ export async function addDependencyImports(
         continue
       }
 
-      // One edge per (file, dependency): the earliest line, every binding.
+      // One edge per (file, dependency): the earliest line, every binding, every specifier.
       const perDep = new Map<string, Hit>()
+      const specifiersOf = new Map<string, Set<string>>()
       for (const h of hits) {
+        const specs = specifiersOf.get(h.depId) ?? new Set<string>()
+        specs.add(h.specifier)
+        specifiersOf.set(h.depId, specs)
         const prev = perDep.get(h.depId)
         if (!prev) {
           perDep.set(h.depId, { ...h, bindings: [...h.bindings] })
@@ -277,6 +281,7 @@ export async function addDependencyImports(
 
       for (const depId of [...perDep.keys()].sort()) {
         const h = perDep.get(depId)!
+        const specifiers = [...specifiersOf.get(depId)!].sort()
         const edgeId = extractedEdgeId(importer, depId, EdgeType.IMPORTS)
         const edge: GraphEdge = {
           id: edgeId,
@@ -290,6 +295,7 @@ export async function addDependencyImports(
             line: h.line,
             snippet: h.snippet,
             specifier: h.specifier,
+            ...(specifiers.length > 1 ? { specifiers } : {}),
             bindings: [...new Set(h.bindings)].sort(),
           },
         }

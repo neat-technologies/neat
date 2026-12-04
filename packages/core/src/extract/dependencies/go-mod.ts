@@ -83,16 +83,34 @@ function parseGoSum(sum: string): Array<{ module: string; version: string }> {
   return out
 }
 
+// A Go release name as the vulnerability database writes it: `1.22` is 1.22.0, and a
+// prerelease `1.23rc1` or `1.21beta2` is 1.23.0-rc.1 or 1.21.0-beta.2.
+const GO_RELEASE = /^(\d+)\.(\d+)(?:\.(\d+))?(?:(rc|beta)(\d+))?$/
+
+function goReleaseSemver(v: string): string | null {
+  const m = GO_RELEASE.exec(v)
+  if (!m) return null
+  const base = `${m[1]}.${m[2]}.${m[3] ?? '0'}`
+  return m[4] ? `${base}-${m[4]}.${m[5]}` : base
+}
+
+// The first argument of a directive line, with a trailing `// comment` allowed.
+function directiveArg(source: string, directive: string): string | null {
+  const re = new RegExp(`^\\s*${directive}\\s+(\\S+)\\s*(?://.*)?$`, 'm')
+  return re.exec(source)?.[1] ?? null
+}
+
 /**
  * The stdlib version go.mod implies: `toolchain go1.22.5` gives 1.22.5, else `go 1.22.3`
- * gives 1.22.3 and `go 1.22` gives 1.22.0 (the line is a minimum). Null without either.
+ * gives 1.22.3 and `go 1.22` gives 1.22.0 (the line is a minimum). A prerelease
+ * (`go1.23rc1`) gives 1.23.0-rc.1. A trailing comment is allowed. Null without either.
  */
 export function goStdlibVersion(source: string): string | null {
-  const toolchain = /^\s*toolchain\s+go(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(source)?.[1]
-  const go = /^\s*go\s+(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(source)?.[1]
-  const v = toolchain ?? go
-  if (!v) return null
-  return v.split('.').length === 2 ? `${v}.0` : v
+  const toolchain = directiveArg(source, 'toolchain')
+  const fromToolchain = toolchain?.startsWith('go') ? goReleaseSemver(toolchain.slice(2)) : null
+  if (fromToolchain) return fromToolchain
+  const go = directiveArg(source, 'go')
+  return go ? goReleaseSemver(go) : null
 }
 
 export const GO_STDLIB = 'stdlib'

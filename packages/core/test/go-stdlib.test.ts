@@ -14,6 +14,8 @@ import { extractDependencyCode } from '../src/extract/dependency-symbols/index.j
 import { getBlastRadius, getRootCause, getTransitiveDependencies } from '../src/traverse.js'
 import { buildFixDiffOutcome } from '../src/advisories/release-fetch.js'
 import { goStdlibPackageName } from '../src/extract/dependency-symbols/go-calls-into.js'
+import { normalizeOsv } from '../src/advisories/normalize.js'
+import { resolveHangHop } from '../src/traverse.js'
 
 // ADR-290 decision 6: the Go standard library is inventoried as OSV's `stdlib`, at the
 // version go.mod implies, and a first-party file importing a stdlib package imports it.
@@ -30,6 +32,13 @@ describe('the stdlib version go.mod implies', () => {
     expect(goStdlibVersion('module x\n\ngo 1.22\n')).toBe('1.22.0')
     expect(goStdlibVersion('module x\n')).toBeNull()
     expect(goStdlibVersion('module x\n\ntoolchain default\ngo 1.23\n')).toBe('1.23.0')
+  })
+
+  it('allows a trailing comment, and reads a prerelease as the vulnerability database writes it', () => {
+    expect(goStdlibVersion('module x\n\ngo 1.22.0 // minimum\n')).toBe('1.22.0')
+    expect(goStdlibVersion('module x\n\ngo 1.22\n\ntoolchain go1.23rc1 // pinned\n')).toBe('1.23.0-rc.1')
+    expect(goStdlibVersion('module x\n\ngo 1.21beta2\n')).toBe('1.21.0-beta.2')
+    expect(goStdlibVersion('module x\n\ngo 1.22 1.23\n')).toBeNull()
   })
 
   it('adds stdlib to the inventory', () => {
@@ -133,14 +142,14 @@ const APP = [
   '',
 ].join('\n')
 
-function stdlibSnapshot(symbols: string[]): AdvisorySnapshot {
+function stdlibSnapshot(symbols: string[], importPaths?: string[]): AdvisorySnapshot {
   return {
     asOf: '2099-01-02T00:00:00Z',
     advisories: [
       {
         id: 'GO-2099-0003', aliases: [], summary: 'x509', details: '', severity: { label: 'high' }, cwe: [],
         modified: '2099-01-01T00:00:00Z',
-        affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }], symbols }],
+        affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }], symbols, ...(importPaths ? { importPaths } : {}) }],
         fixRefs: [],
       } as unknown as Advisory,
     ],
@@ -208,6 +217,56 @@ describe('calls into the stdlib (ADR-290 decision 6, option A)', () => {
     expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS).length).toBe(2)
     const after = answers()
     expect(JSON.stringify(after)).toBe(JSON.stringify(before))
+  })
+})
+
+describe('a stdlib finding concerns the packages its advisory names', () => {
+  const std = dependencyId('Go', 'stdlib', '1.22.0')
+  const match = { advisoryId: 'GO-2099-0003', dependencyId: std, fixedIn: ['1.22.5'], asOf: '2099-01-02T00:00:00Z' }
+
+  async function extracted(): Promise<NeatGraph> {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    return g
+  }
+
+  it('keeps every stdlib import path of a file on its one IMPORTS edge', async () => {
+    const g = await extracted()
+    const edges = g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.IMPORTS).map((id) => g.getEdgeAttributes(id) as GraphEdge)
+    expect(edges.map((e) => e.evidence?.specifiers)).toEqual([['crypto/x509', 'fmt', 'math/rand/v2']])
+  })
+
+  it('reads the import paths an OSV entry names, with or without symbols', () => {
+    const adv = normalizeOsv({
+      id: 'GO-2099-0004',
+      modified: '2099-01-01T00:00:00Z',
+      affected: [{ package: { ecosystem: 'Go', name: 'stdlib' }, ecosystem_specific: { imports: [{ path: 'net/http' }, { path: 'crypto/x509', symbols: ['ParseCertificate'] }] } }],
+    } as never)
+    expect(adv.affected[0]!.importPaths).toEqual(['crypto/x509', 'net/http'])
+    expect(adv.affected[0]!.symbols).toEqual(['crypto/x509.ParseCertificate'])
+  })
+
+  it('is present, not imported, when the service imports other stdlib packages only', async () => {
+    const g = await extracted()
+    const other = buildSecurityCard(g, match, stdlibSnapshot([], ['net/http']), serviceId('shop'))!
+    expect(other.reachability.level).toBe('present')
+    const named = buildSecurityCard(g, match, stdlibSnapshot([], ['crypto/x509']), serviceId('shop'))!
+    expect(named.reachability.level).toBe('imported')
+    expect(named.reachability.importers.map((i) => i.file)).toEqual(['main.go'])
+    // An advisory that names no package falls back to any stdlib import.
+    expect(buildSecurityCard(g, match, stdlibSnapshot([]), serviceId('shop'))!.reachability.level).toBe('imported')
+  })
+
+  it('keeps a call into the stdlib off the hang path', async () => {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false })
+    const before = resolveHangHop(g, serviceId('shop'), [])
+    await extractDependencyCode(g, await discoverServices(root), root, [std], process.env, new Set(['crypto/x509.ParseCertificate']))
+    expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS).length).toBe(1)
+    expect(resolveHangHop(g, serviceId('shop'), [])).toEqual(before)
+    expect(resolveHangHop(g, symbolId('shop', 'main.go', 'handle'), [])).toBeNull()
   })
 })
 
