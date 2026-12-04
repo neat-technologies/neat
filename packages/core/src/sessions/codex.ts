@@ -174,10 +174,13 @@ function touchesFromApplyPatch(patch: string, cwd: string | undefined, byPath: M
   }
 }
 
-// Parse one archived rollout transcript into a session. Best-effort over the older
-// format: the session id, title, cwd and git branch come from the session_meta
-// line, file touches from apply_patch function_calls. Returns null when the file
-// names no session.
+// Parse one archived rollout transcript into a session. The archived rollout is the
+// OLDER Codex format; current sessions live in the SQLite store (parsed above). Its
+// reliable signal is the session_meta line (id, title, cwd, git branch) and the
+// timestamps. File touches are read best-effort from apply_patch function_calls,
+// whose exact nesting varies by Codex version and is not verified against a current
+// archive; when the shape differs the session still records, with no touches rather
+// than wrong ones. Returns null when the file names no session.
 export function parseCodexRollout(content: string, fallbackSessionId: string): ParsedSession | null {
   let rawId: string | undefined
   let title: string | undefined

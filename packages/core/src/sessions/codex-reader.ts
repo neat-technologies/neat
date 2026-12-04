@@ -31,12 +31,26 @@ export interface CodexFsDeps {
   readThreadItems(dbPath: string): Promise<CodexThreadItem[] | null>
 }
 
+// The minimal shape of node:sqlite the reader uses. node:sqlite is a built-in
+// (Node 22.5+), but its own types may be absent from the repo's @types/node and it
+// is missing entirely on Node 20, so it is loaded by a guarded dynamic import
+// against this local shape rather than against its module types, and the specifier
+// is held in a variable so the typechecker does not try to resolve the module.
+interface NodeSqliteDatabase {
+  prepare(sql: string): { all(): unknown[] }
+  close(): void
+}
+interface NodeSqliteModule {
+  DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => NodeSqliteDatabase
+}
+
 // The default thread-items reader: node:sqlite if the runtime has it, else null.
 // Read-only, and it reads the rows the parse needs and nothing else.
 export async function readThreadItemsViaNodeSqlite(dbPath: string): Promise<CodexThreadItem[] | null> {
-  let mod: typeof import('node:sqlite')
+  const specifier = 'node:sqlite'
+  let mod: NodeSqliteModule
   try {
-    mod = (await import('node:sqlite')) as typeof import('node:sqlite')
+    mod = (await import(specifier)) as unknown as NodeSqliteModule
   } catch {
     return null // Node < 22.5: no built-in SQLite. Fall back to rollout archives.
   }
@@ -121,8 +135,11 @@ export async function listCodexSessions(opts: ListCodexOptions = {}): Promise<Pa
     if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue
     const content = await readText(deps, path.join(archivedDir, entry.name))
     if (content === null) continue
-    const fallbackId = entry.name.replace(/^rollout-.*?-([0-9a-f-]+)\.jsonl$/i, '$1').replace(/\.jsonl$/, '')
-    const session = parseCodexRollout(content, fallbackId)
+    // Only used when the rollout's own session_meta names no id: take the trailing
+    // UUID in the filename, else the whole basename.
+    const base = entry.name.replace(/\.jsonl$/, '')
+    const uuid = base.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+    const session = parseCodexRollout(content, uuid ? uuid[0] : base)
     if (session && !byId.has(session.sessionId)) byId.set(session.sessionId, session)
   }
 
