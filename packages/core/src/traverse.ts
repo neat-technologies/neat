@@ -2009,6 +2009,9 @@ function declaredOutboundCallees(
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.EXTRACTED) continue
+      // A call into a third-party package (a CALLS edge to a dependency node or its
+      // symbols) is not a hop a request waits on: the hang path stays first-party.
+      if (isDependencyNodeId(e.target)) continue
       if (e.target === nodeId || byTarget.has(e.target)) continue
       const route = e.evidence?.pathTemplate
       byTarget.set(

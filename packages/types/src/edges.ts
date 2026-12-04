@@ -70,8 +70,11 @@ export const EdgeEvidenceSchema = z.object({
   // A first-party import of a package (ADR-274, dependency-inventory.md §4).
   // `specifier` is the import string as written (`lodash/template`,
   // `jinja2.filters`); `bindings` the names it binds locally. Present only on a
-  // `file ──IMPORTS──▶ dep:` edge.
+  // `file ──IMPORTS──▶ dep:` edge. One edge stands for every import of the package in
+  // the file: `specifier` is the earliest, and `specifiers` lists them all, sorted,
+  // when there is more than one (`crypto/x509` and `net/http` into the Go stdlib).
   specifier: z.string().optional(),
+  specifiers: z.array(z.string()).optional(),
   bindings: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
@@ -235,6 +238,12 @@ export const GraphEdgeSchema = z.object({
   // relationship. `introducedBy` names the direct dependencies whose subtree pulls
   // a transitive one in; it's empty for a direct dependency.
   dependency: DependencyEdgeFactsSchema.optional(),
+  // The function a call reaches when the target is a node that holds no symbols of
+  // its own (ADR-290 decision 6, ruled 2026-12-01): an EXTRACTED `CALLS` from a
+  // first-party symbol to the Go `stdlib` DependencyNode carries the import path and
+  // function it calls, `crypto/x509.ParseCertificate`. The edge id carries it too
+  // (`calleeEdgeId`), so two calls from one caller stay two edges.
+  callee: z.string().min(1).optional(),
   // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
   // passed, one entry per call site, capped (#1840, ADR-292).
   callOptions: z.array(CallOptionsSchema).optional(),

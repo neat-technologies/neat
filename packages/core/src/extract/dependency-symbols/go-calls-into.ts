@@ -77,6 +77,61 @@ export function goModuleResolver(scopes: ReadonlyMap<string, GoModuleScope>): Ex
   }
 }
 
+/**
+ * The name a standard-library import binds: its last element, or the element before a
+ * `/vN` major-version suffix (`math/rand/v2` binds `rand`). Every importable package in
+ * the Go 1.26 standard library is named this way (`go list std`).
+ */
+export function goStdlibPackageName(importPath: string): string {
+  const parts = importPath.split('/')
+  const last = parts.at(-1)!
+  return /^v\d+$/.test(last) && parts.length > 1 ? parts.at(-2)! : last
+}
+
+// A standard-library import path has no dot in its first element.
+function isStdlibImport(importPath: string): boolean {
+  return !importPath.split('/')[0]!.includes('.')
+}
+
+/**
+ * The Go standard library as a call target (ADR-290 decision 6, option A, ruled
+ * 2026-12-01). Its source is never loaded, so a call into it resolves to the `stdlib`
+ * DependencyNode with the callee named on the edge, and only for a callee a matched
+ * advisory names: `crypto/x509.ParseCertificate`. A call on a value of a stdlib type (a
+ * method) is not resolved, the same bar as everywhere else.
+ */
+export function goStdlibResolver(stdlibDepId: string, callees: ReadonlySet<string>): ExternalResolver {
+  return {
+    packageName: (importPath) => (isStdlibImport(importPath) ? goStdlibPackageName(importPath) : null),
+    resolve: (importPath, name) => {
+      if (!isStdlibImport(importPath)) return null
+      const callee = `${importPath}.${name}`
+      return callees.has(callee) ? { target: stdlibDepId, callee } : null
+    },
+  }
+}
+
+/** The first resolver that knows the import wins, for its name and its calls. */
+export function firstResolver(...resolvers: Array<ExternalResolver | null>): ExternalResolver {
+  const live = resolvers.filter((r): r is ExternalResolver => r !== null)
+  return {
+    packageName: (importPath) => {
+      for (const r of live) {
+        const name = r.packageName(importPath)
+        if (name) return name
+      }
+      return null
+    },
+    resolve: (importPath, name) => {
+      for (const r of live) {
+        const hit = r.resolve(importPath, name)
+        if (hit) return hit
+      }
+      return null
+    },
+  }
+}
+
 /** The module path in a service's go.mod, or null. */
 export async function serviceGoModulePath(dir: string): Promise<string | null> {
   const raw = await fs.readFile(path.join(dir, 'go.mod'), 'utf8').catch(() => null)

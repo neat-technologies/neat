@@ -1,7 +1,7 @@
 import type { ReachabilityAnswer, SecurityScanResult, ServiceNode } from '@neat.is/types'
 import { NodeType, Provenance, isDependencySymbolId, parseDependencySymbolId } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
-import { inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
+import { goStdlibCallees, inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories, type AdvisorySnapshot } from './advisories/index.js'
 import type { AdvisoryMatch, InventoryItem } from './advisories/index.js'
 import { buildSecurityCards, highestLevel, isImportedDependency, rankSecurityCards, reachPath, reconcileSecurityCards } from './security-card.js'
 
@@ -23,7 +23,11 @@ export interface ScanOptions {
   loadDependencyCode?: LoadDependencyCode
 }
 
-export type LoadDependencyCode = (graph: NeatGraph, dependencyIds: string[]) => Promise<{ notLocated: readonly string[] }>
+export type LoadDependencyCode = (
+  graph: NeatGraph,
+  dependencyIds: string[],
+  goStdlibCallees?: ReadonlySet<string>,
+) => Promise<{ notLocated: readonly string[] }>
 
 /**
  * Run `load` for the matched versions (sorted, deduplicated), returning the set
@@ -33,11 +37,13 @@ export async function loadMatchedCode(
   graph: NeatGraph,
   matches: readonly AdvisoryMatch[],
   load: LoadDependencyCode | undefined,
+  snapshot?: AdvisorySnapshot,
 ): Promise<Set<string>> {
   const ids = [...new Set(matches.map((m) => m.dependencyId))].sort()
   if (!load || ids.length === 0) return new Set()
-  return new Set((await load(graph, ids)).notLocated)
+  return new Set((await load(graph, ids, snapshot ? goStdlibCallees(graph, matches, snapshot) : undefined)).notLocated)
 }
+
 
 // A service filter given as a node id (`service:shop`) or a bare name (`shop`),
 // resolved to the name cards carry.
@@ -55,7 +61,7 @@ async function scan(graph: NeatGraph, inventory: InventoryItem[], opts: ScanOpti
   if (!loaded.snapshot) return { ...base, asOf: null, findings: [], context: [] }
   const snapshot = loaded.snapshot
   const matches = matchAdvisories(inventory, snapshot)
-  const notInstalled = await loadMatchedCode(graph, matches, opts.loadDependencyCode)
+  const notInstalled = await loadMatchedCode(graph, matches, opts.loadDependencyCode, snapshot)
   const cards = matches
     .flatMap((m) => buildSecurityCards(graph, m, snapshot, { notInstalled }))
     .filter((c) => !opts.service || c.service === serviceName(graph, opts.service))
