@@ -18,6 +18,7 @@ import type { NeatGraph } from '../graph.js'
 import type { ParsedSession, ServiceDir, TouchAction } from './model.js'
 import { sessionRecordingEnabled, sessionRetentionDays } from './config.js'
 import { parseClaudeSession } from './claude.js'
+import { listCodexSessions, type CodexFsDeps } from './codex-reader.js'
 
 // Ingest agent sessions into the graph as a skipped layer (ADR-287,
 // docs/contracts/agent-sessions.md). A session becomes one AgentSessionNode plus
@@ -173,6 +174,9 @@ export interface RecordOptions {
   now?: Date
   retentionDays?: number
   deps?: SessionFsDeps
+  // The Codex reader's filesystem + SQLite deps, injected in tests. Defaults to the
+  // real ~/.codex via node:sqlite (sessions/codex-reader.ts).
+  codexDeps?: CodexFsDeps
 }
 
 export interface RecordResult {
@@ -184,8 +188,8 @@ export interface RecordResult {
 
 // The read-time entrypoint. It reads the enable flag FIRST and returns without
 // touching the filesystem when recording is off (the opt-in gate), then reads the
-// Claude Code transcripts under `home`, ingests those within the retention window,
-// and expires any session node past it.
+// Claude Code transcripts and the Codex sessions under `home`, ingests those within
+// the retention window, and expires any session node past it.
 export async function recordAgentSessions(graph: NeatGraph, opts: RecordOptions): Promise<RecordResult> {
   const enabled = opts.enabled ?? sessionRecordingEnabled(opts.env)
   if (!enabled) return { enabled: false, read: false, ingested: 0, expired: 0 }
@@ -208,6 +212,16 @@ export async function recordAgentSessions(graph: NeatGraph, opts: RecordOptions)
     const fallback = path.basename(file).replace(/\.jsonl$/, '')
     const session = parseClaudeSession(content, fallback)
     if (!session) continue
+    const last = session.endedAt ?? session.startedAt
+    if (last && last < cutoff) continue
+    ingestSession(graph, session, opts.services)
+    ingested++
+  }
+
+  // Codex sessions (ADR-287 §7): the current SQLite thread store and the archived
+  // rollouts, read through the same retention cutoff. The reader hands back already
+  // scrubbed ParsedSessions, so they ingest exactly like the Claude ones.
+  for (const session of await listCodexSessions({ home, ...(opts.codexDeps ? { deps: opts.codexDeps } : {}) })) {
     const last = session.endedAt ?? session.startedAt
     if (last && last < cutoff) continue
     ingestSession(graph, session, opts.services)

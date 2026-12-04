@@ -24,7 +24,7 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 - Transcripts stay local only.
 - Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default, not a ruling.
 
-**What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. The Codex reader lands in PR 3. Each is marked below.
+**What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. PR 3 adds the Codex reader (§7). Each is marked below.
 
 ## 2. The node and its edges
 
@@ -55,7 +55,7 @@ A session whose last activity is older than the retention window is not ingested
 ## 7. Sources
 
 - Claude Code: one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), resolved against the session's `cwd`; a relative path with no `cwd` is dropped rather than resolved against the daemon's own directory.
-- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `rollout-*.jsonl`. The adapter that reads both lands in PR 3; this PR reads Claude Code only.
+- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `~/.codex/archived_sessions/rollout-*.jsonl`. The adapter reads both (PR 3): a session is one thread, its title from `session_index.jsonl`, its touches the `fileChange` items in the SQLite store and, best-effort, the `apply_patch` edits in the archived rollouts (the older format, whose touch shape varies by version). The SQLite store is read through `node:sqlite`, a built-in loaded by a guarded import, not a third-party dependency; on a runtime without it (Node 20, the current engine floor) the reader degrades to the rollout archives rather than failing, so a Node-20 daemon records Codex's archived sessions but not its live SQLite ones.
 - MCP: an agent submits its own session through the submit tool (lands in PR 2).
 
 Fixtures are synthetic, hand-written in the real shapes. A real session is never copied, trimmed or anonymised into the repo.
