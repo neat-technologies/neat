@@ -165,14 +165,38 @@ export function redactSecretValues(text: string): string {
 
 // Home-directory path prefixes rewritten to `~`, so a stored string that embeds an
 // absolute home path does not carry the machine's username. Covers the Unix
-// `/Users/<user>/` and `/home/<user>/` forms, `/root/`, and the Windows
-// `<drive>:\Users\<user>\` form. Only the user-identifying prefix is dropped; the
-// path tail is kept. Used on free text a session carries (a title), where a plain
-// path is not a credential the value scrub would catch (#1182, ADR-287).
+// `/Users/<user>` and `/home/<user>` forms, the `/root` home, and the Windows
+// `<drive>:\Users\<user>` form. Only the user-identifying prefix is replaced; the
+// path tail (if any) is kept, so `/Users/alice/app.ts` becomes `~/app.ts`. Used on
+// free text a session carries (a title), where a plain path is not a credential the
+// value scrub would catch (#1182, ADR-287).
+//
+// Each prefix is anchored on both sides so the rewrite is precise:
+//   - Left: a negative lookbehind for a path/word character, so a home segment
+//     that is really part of a longer path (`/var/Users/shared`, `/mnt/home/x`)
+//     is left alone rather than corrupted into `/var~/shared`. A prefix is matched
+//     only at the start of the string or after a boundary (whitespace, a quote,
+//     `=`, `:`, a bracket, ...). `~` is in the lookbehind set, which is what makes
+//     the rewrite idempotent: a `~/root` the first pass produced is not re-matched.
+//   - Right: the user segment stops at a path separator, whitespace, a quote, or a
+//     prose delimiter (`)`, `]`, `}`, `,`, `;`), so a bare `/Users/alice` with no
+//     trailing slash is caught, and `/root` matches the home but not `/rootfs`.
+// Matching is case-insensitive so `/users/...` and `C:\USERS\...` are caught too.
+//
+// Known limit (noted in agent-sessions.md §5): a home segment nested inside a
+// longer path whose earlier segment is also `Users`/`home`, such as a backup tree
+// like `/Users/me/old/Users/bob`, relativizes only the outer prefix; the inner one
+// is not a real home path and is left as written.
+const USER_SEGMENT = String.raw`[^\s\/\\"'` + '`' + String.raw`)\]},;]+`
+const PATH_BOUNDARY = String.raw`[\s\/\\"'` + '`' + String.raw`)\]},;]`
+const NOT_AFTER_PATH_CHAR = String.raw`(?<![A-Za-z0-9._~-])`
 const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\/(?:Users|home)\/[^/\s"']+\//g, '~/'],
-  [/\/root\//g, '~/'],
-  [/[A-Za-z]:\\Users\\[^\\\s"']+\\/g, '~\\'],
+  // Unix: /Users/<user> or /home/<user>, bare or with a tail.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
+  // Unix root home: /root, bare or with a tail (but not /rootfs).
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
+  // Windows: <drive>:\Users\<user>, bare or with a tail.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}[A-Za-z]:\\\\Users\\\\${USER_SEGMENT}`, 'gi'), '~'],
 ]
 
 /** A string with any absolute home-directory path prefix inside it rewritten to `~`. */

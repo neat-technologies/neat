@@ -24,7 +24,7 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 - Transcripts stay local only.
 - Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default, not a ruling.
 
-**What this PR builds, and what follows.** This PR builds the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. Storing the full scrubbed transcript locally under retention lands in PR 2; the read and submit surface (REST and MCP) lands in PR 2; the Codex reader lands in PR 3. Each is marked below.
+**What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. The Codex reader lands in PR 3. Each is marked below.
 
 ## 2. The node and its edges
 
@@ -46,11 +46,11 @@ Recording is off unless the user enables it (`sessionRecordingEnabled`, fail-clo
 
 ## 5. Scrub and `.env`
 
-Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. The title additionally passes `relativizeHomePaths`, which rewrites an absolute home path to `~` so a title that quotes one carries no username. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
+Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. The title additionally passes `relativizeHomePaths`, which rewrites an absolute home path to `~` so a title that quotes one carries no username. That helper is boundary-anchored and case-insensitive: it catches the Unix `/Users/<user>` and `/home/<user>` forms, `/root`, and the Windows `<drive>:\Users\<user>` form, bare or with a path tail, while a home-like segment inside a longer non-home path (`/var/Users/shared`) is left alone. Both parts of the scrub run identically whether a session is read from a transcript or submitted over MCP, through one shared helper (`scrubParsedSession`, scrub.ts). NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
 
 ## 6. Retention and local-only
 
-A session whose last activity is older than the retention window is not ingested, and an existing session node past the window is expired (its node and edges are dropped; `expireOldSessions`). NEAT expires its own session nodes only; it never deletes a transcript under `~/.claude` or `~/.codex`, which belong to the agent. Session nodes and edges are local only. Excluding them from any hosted snapshot push is a precondition the daemon-wiring and hosted-sync PR must meet before that path carries them; this PR touches no push path.
+A session whose last activity is older than the retention window is not ingested, and an existing session node past the window is expired (its node and edges are dropped; `expireOldSessions`). NEAT expires its own session nodes only; it never deletes a transcript under `~/.claude` or `~/.codex`, which belong to the agent. Session nodes and edges are local only, and they are excluded from every snapshot pushed to another daemon: `snapshotForGraph` (the push payload builder, cli-verbs.ts) drops the layer through `withoutAgentSessions` (sessions/snapshot.ts) before the push, so a recorded session reaches no remote or hosted graph. The local on-disk snapshot is written separately and keeps them. Meeting this exclusion is the precondition the daemon recorder waits on: the recorder runs only now that a session cannot leave the machine.
 
 ## 7. Sources
 
@@ -60,7 +60,8 @@ A session whose last activity is older than the retention window is not ingested
 
 Fixtures are synthetic, hand-written in the real shapes. A real session is never copied, trimmed or anonymised into the repo.
 
-## 8. The read and submit surface (lands in PR 2)
+## 8. The read and submit surface (PR 2)
 
-- Read: "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool, served from `sessionsTouchingFile` / `filesTouchedBySession` (the queries land in this PR; the surface over them lands in PR 2).
-- Submit: an MCP tool through which any agent submits its session. It POSTs the session to the daemon over REST; the daemon scrubs and ingests it. The MCP server calls no graph mutation method, so the no-graph-mutation invariant (mcp-tools.md) holds; the write is a session-layer write in core, the documented sibling of the connector tools' control-plane writes.
+- Read: "which agent sessions touched this file, and what did they do", and the inverse. `GET /graph/file-sessions/:nodeId` serves `sessionsTouchingFile`, `GET /graph/session-files/:nodeId` serves `filesTouchedBySession`, and the read-only `get_file_sessions` MCP tool calls the first. Both are skip-layer reads, so they move no first-party answer; a file in the graph that no session touched answers with an empty list, not a 404.
+- Submit: `submit_session`, an MCP tool through which any agent submits its own session. It POSTs the session to the daemon (`POST /graph/sessions`); the daemon validates and bounds it, scrubs it, and ingests it as the `mcp` agent (`session:mcp:<id>`, kept distinct from the daemon's own `claude-code` reader so a submission cannot impersonate a read session). The MCP server calls no graph mutation method, so the no-graph-mutation invariant (mcp-tools.md) holds; the write is a session-layer write in core, the documented sibling of the connector tools' control-plane writes.
+- Both honour the opt-in: the submit route and the recorder are gated on `NEAT_RECORD_SESSIONS`, so with recording off no session is stored by any path and a read answers empty. The two tools form the opt-in `sessions` MCP family, hidden from the default surface until `NEAT_MCP_TOOLS` names it (or `all`), so the per-turn tool schema stays flat for sessions that do not record.
