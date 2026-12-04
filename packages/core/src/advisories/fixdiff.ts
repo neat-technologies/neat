@@ -367,21 +367,206 @@ function symbolBaseName(qualname: string): string {
   return qualname.replace(/~\d+$/, '').split('.').pop() ?? qualname
 }
 
+// ── placing a commit's changed lines in the releases' symbols ─────────────────
+
+// A symbol's line span in one release file (0-based rows), keyed the way the release
+// diff keys it: the qualname with its disambiguator.
+interface SymbolSpan {
+  qualname: string
+  startRow: number
+  endRow: number
+}
+
+function symbolSpans(file: string, source: string): SymbolSpan[] {
+  const ext = path.extname(file)
+  const parser = parserFor(ext)
+  if (!parser) return []
+  const defs = disambiguate(collect(ext, parseSource(parser, source).rootNode))
+  return defs.map(({ def, disambiguator }) => ({
+    qualname: disambiguator !== undefined ? `${def.qualname}~${disambiguator}` : def.qualname,
+    startRow: def.startLine - 1,
+    endRow: def.endLine - 1,
+  }))
+}
+
+// The innermost symbol whose span holds `row`, or null for module-level code.
+function ownerOf(spans: SymbolSpan[], row: number): SymbolSpan | null {
+  let best: SymbolSpan | null = null
+  for (const s of spans) {
+    if (row < s.startRow || row > s.endRow) continue
+    if (!best || s.endRow - s.startRow < best.endRow - best.startRow) best = s
+  }
+  return best
+}
+
+// Where a block of lines starts in a file, compared trimmed. -1 when it isn't there.
+function locateBlock(lines: string[], block: string[]): number {
+  if (block.length === 0) return -1
+  for (let start = 0; start + block.length <= lines.length; start++) {
+    let ok = true
+    for (let j = 0; j < block.length && ok; j++) if (lines[start + j]!.trim() !== block[j]!.trim()) ok = false
+    if (ok) return start
+  }
+  return -1
+}
+
+function hunksOfText(text: string): string[][] {
+  const out: string[][] = []
+  let cur: string[] | null = null
+  for (const l of text.split('\n')) {
+    if (l.startsWith('@@')) {
+      cur = []
+      out.push(cur)
+    } else if (cur) cur.push(l)
+  }
+  return out
+}
+
+// A line that carries no behaviour on its own: blank, a comment, or only closers.
+// `#` starts a comment only in Python; in JS it's a private name.
+const INERT_LINE = /^\s*(?:$|\/\/|\/\*|\*|[})\];,]+\s*$)/
+const inert = (line: string, python: boolean) => INERT_LINE.test(line) || (python && /^\s*#/.test(line))
+
+// The changed lines of one hunk that carry behaviour: each `-`/`+` line, minus the
+// inert ones and a removed/added pair that differs only in whitespace or a trailing
+// comma or semicolon (`merge: merge` to `merge: merge,`).
+function behaviouralChanges(hunk: string[], python: boolean): { removed: Set<number>; added: Set<number> } {
+  const norm = (l: string) => l.slice(1).replace(/\s+/g, '').replace(/[,;]+$/, '')
+  const removed = new Set<number>()
+  const added = new Set<number>()
+  let i = 0
+  while (i < hunk.length) {
+    if (!hunk[i]!.startsWith('-') && !hunk[i]!.startsWith('+')) {
+      i++
+      continue
+    }
+    const minus: number[] = []
+    const plus: number[] = []
+    while (i < hunk.length && hunk[i]!.startsWith('-')) minus.push(i++)
+    while (i < hunk.length && hunk[i]!.startsWith('+')) plus.push(i++)
+    const pairs = Math.min(minus.length, plus.length)
+    minus.forEach((m, k) => {
+      if (k < pairs && norm(hunk[m]!) === norm(hunk[plus[k]!]!)) return
+      if (!inert(hunk[m]!.slice(1), python)) removed.add(m)
+    })
+    plus.forEach((q, k) => {
+      if (k < pairs && norm(hunk[minus[k]!]!) === norm(hunk[q]!)) return
+      if (!inert(hunk[q]!.slice(1), python)) added.add(q)
+    })
+  }
+  return { removed, added }
+}
+
+// Whether every row of the module-level statement around `row` is an added row: a new
+// declaration (`var arrayJoin = ...`), which can't change code that doesn't name it,
+// and code that names it has to change to do so.
+function newStatement(root: Parser.SyntaxNode, row: number, addedRows: Set<number>): boolean {
+  let n: Parser.SyntaxNode | null = root.descendantForPosition({ row, column: 0 })
+  while (n && n.parent && n.parent.type !== 'program' && n.parent.type !== 'module' && n.parent.type !== 'source_file') n = n.parent
+  if (!n || !n.parent) return false
+  if (!/declaration|import|function_definition|class_definition/.test(n.type) && !(n.type === 'expression_statement' && /^\s*\w+\s*=/.test(n.text))) return false
+  for (let r = n.startPosition.row; r <= n.endPosition.row; r++) if (!addedRows.has(r)) return false
+  return true
+}
+
 /**
- * Narrow a fix-diff to the advisory's own fix commits (advisory-cache.md §4). A
- * changed symbol is in a fix commit when the commit touches its file and the
- * symbol's base name appears in that file's hunks (a hunk header names the
- * enclosing definition). When a commit touches a changed file but names none of
- * its changed symbols, every changed symbol of that file counts, so the commit
- * still narrows to file grain. Only symbols the release diff already holds can be
- * marked: a commit never adds a target, it only takes the release's unrelated
- * changes away. When no patch lands on any changed symbol (a commit on another
- * branch with other paths, or one that touches only tests and docs), the diff
- * comes back with `fixScope: 'release'`. Pure and deterministic.
+ * The changed symbols one patch file's hunks touch, placed in the releases: a removed
+ * line in the vulnerable release, an added line in the fixed one, each credited to the
+ * innermost symbol whose span holds it. Context lines, hunk headers, inert lines and
+ * formatting-only pairs credit nothing. Behavioural module-level code that isn't a new
+ * declaration credits the changed symbols it names, or every changed symbol of the
+ * file when it names none. Null when a hunk with a
+ * behavioural change can't be placed, so the caller falls back to the name rule.
  */
-export function scopeToFixCommits(diff: FixDiff, patches: Array<{ url: string; patch: string }>): FixDiff {
+function placedSymbols(
+  pf: PatchFile,
+  changedHere: Array<{ index: number; qualname: string }>,
+  vulnerable: { file: string; source: string } | null,
+  fixed: { file: string; source: string } | null,
+): Set<number> | null {
+  const out = new Set<number>()
+  const byName = new Map(changedHere.map((c) => [c.qualname, c.index]))
+  const sides = {
+    v: vulnerable ? { lines: vulnerable.source.split('\n'), spans: symbolSpans(vulnerable.file, vulnerable.source), file: vulnerable } : null,
+    f: fixed ? { lines: fixed.source.split('\n'), spans: symbolSpans(fixed.file, fixed.source), file: fixed } : null,
+  }
+  const roots = new Map<string, Parser.SyntaxNode | null>()
+  const rootOf = (side: 'v' | 'f') => {
+    if (!roots.has(side)) {
+      const f = sides[side]!.file
+      const parser = parserFor(path.extname(f.file))
+      roots.set(side, parser ? parseSource(parser, f.source).rootNode : null)
+    }
+    return roots.get(side)!
+  }
+  for (const hunk of hunksOfText(pf.hunks)) {
+    const { removed, added } = behaviouralChanges(hunk, path.extname(pf.path) === '.py')
+    if (removed.size === 0 && added.size === 0) continue
+    // Each side's image: the hunk's context plus its own changed lines, in order.
+    for (const side of ['v', 'f'] as const) {
+      const changed = side === 'v' ? removed : added
+      if (changed.size === 0) continue
+      const s = sides[side]
+      if (!s) return null
+      const keep = (l: string) => l.startsWith(' ') || l.startsWith(side === 'v' ? '-' : '+')
+      const image: number[] = []
+      hunk.forEach((l, i) => {
+        if (keep(l)) image.push(i)
+      })
+      const start = locateBlock(s.lines, image.map((i) => hunk[i]!.slice(1)))
+      if (start < 0) return null
+      const rowOf = new Map(image.map((i, k) => [i, start + k]))
+      const changedRows = new Set([...changed].map((i) => rowOf.get(i)!))
+      for (const row of changedRows) {
+        const owner = ownerOf(s.spans, row)
+        if (owner) {
+          const idx = byName.get(owner.qualname)
+          if (idx !== undefined) out.add(idx)
+          // The same symbol under another disambiguator in the release diff: credit by
+          // base name rather than nothing.
+          else for (const c of changedHere) if (symbolBaseName(c.qualname) === symbolBaseName(owner.qualname)) out.add(c.index)
+          continue
+        }
+        const root = rootOf(side)
+        if (side === 'f' && root && newStatement(root, row, changedRows)) continue
+        // Behavioural module-level code: an export entry or a wrapper names the
+        // changed symbols it touches (`toCoercible: toCoercible`); a line naming none
+        // (`var limit = 2048`) may be read by any of them, so the whole file counts.
+        const text = s.lines[row] ?? ''
+        const named = changedHere.filter((c) => nameInText(symbolBaseName(c.qualname), text))
+        for (const c of named.length > 0 ? named : changedHere) out.add(c.index)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Narrow a fix-diff to the advisory's own fix commits (advisory-cache.md §4). With
+ * both releases' files, a changed symbol is in a fix commit when a commit line that
+ * changes behaviour falls inside it (placedSymbols): a neighbouring function in a
+ * hunk's context, the definition a hunk header names, or an export table's trailing
+ * comma no longer counts. Without them, or for a file whose hunk can't be placed in
+ * the releases, the name rule: the symbol's base name appears in that file's hunks,
+ * and when a commit touches a changed file but names none of its changed symbols,
+ * every changed symbol of that file counts. Either way only symbols the release diff
+ * already holds can be marked: a commit never adds a target, it only takes the
+ * release's unrelated changes away. When no patch lands on any changed symbol (a
+ * commit on another branch with other paths, or one that touches only tests and
+ * docs), the diff comes back with `fixScope: 'release'`. Pure and deterministic.
+ */
+export function scopeToFixCommits(
+  diff: FixDiff,
+  patches: Array<{ url: string; patch: string }>,
+  releases?: { vulnerable: Map<string, string>; fixed: Map<string, string> },
+): FixDiff {
   const inCommit = new Set<number>()
   const matched: string[] = []
+  const releaseFile = (files: Map<string, string> | undefined, repoPath: string) => {
+    if (!files) return null
+    const file = [...files.keys()].find((f) => samePath(repoPath, f))
+    return file ? { file, source: files.get(file)! } : null
+  }
   for (const { url, patch } of patches) {
     let hit = false
     for (const pf of parseCommitPatch(patch)) {
@@ -390,9 +575,19 @@ export function scopeToFixCommits(diff: FixDiff, patches: Array<{ url: string; p
         if (samePath(pf.path, c.file)) idx.push(i)
       })
       if (idx.length === 0) continue
+      hit = true
+      const vulnerable = releaseFile(releases?.vulnerable, pf.path)
+      const fixed = releaseFile(releases?.fixed, pf.path)
+      const placed =
+        releases && (vulnerable || fixed)
+          ? placedSymbols(pf, idx.map((i) => ({ index: i, qualname: diff.changed[i]!.symbol })), vulnerable, fixed)
+          : null
+      if (placed) {
+        for (const i of placed) inCommit.add(i)
+        continue
+      }
       const named = idx.filter((i) => nameInText(symbolBaseName(diff.changed[i]!.symbol), pf.hunks))
       for (const i of named.length > 0 ? named : idx) inCommit.add(i)
-      hit = true
     }
     if (hit) matched.push(url)
   }
