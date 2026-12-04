@@ -133,6 +133,33 @@ describe('readFixPreconditions, tier 2', () => {
     expect(shadowed?.hunks.some((h) => h.some((x) => x.key === 'allowedTags'))).toBe(false)
   })
 
+  // #1875 review: shapes where a pin or a helper would be trusted across a rebinding.
+  describe('never trusts a pin or a helper across a rebinding', () => {
+    const helper = '  const tagAllowed = function (n) { return options.allowedTags === false || (options.allowedTags || []).indexOf(n) > -1 }'
+    const readAt = (v: string, line: number, body: string) =>
+      readFixPreconditions(new Map([['index.js', v]]), new Map(), [{ path: 'index.js', hunks: `@@ -${line},1 +${line},1 @@\n-${body}\n+${body.replace('out(tag)', 'out(esc(tag))')}\n` }], () => true)?.hunks
+    const cases: Record<string, [string, number, string]> = {
+      'a loop variable of the same name': [['function f(options, tag, kids) {', helper, '  if (tag && tagAllowed(tag)) {', '    for (const tag of kids) {', "      if (tag === 'textarea') {", '        out(tag)', '      }', '    }', '  }', '}', ''].join('\n'), 6, '        out(tag)'],
+      'a destructuring write': [['function f(options, tag, kids) {', helper, "  if (tag === 'textarea') {", '    [tag] = kids', '    if (tagAllowed(tag)) {', '      out(tag)', '    }', '  }', '}', ''].join('\n'), 6, '      out(tag)'],
+      'a plain write between two pins': [['function f(options, tag) {', "  if (tag === 'a' || options.y) {", "    tag = 'b'", "    if (tag === 'b' || options.z) {", '      out(tag)', '    }', '  }', '}', ''].join('\n'), 5, '      out(tag)'],
+      'a loop rebinding between two pins': [['function f(options, tag, kids) {', "  if (tag === 'a' || options.y) {", '    for (const tag of kids) {', "      if (tag === 'b' || options.z) {", '        out(tag)', '      }', '    }', '  }', '}', ''].join('\n'), 5, '        out(tag)'],
+      'a catch parameter of the same name': [['function f(options, tag) {', helper, "  if (tag === 'textarea') {", '    try { go() } catch (tag) {', '      if (tagAllowed(tag)) {', '        out(tag)', '      }', '    }', '  }', '}', ''].join('\n'), 6, '        out(tag)'],
+      'a nearer let helper over an outer const one': [["const tagAllowed = function (n) { return (options.allowedTags || []).indexOf(n) > -1 }", 'function f(options, tag) {', "  let tagAllowed = (n) => n !== 'script'", "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}', ''].join('\n'), 5, '    out(tag)'],
+      'a nearer var helper hoisted from a block': [["const tagAllowed = function (n) { return (options.allowedTags || []).indexOf(n) > -1 }", 'function f(options, tag) {', "  if (tag === 'textarea' && tagAllowed(tag)) {", '    out(tag)', '  }', "  if (x) { var tagAllowed = () => true }", '}', ''].join('\n'), 4, '    out(tag)'],
+    }
+    for (const [name, [v, line, body]] of Object.entries(cases)) {
+      it(`reads ${name} as ungated`, () => {
+        expect(readAt(v, line, body)).toEqual([[]])
+      })
+    }
+    it('still pins a local nothing rebinds', () => {
+      const v = ['function f(options, tag) {', helper, "  if (tagAllowed(tag) && (tag === 'textarea' || tag === 'xmp')) {", '    out(tag)', '  }', '}', ''].join('\n')
+      const hunks = readAt(v, 4, '    out(tag)')
+      expect(hunks).toContainEqual([g('allowedTags', 'includes', 'textarea')])
+      expect(hunks).toContainEqual([g('allowedTags', 'includes', 'xmp')])
+    })
+  })
+
   it('reads a list default only when every member is a literal', () => {
     const pre = read(sanitizeSrc.replace("allowedTags: ['b', 'i', 'p'],", "allowedTags: ['b', extra],"))
     expect(pre?.defaults.allowedTags).toBe('?')

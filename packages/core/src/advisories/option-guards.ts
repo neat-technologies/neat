@@ -284,8 +284,9 @@ interface ReadContext {
   params: Map<string, Arg | null> | null
   // The node a helper is looked up from.
   at: Parser.SyntaxNode
-  // Whether pins may be read here (only inside the changed row's own function).
-  pins: boolean
+  // Whether a local may be pinned here: only inside the changed row's own function,
+  // and only a local nothing rebinds or writes after the outermost condition read.
+  pinnable: (local: string) => boolean
 }
 
 // A value standing in for a list member or a compared value: a literal or a local.
@@ -356,18 +357,51 @@ function helperAt(at: Parser.SyntaxNode, name: string): { params: string[]; body
     const ret = stmts.length === 1 && stmts[0]!.type === 'return_statement' ? stmts[0]!.namedChildren[0] : null
     return ret ? { params, body: ret } : null
   }
+  const binds = (p: Parser.SyntaxNode | null): boolean =>
+    !!p && ((p.type === 'identifier' || p.type === 'shorthand_property_identifier_pattern') ? p.text === name : p.namedChildren.some((c) => c.type !== 'type_annotation' && binds(c)))
+  // A `var` of the name anywhere in a function or program body (not in nested
+  // functions) is hoisted to it.
+  const hoistedVar = (body: Parser.SyntaxNode): boolean => {
+    const stack = [...body.namedChildren]
+    while (stack.length) {
+      const n = stack.pop()!
+      if (FUNCTION_TYPES.test(n.type) || n.type === 'class_declaration' || n.type === 'class') continue
+      if (n.type === 'variable_declaration' && n.namedChildren.some((d) => d.type === 'variable_declarator' && binds(d.childForFieldName('name')))) return true
+      stack.push(...n.namedChildren)
+    }
+    return false
+  }
+  // The nearest binding of the name, whatever its kind, decides: only a const
+  // one-expression function or a function declaration is read; anything else
+  // (`let`, `var`, a parameter, a class, an import, a loop or catch variable) is not.
   for (let scope: Parser.SyntaxNode | null = at.parent; scope; scope = scope.parent) {
-    // A function between here and the helper whose parameter has its name shadows it.
     if (FUNCTION_TYPES.test(scope.type)) {
       const ps = scope.childForFieldName('parameters') ?? scope.childForFieldName('parameter')
-      if (ps && new RegExp(`(^|[^\\w$])${name.replace(/\$/g, '\\$')}([^\\w$]|$)`).test(ps.text)) return null
+      if (binds(ps)) return null
+      const body = scope.childForFieldName('body')
+      if (body && hoistedVar(body)) return null
+      continue
+    }
+    if (scope.type === 'for_statement' || scope.type === 'for_in_statement') {
+      if (binds(scope.childForFieldName('initializer')) || binds(scope.childForFieldName('left'))) return null
+      continue
+    }
+    if (scope.type === 'catch_clause') {
+      if (binds(scope.childForFieldName('parameter'))) return null
+      continue
     }
     if (scope.type !== 'statement_block' && scope.type !== 'program') continue
-    for (const st of scope.namedChildren) {
+    if (scope.type === 'program' && hoistedVar(scope)) return null
+    for (const raw of scope.namedChildren) {
+      const st = raw.type === 'export_statement' ? (raw.namedChildren.find((c) => c.type !== 'comment') ?? raw) : raw
       if (st.type === 'function_declaration' && st.childForFieldName('name')?.text === name) return shape(st)
-      if (st.type !== 'lexical_declaration' || !st.text.startsWith('const')) continue
+      if ((st.type === 'class_declaration' || st.type === 'generator_function_declaration') && st.childForFieldName('name')?.text === name) return null
+      if (st.type === 'import_statement' && binds(st)) return null
+      if (st.type !== 'lexical_declaration') continue
       for (const d of st.namedChildren) {
-        if (d.type === 'variable_declarator' && d.childForFieldName('name')?.text === name) return shape(d.childForFieldName('value'))
+        if (d.type !== 'variable_declarator' || !binds(d.childForFieldName('name'))) continue
+        const plain = d.childForFieldName('name')?.type === 'identifier'
+        return st.text.startsWith('const') && plain ? shape(d.childForFieldName('value')) : null
       }
     }
   }
@@ -391,7 +425,7 @@ function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
       const value = member.arg.literal
       return one({ key: member.key, test: member.positive ? { kind: 'includes', value } : { kind: 'notIncludes', value } })
     }
-    return ctx.pins ? one({ key: member.key, test: { kind, local: member.arg.local } }) : TRUE()
+    return ctx.pinnable(member.arg.local) ? one({ key: member.key, test: { kind, local: member.arg.local } }) : TRUE()
   }
   // A pin: a local (or a helper parameter standing for one) compared to a literal.
   if (n.type === 'binary_expression' && (n.childForFieldName('operator')?.text === '===' || n.childForFieldName('operator')?.text === '==')) {
@@ -401,7 +435,7 @@ function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
       if (a?.type !== 'identifier') continue
       const arg = argOf(a, ctx)
       const lit = literalOf(b)
-      if (arg && 'local' in arg && lit !== '?' && ctx.pins) return [{ guards: [], pins: { [arg.local]: lit } }]
+      if (arg && 'local' in arg && lit !== '?' && ctx.pinnable(arg.local)) return [{ guards: [], pins: { [arg.local]: lit } }]
     }
   }
   // A local helper's body, one level deep, with its parameters bound to the arguments.
@@ -418,17 +452,61 @@ function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
   return g ? one(g) : TRUE()
 }
 
-// Pins a local can be trusted for: none written to it between the condition that pins
-// it and the changed row would make it stand for something else.
-function assignedAfter(fn: Parser.SyntaxNode | null, local: string, from: number): boolean {
+// Whether an identifier named like a local sits where it writes or binds that name:
+// an assignment's or update's target (destructuring too), a declaration, a loop
+// variable, a catch or function parameter, or a function or class name.
+function writesOrBinds(id: Parser.SyntaxNode): boolean {
+  if (id.type === 'shorthand_property_identifier_pattern') return true
+  const p = id.parent
+  if (!p) return false
+  const within = (field: string) => {
+    const f = p.childForFieldName(field)
+    return !!f && id.startIndex >= f.startIndex && id.endIndex <= f.endIndex
+  }
+  switch (p.type) {
+    case 'assignment_expression':
+    case 'augmented_assignment_expression':
+      return within('left')
+    case 'update_expression':
+    case 'array_pattern':
+    case 'object_pattern':
+    case 'pair_pattern':
+    case 'rest_pattern':
+    case 'assignment_pattern':
+    case 'object_assignment_pattern':
+    case 'formal_parameters':
+    case 'required_parameter':
+    case 'optional_parameter':
+      return true
+    case 'variable_declarator':
+      return within('name')
+    case 'for_in_statement':
+      return within('left')
+    case 'catch_clause':
+      return within('parameter')
+    case 'arrow_function':
+      return within('parameter')
+    case 'function_declaration':
+    case 'function_expression':
+    case 'function':
+    case 'generator_function_declaration':
+    case 'class_declaration':
+    case 'class':
+      return within('name')
+    default:
+      return false
+  }
+}
+
+// Whether `local` is written or rebound anywhere in `fn` after `from`: a pin taken from
+// a condition at or after `from` could then stand for a different value, or a
+// different binding of the same name (`for (const tag of kids)`), at the changed row.
+function rebound(fn: Parser.SyntaxNode | null, local: string, from: number): boolean {
   if (!fn) return true
   const stack = [fn]
   while (stack.length) {
     const n = stack.pop()!
-    if (n.startIndex > from && (n.type === 'assignment_expression' || n.type === 'augmented_assignment_expression' || n.type === 'update_expression')) {
-      const target = n.childForFieldName('left') ?? n.childForFieldName('argument')
-      if (target?.type === 'identifier' && target.text === local) return true
-    }
+    if (n.startIndex >= from && (n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') && n.text === local && writesOrBinds(n)) return true
     for (const c of n.namedChildren) stack.push(c)
   }
   return false
@@ -442,8 +520,21 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
   while (own && !FUNCTION_TYPES.test(own.type)) own = own.parent
   const locals = own ? optionLocals(own) : new Map<string, string>()
   const inOwn = (n: Parser.SyntaxNode) => !!own && n.startIndex >= own.startIndex && n.endIndex <= own.endIndex
-  let acc = TRUE()
+  // The outermost condition in the row's own function that guards it: a local is
+  // pinned only if nothing writes or rebinds it from there on.
   let earliest = Number.MAX_SAFE_INTEGER
+  for (let n: Parser.SyntaxNode | null = node, c: Parser.SyntaxNode | null = null; n; c = n, n = n.parent) {
+    if ((n.type === 'if_statement' || n.type === 'ternary_expression') && c && inOwn(n)) {
+      const cond = n.childForFieldName('condition')
+      if (cond) earliest = Math.min(earliest, cond.startIndex)
+    }
+  }
+  const stable = new Map<string, boolean>()
+  const isStable = (local: string) => {
+    if (!stable.has(local)) stable.set(local, !rebound(own, local, earliest))
+    return stable.get(local)!
+  }
+  let acc = TRUE()
   let child: Parser.SyntaxNode | null = null
   for (; node; child = node, node = node.parent) {
     if (node.type !== 'if_statement' && node.type !== 'ternary_expression') continue
@@ -454,7 +545,8 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
     const inCons = cons && child.startIndex >= cons.startIndex && child.endIndex <= cons.endIndex
     const inAlt = alt && child.startIndex >= alt.startIndex && child.endIndex <= alt.endIndex
     const inCond = child.startIndex >= cond.startIndex && child.endIndex <= cond.endIndex
-    const ctx: ReadContext = { locals, params: null, at: node, pins: inOwn(node) }
+    const ownCondition = inOwn(node)
+    const ctx: ReadContext = { locals, params: null, at: node, pinnable: (local) => ownCondition && isStable(local) }
     if (inCond) {
       // A changed line inside the condition runs only after the `&&` conjuncts to
       // its left held (short-circuit), so those still guard it.
@@ -462,11 +554,9 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
         if (c.endPosition.row >= row) break
         acc = and(acc, dnfOf(c, ctx))
       }
-      earliest = Math.min(earliest, cond.startIndex)
       continue
     }
     if (!inCons && !inAlt) continue
-    earliest = Math.min(earliest, cond.startIndex)
     if (inCons) {
       acc = and(acc, dnfOf(cond, ctx))
     } else {
@@ -476,8 +566,9 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
       if (n) acc = and(acc, one(n))
     }
   }
-  // Resolve pending tests through the pins; a pin on a local written to after its
-  // condition is dropped, and a test left without a pin is dropped.
+  // Resolve pending tests through the pins (only stable locals are pinned, so two pins
+  // on one local name the same value or the alternative can't hold); a test left
+  // without a pin is dropped.
   const out = new Map<string, OptionGuard[]>()
   for (const a of acc) {
     const guards: OptionGuard[] = []
@@ -487,7 +578,7 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
         continue
       }
       const local = g.test.local
-      if (!(local in a.pins) || assignedAfter(own, local, earliest)) continue
+      if (!(local in a.pins)) continue
       const value = a.pins[local]!
       guards.push({ key: g.key, test: g.test.kind === 'includes' ? { kind: 'includes', value } : { kind: 'notIncludes', value } })
     }
