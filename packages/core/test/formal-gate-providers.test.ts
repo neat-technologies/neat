@@ -80,5 +80,9 @@ describe('formal gate providers', () => {
     expect(byName['proven-policies']).toBe('unknown')
     expect(byName['stated-conditions']).toBe('unknown')
     expect(verdict.passed).toBe(false)
+    // The detail says the toolchain is missing, apart from a claim Lean rejected.
+    for (const c of verdict.conditions.filter((c) => c.name === 'proven-policies' || c.name === 'stated-conditions')) {
+      expect(c.detail).toBe('Lean toolchain unavailable: offline')
+    }
   })
 })

@@ -18,7 +18,8 @@ enforcement: [lint, review]
 - elan is pinned (`ELAN_VERSION` in `formal/lean.ts`) with one sha256 per platform from the release's published digests. A download that doesn't match is refused.
 - Lean is pinned in `packages/core/lean/lean-toolchain`, and `LEAN_TOOLCHAIN` in `formal/lean.ts` names the same version.
 - Everything installs under `$NEAT_HOME/lean`, with `--no-modify-path`. NEAT never writes to the user's own elan, PATH or shell profile.
-- Installing happens only when a proof is asked for, and the CLI prints one line on stderr first, naming the size (about 550 MB to download, 2.8 GB on disk) and the directory.
+- Installing happens only when a proof is asked for, and the CLI prints one line on stderr first, naming the size (about 550 MB to download, 2.8 GB on disk) and the directory. A failed install is remembered for the rest of the process, so one run tries it and prints that line once, however many proofs it asks for.
+- When Lean can't be made ready, the result carries `leanUnavailable` with the reason, and a gate condition's detail reads `Lean toolchain unavailable: <reason>`, in the human and JSON output alike, so a missing toolchain reads apart from a claim Lean rejected. An unexpected error's full message goes to stderr only. The reason names what failed (no pinned build for the platform, the download's status, a digest mismatch), because the detail is posted on public pull requests.
 - The gate registers `proven-policies` only when the head has a `policy.json`, and `stated-conditions` only when conditions were stated. Once registered, both are required, so unproven fails closed.
 - `NEAT_LEAN_ELAN_HOME` may point at an elan that already holds the pinned toolchain (CI's cache). Nothing else overrides it.
 - The library is built from the copy embedded in `formal/lean-sources.generated.ts`. `scripts/sync-lean-sources.mjs --check` passing is a test.

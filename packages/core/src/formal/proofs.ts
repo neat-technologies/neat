@@ -26,6 +26,8 @@ export interface ProofResult {
   leanSha256: string
   /** The generated Lean file, when the caller asked to keep it. */
   leanSource?: string
+  /** Why Lean could not run, when it could not: a missing toolchain, not a claim it rejected. */
+  leanUnavailable?: string
 }
 
 export interface ProveOptions {
@@ -47,7 +49,7 @@ async function runLean(source: string, opts: ProveOptions): Promise<LeanCheck | 
   try {
     env = await (opts.lean ?? ensureLean)()
   } catch (err) {
-    return { unavailable: err instanceof LeanUnavailableError ? err.message : 'Lean could not be prepared' }
+    return { unavailable: err instanceof LeanUnavailableError ? err.message : 'Lean could not be installed or built' }
   }
   return (opts.check ?? checkLean)(env, source, opts.timeoutMs)
 }
@@ -69,15 +71,21 @@ function theoremLine(name: string, statement: string, proof = 'by decide +kernel
 }
 
 function finish(
-  base: Omit<ProofResult, 'leanSha256' | 'leanSource'>,
+  base: Omit<ProofResult, 'leanSha256' | 'leanSource' | 'leanUnavailable'>,
   source: string,
   opts: ProveOptions,
+  check?: LeanCheck | { unavailable: string },
 ): ProofResult {
-  return { ...base, leanSha256: sha(source), ...(opts.keepSource ? { leanSource: source } : {}) }
+  return {
+    ...base,
+    leanSha256: sha(source),
+    ...(opts.keepSource ? { leanSource: source } : {}),
+    ...(check && 'unavailable' in check ? { leanUnavailable: check.unavailable } : {}),
+  }
 }
 
 function unprovenReason(check: LeanCheck | { unavailable: string }): string {
-  if ('unavailable' in check) return `Lean unavailable: ${check.unavailable}`
+  if ('unavailable' in check) return `Lean toolchain unavailable: ${check.unavailable}`
   if (check.timedOut) return 'Lean timed out'
   if (check.nonStandardAxioms.length > 0) return `proof rests on ${check.nonStandardAxioms.join(', ')}`
   return 'Lean did not accept the proof'
@@ -150,7 +158,7 @@ export async function proveNoPath(input: NoPathInput, opts: ProveOptions = {}): 
     source += theoremLine('ok', `noPathCert es follow ${from} [${to}] ${cert} = true`)
     const check = await runLean(source, opts)
     if ('unavailable' in check || !theoremProven(check, 'ok')) {
-      return finish({ property: 'no-call-path', status: 'unproven', claim: `unproven: no ${subject}`, detail: unprovenReason(check) }, source, opts) as NoPathResult
+      return finish({ property: 'no-call-path', status: 'unproven', claim: `unproven: no ${subject}`, detail: unprovenReason(check) }, source, opts, check) as NoPathResult
     }
     return {
       ...(finish({ property: 'no-call-path', status: 'proven', claim: `${PROOF_SCOPE}: no ${subject}`, detail: `closed set of ${parent.size} node(s) holds ${input.from} and not ${input.to}` }, source, opts) as NoPathResult),
@@ -163,7 +171,7 @@ export async function proveNoPath(input: NoPathInput, opts: ProveOptions = {}): 
   const check = await runLean(source, opts)
   const names = [input.from, ...path.map((e) => t.nodes.names[e.dst]!)]
   if ('unavailable' in check || !theoremProven(check, 'ok')) {
-    return finish({ property: 'no-call-path', status: 'unproven', claim: `unproven: no ${subject}`, detail: `NEAT found a path but ${unprovenReason(check)}` }, source, opts) as NoPathResult
+    return finish({ property: 'no-call-path', status: 'unproven', claim: `unproven: no ${subject}`, detail: `NEAT found a path but ${unprovenReason(check)}` }, source, opts, check) as NoPathResult
   }
   return {
     ...(finish({ property: 'no-call-path', status: 'refuted', claim: `refuted over NEAT's graph: a ${subject} exists`, detail: `${path.length} hop(s): ${names.join(' -> ')}` }, source, opts) as NoPathResult),
@@ -237,8 +245,8 @@ export async function proveNoNewPolicyViolation(
     theoremLine('ok', `check base head ${bound} rules = true`)
   const scope = `${encodable.length} encoded polic${encodable.length === 1 ? 'y' : 'ies'}`
   const check = await runLean(source, opts)
-  const result = (status: ProofStatus, claim: string, detail: string, src = source): PolicyProofResult => ({
-    ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts) as PolicyProofResult),
+  const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
+    ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts, ran) as PolicyProofResult),
     outside,
   })
   if (!('unavailable' in check) && theoremProven(check, 'ok')) {
@@ -273,7 +281,9 @@ export async function proveNoNewPolicyViolation(
   })
   const confirmed = await runLean(confirm, opts)
   if ('unavailable' in confirmed || !cxs.every((_, i) => theoremProven(confirmed, `cx${i}`))) {
-    return result('unproven', `unproven: no new violation of ${scope}`, 'Lean found violations but did not confirm them')
+    return 'unavailable' in confirmed
+      ? result('unproven', `unproven: no new violation of ${scope}`, unprovenReason(confirmed), source, confirmed)
+      : result('unproven', `unproven: no new violation of ${scope}`, 'Lean found violations but did not confirm them')
   }
   return {
     ...result('refuted', `refuted over NEAT's graph: the change creates ${lines.length} new policy violation(s)`, cxs.map((c) => `${c.policyId}: ${c.path.join(' -> ')}`).join('; '), confirm),
@@ -447,7 +457,7 @@ export async function proveStatedConditions(
       : `${status}: ${proven} of ${outcomes.length} stated condition(s) proven over NEAT's graph`
   const full = agentSource ? `${source}\n-- agent proofs\n${agentSource}` : source
   return {
-    ...(finish({ property: 'stated-conditions', status, claim, detail: outcomes.map((o) => o.detail).join('; ') }, full, opts) as ConditionsProofResult),
+    ...(finish({ property: 'stated-conditions', status, claim, detail: outcomes.map((o) => o.detail).join('; ') }, full, opts, check) as ConditionsProofResult),
     conditions: outcomes,
   }
 }

@@ -86,6 +86,22 @@ async function installElan(elanHome: string): Promise<void> {
 }
 
 let ready: Promise<LeanEnv> | undefined
+// A failure is remembered for the rest of the process, so one gate run tries the
+// install once and prints its notice once, however many proofs it asks for.
+let failed: LeanUnavailableError | undefined
+
+/** Forget a remembered failure, so the next ensureLean tries again. For tests. */
+export function forgetLeanFailure(): void {
+  failed = undefined
+}
+
+// An unexpected error can carry a local path or a tool's output, and a reason ends up
+// in a gate verdict posted on public pull requests. So the full message goes to stderr
+// once, and the reason says only what failed.
+function unexpectedFailure(err: unknown): LeanUnavailableError {
+  process.stderr.write(`neat: Lean could not be prepared: ${String((err as Error)?.message ?? err)}\n`)
+  return new LeanUnavailableError('Lean could not be installed or built (the error is on stderr)')
+}
 
 /**
  * Make sure the pinned Lean and the proof library are installed and built under
@@ -95,9 +111,11 @@ let ready: Promise<LeanEnv> | undefined
  * unproven, which fails closed.
  */
 export function ensureLean(): Promise<LeanEnv> {
+  if (failed) return Promise.reject(failed)
   ready ??= prepare().catch((err) => {
     ready = undefined
-    throw err instanceof LeanUnavailableError ? err : new LeanUnavailableError(String((err as Error)?.message ?? err))
+    failed = err instanceof LeanUnavailableError ? err : unexpectedFailure(err)
+    throw failed
   })
   return ready
 }
