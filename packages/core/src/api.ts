@@ -36,6 +36,10 @@ import {
   rollbackExtension,
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
+import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
+import { SubmittedSessionSchema, ingestSubmittedSession } from './sessions/submit.js'
+import { servicesForRecorder } from './sessions/recorder-loop.js'
+import { sessionRecordingEnabled } from './sessions/config.js'
 import {
   LOGS_QUERY_DEFAULT_LIMIT,
   LOGS_QUERY_MAX_LIMIT,
@@ -107,6 +111,12 @@ import { buildRegistration } from './connectors/registry.js'
 // response small; the cap is the most a caller can ask for in one page.
 const INCIDENT_LIST_DEFAULT_LIMIT = 50
 const INCIDENT_LIST_MAX_LIMIT = 200
+
+// Body cap for a submitted agent session (agent-sessions.md §8). A session is
+// bounded (SubmittedSessionSchema caps the touch count and each string), so a
+// well-formed submission fits comfortably; this stops a malformed or hostile body
+// from being buffered whole.
+const SESSION_SUBMIT_MAX_BYTES = 8 * 1024 * 1024
 
 export interface BuildApiOptions {
   // Multi-project shape. Optional — when absent we synthesise a single-
@@ -620,6 +630,41 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .outboundEdges(id)
         .map((e) => proj.graph.getEdgeAttributes(e) as GraphEdge)
       return { inbound, outbound }
+    },
+  )
+
+  // Agent-session reads (ADR-287, agent-sessions.md §8). Which recorded sessions
+  // touched a file and what they did to it, and the inverse. Skip-layer reads over
+  // the graph, so they move no first-party answer; the get_file_sessions MCP tool
+  // calls the first. An empty list (not a 404) when the file is in the graph but no
+  // session touched it; a 404 only when the node itself is absent.
+  scope.get<{ Params: { project?: string; nodeId: string } }>(
+    '/graph/file-sessions/:nodeId',
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      const read = resolveRead(ctx.refs, proj, req, reply)
+      if (!read) return
+      const { nodeId } = req.params
+      if (!read.graph.hasNode(nodeId)) {
+        return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
+      }
+      return withRef(read, { sessions: sessionsTouchingFile(read.graph, nodeId) })
+    },
+  )
+
+  scope.get<{ Params: { project?: string; nodeId: string } }>(
+    '/graph/session-files/:nodeId',
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      const read = resolveRead(ctx.refs, proj, req, reply)
+      if (!read) return
+      const { nodeId } = req.params
+      if (!read.graph.hasNode(nodeId)) {
+        return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
+      }
+      return withRef(read, { files: filesTouchedBySession(read.graph, nodeId) })
     },
   )
 
@@ -1407,6 +1452,35 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       })
     }
   })
+
+  // Agent-session submit (ADR-287, agent-sessions.md §8). An agent POSTs its own
+  // session; the daemon scrubs it (scrub.ts) and ingests it as the `mcp` agent, so
+  // the MCP server itself calls no graph mutation (mcp-tools.md). Gated on the same
+  // opt-in as the reader: with NEAT_RECORD_SESSIONS unset, no session is stored by
+  // any path. The body is validated and bounded; touches to files the graph does
+  // not hold are counted, never minted. Dual-mounted at `/graph/sessions` and
+  // `/projects/:project/graph/sessions`.
+  scope.post<{ Params: { project?: string }; Body: unknown }>(
+    '/graph/sessions',
+    { bodyLimit: SESSION_SUBMIT_MAX_BYTES },
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      if (!sessionRecordingEnabled()) {
+        return reply.code(403).send({
+          error: 'session recording is disabled',
+          hint: 'set NEAT_RECORD_SESSIONS on the daemon to accept session submissions (agent-sessions.md §4)',
+        })
+      }
+      const parsed = SubmittedSessionSchema.safeParse(req.body)
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'invalid session', issues: parsed.error.issues })
+      }
+      const services = proj.scanPath ? await servicesForRecorder(proj.scanPath) : []
+      const result = ingestSubmittedSession(proj.graph, parsed.data, services)
+      return reply.code(201).send({ project: proj.name, ...result })
+    },
+  )
 
   // Ref views (ADR-278, ref-views.md §6). `POST /refs` asks for the static layer
   // of one commit of one repository and answers at once: an extraction can run
