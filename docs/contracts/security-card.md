@@ -55,7 +55,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 
 `grain` is the finest the evidence supports: `'symbol' | 'file' | 'package'`. `grainSource` records where it came from:
 - `'fix-diff'`: NEAT's diff of the fix release (advisory-cache.md §4)
-- `'curated'`: symbols published with the advisory (Go)
+- `'curated'`: symbols published with the advisory (Go). For the Go standard library, whose source is not read, the path is one hop: a first-party symbol's `CALLS` edge to the `stdlib` node whose `callee` the advisory names (dependency-inventory.md §5)
 - `'package'`: neither was available
 
 `changedInFix` lists the changed symbols with `namedInAdvisory`, and with `inFixCommit` when a fix commit scoped the set. `fixScope` says which scope the card used (§2c). Card copy never calls a reached symbol "the vulnerable function": with a fix commit it says "changed by the advisory's fix commit", without one "changed in the fix release", and a `reachable-release-change` card adds "fix commit unknown".

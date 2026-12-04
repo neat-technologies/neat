@@ -21,6 +21,8 @@ import { collectSymbolDefs, disambiguate, parseSource } from '../symbols.js'
 import { symbolEdgeParserFor } from '../symbol-edges.js'
 import { DEFAULT_EXPORT, isEsmExports, type ExportTarget, type PackageExports } from './exports.js'
 import { pythonCallsIntoPackagesFromSource, type PythonPackageScope } from './python-calls-into.js'
+import { firstResolver, goModuleResolver, goParser, goStdlibResolver, serviceGoModulePath, type GoModuleScope } from './go-calls-into.js'
+import { buildGoModuleIndex, goCallEdgesOfFile, type GoFileInput } from '../go-calls.js'
 
 // First-party calls into a package's exported symbols (dependency-inventory.md
 // §5): the edge that joins a first-party call graph to the package's own. A call
@@ -368,9 +370,21 @@ export async function writeCallsIntoPackages(
   services: DiscoveredService[],
   scopes: Map<string, PackageScope>,
   pyScopes: Map<string, PythonPackageScope> = new Map(),
+  goScopes: Map<string, GoModuleScope> = new Map(),
+  // The Go stdlib node and the callees matched advisories name (ADR-290 decision 6).
+  goStdlib: { depId: string; callees: ReadonlySet<string> } | null = null,
 ): Promise<{ edgesAdded: number; edgesRemoved: number }> {
   let edgesAdded = 0
-  const depIds = new Set([...scopes.values(), ...pyScopes.values()].map((s) => s.dep.id))
+  const depIds = new Set([...scopes.values(), ...pyScopes.values(), ...goScopes.values()].map((s) => s.dep.id))
+  if (goStdlib) depIds.add(goStdlib.depId)
+  const goResolve =
+    goScopes.size > 0 || goStdlib
+      ? firstResolver(
+          goScopes.size > 0 ? goModuleResolver(goScopes) : null,
+          goStdlib ? goStdlibResolver(goStdlib.depId, goStdlib.callees) : null,
+        )
+      : null
+  const isGoTarget = (target: string) => isDependencySymbolId(target) || target === goStdlib?.depId
 
   // This producer's edges: EXTRACTED CALLS from first-party code into these
   // packages' symbols. Kept when minted again, dropped otherwise.
@@ -378,7 +392,13 @@ export async function writeCallsIntoPackages(
   graph.forEachEdge((id, attrs, source, target) => {
     const e = attrs as GraphEdge
     if (e.type !== EdgeType.CALLS || e.provenance !== Provenance.EXTRACTED) return
-    if (!isDependencySymbolId(target) || isDependencySymbolId(source)) return
+    if (isDependencySymbolId(source)) return
+    // Calls into the stdlib land on its DependencyNode itself (GraphEdge.callee).
+    if (goStdlib && target === goStdlib.depId) {
+      stale.add(id)
+      return
+    }
+    if (!isDependencySymbolId(target)) return
     const owner = graph.inNeighbors(target).find((n) => depIds.has(n))
     if (owner) stale.add(id)
   })
@@ -393,13 +413,45 @@ export async function writeCallsIntoPackages(
         if ((attrs as GraphEdge).type === EdgeType.IMPORTS && source.startsWith(fileId(svcName, ''))) importing.add(source)
       })
     }
+    const sourceFiles = await loadSourceFiles(service.dir, service.excludeDirs)
+    // Go resolves against the whole service: a call's caller and the file's bindings come
+    // from the service's own index, the target from the located module (ADR-290).
+    if (goResolve && importing.size > 0) {
+      const inputs: GoFileInput[] = []
+      for (const file of sourceFiles) {
+        if (path.extname(file.path) !== '.go' || isTestPath(file.path)) continue
+        const relPath = toPosix(path.relative(service.dir, file.path))
+        try {
+          inputs.push({ relPath, content: file.content, root: parseSource(goParser(), file.content).rootNode })
+        } catch (err) {
+          recordExtractionError('calls into dependencies', file.path, err)
+        }
+      }
+      if (inputs.length > 0) {
+        const index = buildGoModuleIndex(await serviceGoModulePath(service.dir), inputs, (relPath, qualname, d) =>
+          symbolId(svcName, relPath, qualname, d),
+        )
+        for (const input of inputs) {
+          if (!importing.has(fileId(svcName, input.relPath))) continue
+          for (const edge of goCallEdgesOfFile(input, index, goResolve)) {
+            if (!isGoTarget(edge.target) || !graph.hasNode(edge.source) || !graph.hasNode(edge.target)) continue
+            stale.delete(edge.id)
+            if (graph.hasEdge(edge.id)) graph.replaceEdgeAttributes(edge.id, edge)
+            else {
+              graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
+              edgesAdded++
+            }
+          }
+        }
+      }
+    }
     // Files that name a package in a string can use it with no IMPORTS edge (a
     // re-export, `import('qs')`), so they're read too.
     const pkgNames = [...scopes.keys()]
     const mentions = (content: string) => pkgNames.some((p) => content.includes(`'${p}`) || content.includes(`"${p}`) || content.includes(`\`${p}`))
     const orphans: { pkg: string; file: string; line: number }[] = []
     const svcEdges: GraphEdge[] = []
-    for (const file of await loadSourceFiles(service.dir, service.excludeDirs)) {
+    for (const file of sourceFiles) {
       if (isTestPath(file.path)) continue
       const relPath = toPosix(path.relative(service.dir, file.path))
       const ext = path.extname(file.path)

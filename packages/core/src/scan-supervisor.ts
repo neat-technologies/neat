@@ -18,9 +18,9 @@ import { configureScanGuard, scanGuardConfigFromEnv } from './extract/scan-guard
 // The worker's stdout is held and written only once it has exited normally, so a
 // crashed or killed attempt's partial output never reaches the caller.
 //
-// The worker's TMPDIR is a directory inside the supervisor's own, so the temp
-// checkouts a diff or gate materializes are swept after a crash (the worker's own
-// cleanup never ran) and when the supervisor itself is done. SIGTERM and SIGINT
+// The worker's temp directory (TMPDIR, and TEMP and TMP for Windows) is inside the
+// supervisor's own, so the temp checkouts a diff or gate materializes are swept after
+// a crash (the worker's own cleanup never ran) and when the supervisor itself is done. SIGTERM and SIGINT
 // sent to the supervisor go on to the worker, and the directory is removed before
 // the supervisor exits on them. That covers files only. What a sandboxed gate run has
 // in Docker (containers, a network, images) is removed by the worker's own handler for
@@ -135,7 +135,10 @@ export async function runSupervised(argv: string[], opts: SuperviseOptions = {})
       const env: NodeJS.ProcessEnv = {
         ...(opts.env ?? process.env),
         [WORKER_ENV]: '1',
+        // Node's os.tmpdir() reads TMPDIR on POSIX and TEMP, then TMP, on Windows.
         TMPDIR: workerTmp,
+        TEMP: workerTmp,
+        TMP: workerTmp,
         NEAT_SCAN_PROGRESS: progressFile,
         NEAT_SCAN_SKIP: JSON.stringify(skip),
         ...(opts.deadline ? { NEAT_SCAN_DEADLINE: String(opts.deadline) } : {}),
