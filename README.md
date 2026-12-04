@@ -7,7 +7,7 @@
 
 **Neat is the gate between your agents and your users that allows them to ship code autonomously without your review.**
 
-An agent proposes a change; NEAT runs the gate on it and returns one verdict. By default the gate reports that verdict; with blocking turned on (the agent hook's `--block-ship` or `NEAT_SHIP_BLOCK=1`, or the action's `no-regression-gate` and `merge-on-pass` inputs), a change that fails the gate's conditions does not reach your users. The gate runs the same way in three places:
+An agent proposes a change; NEAT runs the gate on it and returns one verdict. By default the gate reports that verdict; with blocking turned on (the agent hook's `--block-ship` or `NEAT_SHIP_BLOCK=1`, or the action's `no-regression-gate: fail`, with `merge-on-pass: auto` to merge on a pass), a change that fails the gate's conditions does not reach your users. The gate runs the same way in three places:
 
 - **As an agent hook.** The gate runs before an agent pushes or merges. Install it with `neat skill --apply`; by default it warns loudly when a change does not pass, and `--block-ship` makes it deny the push or merge instead.
 - **As a GitHub check.** [neat-action](./packages/action) runs the gate on a pull request; with its `no-regression-gate` and `merge-on-pass` inputs turned on it fails the check, or merges on a pass, when you ask it to.
