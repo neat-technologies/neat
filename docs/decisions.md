@@ -6368,6 +6368,23 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
 - Open: the coverage-note field (decision 3).
 
+### Amendment (2026-11-30): the coverage note is a `coverage` field
+
+Decision 3 left the coverage note open. It is now a `coverage` field (`ScanCoverage`) on the gate verdict, and on the security scan and diff results. It reports whether every source file was read, which files were skipped after crashing a native parser, and whether the time budget ran out (cli-surface.md, the scan guard). As decision 3 ruled, it is a note: it never changes `passed`. It lives on the verdict rather than on each condition, because what limits coverage (a skipped file, a budget) limits every condition at once.
+
+Ruled by Deniz on 2026-11-30, relayed by the orchestrator:
+- A gate the time budget cut short decides `passed` from what it read, with `coverage` as a note. It does not fail closed for being partial.
+- The default budget is 15 minutes (900 seconds), set by `--budget` or `NEAT_SCAN_BUDGET_SECONDS`, with 0 for none.
+
+Evidence:
+- A Ruby file with a heredoc word over 255 characters aborts tree-sitter-ruby's native scanner.
+- Under the guard, `neat security scan` and `neat gate` skip that file, finish, and report `coverage: { complete: false, skippedFiles: [{ path, reason: 'native-abort' }] }`. Without the guard, the process exits 134.
+- With `--budget 5`, a hoppscotch scan finishes with `budget: { limitMs: 5000, stoppedInPhase: 'addSymbols' }`.
+
+Ruled by Deniz 2026-12-01, relayed by the orchestrator after the checker's review: when the budget cuts a gate before NEAT has read the code and dependencies, the `security` condition reports `unknown`, which fails the gate. Otherwise a tiny budget would make `security` pass on nothing read. The other conditions keep deciding on what was read, with coverage as a note. In code: any time the budget runs out, a passing `security` becomes `unknown`, whichever phase it cut first. (An earlier version exempted a cut that only reached phases the security check never reads. In practice a budget cut nearly always reaches one it does read, so the exemption bought almost nothing, and the plain rule is simpler and stricter.) A `security` fail stands, because what was read found it.
+
+Shape for Deniz to confirm at merge: this amendment moved the coverage note from a per-condition field (what no-regression-gate.md section 5 proposed) to one `coverage` field on the verdict.
+
 ## ADR-285: Python dependency reachability is function-level
 
 ### Context
@@ -6399,6 +6416,116 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 - A Python app that calls a vulnerable function in an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
 - A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
 - `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
+
+
+## ADR-286: `neat gate --sandbox` runs a change in Docker: its tests, its routes, its QA steps and its recorded traffic
+
+**Status:** Proposed. The workstream and the two rulings marked "ruled" below were given by Deniz on 2026-11-29 and relayed by the orchestrator. Everything marked "default" is the orchestrator's or the author's call and is open for Deniz. Implementation: #1777. **Amends** ADR-277 (the tests condition can now be run by NEAT) and builds on ADR-282 (condition providers). **Contracts:** new [`sandbox-qa.md`](contracts/sandbox-qa.md); [`no-regression-gate.md`](contracts/no-regression-gate.md) section 1; [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`); [`layers.json`](contracts/layers.json) (`sandbox/` joins the tooling layer).
+
+### Context
+
+ADR-277's gate reads a test outcome it is handed and compares two graphs. It never runs anything, so it cannot tell a change that still boots and answers from one that does not, and locally, where no CI job hands it an outcome, its tests condition is always unknown. ADR-282 added condition providers so that checks needing more than the two graphs can join the verdict.
+
+Running a stranger's change is the risk. The repo's tests, its install scripts and the app itself are code NEAT did not write, and an agent's change is the case the gate exists for.
+
+### Decision
+
+1. **`neat gate --sandbox` runs four checks in Docker**, each a required condition provider with its evidence in the `sandbox` section: `tests` (the repo's own suite, replacing the built-in tests condition), `routes` (a call to every extracted route on the booted app), `steps` (QA steps the repo or its agent declares) and `replay` (the repo's recorded traffic sent to base and to head).
+2. **The network is open only while the image builds, and install scripts run there.** Ruled. The build needs the network to install dependencies. Everything after it has no route out: the test run uses `--network none`, and a booted app sits on an internal Docker network with nothing published to the host. Requests come from a second container on that network.
+3. **Nothing comes in from the host and nothing stays behind.** No mounts, no host environment, memory, CPU, process and time limits, all capabilities dropped. No container runs as root: a planned image declares an unprivileged user, and a repo's own Dockerfile is started as an unprivileged user unless its image declares a numeric, non-zero uid. No image build reads the checkout itself. It reads a filtered copy, so what is left out does not depend on the Docker builder or on the repo's own `.dockerignore`: version control, installed dependencies, virtual environments, env files, and every path git ignores. In a git checkout git itself is asked, so `.git/info/exclude` and the user's global excludes file count the same as a `.gitignore`. A file git does not ignore is part of the change, tracked or not.
+4. **Runtimes are Node and Python first.** The image is planned from the checkout: the runtime version, the package manager and the test command. An app starts from `.neat/qa.json`, else the package's start script, else the repo's own Dockerfile. With none there is nothing to boot and the check is unknown.
+5. **Routes fail only on a regression.** Default. A route errors when it answers 5xx or not at all; a 4xx is an answer. When head has an erroring route, base is booted and asked the same calls, and only a route that errors on head and answered on base fails. A route broken on both is counted. If base cannot be booted the check is unknown. GET and HEAD only, unless the base checkout's QA file names more methods.
+6. **Path parameters are filled with stand-in values.** Default. The evidence marks those calls. With stand-ins only a 5xx counts, so a parameterised route is checked for "does not crash", not for a correct answer.
+7. **A repo with no route to call passes the routes check as not applicable.** Default. This uses ADR-282 decision 3's interim: pass with the gap in the detail until a coverage note exists.
+8. **QA steps live in `.neat/qa.json`**: a name, one request, and the expected status and/or body text. They run in order against one booted app and each is reported pass or fail. `--steps <file>` adds steps that are not committed, which is how an agent supplies its own. Response bodies are checked inside the sandbox and never leave it.
+9. **A change cannot weaken its own QA.** Default. Steps and recorded requests are read from base and from head, and base's always run, including one head removed or loosened. The opt-in route methods are read from base only. Caller steps are added, never substituted. On the change that first adds a file, head's entries run.
+10. **Replay runs only from a committed `.neat/traffic.json`, and only when one exists.** Ruled, with one correction. The ruling named the local daemon's data as a second source. It cannot be one: the graph keeps route templates and counts and never a concrete request (ADR-275), so there is nothing in it to send. Base and head are both booted from the same empty state and sent the same requests; head fails on any request it answers with a different status. The status recorded in the file is not compared, because the sandbox does not hold production's data.
+11. **A verdict carries no content.** Evidence is outcomes, counts, timings, statuses, methods, route templates, step names and replayed paths. Never test output, a body, a header or an error message.
+
+### Evidence
+
+Reproduced on 2026-11-30 on Docker 29.1.3 (macOS), from `1777-sandbox-tests`, by running the built CLI in the checkout form over generated base and head checkouts of an Express app with five GET routes, a POST route, a `node --test` suite, four QA steps and four recorded requests, plus a Node library and a pytest project:
+
+| Case | Verdict | Sandboxed conditions |
+|---|---|---|
+| base and head identical | pass, exit 0 | tests pass; routes "called 5 routes, none errored"; steps "ran 4, all passed"; replay "replayed 4, head answered each as base did" |
+| head makes `GET /boom` return 500, breaks a test, adds a step on `/boom` | fail, exit 1 | tests fail (exit 1); routes "1 of 5 routes error on head and did not on base"; steps "1 of 5 failed: boom still answers"; replay "1 of 4 with a different status" |
+| `/boom` returns 500 on base and on head | pass, exit 0 | routes "1 error on base and head alike, none newly" |
+| head deletes two base steps, drops one step's expected 404, and opts into POST | fail, exit 1 | steps ran 5 (base's four and head's loosened one) and failed the loosened one; routes still called 5, so POST was not called |
+| Node library, no server | pass, exit 0 | tests pass; routes "none extracted, not applicable" |
+| pytest project | pass, exit 0 | tests pass (python) |
+
+- The app's `GET /egress` route fetches an outside host and returns 500 if it gets through. It was called in every app case and never errored, so the booted app could not reach the internet.
+- The ref form, in a git repository with the regression uncommitted and one caller step: `neat gate --base main --sandbox --steps <file> --json` gave `testsSource: 'provider'`, routes evidence `{ GET /boom, status 500, baseStatus 200 }`, five steps (four `base`, one `caller`), and replay evidence `{ GET /boom, baseStatus 200, headStatus 500 }`.
+- After all runs: 0 containers, 0 images and 0 networks named `neat-sandbox` remained.
+- Earlier on the same branch, before the route comparison and the steps were added, the tests check was run on a hanging suite (unknown at an 8 second limit), a suite that exhausts memory (unknown at a 96 MB limit) and an empty pytest project (unknown). Those paths have not changed since and are covered by unit tests, and were not re-run on 2026-11-30.
+- A repository with its own Dockerfile (no `USER`), a `.dockerignore` that re-includes `.env`, `.env.local` and `secrets.txt`, a committed `.gitignore`, and on disk an ignored `.env`, an ignored `secrets.txt`, an ignored `private/key.pem`, an unignored `.env.local` and an unignored new source file. Run under the legacy builder (`DOCKER_BUILDKIT=0`) and under BuildKit: both times the booted app saw none of the four secret files, saw the new source file, and was not running as root.
+- The same repository with one more file ignored only through `.git/info/exclude` and one ignored only through the global excludes file (`core.excludesFile`). Under both builders the booted app saw neither.
+- 64 unit tests in the five sandbox test files and 21 in `gate-cli.test.ts` pass, with Docker stood in for by a scripted runner.
+
+### Consequences
+
+- A local `neat gate --sandbox` has a tests condition it ran itself, so the gate can pass locally without an attested outcome.
+- A machine without Docker gets `unknown` on every sandboxed condition and the gate fails. That is fail-closed, and it means `--sandbox` in CI needs a runner with Docker.
+- Each check builds its own image, and routes and replay may boot base as well. A run costs builds and boots, which Docker's layer cache shortens but does not remove.
+- A base step that head legitimately had to change will fail until the change that alters behaviour and the change to the step are reconciled on base. Decision 9 trades that friction for a gate an agent cannot talk its way past.
+
+### Open for Deniz
+
+- Decisions 5, 6, 7 and 9 are defaults, not rulings.
+- **Decision 7 against ADR-282 decision 3.** ADR-282 says a check that had nothing to run against is not passed. Decision 7 passes a repo with no extracted routes, and decision 10 leaves replay out of a run with no recorded traffic. The risk in decision 7 is an app whose routes the extractor misses: it passes silently.
+- **Replay's strictness.** It fails on any status difference, not only a new error. A change that deliberately turns a 200 into a 404 fails until the recording is updated.
+- **A traffic recorder.** Nothing writes `.neat/traffic.json`. Recording real requests means credentials and personal data, so it needs its own ruling on scrubbing and consent.
+- **QA steps over MCP** are planned and not built.
+- **Several services in one repo.** Only the checkout's root is booted.
+- **The coverage-note field** (ADR-282's open item) would turn decision 7's pass into a note.
+
+
+## ADR-287 - Agent sessions as a graph source
+
+**Status:** Proposed. Lands in 0.13.0.
+**Contract:** `docs/contracts/agent-sessions.md`
+
+### Context
+
+NEAT does the investigation for a coding agent so the agent can spend its effort on the code. The agent's own work has been invisible to the graph: which sessions touched which files, and what they did, lived only in each agent's local transcript. Making that a source lets the graph answer "which agent sessions touched this file or symbol, and what did they do", from the same model that already carries code and runtime.
+
+The transcripts already exist locally, in two shapes reproduced before this record:
+
+- Claude Code writes one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`, one JSON object per line. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), and each line carries `sessionId`, `cwd`, `gitBranch` and `timestamp`.
+- Codex keeps a SQLite store in current versions (`~/.codex/thread_history_*.sqlite`, table `thread_items`, `item_type` including `fileChange`, `commandExecution`, `mcpToolCall`); older and archived sessions are `rollout-*.jsonl` (`{timestamp, ordinal, type, payload}`).
+
+### Decision (Deniz's rulings, 2026-11-29, recorded as stated)
+
+- Sources: Claude Code, Codex, and any agent over MCP.
+- Store the full transcript.
+- Always run the credential scrub.
+- Recording is opt-in: off until the user turns it on.
+- Transcripts stay local only.
+- Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default this record flags, not a ruling.
+
+### Mechanism
+
+1. **A session is a node.** `AgentSessionNode`, `session:<agent>:<sessionId>`, carries the session's `gitBranch`, a scrubbed `title`, `startedAt` / `endedAt`, `messageCount` and `touchesOutsideGraph`; no absolute path (the working directory) is stored.
+2. **A touch is an edge.** `session ──TOUCHED──▶ file`, EXTRACTED (read deterministically from the transcript), with the per-file read / edited / wrote counts in `evidence.agentActions`. A touch links only to a FileNode already in the graph; a touch to a file extraction never saw is counted on the node, never an edge, so the layer fabricates no FileNode.
+3. **A skipped layer.** The layer sits outside every first-party query the way the dependency layer does (ADR-274): `isAgentSessionNodeId` guards the same skip points as `isDependencyNodeId`, including the healthy-baseline hop distance. Divergences, root cause, blast radius, policies and incidents answer exactly as before. The layer-isolation test asserts this by running blast radius and root cause over a graph before and after a session is ingested, and by checking that neither a session nor a shared dependency bridges two services in the hop distance.
+4. **Opt-in at read time.** The ingest reads the enable flag before it opens `~/.claude` or `~/.codex`; with recording off, nothing is read.
+5. **Scrub and `.env`.** Every stored string passes the credential scrub. The model stores paths and action counts, never file contents, so an `.env` read is a path-only touch.
+6. **Retention and local-only.** A session past the window is not ingested; an existing session node past it is expired. NEAT expires its own nodes only and never deletes a transcript it read. Session nodes and edges are local only.
+7. **Surface (lands in PR 2).** A read answers "which agent sessions touched this file, and what did they do", as a REST GET and a read-only MCP tool. A submit tool lets any agent POST its session to the daemon, which scrubs and ingests it; the MCP server calls no graph mutation method, so its no-graph-mutation invariant holds.
+
+### Flagged for Deniz
+
+- The 30-day retention default is a default, not a ruling.
+- File grain lands first; symbol-grain touches (an edit's line range resolved to a SymbolNode) are a later addition.
+
+### Consequences
+
+- The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
+- Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
+- Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.
 
 ## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
 
@@ -6477,3 +6604,44 @@ Measured on 2026-11-30:
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
+
+## ADR-292: A reachable fix is checked against the option guard it runs under
+
+### Status
+
+Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched, with a new grade below `reachable-static` that never counts as exploitable or as a gate fail. The grade's name, `precondition-unmet`, is Deniz's to accept at merge.
+
+### Contracts
+
+`security-card.md` §2 (the ladder row and §2d), §4 (the `precondition` field) and §5 (ranking); `advisory-cache.md` §4 (the fix-diff's `preconditions`); `finding-triggers.md` (not recorded); `no-regression-gate.md` (not a gate fail). Builds on ADR-274 (the security card), ADR-285 and #1799 (fix-commit scoping).
+
+### Context
+
+`reachable-static` says a call path from first-party code reaches code the advisory's fix commit changed. Many advisories only apply when the caller turns an option on. qs GHSA-w7fw needs `comma: true`. The csv-parse GHSA-8cw4 advisory needs `group_columns_by_name: true` alongside `columns`; the guard NEAT reads from its fix commit is weaker than that: its two hunks give `group_columns_by_name === true and columns !== false`, or `columns !== false`, which reduces to `columns !== false`. On main a call reaches the grade whatever options it passes, so a caller that never turns the option on reads as exposed.
+
+### Decision
+
+1. **Read the guard from the fix commit.** For an npm advisory whose card is scoped to a fix commit (`fixScope: 'fix-commit'`), each hunk of the commit's patch is placed in the vulnerable release, or in the fixed release for a pure addition, and parsed. For every changed row NEAT collects the `if` and ternary conditions that dominate it (including the left operands of a short-circuit when the change is in the condition itself), split into conjuncts, and keeps the conjuncts that test an option: `options.x` / `this.options.x`, or a local destructured or assigned from one (one hop). A hunk's guard is the conjunction common to all its changed rows. Defaults come from the module's `defaults`-style object and from normalizer assignments (`options.x = options.x ?? v`). A hunk with no option conjunct is ungated, and an ungated hunk makes the whole fix ungated. A hunk that adds code but can't be placed in either release counts as ungated, as does every hunk past the first 40. A pure deletion of code neither release carries is skipped, since the installed version doesn't run it.
+2. **Record the options each call site passes.** A first-party call into a package records on its CALLS edge the options it passes, when they are readable. Which argument is the options comes from the called function in the installed package: its first parameter named like options (`options`, `opts`, `config`, ...), else its first destructured object parameter. A function that reads `arguments` or reassigns a parameter from another one has no such position. With the position known, only that argument counts: absent or `undefined` is no options; an object literal, or an identifier bound in its own scope (the nearest binding, not a shadowed outer one) to a `const` object that nothing else can reach, is read key by key. Nothing else can reach it when every other reference to it is the same kind of read, an argument of a call to the same function, so an alias, a place in another object or array, a property read or write, another call or an export (another module could write it) makes the site unreadable. A `const` array in an option value follows the same rule; anything else there (a parameter, a `let`, a call, a function) is unreadable. With no position known, the site is readable only when every argument is a literal, a function or such an object. A spread or a computed key makes the site unreadable.
+3. **Grade.** Over the service's resolved call sites that reach the fix-commit targets, a site meets the precondition when some hunk's guard holds with the site's options merged over the library's defaults. If every resolved site was read and none meets it, and every file that imports the package has a resolved call into it, the card is `precondition-unmet`. A file that imports the package with no resolved call (a function passed as a callback, a re-export) could use it in a way the extractor can't follow, so it keeps the card at `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays on the card, the headline says no call site sets the option, and `limits` names each site and the guard that fails there. If any site meets it, the card stays `reachable-static` and `limits` says where the guard holds. If no site meets it but one can't be read, the card stays `reachable-static` and `limits` says "Precondition could not be checked". An ungated fix, a fix-diff without `preconditions`, or a release-scoped fix leaves the card as it is today.
+4. **What the grade means.** `precondition-unmet` ranks below `reachable-release-change` and above `imported`. It is shown on every surface, is never recorded as a finding (finding-triggers.md), and never fails the no-regression gate or the action's security check.
+
+### Evidence
+
+Measured on 2026-12-01 (scratch research for #1840, not in the repository):
+
+These numbers come from local research for #1840, not from anything in the repository, and are not an end-to-end scan with this change. To reproduce: take the advisories' fix commits from OSV, fetch each commit's `.patch` from GitHub and the last affected and first fixed releases from npm, run `readFixPreconditions` (`advisories/option-guards.ts`) over them, and compare the guards with the call sites in each repository by hand.
+
+- **The outreach set.** Verifier sessions checked every `reachable-static` finding NEAT main produced on Activepieces, Budibase and Botpress: 16 findings across 14 advisories, and in all 16 the advisory's precondition was not met at the call site. Reading the guard from the fix diff and the options at the call site decides 13 of the 16 (all 6 in Activepieces and Budibase, 7 of 10 in Botpress) once tier 2 (guards through library helpers, sanitize-html) and tier 3 (option values used without a branch, nodemailer) are built. Tier 1, this ADR, decides 2 of the 16 on its own, by the guards as read and the call sites as read by hand: qs GHSA-w7fw (guard `comma` set, default false) and csv-parse GHSA-8cw4 at Budibase's `server/api` site (guard as read reduces to `columns !== false`, default false, and the site doesn't set `columns`). Each still needs the call site's options to be readable under decision 2, which depends on the installed release naming its options parameter.
+- **Run against the real releases.** The reader in decision 1, run on the fix commits and npm tarballs: w7fw and 8cw4 read as above; qs x5fp and 6rw7, lodash xxjr and nodemailer vvjj read as ungated, so their cards are unchanged (a miss on x5fp, never a wrong downgrade); nanoid xwg4 places no hunk.
+- **The unbiased sample.** The 16 most recent reviewed npm and PyPI library advisories: 3 of 16 depend on an option or argument shape (effect, wcmatch, django-docutils), and 1 of those is readable at tier 1. The other 13 trigger on attacker input under default use, so this grade doesn't touch them.
+
+### Open for Deniz
+
+An introduced `imported` card fails the gate and the action's check, but an introduced `precondition-unmet` card passes both, though it ranks higher on the ladder. The reasoning: `imported` is "unknown past the import" and the gate fails closed on unknown, while `precondition-unmet` is positive evidence that no resolved call site sets the option. Should `precondition-unmet` fail like `imported`, pass as built, or be a note?
+
+### Consequences
+
+- A caller that never turns on the option a fix is about stops reading as exposed, without NEAT guessing: an unreadable site, an ungated fix or an unknown default keeps today's grade.
+- Options set outside the call (a global default, a wrapper that adds them) aren't seen. The `limits` line says so on every `precondition-unmet` card.
+- Coverage on real findings is small until tiers 2 and 3 land (2 of 16 here); the grade's shape doesn't change when they do.

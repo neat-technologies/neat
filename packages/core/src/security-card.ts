@@ -3,9 +3,10 @@ import { EdgeType, NodeType, Provenance, SecurityCardSchema, isDependencySymbolI
 import type { NeatGraph } from './graph.js'
 import type { AdvisoryMatch, AdvisorySnapshot } from './advisories/match.js'
 import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js'
-import { changedTargetSets } from './security/fix-diff-targets.js'
+import { advisorySymbolTargets, changedTargetSets } from './security/fix-diff-targets.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
+import { evaluatePrecondition, type PreconditionResult } from './security/precondition.js'
 
 // The reachability ladder, fix-diff target resolution, headline and ranking each
 // live in ./security/*; the fix-action compute is in ./advisories/fix-action. The
@@ -55,7 +56,20 @@ export function buildSecurityCard(
   const importers = importersOf(graph, serviceName, match.dependencyId)
   const fixDiff = advisory.fixDiff
   const codeInGraph = graph.outNeighbors(match.dependencyId).some(isDependencySymbolId)
-  const sets = fixDiff && codeInGraph ? changedTargetSets(graph, depNode, fixDiff) : { strong: new Set<string>(), weak: new Set<string>() }
+  // The functions the advisory names for this package are its own statement of the
+  // vulnerable code: when it names any, they are the targets and the fix diff is not
+  // consulted (ADR-290 decision 5). Otherwise the fix diff decides (§2b, §2c).
+  // Every record folded into this advisory counts: a GO- record names symbols where
+  // its GHSA alias for the same issue doesn't, and either may be the primary.
+  const named = [
+    ...new Set(advisory.affected.filter((a) => a.ecosystem === depNode.ecosystem && a.name === depNode.name).flatMap((a) => a.symbols ?? [])),
+  ]
+  const bySymbols = named.length > 0 && codeInGraph
+  const sets = bySymbols
+    ? { strong: advisorySymbolTargets(graph, depNode, named), weak: new Set<string>() }
+    : fixDiff && codeInGraph
+      ? changedTargetSets(graph, depNode, fixDiff)
+      : { strong: new Set<string>(), weak: new Set<string>() }
   const targets = new Set([...sets.strong, ...sets.weak])
   // A path to the advisory's own change (a fix-commit symbol, or one the advisory
   // names) first; only without one, a path to the rest of the release's changes,
@@ -63,14 +77,30 @@ export function buildSecurityCard(
   const strongHops = importers.length > 0 && sets.strong.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.strong) : null
   const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
   const hops = strongHops ?? weakHops
+  // A path to the advisory's own change, checked against the option guards that
+  // change runs under (§2d, ADR-292). Only a fix commit's hunks carry guards.
+  const precondition: PreconditionResult | null =
+    strongHops && fixDiff?.fixScope === 'fix-commit' && fixDiff.preconditions
+      ? evaluatePrecondition(graph, serviceName, match.dependencyId, sets.strong, fixDiff.preconditions)
+      : null
   const level = strongHops
-    ? 'reachable-static'
+    ? precondition?.status === 'unmet'
+      ? 'precondition-unmet'
+      : 'reachable-static'
     : weakHops
       ? 'reachable-release-change'
       : importers.length > 0
         ? 'imported'
         : 'present'
   const limits: string[] = []
+  if (level === 'reachable-static' && bySymbols) {
+    // A call into a function the advisory names is the strongest static evidence NEAT
+    // has, and still not exploitability: the advisory's own preconditions (the options
+    // set, the input that reaches it) are not checked yet (#1840).
+    limits.push(
+      "The call reaches a function the advisory names, but the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so this does not show the vulnerability can be triggered.",
+    )
+  }
   if (level === 'reachable-release-change') {
     limits.push(
       fixDiff?.fixScope === 'release' && (advisory.fixCommits?.length ?? 0) > 0
@@ -78,14 +108,42 @@ export function buildSecurityCard(
         : 'The advisory names no fix commit and does not name the code this call reaches. The fix release also carries changes unrelated to this advisory, so this may not be the code the advisory is about.',
     )
   }
+  if (precondition && precondition.sites.length > 0) {
+    const where = (v: string) =>
+      precondition.sites
+        .filter((x) => x.verdict === v)
+        .map((x) => `${x.file}:${x.line}`)
+        .join(', ')
+    if (precondition.status === 'unmet') {
+      limits.push(
+        `The code the fix changed runs only when ${precondition.guards}. Every resolved call site that reaches it was read and none meets that, every file that imports the package has a resolved call into it, and none uses it any other way (${precondition.sites.map((x) => `${x.file}:${x.line}: ${x.detail}`).join('; ')}). Options are read from the call's literal arguments merged over the library's defaults; a value set elsewhere at runtime (a global default, a wrapper) is not seen.`,
+      )
+    } else if (precondition.status === 'met') {
+      limits.push(`The code the fix changed runs only when ${precondition.guards}, and that holds at ${where('met')}.`)
+    } else if (precondition.reason === 'unresolved-importer') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and no resolved call site meets that, but ${precondition.unresolved?.join(', ')} import${precondition.unresolved?.length === 1 ? 's' : ''} or use${precondition.unresolved?.length === 1 ? 's' : ''} the package in a way NEAT did not resolve as a call (no resolved call, or the package passed around as a value), so a use there could set it.`,
+      )
+    } else if (precondition.reason === 'unreadable-call-site') {
+      limits.push(
+        `Precondition could not be checked: the code the fix changed runs only when ${precondition.guards}, and the options at ${where('unreadable')} are not literals NEAT can read.`,
+      )
+    }
+  }
   if (level === 'imported') {
-    if (!fixDiff) limits.push('The fix release has not been diffed, so there is no changed code to reach; reachability past the import is unknown.')
+    if (!fixDiff && named.length === 0) limits.push('The fix release has not been diffed, so there is no changed code to reach; reachability past the import is unknown.')
     else if (!codeInGraph && context.notInstalled?.has(match.dependencyId)) {
       limits.push(
         `No installed copy of ${depNode.name} ${depNode.version} was found under the scanned directory, so its code was not read and reachability past the import is unknown. Install the project's dependencies and scan again to grade past the import; this does not show the code is unreachable.`,
       )
     } else if (!codeInGraph) limits.push("The package's own code is not in the graph, so reachability past the import is unknown.")
-    else if (targets.size === 0) limits.push('None of the code the fix changed exists under the same file and name in the installed version.')
+    else if (targets.size === 0) {
+      limits.push(
+        bySymbols
+          ? 'None of the functions the advisory names exists under the same package and name in the installed version.'
+          : 'None of the code the fix changed exists under the same file and name in the installed version.',
+      )
+    }
     else if (!callsIntoPackage(graph, serviceName, match.dependencyId)) {
       // The search never got into the package, which is a different statement
       // from "it got in and found no way to the changed code".
@@ -94,7 +152,9 @@ export function buildSecurityCard(
       )
     } else {
       limits.push(
-        'No call path from first-party code to code changed in the fix was found. Calls on objects (method dispatch), dynamic requires, re-exports from other packages and calls made from templates are not resolved, so this does not show the code is unreachable.',
+        bySymbols
+          ? 'No call path from first-party code to a function the advisory names was found. Calls on interfaces, promoted methods and function values are not resolved, so this does not show the code is unreachable.'
+          : 'No call path from first-party code to code changed in the fix was found. Calls on objects (method dispatch), dynamic requires, re-exports from other packages and calls made from templates are not resolved, so this does not show the code is unreachable.',
       )
     }
   }
@@ -140,8 +200,8 @@ export function buildSecurityCard(
     },
     reachability: {
       level,
-      grain: fixDiff ? 'symbol' : 'package',
-      grainSource: fixDiff ? 'fix-diff' : 'package',
+      grain: bySymbols || fixDiff ? 'symbol' : 'package',
+      grainSource: bySymbols ? 'curated' : fixDiff ? 'fix-diff' : 'package',
       changedInFix: (fixDiff?.changed ?? []).map((c) => ({
         symbol: c.symbol,
         file: c.file,
@@ -153,6 +213,9 @@ export function buildSecurityCard(
       path,
       observed: [],
       supporting: [],
+      ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site' || precondition.reason === 'unresolved-importer')
+        ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
+        : {}),
       method: 'call-graph, no dataflow',
       limits,
     },

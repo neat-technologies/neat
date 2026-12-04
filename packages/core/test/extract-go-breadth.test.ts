@@ -234,6 +234,27 @@ func d() {
     expect(sites(src)).toEqual([])
   })
 
+  it('treats a select receive and a type-switch alias as declarations of a runtime value', () => {
+    const src = `${HTTP}
+const u = "http://users/package-level"
+func a(ch chan string) {
+	select {
+	case u := <-ch:
+		http.Get(u)
+	}
+}
+func b(v any) {
+	switch u := v.(type) {
+	case string:
+		http.Get(u)
+	}
+}
+func c() {
+	http.Get(u)
+}`
+    expect(sites(src).map((s) => s.pathTemplate)).toEqual(['/package-level'])
+  })
+
   it('keeps a client and a sent request to the function that shows them', () => {
     const src = `${HTTP}
 func a() {

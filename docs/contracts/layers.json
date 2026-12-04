@@ -23,7 +23,7 @@
           "agent-directive.generated.ts"
         ],
         "producers": [
-          "extract/", "extract.ts", "ingest/", "ingest.ts", "connectors/", "advisories/", "flag-stores/",
+          "extract/", "extract.ts", "ingest/", "ingest.ts", "sessions/", "connectors/", "advisories/", "flag-stores/",
           "otel.ts", "otel-grpc.ts", "incident-retry.ts", "otel-code-attrs.ts", "durable-incident.ts", "ledger-scrub.ts",
           "unrouted.ts", "runtime-view.ts", "dependency-code-loop.ts", "healthy-baseline.ts", "hang-sensor.ts"
         ],
@@ -33,9 +33,9 @@
           "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts",
           "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts"
         ],
-        "tooling": ["installers/", "extend/", "deploy/"],
+        "tooling": ["installers/", "extend/", "deploy/", "sandbox/"],
         "surfaces": [
-          "api.ts", "assess-cli.ts", "gate-cli.ts", "prove-cli.ts", "streaming.ts", "feed.ts", "cli-client.ts", "cli-verbs.ts", "claude-cli.ts", "codex-cli.ts",
+          "api.ts", "assess-cli.ts", "gate-cli.ts", "scan-supervisor.ts", "prove-cli.ts", "streaming.ts", "feed.ts", "cli-client.ts", "cli-verbs.ts", "claude-cli.ts", "codex-cli.ts",
           "connector-cli.ts", "doctor-cli.ts", "editors-cli.ts", "hooks-cli.ts", "hosted-connect-cli.ts",
           "login-cli.ts", "login-connect.ts", "login-sso.ts", "project-cli.ts", "project-clone.ts",
           "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts",

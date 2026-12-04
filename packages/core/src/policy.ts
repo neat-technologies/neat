@@ -19,6 +19,7 @@ import {
   EdgeType,
   NodeType,
   PolicyFileSchema,
+  isAgentSessionNodeId,
   isDependencyNodeId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
@@ -179,6 +180,9 @@ const evaluateProvenance: RuleEvaluator<Extract<PolicyRule, { type: 'provenance'
     // inventory, not architecture; a provenance rule about DEPENDS_ON keeps
     // meaning the edges it meant before the dependency layer existed.
     if (isDependencyNodeId(e.source) || isDependencyNodeId(e.target)) return
+    // The agent-session layer (ADR-287) is excluded from policy evaluation the
+    // same way, so a provenance rule keeps meaning the edges it meant before.
+    if (isAgentSessionNodeId(e.source) || isAgentSessionNodeId(e.target)) return
     if (rule.targetNodeId && e.target !== rule.targetNodeId) return
     if (!required.has(e.provenance)) {
       const requiredList = [...required].join(' | ')
