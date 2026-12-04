@@ -10,7 +10,8 @@ import { decide, isIgnored, loadIgnoreChain, extendIgnoreChain, type IgnoreChain
 // not depend on which Docker builder runs or on what the repo's own `.dockerignore` says. Left
 // out of the copy: version control, installed dependencies, virtual environments, env files,
 // and every path git ignores. In a git checkout git itself is asked, so `.git/info/exclude`
-// and the user's global excludes file count the same as a `.gitignore`. The `.gitignore`
+// and the user's global excludes file count the same as a `.gitignore`, and if git cannot
+// answer there is no copy and no build. The `.gitignore`
 // reading extraction uses runs as well, and is the whole answer for a directory git does not
 // know. A file git does not ignore is part of the change being checked, tracked or not, which
 // is how the gate reads a working tree everywhere else.
@@ -24,19 +25,43 @@ export function excludedByName(name: string, isDir: boolean): boolean {
   return isDir ? EXCLUDED_DIRS.has(name) : isEnvFile(name)
 }
 
+/** The copy could not be made safely. The message is fit to show in a condition's detail. */
+export class BuildContextError extends Error {}
+
+/** Whether `dir` sits in a git checkout: it or a directory above it holds a `.git` entry. */
+async function inGitCheckout(dir: string): Promise<boolean> {
+  let current = path.resolve(dir)
+  for (;;) {
+    try {
+      await fs.lstat(path.join(current, '.git'))
+      return true
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return false
+      current = parent
+    }
+  }
+}
+
 /**
  * The untracked paths git ignores under `dir`, relative to it, with `/` separators. An ignored
  * directory is one entry and stands for everything below it. Null when `dir` is not in a git
- * checkout or git is not there to ask.
+ * checkout. Inside a checkout a git call that fails throws: carrying on without git's answer
+ * would let a file ignored through `.git/info/exclude` or the global excludes file into the
+ * image, so the copy is not made at all.
  */
-export function gitIgnoredPaths(dir: string): Promise<Set<string> | null> {
-  return new Promise((resolve) => {
+export async function gitIgnoredPaths(dir: string): Promise<Set<string> | null> {
+  if (!(await inGitCheckout(dir))) return null
+  return new Promise((resolve, reject) => {
     execFile(
       'git',
       ['-C', dir, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
       { maxBuffer: 256 * 1024 * 1024 },
-      (err, stdout) => {
-        if (err) return resolve(null)
+      (err, stdout, stderr) => {
+        if (err) {
+          const said = String(stderr).trim().split('\n')[0] || err.message.split('\n')[0]
+          return reject(new BuildContextError(`git could not say which files are ignored (${said})`))
+        }
         // Null-separated, so a newline in a name is just part of the name.
         resolve(new Set(stdout.split('\0').filter(Boolean).map((p) => p.replace(/\/$/, ''))))
       },
@@ -47,7 +72,8 @@ export function gitIgnoredPaths(dir: string): Promise<Set<string> | null> {
 /**
  * Copy the checkout at `dir` into `dest`, leaving out everything a build must not read.
  * Symbolic links are copied as links and never followed, so a link cannot pull in a file from
- * outside the checkout.
+ * outside the checkout. Throws a BuildContextError when the checkout is a git checkout and git
+ * cannot be asked what it ignores.
  */
 export async function copyBuildContext(dir: string, dest: string): Promise<void> {
   const rootChain = await loadIgnoreChain(dir)
