@@ -11,8 +11,9 @@ import type { CallOptions, CallOptionValue } from '@neat.is/types'
 // object parameter.
 // - With that position known, only the argument there counts. Absent, `null` or
 //   `undefined` means no options. An object literal, or an identifier bound in its
-//   own scope to `const NAME = { ... }` that is never written to afterwards, is read
-//   key by key. Anything else there (a parameter, a `let`, a call, a function) makes
+//   own scope to `const NAME = { ... }` that nothing else can reach (onlyReadHere: no
+//   write, alias, export or use other than as the same call's options), is read key
+//   by key. A `const` array in an option value is followed under the same rule. Anything else there (a parameter, a `let`, a call, a function) makes
 //   the site unreadable, as does a spread argument at or before it.
 // - With no position known, the site is readable only when every argument is a
 //   literal, a function, or an object read as above; their keys are merged. Any
@@ -121,11 +122,61 @@ function mutated(scope: Parser.SyntaxNode, name: string): boolean {
   return false
 }
 
+// Where a reference sits as an option read: the callee of the call it is a direct
+// argument of, or a property value of an object literal that is one. Null anywhere
+// else.
+function readSiteOf(ref: Parser.SyntaxNode): string | null {
+  let n: Parser.SyntaxNode = ref
+  while (n.parent && (n.parent.type === 'parenthesized_expression' || n.parent.type === 'as_expression' || n.parent.type === 'satisfies_expression')) n = n.parent
+  if (n.type === 'shorthand_property_identifier' || n.parent?.type === 'pair') {
+    const pair = n.type === 'shorthand_property_identifier' ? n : n.parent!
+    if (pair.type === 'pair' && pair.childForFieldName('value')?.id !== n.id) return null
+    const obj = pair.parent
+    if (obj?.type !== 'object') return null
+    n = obj
+  }
+  const args = n.parent
+  if (args?.type !== 'arguments') return null
+  const call = args.parent
+  if (call?.type !== 'call_expression' && call?.type !== 'new_expression') return null
+  return (call.childForFieldName('function') ?? call.childForFieldName('constructor'))?.text ?? null
+}
+
+/**
+ * Whether a const object or array bound in `scope` can only be read, never changed,
+ * so what it holds where `ref` reads it is what its literal says. Every other reference
+ * to its name in the scope must be the same kind of read: an argument (or a property
+ * value of an object argument) of a call to the same callee. Anything else (an alias
+ * `const A = O`, a place in another object or array, a property read or write, a call
+ * of its own, an export) lets something else change it, here or in another module, so
+ * it isn't followed. A same-named binding in a nested scope counts too, which only
+ * makes a site unreadable.
+ */
+function onlyReadHere(scope: Parser.SyntaxNode, ref: Parser.SyntaxNode): boolean {
+  const name = ref.text
+  const site = readSiteOf(ref)
+  if (site === null || mutated(scope, name)) return false
+  const stack: Parser.SyntaxNode[] = [scope]
+  while (stack.length) {
+    const n = stack.pop()!
+    if ((n.type === 'identifier' || n.type === 'shorthand_property_identifier') && n.text === name && n.id !== ref.id) {
+      const decl = n.parent
+      const declaresIt = decl?.type === 'variable_declarator' && decl.childForFieldName('name')?.id === n.id
+      if (declaresIt) {
+        // An exported declaration can be written from any module that imports it.
+        if (decl.parent?.parent?.type === 'export_statement') return false
+      } else if (readSiteOf(n) !== site) return false
+    }
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return true
+}
+
 // The const object an identifier names where it is used, or null for anything else.
 function constObjectAt(ident: Parser.SyntaxNode): Parser.SyntaxNode | null {
   const b = resolveBinding(ident, ident.text)
   if (b.kind !== 'const' || b.value.type !== 'object') return null
-  return mutated(b.scope, ident.text) ? null : b.value
+  return onlyReadHere(b.scope, ident) ? b.value : null
 }
 
 function literal(node: Parser.SyntaxNode, depth = 0): CallOptionValue {
@@ -156,7 +207,9 @@ function literal(node: Parser.SyntaxNode, depth = 0): CallOptionValue {
       if (depth > 0) return { nonLiteral: 'expression' }
       // A same-scope const primitive or array is followed once.
       const b = resolveBinding(n, n.text)
-      if (b.kind === 'const' && (b.value.type === 'array' || LITERAL_ARG.has(b.value.type))) return literal(b.value, depth + 1)
+      if (b.kind === 'const' && LITERAL_ARG.has(b.value.type)) return literal(b.value, depth + 1)
+      // A const array is followed only when nothing else can reach what it holds.
+      if (b.kind === 'const' && b.value.type === 'array' && onlyReadHere(b.scope, n)) return literal(b.value, depth + 1)
       return { nonLiteral: 'expression' }
     }
     default:

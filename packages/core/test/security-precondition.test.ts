@@ -226,6 +226,15 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     })
   })
 
+  // #1875 review: an exported options object another module writes to.
+  it('does not claim unmet for an exported options object another module can write', async () => {
+    const root = await project("const qs = require('qsx')\nexport const OPTS = { arrayLimit: 5 }\nexport function handle(q) {\n  return qs.parse(q, OPTS)\n}\n")
+    await fs.writeFile(path.join(root, 'setup.js'), "import { OPTS } from './index.js'\nOPTS.comma = true\n")
+    const card = cardOf(await scan(root))
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.precondition?.status).toBe('unchecked')
+  })
+
   it('reads a mutated or passed-through options object as unreadable end to end', async () => {
     for (const app of [
       "const qs = require('qsx')\nfunction handle(q) {\n  const opts = {}\n  opts.comma = true\n  return qs.parse(q, opts)\n}\nmodule.exports = { handle }\n",
