@@ -66,12 +66,18 @@ An agent states what its change keeps true, and the gate holds the change to it.
 
 **Where the conditions come from.**
 
-- **The file.** `.neat/conditions.json` lives in the directory the gate checks: the head checkout, or the working tree in the default ref form. It's a JSON array of conditions in the `--conditions` shape, with nodes named by id. Indices count from 0.
-- **It is committed with the change.** The gate applies the file only when its contents differ between base and head: the change added it or edited it. A later change that doesn't touch the file ignores it, so a stale file is harmless, and the next change that states conditions overwrites it. The local gate and the ship hook apply the same rule, comparing the working tree with the base. A change that deletes the file states nothing through it.
+- **The file.** `.neat/conditions.json` lives at the root of the git working tree, or checkout, of the head the gate checks. The location is the same on every path:
+  - the default ref form reads it from the repository root's working tree;
+  - the checkout form reads it from the root of the head checkout;
+  - neat-action reads it from the repository root, whatever its `scan-path`.
+  A gate run from a subdirectory of a monorepo still finds it.
+- **The format.** It's a JSON array of conditions in the `--conditions` shape, with nodes named by id. Indices count from 0.
+- **It is committed with the change, and applies whenever head has it.** The `check_conditions` tool overwrites it for each change. When a change has to break a condition an earlier change stated, the agent edits the file or deletes it, and a deleted file states nothing.
+- **Uncommitted conditions.** When the local gate or the ship hook reads a file that differs from the copy committed at `HEAD`, or one with no committed copy, its output says: `.neat/conditions.json applies locally; commit it for the GitHub check`.
 - **`--conditions <file>`** is read as well, and always applied.
 - **Joining the two.** The two lists are joined, the file's conditions first. Two conditions are the same when they are structurally equal, after `edgeTypes` defaults to `["CALLS"]` and is sorted. An absent `from`, `to` or `edgeType` is a wildcard, and equals only another absent one. A repeat is dropped, and the first copy is kept.
 - **`--proof`** still needs `--conditions`. Its keys are 0-based positions in the `--conditions` file, and a proof for a dropped repeat applies to the copy that was kept.
-- **Registration.** `stated-conditions` is registered only when one of the two sources applies. Once registered, it is required.
+- **Registration.** `stated-conditions` is registered only when head has the file or `--conditions` is given. Once registered, it is required.
 
 **What makes the condition `unknown`.** Each of these fails the gate. The detail names the source (`.neat/conditions.json` or `--conditions`) and, where there is one, the 0-based index and the field, never the file's contents:
 
@@ -82,11 +88,14 @@ An agent states what its change keeps true, and the gate holds the change to it.
 | a source that isn't JSON | `<source>: not valid JSON` |
 | an empty list | `<source>: no conditions stated; list at least one`, and for the file `, or delete the file` |
 | a malformed entry | `<source>: condition 2: to must be a non-empty string` |
+| a node type or edge type the schema doesn't have | `<source>: condition 0: edgeTypes: CALS is not an edge type` |
 | more than 50 conditions after joining | `more than 50 conditions stated (73); state fewer` |
 
 A missing `--conditions` file is a usage error before anything runs, as before.
 
-A condition naming a node id, or a node type, that neither base nor head has would otherwise hold or fail vacuously: a mistyped `no-path` target holds. So that condition is `unproven`, and the gate is `unknown`, with the detail `condition 1: to service:admn is in neither base nor head`.
+**Types and ids.** `nodeType`, `edgeType` and `edgeTypes` are checked against NEAT's schema (`NodeType` and `EdgeType` in `@neat.is/types`), so a mistyped type is a malformed entry and never a vacuous pass. A real type that the repo happens not to have is fine: `no-new-node-of-type DatabaseNode` in a repo with no databases holds.
+
+A node id that neither base nor head has would otherwise hold or fail vacuously: a mistyped `no-path` target holds. So that condition is `unproven` and the condition is unknown, so the gate fails. The detail reads `condition 1: to service:admn is in neither base nor head`.
 
 **A witness for every refuted condition.** Each refuted condition carries a witness drawn from the head graph. A second kernel run confirms each claim the witness makes, as the policy counterexamples are confirmed (section 3). A witness the kernel does not confirm, or one NEAT can't build, leaves the condition `unproven`.
 
