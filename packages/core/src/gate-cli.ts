@@ -5,8 +5,7 @@ import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
-import { budgetCutAny, coverageNote, scanCoverage } from './extract/scan-guard.js'
-import { NON_SECURITY_PHASES } from './extract/index.js'
+import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
@@ -50,7 +49,7 @@ const USAGE = [
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
   '  --budget <seconds>  stop extracting after this long and report partial coverage',
   '                      (default 900; 0 for none). Partial coverage is a note, except',
-  '                      that security is unknown (not passing) if the budget cut what it reads',
+  '                      that security is unknown (not passing) if the budget ran out',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -368,16 +367,16 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
 
 // The scan guard's coverage on the verdict (coverage.ts), when a guard ran, with a note
 // on stderr when it is incomplete. Partial coverage is a note for every condition but
-// one (ADR-282 decision 3): when the budget cut a phase the security check reads, a
-// passing `security` is unknown instead, so a tiny budget can't pass it on nothing
-// read (ruled by Deniz 2026-12-01). A security fail stands: what was read found it.
-const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT read the code and dependencies this check needs'
+// one (ADR-282 decision 3): when the time budget ran out at all, a passing `security`
+// is unknown instead, so a tiny budget can't pass it on what wasn't read (ruled by
+// Deniz 2026-12-01). A security fail stands: what was read found it.
+const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT finished reading the code and dependencies'
 function withCoverage(verdict: NoRegressionGateVerdict, err: (s: string) => void): NoRegressionGateVerdict {
   const coverage = scanCoverage()
   if (!coverage) return verdict
   const note = coverageNote(coverage)
   if (note) err(`neat gate: ${note}\n`)
-  if (!coverage.budget || !budgetCutAny(NON_SECURITY_PHASES)) return { ...verdict, coverage }
+  if (!coverage.budget) return { ...verdict, coverage }
   let changed = false
   const conditions = verdict.conditions.map((c) => {
     if (c.name !== 'security' || c.status !== 'pass') return c
