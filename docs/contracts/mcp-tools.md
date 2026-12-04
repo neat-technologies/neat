@@ -36,7 +36,27 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 
 ## `gate_verdict` (ADR-282)
 
-`gate_verdict` wraps `GET /gate/verdict` and is the one tool in the `gate` family, which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+`gate_verdict` wraps `GET /gate/verdict` and is the one tool in the `gate` family today (two with the #1885 code PR), which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+
+## `check_conditions` (ADR-281 target 4)
+
+This tool lands with the #1885 code PR. `check_conditions` is the agent's one call for stating what its change keeps true. It is the other tool in the `gate` family. It states the conditions, checks them now, and writes them where `neat gate` reads them ([`formal-proofs.md`](./formal-proofs.md) section 6).
+
+- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to` and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
+- **Resolution.** It goes through `POST /gate/conditions/check` on the daemon. An id resolves to itself. A name resolves only when exactly one node has it. A name that matches none, or several, is an error for that condition, listing up to five candidates with id, type and file. It never guesses.
+- **Preview.** This is a check over the daemon's current graph, without Lean, so it answers in one round trip.
+  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show.
+  - `no-new-edge` and `no-new-node-of-type` compare against the change's base, which only `neat gate` reads, so they say "checked by `neat gate` against the base", with how many matching edges or nodes the graph has now.
+  - The answer says the preview is over the daemon's graph, which can lag the working tree, and that `neat gate` decides.
+- **The file.** With `dir`, the tool writes the resolved conditions, nodes as ids, to `.neat/conditions.json` at the root of the git working tree that holds `dir`, where every gate path reads it. It replaces what was there. The rules:
+  - **It writes nothing unless every condition parses and resolves.** Otherwise the answer lists each problem with its 0-based index and field.
+  - **A condition whose preview fails is still written.** The preview informs, and `neat gate` decides.
+  - **It refuses a `dir` outside a git working tree, or outside the daemon's project,** and a `.neat` directory or `conditions.json` that is a symbolic link.
+  - **It writes atomically**, to a temporary file in `.neat` that is then renamed over the old one, so the gate never reads half a file.
+  - **With the daemon down, it writes nothing,** and says to start the daemon (`neat up` in the project), which the agent can do itself.
+- **Without `dir`,** it returns the file's contents for the agent to write.
+- **The next step.** Either way, the answer says to commit the file with the change, so the GitHub check applies it too. It says the file applies whenever it is there, so it should be rewritten or deleted for the next change. It names the next step: `neat gate`, which the ship hook runs before a push.
+- **An empty list is refused,** with the same message the gate gives: no conditions stated; list at least one.
 
 ## `security_fix_plan` (ADR-274 fix loop)
 
@@ -137,6 +157,6 @@ HTTP / SSE / WebSocket transports remain post-MVP.
 
 ## Authority
 
-The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST — as the `/neat extend` tools already write local files over REST — but neither touches the graph, so the invariant holds.
+The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST (as the `/neat extend` tools already write local files over REST), but neither touches the graph, so the invariant holds. `check_conditions` (from the #1885 code PR) writes one local file itself, `.neat/conditions.json` at the root of the git working tree that holds the `dir` the agent names, under the guards in its section. That is an exception to ADR-039's REST-only path, recorded in ADR-281's amendment. The file is the agent's own statement about its change, not graph state, so the invariant holds there too.
 
 Full rationale: [ADR-039](../decisions.md#adr-039--mcp-tool-surface-contract), [ADR-228](../decisions.md#adr-228--hosted-connector-control-over-mcp).
