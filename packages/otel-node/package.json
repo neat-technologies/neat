@@ -53,6 +53,7 @@
     "@koa/router": "^15.7.1",
     "@openfeature/server-sdk": "^1.23.0",
     "express": "^5.2.1",
+    "express-4": "npm:express@^4.21.2",
     "fastify": "^5.8.5",
     "knex": "^3.1.0",
     "koa": "^2.16.4",

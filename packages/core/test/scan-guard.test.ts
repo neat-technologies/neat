@@ -5,7 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  budgetCutAny,
   budgetSpent,
   configureScanGuard,
   displayPath,
@@ -14,7 +13,6 @@ import {
   scanCoverage,
 } from '../src/extract/scan-guard.js'
 import { loadSourceFiles } from '../src/extract/calls/shared.js'
-import { NON_SECURITY_PHASES } from '../src/extract/index.js'
 import { runGateCommand } from '../src/gate-cli.js'
 import type { NoRegressionGateVerdict } from '@neat.is/types'
 import { runSupervised, scanBudgetMs, DEFAULT_SCAN_BUDGET_SECONDS } from '../src/scan-supervisor.js'
@@ -83,20 +81,6 @@ describe('the scan guard in loadSourceFiles', () => {
     expect(scanCoverage()!.skippedFiles).toEqual([{ path: displayPath(b), reason: 'native-abort' }])
   })
 
-  it('names which phases the budget cut, so the gate can tell security was cut', async () => {
-    configureScanGuard({ deadline: Date.now() - 1, limitMs: 1000 })
-    async function addFirestoreRules() {
-      return loadSourceFiles(svc)
-    }
-    await addFirestoreRules()
-    expect(budgetCutAny(NON_SECURITY_PHASES)).toBe(false)
-    async function addSymbols() {
-      return loadSourceFiles(svc)
-    }
-    await addSymbols()
-    expect(budgetCutAny(NON_SECURITY_PHASES)).toBe(true)
-  })
-
   it('reports complete coverage when nothing was cut, and nothing at all when no guard was set up', async () => {
     configureScanGuard({ deadline: Date.now() + 60_000, limitMs: 60_000 })
     expect(budgetSpent()).toBe(false)
@@ -143,25 +127,35 @@ describe('the gate under a budget (ADR-282 decision 3, ruled 2026-12-01)', () =>
     return { code, verdict: JSON.parse(out.join('')) as NoRegressionGateVerdict }
   }
 
-  it('reports security unknown, and fails, when the budget cut what security reads', async () => {
-    const { code, verdict } = await runGate('addDependencyImports')
-    expect(verdict.conditions.find((c) => c.name === 'security')!.status).toBe('unknown')
-    expect(verdict.passed).toBe(false)
-    expect(code).toBe(1)
-    expect(verdict.coverage?.complete).toBe(false)
+  // Any budget cut makes a passing security unknown (ADR-282, ruled 2026-12-01),
+  // whichever phase it cut first; the other conditions keep deciding on what was read.
+  it('reports security unknown, and fails, whichever phase the budget cut', async () => {
+    for (const phase of ['addDependencyImports', 'addRoutes', 'addFirestoreRules']) {
+      const { code, verdict } = await runGate(phase)
+      expect(verdict.conditions.find((c) => c.name === 'security')!.status, phase).toBe('unknown')
+      expect(verdict.conditions.filter((c) => c.name !== 'security').every((c) => c.status === 'pass'), phase).toBe(true)
+      expect(verdict.passed, phase).toBe(false)
+      expect(code, phase).toBe(1)
+      expect(verdict.coverage?.budget?.stoppedInPhase, phase).toBe(phase)
+    }
   })
 
-  it('keeps the other conditions on what was read, coverage as a note, when only other phases were cut', async () => {
-    const { code, verdict } = await runGate('addRoutes')
-    expect(verdict.conditions.find((c) => c.name === 'security')!.status).toBe('pass')
-    expect(verdict.passed).toBe(true)
+  it('leaves security passing when the budget did not run out', async () => {
+    configureScanGuard({ deadline: Date.now() + 60_000, limitMs: 60_000 })
+    const out: string[] = []
+    const code = await runGateCommand(['--base', await tmp('neat-gate-base-'), '--head', await tmp('neat-gate-head-'), '--max-files', '5', '--max-services', '2'], {
+      gate: async () => passing,
+      out: (s) => out.push(s),
+      err: () => undefined,
+    })
+    const verdict = JSON.parse(out.join('')) as NoRegressionGateVerdict
     expect(code).toBe(0)
-    expect(verdict.coverage?.budget?.stoppedInPhase).toBe('addRoutes')
+    expect(verdict.conditions.find((c) => c.name === 'security')!.status).toBe('pass')
   })
 
   it('accepts --budget=N', async () => {
     const { code } = await runGate('addRoutes', ['--budget=5'])
-    expect(code).toBe(0)
+    expect(code).toBe(1)
   })
 })
 
@@ -189,6 +183,7 @@ describe('runSupervised', () => {
 const fs = require('fs')
 const skip = JSON.parse(process.env.NEAT_SCAN_SKIP || '[]')
 const hashes = (process.env.CRASH_HASHES || '').split(',').filter(Boolean)
+if (process.env.DUMP_TMP) { process.stdout.write(JSON.stringify({ TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP, os: require('os').tmpdir() })); process.exit(0) }
 if (process.env.MARK) {
   const f = require('path').join(require('os').tmpdir(), 'neat-gate-leftover')
   fs.writeFileSync(f, 'x')
@@ -224,6 +219,18 @@ process.stdout.write(JSON.stringify({ ok: true, skipped: skip.length, deadline: 
     expect(code).toBe(0)
     expect(JSON.parse(out.join(''))).toEqual({ ok: true, skipped: 2, deadline: '123' })
     expect(err.join('')).toMatch(/crashed on \/repo\/aaaaaa\.rb.*retrying[\s\S]*crashed on \/repo\/bbbbbb\.rb/)
+  })
+
+  // Node's os.tmpdir() reads TMPDIR on POSIX and TEMP, then TMP, on Windows.
+  it('points every temp variable the worker could read at the swept directory', async () => {
+    const out: string[] = []
+    const code = await runSupervised([], { scriptPath: await worker(), env: { ...process.env, DUMP_TMP: '1' }, out: (s) => out.push(s), err: () => undefined })
+    expect(code).toBe(0)
+    const seen = JSON.parse(out.join('')) as Record<string, string>
+    expect(seen.TMPDIR).toMatch(/neat-scan-progress-[^/\\]+[/\\]tmp$/)
+    expect(seen.TEMP).toBe(seen.TMPDIR)
+    expect(seen.TMP).toBe(seen.TMPDIR)
+    expect(seen.os).toBe(seen.TMPDIR)
   })
 
   it('sweeps the temp checkouts a crashed attempt left behind', async () => {

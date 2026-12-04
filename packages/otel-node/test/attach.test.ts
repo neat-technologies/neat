@@ -93,6 +93,16 @@ describe('@neat.is/otel-node attachment', () => {
     expect(span).toContain("'code.line.number': 9")
   })
 
+  // Under the full preload the socket.io instrumentation wraps `on`, so the
+  // facade's `once` wrap registers through that wrapper and its self-detach
+  // matches nothing. The fired guard must still hold the one-shot to one call
+  // across two emits (#1869).
+  it('fires a socket.io once handler exactly once across repeated emits', () => {
+    const out = runAttached('--require', 'socketio-once.cjs')
+    expect(out).toContain('NEAT_ONCE_CALLS=1')
+    expect(out).not.toContain('NEAT_ONCE_CALLS=2')
+  })
+
   it('keeps the fastify handler name on the instrumentation span', () => {
     const out = runAttached('--require', 'fastify-handler.cjs')
     expect(out).not.toContain('__neat')
