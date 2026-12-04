@@ -63,7 +63,6 @@ inputs:
     default: '10'
   merge-on-pass:
     description: 'Merge on pass for the no-regression gate. "off" (default) never merges. "auto" merges a pull request whose gate verdict passed: it turns on GitHub auto-merge (squash), and when GitHub refuses that because the PR can already be merged, it merges directly, pinned to the head commit the gate checked. Any other verdict turns auto-merge off and never merges. Needs a token with pull-requests: write and contents: write, and the repository to allow auto-merge for the first route.'
-    description: 'Merge on pass for the no-regression gate. "off" (default) never merges. "auto" turns on GitHub auto-merge (squash) for the pull request when the gate verdict passed, and turns it off when it did not, so GitHub merges once every required check is green. Needs the repository to allow auto-merge and a token with pull-requests: write and contents: write.'
     required: false
     default: 'off'
 runs:
