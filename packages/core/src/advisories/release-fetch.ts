@@ -434,7 +434,15 @@ async function scopeDiff(advisory: Advisory, diff: FixDiff, session: FixDiffSess
       const patch = await session.commitPatch(url)
       if (patch !== null) patches.push({ url, patch })
     }
-    const scoped = scopeToFixCommits(diff, patches)
+    // Both releases' files let a commit's changed lines be placed in the symbols they
+    // change; without them the name rule decides (advisory-cache.md §4).
+    const releases =
+      patches.length > 0
+        ? await Promise.all([session.releaseFiles(diff.from), session.releaseFiles(diff.to)])
+            .then(([vulnerable, fixed]) => ({ vulnerable, fixed }))
+            .catch(() => undefined)
+        : undefined
+    const scoped = scopeToFixCommits(diff, patches, releases)
     return await withPreconditions(scoped, patches, session)
   } catch {
     return { ...diff, fixScope: 'release' }
