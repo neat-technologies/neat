@@ -110,7 +110,9 @@ describe('gateFromCheckouts (ADR-277, CI path)', () => {
     headDir = path.join(root, 'repo-head')
     await fs.mkdir(baseDir, { recursive: true })
     await fs.mkdir(headDir, { recursive: true })
-    await fs.writeFile(path.join(headDir, 'added.ts'), 'export const x = 1\n')
+    // A non-source file: the extraction here is stubbed empty, and a changed source
+    // file with no node would make blast radius unknown (#1855).
+    await fs.writeFile(path.join(headDir, 'notes.md'), 'added\n')
   })
 
   afterAll(async () => {
