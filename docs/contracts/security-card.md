@@ -47,6 +47,13 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 
 **2d. The option precondition (ADR-292).** When a path reaches a fix-commit target and the fix-diff carries `preconditions` (advisory-cache.md §4), the card checks every first-party call site in the service that reaches the targets. A site meets the precondition when, for some changed hunk, every option guard holds with the options the site passes (`callOptions` on its CALLS edge) merged over the library's defaults. Every resolved site read and none meeting it, with every file that imports the package holding a resolved call into it and no file using it any other way (an `unresolvedUse` entry, dependency-inventory.md §5), grades `precondition-unmet`. An importing file with no resolved call, or with such a use, keeps `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays, the headline says no call site sets the option, and `limits` names each site and the guard that fails there, and says options set outside the call aren't seen. A site that meets it keeps `reachable-static`, and `limits` names where the guard holds. No site meeting it but one unreadable keeps `reachable-static`, with "Precondition could not be checked" in `limits`. A fix with an ungated hunk, a fix-diff without `preconditions` and a release-scoped card are unchanged. `precondition-unmet` is never a finding (finding-triggers.md) and never fails the no-regression gate or the action's security check.
 
+**2e. An advisory limited to some operating systems.** OSV names the operating systems a Go advisory applies to in `imports[].goos` (advisory-cache.md §1). When every entry the card folds is limited, the card carries `platform.goos`, the union, and grades it against the OS the service builds for.
+- **The service's OS** is read from the image its Dockerfile runs on: the RUNS_ON edge from the service's `Dockerfile` to a `container-image` InfraNode. A name containing `windows`, `nanoserver` or `servercore` is Windows, and any other image is Linux. A security-scoped pass reads each service's Dockerfile for this, and nothing else from infra.
+- **The OS is outside the list:** `platform.applies` is false. The level is unchanged, since the call is still reachable on those systems. The headline and `limits` say the advisory applies only there and the service builds for another OS, and the card is shown but not counted. It is never a finding (finding-triggers.md), and never fails the no-regression gate or the action's security check.
+- **The OS is in the list:** `applies` is true, and the card counts as usual, saying which OS.
+- **No Dockerfile, or images that disagree:** `target` is absent. The card counts, and still says which operating systems the advisory is limited to.
+- A stdlib hop names its `callee`, and the headline names the function rather than the stdlib node: "`handle` calls `path/filepath.Dir`".
+
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
 **Limits stated on the card.** `method` is `'call-graph, no dataflow'`. NEAT does not claim that untrusted input reaches the symbol. A call that doesn't go through code (a template string invoking a filter, a dynamic `require`, reflection) isn't resolved. When an import exists but no path is found, the card stays at `imported`, and `limits` names the reason where one is known. When the caller that loaded dependency code looked for the installed copy and found none (dependency-inventory.md §5), the limit says the package was not found installed, so a reader can tell "not installed" from "not reachable".
@@ -77,10 +84,11 @@ A path to a strong target always wins over one to a weak target. The by-name fal
     changedInFix: [{ symbol, file, namedInAdvisory, inFixCommit? }],
     fixScope?: 'fix-commit' | 'release',   // absent without a fix-diff
     importers:    [{ file, symbol?, line, provenance: 'EXTRACTED' }],
-    path:         [{ from, to, provenance }] | null,
+    path:         [{ from, to, provenance, callee? }] | null,   // callee: the function a hop into the Go stdlib reaches
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
     supporting:   [{ kind: 'importer-observed', symbol, at }],
     precondition?: { status: 'met' | 'unmet' | 'unchecked', guards, sites: [{ file, line, verdict: 'met' | 'unmet' | 'unreadable', detail }] },  // §2d
+    platform?:     { goos: string[], target?: { os, image }, applies?: boolean },  // §2e
     method: 'call-graph, no dataflow',
     limits: string[],
   },

@@ -51,6 +51,7 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **No live OBSERVED graph.** A CI run has no connected daemon, so observed breaks are empty here. A runtime break is a Sniper target on the hosted path, never a gate condition (ADR-277).
 - **Security is the one network step** (the advisory lookup). A failure, or advisories off, leaves the security condition `unknown`, never a pass.
 - **A `precondition-unmet` card doesn't count** (security-card.md §2d, ADR-292). An introduced vulnerability whose every call site fails the fix's option guard is not a security failure and not a finding.
+- **Nor does a card whose advisory is limited to an OS the service doesn't build for** (`platform.applies` false, security-card.md §2e).
 - **Exit codes.** 0 means the gate passed. 1 means it did not (a verdict is printed either way), or the graphs could not be built (no verdict, read as unevaluable). 2 means malformed usage. Fail-closed: a caller treats a missing or non-pass verdict as not passed.
 
 ## 4. The action input

@@ -1,5 +1,5 @@
 import type { DependencyNode, GraphEdge, GraphNode, SecurityCard, ServiceNode } from '@neat.is/types'
-import { EdgeType, NodeType, Provenance, SecurityCardSchema, isDependencySymbolId, securityCardId, symbolId } from '@neat.is/types'
+import { EdgeType, NodeType, Provenance, SecurityCardSchema, fileId, isDependencySymbolId, parseInfraId, securityCardId, symbolId } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import type { AdvisoryMatch, AdvisorySnapshot } from './advisories/match.js'
 import { fixActionFor, reconcileDepFixActions } from './advisories/fix-action.js'
@@ -188,8 +188,31 @@ export function buildSecurityCard(
     }
   }
   const path: PathHop[] | null = hops
-    ? hops.map((e) => ({ from: e.source, to: e.target, provenance: Provenance.EXTRACTED }))
+    ? hops.map((e) => ({ from: e.source, to: e.target, provenance: Provenance.EXTRACTED, ...(e.callee ? { callee: e.callee } : {}) }))
     : null
+
+  // An advisory every entry of which is limited to some operating systems (OSV goos) is
+  // graded against the OS the service builds for, read from its Dockerfile's image
+  // (security-card.md §2e). Without a Dockerfile NEAT can't tell, and the card counts.
+  const limited = ownEntries.length > 0 && ownEntries.every((a) => (a.goos?.length ?? 0) > 0)
+  const goos = limited ? [...new Set(ownEntries.flatMap((a) => a.goos ?? []))].sort() : []
+  let platform: SecurityCard['reachability']['platform']
+  if (goos.length > 0) {
+    const target = serviceTargetOs(graph, serviceName)
+    const only = goos.join(', ')
+    if (!target) {
+      platform = { goos }
+      limits.push(`The advisory applies only on ${only}. NEAT could not tell which OS ${serviceName} builds for (no Dockerfile in its directory), so the finding counts.`)
+    } else {
+      const applies = goos.includes(target.os)
+      platform = { goos, target, applies }
+      limits.push(
+        applies
+          ? `The advisory applies only on ${only}, and ${serviceName} builds for ${target.os} (its Dockerfile's image, ${target.image}).`
+          : `The advisory applies only on ${only}, and ${serviceName} builds for ${target.os} (its Dockerfile's image, ${target.image}), so it does not apply here. Shown, not counted.`,
+      )
+    }
+  }
 
   const card: Omit<SecurityCard, 'headline'> = {
     kind: 'security',
@@ -245,6 +268,7 @@ export function buildSecurityCard(
       ...(precondition && (precondition.status !== 'unchecked' || precondition.reason === 'unreadable-call-site' || precondition.reason === 'unresolved-importer')
         ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
         : {}),
+      ...(platform ? { platform } : {}),
       method: 'call-graph, no dataflow',
       limits,
     },
@@ -280,6 +304,27 @@ export function buildSecurityCards(
     .sort()
     .map((s) => buildSecurityCard(graph, match, snapshot, s, context))
     .filter((c): c is SecurityCard => c !== null)
+}
+
+// A Docker image name that is a Windows image. Every other image runs on Linux.
+const WINDOWS_IMAGE = /windows|nanoserver|servercore/i
+
+// The OS a service builds for, from the image its Dockerfile runs on (the RUNS_ON edge
+// the Dockerfile extractor draws). Null without a Dockerfile, or with images that
+// disagree.
+function serviceTargetOs(graph: NeatGraph, serviceName: string): { os: string; image: string } | null {
+  const dockerfile = fileId(serviceName, 'Dockerfile')
+  if (!graph.hasNode(dockerfile)) return null
+  const found: Array<{ os: string; image: string }> = []
+  graph.forEachOutEdge(dockerfile, (_id, attrs, _source, target) => {
+    const e = attrs as GraphEdge
+    if (e.type !== EdgeType.RUNS_ON) return
+    const image = parseInfraId(target)
+    if (image?.kind !== 'container-image') return
+    found.push({ os: WINDOWS_IMAGE.test(image.name) ? 'windows' : 'linux', image: image.name })
+  })
+  if (found.length === 0 || found.some((f) => f.os !== found[0]!.os)) return null
+  return found[0]!
 }
 
 // A first-party symbol of this service calling a stdlib function the advisory names:

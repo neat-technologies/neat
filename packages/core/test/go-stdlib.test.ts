@@ -36,6 +36,7 @@ describe('the stdlib version go.mod implies', () => {
 
   it('allows a trailing comment, and reads a prerelease as the vulnerability database writes it', () => {
     expect(goStdlibVersion('module x\n\ngo 1.22.0 // minimum\n')).toBe('1.22.0')
+    expect(goStdlibVersion('module x\n\ngo 1.22.0//c\n')).toBe('1.22.0')
     expect(goStdlibVersion('module x\n\ngo 1.22\n\ntoolchain go1.23rc1 // pinned\n')).toBe('1.23.0-rc.1')
     expect(goStdlibVersion('module x\n\ngo 1.21beta2\n')).toBe('1.21.0-beta.2')
     expect(goStdlibVersion('module x\n\ngo 1.22 1.23\n')).toBeNull()
@@ -142,14 +143,14 @@ const APP = [
   '',
 ].join('\n')
 
-function stdlibSnapshot(symbols: string[], importPaths?: string[]): AdvisorySnapshot {
+function stdlibSnapshot(symbols: string[], importPaths?: string[], goos?: string[]): AdvisorySnapshot {
   return {
     asOf: '2099-01-02T00:00:00Z',
     advisories: [
       {
         id: 'GO-2099-0003', aliases: [], summary: 'x509', details: '', severity: { label: 'high' }, cwe: [],
         modified: '2099-01-01T00:00:00Z',
-        affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }], symbols, ...(importPaths ? { importPaths } : {}) }],
+        affected: [{ ecosystem: 'Go', name: 'stdlib', ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.22.5' }] }], symbols, ...(importPaths ? { importPaths } : {}), ...(goos ? { goos } : {}) }],
         fixRefs: [],
       } as unknown as Advisory,
     ],
@@ -197,7 +198,7 @@ describe('calls into the stdlib (ADR-290 decision 6, option A)', () => {
     const reached = buildSecurityCard(g, match, stdlibSnapshot(['crypto/x509.ParseCertificate']), serviceId('shop'))!
     expect(reached.reachability.level).toBe('reachable-static')
     expect(reached.reachability.grainSource).toBe('curated')
-    expect(reached.reachability.path).toEqual([{ from: symbolId('shop', 'main.go', 'handle'), to: std, provenance: 'EXTRACTED' }])
+    expect(reached.reachability.path).toEqual([{ from: symbolId('shop', 'main.go', 'handle'), to: std, provenance: 'EXTRACTED', callee: 'crypto/x509.ParseCertificate' }])
     expect(reached.reachability.limits.join(' ')).toContain('inferred from go.mod')
     expect(reached.reachability.limits.join(' ')).toContain('preconditions')
 
@@ -234,7 +235,7 @@ describe('a stdlib finding concerns the packages its advisory names', () => {
   it('keeps every stdlib import path of a file on its one IMPORTS edge', async () => {
     const g = await extracted()
     const edges = g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.IMPORTS).map((id) => g.getEdgeAttributes(id) as GraphEdge)
-    expect(edges.map((e) => e.evidence?.specifiers)).toEqual([['crypto/x509', 'fmt', 'math/rand/v2']])
+    expect(edges.map((e) => e.evidence?.importSites?.map((s) => [s.specifier, s.line]))).toEqual([[['crypto/x509', 4], ['fmt', 5], ['math/rand/v2', 6]]])
   })
 
   it('reads the import paths an OSV entry names, with or without symbols', () => {
@@ -258,6 +259,12 @@ describe('a stdlib finding concerns the packages its advisory names', () => {
     expect(buildSecurityCard(g, match, stdlibSnapshot([]), serviceId('shop'))!.reachability.level).toBe('imported')
   })
 
+  it("gives an importer the line and bindings of the named package's own import", async () => {
+    const g = await extracted()
+    const card = buildSecurityCard(g, match, stdlibSnapshot([], ['math/rand/v2']), serviceId('shop'))!
+    expect(card.reachability.importers.map((i) => [i.file, i.line, i.bindings])).toEqual([['main.go', 6, ['rnd']]])
+  })
+
   it('keeps a call into the stdlib off the hang path', async () => {
     const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP })
     const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
@@ -267,6 +274,57 @@ describe('a stdlib finding concerns the packages its advisory names', () => {
     expect(g.filterInEdges(std, (_id, a) => (a as GraphEdge).type === EdgeType.CALLS).length).toBe(1)
     expect(resolveHangHop(g, serviceId('shop'), [])).toEqual(before)
     expect(resolveHangHop(g, symbolId('shop', 'main.go', 'handle'), [])).toBeNull()
+  })
+})
+
+describe('an advisory limited to some operating systems (security-card.md §2e)', () => {
+  const std = dependencyId('Go', 'stdlib', '1.22.0')
+  const match = { advisoryId: 'GO-2099-0003', dependencyId: std, fixedIn: ['1.22.5'], asOf: '2099-01-02T00:00:00Z' }
+  const named = ['crypto/x509.ParseCertificate']
+
+  async function shop(files: Record<string, string> = {}): Promise<NeatGraph> {
+    const root = await project({ 'go.mod': 'module example.com/shop\n\ngo 1.22\n', 'main.go': APP, ...files })
+    const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    await extractFromDirectory(g, root, { announce: false, scope: 'security' })
+    await extractDependencyCode(g, await discoverServices(root), root, [std], process.env, new Set(named))
+    return g
+  }
+
+  it('reads goos only when every import an entry names is limited', () => {
+    const rec = (imports: unknown[]) =>
+      normalizeOsv({ id: 'GO-2099-0005', modified: '2099-01-01T00:00:00Z', affected: [{ package: { ecosystem: 'Go', name: 'stdlib' }, ecosystem_specific: { imports } }] } as never)
+    expect(rec([{ path: 'path/filepath', goos: ['windows'] }, { path: 'os', goos: ['windows', 'plan9'] }]).affected[0]!.goos).toEqual(['plan9', 'windows'])
+    expect(rec([{ path: 'path/filepath', goos: ['windows'] }, { path: 'os' }]).affected[0]!.goos).toBeUndefined()
+  })
+
+  it('is shown and not counted when the Dockerfile builds for another OS', async () => {
+    const g = await shop({ Dockerfile: 'FROM golang:1.22 AS build\nRUN go build -o /app\nFROM gcr.io/distroless/base\nCOPY --from=build /app /app\n' })
+    const card = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    expect(card.reachability.level).toBe('reachable-static')
+    expect(card.reachability.platform).toEqual({ goos: ['windows'], target: { os: 'linux', image: 'gcr.io/distroless/base' }, applies: false })
+    expect(card.headline).toContain('applies only on windows and shop builds for linux, so it is not counted')
+    expect(card.reachability.limits.join(' ')).toContain('Shown, not counted.')
+  })
+
+  it('counts, and says which OS, when the Dockerfile builds for that OS', async () => {
+    const g = await shop({ Dockerfile: 'FROM mcr.microsoft.com/windows/nanoserver:ltsc2022\n' })
+    const card = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    expect(card.reachability.platform).toMatchObject({ applies: true, target: { os: 'windows' } })
+    expect(card.headline).toContain('the advisory applies only on windows')
+  })
+
+  it("counts, and still says which OS, when NEAT can't tell the service's OS", async () => {
+    const card = buildSecurityCard(await shop(), match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    expect(card.reachability.platform).toEqual({ goos: ['windows'] })
+    expect(card.headline).toContain('the advisory applies only on windows')
+    expect(card.reachability.limits.join(' ')).toContain('could not tell which OS shop builds for')
+  })
+
+  it('names the stdlib function a call reaches in the headline', async () => {
+    const card = buildSecurityCard(await shop(), match, stdlibSnapshot(named), serviceId('shop'))!
+    expect(card.reachability.path?.[0]?.callee).toBe('crypto/x509.ParseCertificate')
+    expect(card.headline).toContain('calls crypto/x509.ParseCertificate')
+    expect(card.headline).not.toContain('dep:Go:stdlib')
   })
 })
 
