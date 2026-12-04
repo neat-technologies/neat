@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { sandboxStopping, watchChild } from './cleanup.js'
+import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
 
 // The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
 // so a test can stand in for the docker binary; the runtime path always spawns the real
@@ -40,11 +40,14 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
       if (sandboxStopping()) return
       resolve({ code, timedOut, stdout, stderr, durationMs: Date.now() - started })
     }
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    // Its own process group, so that ending it ends what it started too. `docker build` hands
+    // the work to a separate plugin process, which outlives a client killed on its own and
+    // goes on to tag the image.
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     watchChild(child)
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill('SIGKILL')
+      killGroup(child)
     }, timeoutMs)
     child.stdout.on('data', (chunk: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
@@ -82,13 +85,61 @@ export async function dockerAvailable(exec: Exec): Promise<boolean> {
   return result.code === 0 && !result.timedOut
 }
 
+// Every image a sandbox build makes carries this label with the run's id as its value, so
+// what a build leaves can be found without knowing its name: the layers an interrupted build
+// got as far as have no tag.
+export const SANDBOX_LABEL = 'neat-sandbox'
+
+/**
+ * The Dockerfile with a LABEL line after each FROM. The `--label` flag alone is not enough:
+ * the older builder applies it only at the end, so the layers and the build container of a
+ * build that never finished would carry nothing. A LABEL line changes no later layer, so it
+ * costs the layer cache nothing. Lines inside a continued instruction or a here-document are
+ * left alone.
+ */
+export function labelStages(dockerfile: string, id: string): string {
+  const out: string[] = []
+  // Inside an instruction that a trailing backslash carries onto the next line.
+  let continued = false
+  // The instruction being continued is a FROM, and its label is still owed.
+  let owed = false
+  let heredocEnd: string | null = null
+  for (const line of dockerfile.split('\n')) {
+    out.push(line)
+    const text = line.replace(/\r$/, '')
+    if (heredocEnd !== null) {
+      if (text.trim() === heredocEnd) heredocEnd = null
+      continue
+    }
+    if (/^\s*#/.test(text)) continue
+    const isFrom = !continued && /^\s*FROM\s/i.test(text)
+    continued = /\\\s*$/.test(text)
+    if (isFrom) owed = true
+    if (owed) {
+      if (!continued) {
+        out.push(`LABEL ${SANDBOX_LABEL}=${id}`)
+        owed = false
+      }
+      continue
+    }
+    const heredoc = /<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?/.exec(text)
+    if (heredoc) {
+      heredocEnd = heredoc[1]!
+      continued = false
+    }
+  }
+  return out.join('\n')
+}
+
 export function buildImage(
   exec: Exec,
-  opts: { contextDir: string; dockerfile: string; tag: string; timeoutMs: number },
+  opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
 ): Promise<ExecResult> {
-  return exec('docker', ['build', '--quiet', '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir], {
-    timeoutMs: opts.timeoutMs,
-  })
+  return exec(
+    'docker',
+    ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${opts.id}`, '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir],
+    { timeoutMs: opts.timeoutMs },
+  )
 }
 
 // The flags every sandboxed run gets. No network, no added capabilities, no volumes and no
@@ -148,8 +199,25 @@ export async function runInSandbox(
   }
 }
 
-export async function removeImage(exec: Exec, tag: string): Promise<void> {
-  await exec('docker', ['rmi', '--force', tag], { timeoutMs: HOUSEKEEPING_TIMEOUT_MS })
+const listed = (result: ExecResult): string[] => (result.code === 0 ? result.stdout.split(/\s+/).filter(Boolean) : [])
+
+/**
+ * Remove what a build made: the tagged image, and whatever else carries the run's label. A
+ * build that was cut short leaves untagged layers, and under the older builder a stopped
+ * build container, and only the label finds those.
+ */
+export async function removeBuild(exec: Exec, tag: string, id: string): Promise<void> {
+  const filter = ['--filter', `label=${SANDBOX_LABEL}=${id}`]
+  const opts = { timeoutMs: HOUSEKEEPING_TIMEOUT_MS }
+  const containers = listed(await exec('docker', ['ps', '--all', '--quiet', ...filter], opts))
+  if (containers.length > 0) await exec('docker', ['rm', '--force', '--volumes', ...containers], opts)
+  await exec('docker', ['rmi', '--force', tag], opts)
+  // A layer goes only once the layer built on it has gone, so a few passes.
+  for (let pass = 0; pass < 3; pass++) {
+    const images = [...new Set(listed(await exec('docker', ['images', '--all', '--quiet', ...filter], opts)))]
+    if (images.length === 0) break
+    await exec('docker', ['rmi', '--force', ...images], opts)
+  }
 }
 
 // A network with no route out. Containers on it reach each other and nothing else, and

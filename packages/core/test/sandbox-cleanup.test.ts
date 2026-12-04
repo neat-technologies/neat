@@ -15,11 +15,16 @@ let root: string
 let log: string
 let pidFile: string
 
+// `build` starts a second process, as the real client hands a build to a plugin, which would
+// tag the image a few seconds on. `images` reports one labelled leftover until it is removed,
+// and `rmi` takes a second, so a supervisor that left without waiting would be caught.
 const FAKE_DOCKER = `#!/bin/sh
 echo "$@" >> "$FAKE_DOCKER_LOG"
 case "$1" in
   version) echo 29.0.0 ;;
-  build) echo $$ > "$FAKE_DOCKER_PID"; exec sleep 60 ;;
+  build) (sleep 4; echo "late tag" >> "$FAKE_DOCKER_LOG") & echo $$ > "$FAKE_DOCKER_PID"; sleep 60 ;;
+  images) [ -e "$FAKE_DOCKER_LOG.gone" ] || echo abc123def456 ;;
+  rmi) sleep 1; case "$*" in *abc123def456*) touch "$FAKE_DOCKER_LOG.gone" ;; esac; echo "done $@" >> "$FAKE_DOCKER_LOG" ;;
 esac
 exit 0
 `
@@ -101,18 +106,28 @@ describe.skipIf(!existsSync(CLI) || process.platform === 'win32')('a sandboxed g
       const tag = (await calls()).find((c) => c.startsWith('build '))!.match(/--tag (neat-sandbox-[0-9a-f]+)/)![1]!
       expect((await sandboxDirs(path.join(root, 'tmp'))).length).toBeGreaterThan(0)
 
+      const id = tag.slice('neat-sandbox-'.length)
+      expect((await calls()).find((c) => c.startsWith('build '))).toContain(`--label neat-sandbox=${id}`)
+
       child.kill(signal)
       expect(await exited).toBe(signal)
-      // Under the supervisor the worker outlives it by the time the removal takes.
-      await until(async () => (await calls()).some((c) => c === `rmi --force ${tag}`))
-      await until(async () => !alive(buildPid), 10_000)
-      await until(async () => (await sandboxDirs(path.join(root, 'tmp'))).length === 0, 10_000)
+      // The process is gone only once the removal is: under the supervisor too, which waits
+      // for its worker.
+      const atExit = await calls()
+      expect(atExit).toContain(`done rmi --force ${tag}`)
+      expect(atExit).toContain('done rmi --force abc123def456')
+      expect(atExit).toContain(`rm --force --volumes ${tag}`)
+      expect(alive(buildPid)).toBe(false)
+      expect(await sandboxDirs(path.join(root, 'tmp'))).toEqual([])
 
+      // The build's second process went with it, so nothing is tagged afterwards.
+      await new Promise((resolve) => setTimeout(resolve, 5_000))
       const after = await calls()
-      expect(after).toContain(`rm --force --volumes ${tag}`)
-      // Nothing was started once the signal arrived: the build is the last thing that is not a removal.
+      expect(after).not.toContain('late tag')
+      // Nothing was started once the signal arrived: after the build there are only removals
+      // and the listings that find what to remove.
       const sinceBuild = after.slice(after.findIndex((c) => c.startsWith('build ')) + 1)
-      expect(sinceBuild.filter((c) => !/^(rm|rmi|network rm) /.test(c))).toEqual([])
+      expect(sinceBuild.filter((c) => !/^(done rmi|rm|rmi|network rm|ps --all --quiet --filter|images --all --quiet --filter) /.test(c))).toEqual([])
     }, 120_000)
   }
 })

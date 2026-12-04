@@ -10,7 +10,8 @@ import {
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
-  removeImage,
+  labelStages,
+  removeBuild,
   removeNetwork,
   type Exec,
   type SandboxLimits,
@@ -167,7 +168,7 @@ export async function withSandboxedApp<T>(
   const network = `neat-sandbox-net-${id}`
   const appName = `neat-sandbox-app-${id}`
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
-  const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], dirs: [scratch] }
+  const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], labels: [id], dirs: [scratch] }
   const release = holdResources(resources)
   let driverRuns = 0
 
@@ -235,9 +236,9 @@ export async function withSandboxedApp<T>(
       throw err
     }
     const dockerfile = path.join(scratch, 'Dockerfile')
-    if (useRepoDockerfile) await fs.copyFile(repoDockerfile, dockerfile)
-    else if (planned.ok) await fs.writeFile(dockerfile, planned.plan.dockerfile)
-    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
+    const source = useRepoDockerfile ? await fs.readFile(repoDockerfile, 'utf8') : planned.ok ? planned.plan.dockerfile : null
+    if (source !== null) await fs.writeFile(dockerfile, labelStages(source, id))
+    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
@@ -276,7 +277,7 @@ export async function withSandboxedApp<T>(
   } finally {
     await removeContainer(exec, appName)
     await removeNetwork(exec, network)
-    await removeImage(exec, image)
+    await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })
     release()
   }

@@ -24,9 +24,12 @@ import { configureScanGuard, scanGuardConfigFromEnv } from './extract/scan-guard
 // sent to the supervisor go on to the worker, and the directory is removed before
 // the supervisor exits on them. That covers files only. What a sandboxed gate run has
 // in Docker (containers, a network, images) is removed by the worker's own handler for
-// the same two signals (sandbox/cleanup.ts), which finishes after the supervisor is gone.
+// the same two signals (sandbox/cleanup.ts), and the supervisor waits for the worker to
+// stop, up to WORKER_STOP_WAIT_MS, before it goes itself.
 
 export const MAX_RESTARTS = 5
+// How long a signalled supervisor waits for its worker to stop before going anyway.
+export const WORKER_STOP_WAIT_MS = 20_000
 const CRASH_SIGNALS = new Set(['SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGILL', 'SIGFPE'])
 
 export const WORKER_ENV = 'NEAT_SCAN_WORKER'
@@ -98,11 +101,29 @@ export async function runSupervised(argv: string[], opts: SuperviseOptions = {})
   const workerTmp = path.join(dir, 'tmp')
   const skip: Array<{ hash: string; path: string }> = []
   let child: ReturnType<typeof spawn> | null = null
+  let leaving = false
+  let waiting = false
   const onSignal = (sig: NodeJS.Signals) => {
-    child?.kill(sig)
-    rmSync(dir, { recursive: true, force: true })
-    for (const s of FORWARDED_SIGNALS) process.removeListener(s, onSignal)
-    process.kill(process.pid, sig)
+    const leave = () => {
+      if (leaving) return
+      leaving = true
+      rmSync(dir, { recursive: true, force: true })
+      for (const s of FORWARDED_SIGNALS) process.removeListener(s, onSignal)
+      process.kill(process.pid, sig)
+    }
+    // No worker, or a second signal while waiting for one: go now.
+    if (!child || waiting) return leave()
+    // Pass the signal on and give the worker time to finish what it does on it before
+    // this process goes. Whatever tears a job down tends to kill the whole group once
+    // its parent has exited, which would cut the worker's own cleanup short.
+    waiting = true
+    const worker = child
+    const timer = setTimeout(leave, WORKER_STOP_WAIT_MS)
+    worker.once('exit', () => {
+      clearTimeout(timer)
+      leave()
+    })
+    worker.kill(sig)
   }
   for (const s of FORWARDED_SIGNALS) process.on(s, onSignal)
   try {

@@ -9,7 +9,8 @@ import {
   DEFAULT_LIMITS,
   buildImage,
   dockerAvailable,
-  removeImage,
+  labelStages,
+  removeBuild,
   runInSandbox,
   spawnExec,
   type Exec,
@@ -89,10 +90,10 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       // the build reads a filtered copy of the checkout, never the checkout (context.ts).
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
       // The image and the test container share the tag as their name.
-      const release = holdResources({ containers: [tag], networks: [], images: [tag], dirs: [scratch] })
+      const release = holdResources({ containers: [tag], networks: [], images: [tag], labels: [id], dirs: [scratch] })
       try {
         const dockerfile = path.join(scratch, 'Dockerfile')
-        await fs.writeFile(dockerfile, plan.dockerfile)
+        await fs.writeFile(dockerfile, labelStages(plan.dockerfile, id))
         const contextDir = path.join(scratch, 'context')
         try {
           await copyBuildContext(ctx.headDir, contextDir)
@@ -107,7 +108,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           })
         }
 
-        const build = await buildImage(exec, { contextDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
+        const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
         const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
         if (build.timedOut) {
           return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {
@@ -154,7 +155,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           outcome: 'failed',
         })
       } finally {
-        await removeImage(exec, tag)
+        await removeBuild(exec, tag, id)
         await fs.rm(scratch, { recursive: true, force: true })
         release()
       }

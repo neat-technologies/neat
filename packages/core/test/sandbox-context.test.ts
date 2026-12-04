@@ -8,7 +8,7 @@ import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
 import { clearIgnoreCache } from '../src/extract/gitignore.js'
 import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
-import { imageRunsAsRoot, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { imageRunsAsRoot, labelStages, removeBuild, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
@@ -245,5 +245,84 @@ describe('who a container runs as', () => {
     const driver = (await boot('')).find((c) => c[1] === 'run' && !c.includes('--detach'))!
     for (const flag of ['--memory', '--memory-swap', '--cpus', '--pids-limit', '--cap-drop', '--security-opt']) expect(driver).toContain(flag)
     expect(userOf(driver)).toBe('node')
+  })
+})
+
+describe('what a build is marked with, and how it is found again', () => {
+  it('puts a label after every FROM, and nowhere inside a continued instruction or a here-document', () => {
+    const dockerfile = [
+      '# FROM a comment',
+      'FROM node:20-slim AS build',
+      'RUN psql -c "SELECT 1 \\',
+      'FROM t"',
+      'RUN <<EOF',
+      'FROM inside a here-document',
+      'EOF',
+      'from \\',
+      '  alpine',
+      'COPY --from=build /a /a',
+    ].join('\n')
+    expect(labelStages(dockerfile, 'abc').split('\n')).toEqual([
+      '# FROM a comment',
+      'FROM node:20-slim AS build',
+      'LABEL neat-sandbox=abc',
+      'RUN psql -c "SELECT 1 \\',
+      'FROM t"',
+      'RUN <<EOF',
+      'FROM inside a here-document',
+      'EOF',
+      'from \\',
+      '  alpine',
+      'LABEL neat-sandbox=abc',
+      'COPY --from=build /a /a',
+    ])
+  })
+
+  it('writes the label into the Dockerfile it builds and passes it to the build, for a planned image and a repo Dockerfile', async () => {
+    await write('package.json', JSON.stringify({ scripts: { test: 'node --test' } }))
+    await write('Dockerfile', 'FROM node:20-slim\nCOPY . .\nCMD ["node", "server.js"]\n')
+    const ctx: GateContext = (() => {
+      const headGraph = makeGraph()
+      headGraph.addNode('route:svc:GET /', { id: 'route:svc:GET /', type: NodeType.RouteNode, name: '/', service: 'svc', method: 'GET', pathTemplate: '/' } as never)
+      return { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
+    })()
+    for (const provider of [sandboxTestsProvider, sandboxRoutesProvider]) {
+      const seen: Array<{ args: string[]; dockerfile: string }> = []
+      const exec: Exec = async (_cmd, args) => {
+        if (args[0] === 'build') seen.push({ args, dockerfile: await fs.readFile(args[args.indexOf('--file') + 1]!, 'utf8') })
+        if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+        if (args[0] === 'run' && !args.includes('--detach') && args.includes('--network') && args[args.indexOf('--network') + 1] !== 'none') {
+          return ok({ stdout: JSON.stringify((JSON.parse(args[args.length - 1]!) as unknown[]).map(() => 200)) + '\n' })
+        }
+        return ok()
+      }
+      await provider({ exec }).run(ctx)
+      expect(seen).toHaveLength(1)
+      const label = seen[0]!.args[seen[0]!.args.indexOf('--label') + 1]!
+      expect(label).toMatch(/^neat-sandbox=[0-9a-f]{12}$/)
+      expect(seen[0]!.dockerfile.split('\n')[1]).toBe(`LABEL ${label}`)
+      expect(seen[0]!.args[seen[0]!.args.indexOf('--tag') + 1]).toBe(`neat-sandbox-${label.split('=')[1]}`)
+    }
+  })
+
+  it('removes the tagged image and then everything else that carries the label', async () => {
+    const calls: string[] = []
+    let layers = ['aaa', 'bbb']
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args.join(' '))
+      if (args[0] === 'ps') return ok({ stdout: 'c1\n' })
+      if (args[0] === 'images') return ok({ stdout: layers.join('\n') })
+      if (args[0] === 'rmi' && args.includes('aaa')) layers = []
+      return ok()
+    }
+    await removeBuild(exec, 'neat-sandbox-abc', 'abc')
+    expect(calls).toEqual([
+      'ps --all --quiet --filter label=neat-sandbox=abc',
+      'rm --force --volumes c1',
+      'rmi --force neat-sandbox-abc',
+      'images --all --quiet --filter label=neat-sandbox=abc',
+      'rmi --force aaa bbb',
+      'images --all --quiet --filter label=neat-sandbox=abc',
+    ])
   })
 })
