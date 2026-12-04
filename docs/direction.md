@@ -2,7 +2,7 @@
 
 This is the direction of the product, written down so that every session, human or agent, builds toward the same thing. It is loaded with `CLAUDE.md`. It is not a contract and not an ADR: a direction becomes an ADR only after the research and the experiment behind it hold (ADR-212), and a contract only once the ADR is accepted. What this file does is name the destination, say what exists today, and name the gate each step has to pass. If you are about to build something that is not on this path, say so first.
 
-**0.13.0 ships when every direction below is either built or explicitly cut.** Until then, work on NEAT is graded against this file the same way code is graded against the contracts.
+Work on NEAT is graded against this file the same way code is graded against the contracts.
 
 ## The purpose
 
@@ -106,10 +106,6 @@ Each one names what exists today, the gate it must pass before it becomes an ADR
 **Today.** ADR-242 is proposed, ADR-243 is on a branch pending the bench re-run; the Kubernetes connector already fuses substrate nodes.
 
 **Gate.** ADR-242's transport ruled; ADR-243 verified on scenario 414.
-
-## What 0.13.0 means
-
-0.13.0 is the release where the purpose can be stated as shipped reality: an agent using NEAT queries the graph by default, is stopped by a policy before it edits inside a protected radius, is handed a composed incident with its before and after when something breaks, and the rule that stops the recurrence is written by NEAT. Each direction above is either on main or cut by then, and the two numbers are measured.
 
 ## How a direction graduates
 
