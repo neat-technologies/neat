@@ -357,6 +357,19 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     expect(seen).toEqual([[{ name: 'stated-conditions', required: true }]])
   })
 
+  it('runs the sandbox providers, then the proof providers, with --sandbox and --conditions', async () => {
+    const seen: string[][] = []
+    const code = await runGateCommand(checkout(['--sandbox', '--conditions', conditions]), {
+      ...quiet,
+      gate: async (input) => {
+        seen.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([['tests', 'routes', 'stated-conditions']])
+  })
+
   it('registers proven-policies when the head has a policy.json', async () => {
     await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
     try {
