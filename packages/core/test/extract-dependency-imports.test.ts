@@ -173,6 +173,8 @@ describe('first-party imports of a package (dependency-inventory.md §4)', () =>
         [dependencyId('Go', 'github.com/redis/go-redis/v9', '9.5.1'), 'github.com/redis/go-redis/v9', []],
         [dependencyId('Go', 'golang.org/x/net', '0.25.0'), 'golang.org/x/net/http2', ['h2']],
         [dependencyId('Go', 'gopkg.in/yaml.v3', '3.0.1'), 'gopkg.in/yaml.v3', ['yaml']],
+        // A standard-library import goes to the stdlib node (ADR-290).
+        [dependencyId('Go', 'stdlib', '1.22.0'), 'fmt', ['fmt']],
       ].sort((a, b) => ((a[0] as string) < (b[0] as string) ? -1 : 1)),
     )
   })

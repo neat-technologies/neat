@@ -440,6 +440,12 @@ export function extractedEdgeId(source: string, target: string, type: string): s
   return `${type}:${source}${EDGE_ARROW}${target}`
 }
 
+// An EXTRACTED CALLS edge that names its callee (GraphEdge.callee, ADR-290): the
+// callee follows the plain id after `#`, one edge per (caller, callee).
+export function calleeEdgeId(source: string, target: string, callee: string): string {
+  return `${extractedEdgeId(source, target, 'CALLS')}#${callee}`
+}
+
 // Runtime evidence carries its environment, and its id includes it (ADR-280
 // decision 2), so one call site holds a separate edge per environment and
 // counters never merge across environments. `unknown` keeps the env-less wire
