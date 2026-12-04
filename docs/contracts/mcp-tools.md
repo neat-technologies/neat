@@ -36,7 +36,23 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 
 ## `gate_verdict` (ADR-282)
 
-`gate_verdict` wraps `GET /gate/verdict` and is the one tool in the `gate` family, which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+`gate_verdict` wraps `GET /gate/verdict` and is one of the two tools in the `gate` family, which is on by default and part of `core`. It answers whether the project's last stored `neat gate` run passed: each condition with its detail, the base and head it compared, when it ran, a findings count, whether the tests outcome was attested, and which evidence sections were recorded (their names, not the blobs). On a run that did not pass, the answer says not to ship or merge until `neat gate` passes. A 404 is an answer, not an error: no gate has run, and the reply names the command. Read-only; it never runs the gate.
+
+## `check_conditions` (ADR-281 target 4)
+
+`check_conditions` is the agent's one call for stating what its change keeps true. It is the other tool in the `gate` family. It states the conditions, checks them now, and writes them where `neat gate` reads them ([`formal-proofs.md`](./formal-proofs.md) section 6).
+
+- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. `from`, `to` and the edge pattern's ends name a node by id or by its exact name. `dir` is the absolute path of the agent's working tree, and is optional.
+- **Resolution.** It goes through `POST /gate/conditions/check` on the daemon. An id resolves to itself. A name resolves only when exactly one node has it. A name that matches none, or several, is an error for that condition, listing up to five candidates with id, type and file. It never guesses.
+- **Preview.** This is a check over the daemon's current graph, without Lean, so it answers in one round trip.
+  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show.
+  - `no-new-edge` and `no-new-node-of-type` compare against the change's base, which only `neat gate` reads, so they say "checked by `neat gate` against the base", with how many matching edges or nodes the graph has now.
+  - The answer says the preview is over the daemon's graph, which can lag the working tree, and that `neat gate` decides.
+- **The file.** With `dir`, the tool writes the resolved conditions, nodes as ids, to `.neat/conditions.json` at the root of the git working tree holding `dir`, replacing what was there.
+  - It writes nothing when any condition fails to resolve or the list is empty. Then the answer lists each problem with its index and field.
+  - Without `dir`, it returns the file's contents for the agent to write.
+  - Either way the answer says not to commit the file, and names the next step: `neat gate`, which the ship hook runs before a push.
+- **An empty list is refused** with the same message the gate gives: no conditions stated; list at least one.
 
 ## `security_fix_plan` (ADR-274 fix loop)
 
@@ -137,6 +153,6 @@ HTTP / SSE / WebSocket transports remain post-MVP.
 
 ## Authority
 
-The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST — as the `/neat extend` tools already write local files over REST — but neither touches the graph, so the invariant holds.
+The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST (as the `/neat extend` tools already write local files over REST), but neither touches the graph, so the invariant holds. `check_conditions` writes one local file itself, `.neat/conditions.json` in the working tree the agent names. It's the agent's own statement about its change, not graph state, so the invariant holds there too.
 
 Full rationale: [ADR-039](../decisions.md#adr-039--mcp-tool-surface-contract), [ADR-228](../decisions.md#adr-228--hosted-connector-control-over-mcp).

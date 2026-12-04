@@ -6330,6 +6330,14 @@ Evidence reproducible on PR #1810 (the code, its `lean` CI job and the commands 
 - A first proof on a machine downloads the Lean toolchain: about 550 MB compressed, 2.8 GB unpacked, the toolchain alone (2.7 GB of it is Lean's compiled library, which `import` loads). Lean publishes no smaller toolchain. Deleting the native-build files (`*.a`, `*.ir`, `*.c`, `src`, `include`) would save 0.7 GB, but the library then no longer builds, so NEAT keeps the toolchain whole. The CLI prints one line on stderr before it installs, naming the size and `$NEAT_HOME/lean`, and nothing installs unless a proof is asked for: the gate registers its proof conditions only when the head has a `policy.json` or conditions were stated. CI caches the toolchain.
 - Proof time grows with graph size. The edge-list literal is the cost; a packed encoding is the next step if real graphs need it.
 - The policy proof covers three of six rule types. The others stay heuristic and are named as such in every result.
+**Amended 2026-12-04: how an agent states its conditions (#1885).** These were decided on agent experience, under Deniz's standing rule that such questions are settled without him, and relayed by the orchestrator.
+- The agent states its conditions in one call to a `check_conditions` MCP tool in the `gate` family, on by default. The tool resolves node names to exactly one node or reports the candidates, previews what it can check without Lean, and writes `.neat/conditions.json`.
+- That file belongs to one change. It lives in the working tree and is not meant to be committed. `neat gate` and the ship hook read it from the head they check.
+- It is joined with `--conditions` when both are given.
+- An empty list is refused rather than passed vacuously.
+- Every refuted condition carries a witness the kernel confirms (the path, the missing edge, or the new edges or nodes), with file and line, and the agent is told what to change.
+- Contracts: [`formal-proofs.md`](contracts/formal-proofs.md) section 6, [`mcp-tools.md`](contracts/mcp-tools.md), [`cli-surface.md`](contracts/cli-surface.md) and [`no-regression-gate.md`](contracts/no-regression-gate.md). `rest-api.md` gains `POST /gate/conditions/check` with the code that serves it.
+
 ## ADR-282: `neat gate` is one public verdict, run locally, as a GitHub check and as an agent hook, and a pass may merge
 
 **Status:** Proposed. Records Deniz's rulings of 2026-11-29 for the gate workstream, relayed by the orchestrator. Their implementation is #1776 (condition providers), #1781 (the public verb), #1783 (the GitHub check and merge on pass), #1788 (the agent hook) and #1815 (the stored run, `GET /gate/verdict` and `gate_verdict`). **Amends** ADR-277. **Contracts:** [`no-regression-gate.md`](contracts/no-regression-gate.md) (sections 1, 4 and 5), [`cli-surface.md`](contracts/cli-surface.md) (`neat gate`, `neat skill`, the ship gate), and [`direction.md`](direction.md) item 5.
