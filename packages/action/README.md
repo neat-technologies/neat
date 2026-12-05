@@ -1,13 +1,13 @@
-# NEAT graph impact — GitHub Action
+# NEAT graph impact: GitHub Action
 
 Puts NEAT's graph on the pull request. On every PR it extracts the base and head
 graphs with the NEAT engine, diffs them, and posts a **sticky comment** with:
 
-- **What changed in the graph** — routes, DB tables, and dependencies this PR adds
+- **What changed in the graph**: routes, DB tables, and dependencies this PR adds
   or removes (a removed table reference is flagged ⚠️).
-- **Blast radius** — for each changed file, what depends on it.
+- **Blast radius**: for each changed file, what depends on it.
 
-It runs entirely in the CI runner — no daemon, no hosting, no account. The
+It runs entirely in the CI runner, no daemon, no hosting, no account. The
 differentiated **fused tier** (impact weighted by production traffic, and
 declared-vs-observed divergence) arrives when the action is pointed at a
 connected NEAT host via `neat-api-url`.
@@ -38,7 +38,7 @@ jobs:
 | `engine` | `neat.is` | The NEAT engine package run via `npx` to extract the graph. |
 | `security` | `on` | Checks the PR for known vulnerabilities its code pulls in and posts them, with the fix, as a second sticky comment. `off` skips it. |
 | `security-gate` | `report` | `report` only comments. `fail` also fails the check when the PR introduces a known vulnerability in a dependency its code imports. |
-| `neat-api-url` | `''` | Reserved for the fused tier — a connected NEAT host that weights the impact by production `OBSERVED` traffic. Not yet consumed. |
+| `neat-api-url` | `''` | Reserved for the fused tier, a connected NEAT host that weights the impact by production `OBSERVED` traffic. Not yet consumed. |
 
 ## Security gate
 
@@ -63,13 +63,13 @@ fails the check, since it can't tell what the PR introduced.
 
 ## Example comment
 
-> ### 🔷 NEAT — graph impact of this PR
+> ### 🔷 NEAT: graph impact of this PR
 >
 > **What changed in the graph**
 > - ➕ routes: `GET /orders/{order_id}/items`
 > - ➖ routes: `GET /customers`
 > - ➕ tables: `order_items`
-> - ➖ tables: `customers`  ⚠️ removed reference — confirm nothing else still reads it
+> - ➖ tables: `customers`  ⚠️ removed reference, confirm nothing else still reads it
 >
 > **Blast radius**
 > - `models.py` → depended on by `main.py`
