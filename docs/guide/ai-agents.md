@@ -31,11 +31,11 @@ Or edit `~/.claude/settings.json` by hand:
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The twenty-four tools
+## The thirty-one tools
 
-NEAT exposes twenty-four tools, in three groups.
+NEAT exposes thirty-one tools by default, in three groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
 
-### Fourteen read tools, query the graph
+### Twenty-one read tools, query the graph
 
 These are the same questions the [CLI query verbs](./querying.md) answer, handed to the agent as callable tools:
 
@@ -55,6 +55,13 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? |
 | `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. |
 | `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? |
+| `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a symptom, or a node id. |
+| `policy_read` | The architectural policies this project declares (`policy.json`): each with its id, severity, on-violation action, and rule type. Distinct from `check_policies`, which reports current violations. |
+| `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
+| `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |
+| `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
+| `security_fix_plan` | The upgrade plan to clear your reachable vulnerabilities: per dependency, the bump that fixes the most. |
+| `gate_verdict` | Did the last `neat gate` run pass? The stored verdict, each condition with its evidence, and the base and head it compared. |
 
 For `ask`, phrases such as “talks to,” “connects to,” “uses,” “hits,” “calls,”
 “reads from,” and “writes to” request dependencies. Add “actually,” “in

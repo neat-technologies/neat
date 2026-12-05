@@ -1,6 +1,6 @@
 # @neat.is/claude-skill
 
-Drop-in MCP config that hooks NEAT's twenty-four MCP tools into Claude Code.
+Drop-in MCP config that hooks NEAT's thirty-one MCP tools into Claude Code.
 
 See [SKILL.md](./SKILL.md) for the tool list, install steps, and prerequisites.
 
