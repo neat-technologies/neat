@@ -22,7 +22,7 @@ On main, `DivergenceTypeSchema` has ten divergence types (packages/types/src/div
 
 ## 2. Schema is the grammar
 
-A policy's well-formedness, meaning `action` (`log` / `alert` / `block`), severity, scope and provenance, is typed. This generalizes the flat five-type `policy.json` (ADR-042), which is the rigid per-type-dispatch special case; the constraint now lives *in* the policy as a pattern, and one matcher evaluates all of them.
+A policy's well-formedness — `action` (`log` / `alert` / `block`), severity, scope, provenance — is typed. This generalizes the flat five-type `policy.json` (ADR-042), which is the rigid per-type-dispatch special case; the constraint now lives *in* the policy as a pattern, and one matcher evaluates all of them.
 
 On main, `PolicyRuleSchema` has six rule types (packages/types/src/policy.ts:122).
 
