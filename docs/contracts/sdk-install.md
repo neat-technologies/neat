@@ -69,7 +69,7 @@ Under attachment, `pkg.type === 'module'` selects `--import` in `NODE_OPTIONS` a
 
 The relative path is computed against the entry's directory so the injection works regardless of the entry's depth inside the package.
 
-## `OTEL_SERVICE_NAME` and project routing (ADR-069 §4, #339, #367)
+## Per-project `OTEL_SERVICE_NAME` (ADR-069 §4, amended v0.4.1 — refs #339)
 
 `.env.neat` lives at the package root. `OTEL_SERVICE_NAME` names the ServiceNode inside the project's graph: the package's own `pkg.name` (scope-preserved), or the directory name when there is none. The project is carried separately, so spans from every package in one `neat init <path>` (or `neat <path>`) run reach the same project's daemon (#367):
 

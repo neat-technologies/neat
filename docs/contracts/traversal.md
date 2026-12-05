@@ -12,7 +12,7 @@ enforcement: [lint, review]
 
 The shared mechanics under both `getRootCause` and `getBlastRadius`. Sibling contracts: [`get-root-cause.md`](./get-root-cause.md), [`get-blast-radius.md`](./get-blast-radius.md).
 
-## Edge priority: `PROV_RANK` at every hop
+## Edge priority — `PROV_RANK` at every hop
 
 When multiple edges connect the same node pair under different provenances (the coexistence case from the [provenance contract](./provenance.md)), traversal picks the highest-priority edge:
 
@@ -39,7 +39,7 @@ The same selectors also drop edges into the dependency layer (`DependencyNode`, 
 
 Issue #136.
 
-## Confidence cascading: multiplicative
+## Confidence cascading — multiplicative
 
 Per-edge confidence (`confidenceForEdge`) is `provenance × volume × recency × cleanliness`:
 
@@ -60,7 +60,7 @@ The machinery is generic over node and edge ids, so it walks `SymbolNode`s and t
 
 The same genericity admits data-axis structure with no traversal change. A `REFERENCES` edge (`infra:sql-table:<child> ──▶ infra:sql-table:<parent>`, ADR-161) is one more edge type the walk sees. There is no per-type allowlist, so the moment the extractor mints it, `getBlastRadius` inbound from a parent table enumerates the child tables that FK into it, and `getTransitiveDependencies` outbound from a child reaches its parent. This is the same "a new structural edge is new reach, not new machinery" property that let symbols ride in: FK dependents fall out of the existing inbound BFS exactly as symbol dependents do, provenance-tagged and confidence-cascaded at every hop.
 
-## Navigation moves: Expand, Relate, classification (ADR-189)
+## Navigation moves — Expand, Relate, classification (ADR-189)
 
 `getRootCause`'s agent-driven navigation is new surfaces over these primitives, not a new engine. `Expand(node, up | down)` is one neighbourhood step (`up` over `bestEdgeBySource` on inbound edges, `down` over `bestEdgeByTarget` on outbound edges), so PROV_RANK best-edge selection and FRONTIER exclusion carry forward unchanged. `Relate(a, b)` runs a depth-bounded directed BFS (`findPath`) over those same selectors, capped at `ROOT_CAUSE_MAX_DEPTH`, and returns the finest path the real edges give with per-hop provenance + grain; it never synthesises a finer link than the evidence supports (`file-awareness.md §6`), flagging a `grainGap` instead, and labels a depth-bounded absence "no path within N hops," never "unrelated."
 
@@ -68,7 +68,7 @@ Per-node classification (`primary-failure` / `symptom-only` / `unrelated`) reads
 
 The outbound-dependency precedence (ADR-214) obeys the same invariant. Deciding whether a saturated seed is a load victim or is failing on its own outbound dependency reads `edge.type` and `signal.errorCount` over the seed's outbound edges (every edge type, `CALLS` and `CONNECTS_TO`, not the `CALLS`-only failing-call filter) and, for an incident-sourced seed, matches the incident text against generic connection-failure semantics (a name-resolution failure, a refused connection), never a provider or datastore name. So the precedence gate branches on edge type and signal, not on what the dependency is. See [`get-root-cause.md`](./get-root-cause.md) for the rule itself.
 
-## Agnosticity invariant: branch only on node.type / edge.type / provenance (ADR-158 §6)
+## Agnosticity invariant — branch only on node.type / edge.type / provenance (ADR-158 §6)
 
 The reasoning core dispatches only on `node.type`, `edge.type`, and `provenance`. No provider, platform, framework, or language name may be a branch condition anywhere in `traverse.ts` (or any file the root-cause / blast-radius reasoning grows into). To the walk, an OBSERVED edge to a managed Postgres, a self-hosted Mongo, or a payments API is one fact: an observed edge to an external-effect node. The difference between them lives in the adapters (grammars, connectors, framework recognizers, `compat.json`) that normalize into the one universal graph, never in the reasoning. This is what lets a single deterministic trace span a stack of mixed languages, frameworks, platforms, and providers. It is mechanically enforced: `contracts.test.ts` strips comments from the reasoning files and fails on any such name used as a string-literal or compared-identifier branch condition.
 

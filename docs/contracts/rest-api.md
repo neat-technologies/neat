@@ -11,7 +11,7 @@ enforcement: [lint, review]
 
 Governs `packages/core/src/api.ts`. ADR-061 (2026-05-11) set the canonical paths and the response envelope rule. The paths and shapes in this doc are the source of truth.
 
-## Mounting: root is the model, `/projects/:project` is legacy (ADR-229 supersedes ADR-026)
+## Mounting — root is the model, `/projects/:project` is legacy (ADR-229 supersedes ADR-026)
 
 A daemon serves its project at the root of its REST surface: `/X` needs no project name, because the daemon is the project (`project-daemon.md` §4, ADR-096). That is the model new work targets.
 

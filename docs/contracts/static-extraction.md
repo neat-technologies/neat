@@ -290,7 +290,7 @@ Issue #142 adds `framework?: string` to `ServiceNodeSchema`. This is **schema gr
 
 The table lives in `compat.json` or a sibling data file. Population happens at extract time. The snapshot guard catches a schema change.
 
-## `platform` on ServiceNode/FileNode: Cloudflare Workers/Pages extraction (ADR-133)
+## `platform` on ServiceNode/FileNode — Cloudflare Workers/Pages extraction (ADR-133)
 
 `infra/cloudflare.ts` reads `wrangler.toml`/`wrangler.jsonc` (TOML via `smol-toml`; JSONC via the existing comment-mask helper + `JSON.parse`: no new grammar) and stamps two additive fields:
 

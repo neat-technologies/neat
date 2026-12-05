@@ -72,7 +72,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
   service,
   advisory:   { id, aliases[], summary, severity, cwe[], published, modified, asOf },
   dependency: { id, ecosystem, name, version, scope, dev, introducedBy[], manifest: { file, line? } },
-  fix:        { fixedIn: string[] | null, action? },   // action: SecurityFixActionSchema, the fix loop (ADR-274)
+  fix:        { fixedIn: string[] | null },
   reachability: {
     level, grain, grainSource,
     changedInFix: [{ symbol, file, namedInAdvisory, inFixCommit? }],

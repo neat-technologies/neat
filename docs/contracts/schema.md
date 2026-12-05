@@ -11,7 +11,7 @@ enforcement: [lint, review]
 
 `@neat.is/types` schemas have two kinds of changes. The contract treats them very differently because they have very different costs.
 
-## Growth: additive change. Allowed in any commit.
+## Growth — additive change. Allowed in any commit.
 
 - A new optional field on an existing schema.
 - A new enum value (existing switches don't crash on it; they don't match it).
@@ -32,7 +32,7 @@ Code that consumes the previous schema continues to work. Data persisted under t
 
 No ADR needed. The snapshot diff itself is the structural record.
 
-## Shape change: breaking. Requires an ADR.
+## Shape change — breaking. Requires an ADR.
 
 - Renaming a field (`drivers` → `dependencies`).
 - Changing a field's type (`string` → `number`, `string` → `enum`).
@@ -96,7 +96,7 @@ Internal Zod refinements (`.min`, `.max`, `.int`) are recorded when load-bearing
 - Test-only schemas in `packages/*/test/`.
 - Frontmatter fields on per-contract markdown files.
 
-## How a schema change fails the test
+## How drift fails
 
 The schema-snapshot test produces a normalized JSON tree of every binding schema and compares it to the committed `schemas.snapshot.json`. On any difference it fails with:
 
