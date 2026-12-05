@@ -1,12 +1,12 @@
-# NEAT: Claude Code skill
+# NEAT — Claude Code skill
 
 NEAT does the investigation and the reasoning for a coding agent, so the agent
 can spend its effort on the code. Agents are weak at investigating a system and
 reasoning about its behaviour; given the right context, they are strong at
 writing the change. The clearest example is a failing system: call `investigate`
-with the service or the symptom and NEAT returns one work order, where the
+with the service or the symptom and NEAT returns one work order — where the
 failure is, the cause chain with provenance on each hop, what a fix reaches, the
-policies that govern the code, and where code and runtime disagree, so the agent
+policies that govern the code, and where code and runtime disagree — so the agent
 starts at the fix instead of grepping for it. (`get_incident_card` composes the
 same work order when you already have the exact node id.)
 
@@ -43,20 +43,20 @@ shipped server.
 | Tool | Server description |
 | --- | --- |
 | `get_root_cause` | Why is a node failing? Trace the failing node up its dependency graph toward likely root-cause candidates, ranked with per-candidate classification (primary-failure vs downstream symptom). Returns a provenance-scored cause chain and recorded error context that file search cannot establish from runtime evidence. For the whole work order on a failure, call investigate or get_incident_card first. |
-| `get_blast_radius` | What depends on this node, what breaks if I change it? Before changing or redeploying a node, see its downstream dependents and evidence-bearing paths. Returns the bounded blast radius so an edit plan includes the affected services, routes, data, and callers. |
+| `get_blast_radius` | What depends on this node — what breaks if I change it? Before changing or redeploying a node, see its downstream dependents and evidence-bearing paths. Returns the bounded blast radius so an edit plan includes the affected services, routes, data, and callers. |
 | `get_dependencies` | What does this node depend on? Map a node's outgoing dependencies across code, data, and infrastructure. Returns a bounded traversal (default depth 3, max 10) with distance, edge type, provenance, and confidence; depth=1 shows direct dependencies only. |
 | `get_observed_dependencies` | What did this node actually call at runtime? Return only its OBSERVED outgoing dependencies, from spans or supported provider signals. Compare with get_dependencies or get_divergences to tell declared intent from seen behavior. |
-| `get_incident_history` | What failed here, and when? Read a node's recorded error events (incidents, crashes, exceptions) most recent first, with their deploy/env context. The incident ledger preserves failure evidence and timestamps a source search cannot reveal. |
-| `get_incident_card` | Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged, the same card NEAT pushes when it detects a failure. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use expand/relate to verify the path. |
-| `investigate` | First call for a failing, slow, or crashing system. Give it a service name, a symptom ("why are reservations failing"), or a node id, and it returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge, one work order instead of several queries. Resolves a bare name to its service node, or the best graph match for a symptom; then use expand/relate to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure. |
+| `get_incident_history` | What failed here, and when? Read a node's recorded error events — incidents, crashes, exceptions — most recent first, with their deploy/env context. The incident ledger preserves failure evidence and timestamps a source search cannot reveal. |
+| `get_incident_card` | Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged — the same card NEAT pushes when it detects a failure. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use expand/relate to verify the path. |
+| `investigate` | First call for a failing, slow, or crashing system. Give it a service name, a symptom ("why are reservations failing"), or a node id, and it returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge — one work order instead of several queries. Resolves a bare name to its service node, or the best graph match for a symptom; then use expand/relate to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure. |
 | `semantic_search` | When you cannot name a graph node, find candidate nodes by a natural-language description. Searches node labels through Ollama nomic-embed-text when reachable, then in-process MiniLM, then substring fallback; it does not search arbitrary source contents. MiniLM downloads a ~23 MB quantized model on a cold cache; set NEAT_SEARCH_PROVIDER=substring before daemon startup to avoid model initialization and download. |
 | `get_graph_diff` | What changed since a known-good point? Compare a saved snapshot with the live graph. Returns added, removed, and changed nodes and edges plus both timestamps, so architecture drift and regressions are visible beyond a file diff. |
-| `get_recent_stale_edges` | What traffic or integration went quiet? List recent OBSERVED → STALE edge transitions, the edges that stopped being seen, and when. Quiet is a signal to investigate, not proof the dependency is healthy or removed. |
+| `get_recent_stale_edges` | What traffic or integration went quiet? List recent OBSERVED → STALE edge transitions — the edges that stopped being seen, and when. Quiet is a signal to investigate, not proof the dependency is healthy or removed. |
 | `check_policies` | Before an edit, ask which architectural policies apply to its node; before a proposed action, dry-run its policy effect. Returns advisory rules or violations across structure, compatibility, provenance, ownership, and blast radius. Policies inform the agent; this tool does not block changes. |
 | `get_divergences` | Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node. |
 | `expand` | Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms. |
 | `relate` | Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end. No path within the bound is reported as such, not as proof the nodes are unrelated. |
-| `ask` | Ask the graph a question in plain language, the front door to NEAT. Reach for this FIRST, before Read/Grep/Bash, for any question about this system's behaviour, dependencies, failures, root cause, or blast radius. You do NOT need to know which tool or the exact node id: `ask` resolves the entities in your question to graph nodes and routes it to the right traversal (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), returning one compact answer with every fact provenance-tagged (EXTRACTED/OBSERVED/INFERRED/STALE) and confidence-scored. Ask what a node talks to, connects to, uses, hits, calls, reads from, or writes to for dependencies; add actually, in production, or at runtime for observed calls. Ask who calls or depends on a node, or for its consumers or callers, for blast radius. Ask about slow, latency, p95, or timing for runtime evidence; a why/failure question leads with root cause. Use the structured tools (get_root_cause, get_dependencies, …) when you already have a node id and want just that one traversal. When something is failing, investigate returns the whole incident in one call. |
+| `ask` | Ask the graph a question in plain language — the front door to NEAT. Reach for this FIRST, before Read/Grep/Bash, for any question about this system's behaviour, dependencies, failures, root cause, or blast radius. You do NOT need to know which tool or the exact node id: `ask` resolves the entities in your question to graph nodes and routes it to the right traversal (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), returning one compact answer with every fact provenance-tagged (EXTRACTED/OBSERVED/INFERRED/STALE) and confidence-scored. Ask what a node talks to, connects to, uses, hits, calls, reads from, or writes to for dependencies; add actually, in production, or at runtime for observed calls. Ask who calls or depends on a node, or for its consumers or callers, for blast radius. Ask about slow, latency, p95, or timing for runtime evidence; a why/failure question leads with root cause. Use the structured tools (get_root_cause, get_dependencies, …) when you already have a node id and want just that one traversal. When something is failing, investigate returns the whole incident in one call. |
 | `get_reachable_cves` | Which known vulnerabilities in this project's dependencies does its own code actually pull in? Returns one line per vulnerable dependency, ranked by exposure (imported by first-party code first; a package only in the lockfile is context, not a finding): package@version, its highest exposure level, how many advisories hit it (ids listed), and the one reconciled fix that clears them (a single bump often clears several CVEs). The list is paged: when it is truncated the last line says the exact call for the next page (offset=<n>). Pass package=<name> for every advisory on one dependency as full cards, or advisory=<GHSA/CVE id> for one finding's full card (importers, limits, summary), or service=<name> to narrow. Says where the advisories came from and how fresh they are. |
 | `is_reachable` | Is a known-vulnerable version of this package reached by the project's own code? Without symbol it answers at dependency grain: reachable is true when an affected version is imported by a first-party file, with one line per advisory on the package and its fix. With symbol it answers at symbol grain: reachable is true when an EXTRACTED call path runs from the project's code to that function in the package, and returns the path. Use it to check a fix: after upgrading, the package should read reachable: false. For a finding's full card, call get_reachable_cves with its advisory. |
 | `scan_diff` | Did a change fix the vulnerability, and add none? Compares the known vulnerabilities of two revisions of the project (base against head, or against the working tree): which ones the change introduced, removed and left in place, each as a compact line with the package versions on both sides and the fix, capped per bucket with "N more". Both sides are judged against the same advisories, so a difference comes from the change. Pass advisory=<GHSA/CVE id> for the full before/after card. Use it to verify a dependency upgrade before calling it done. |
@@ -89,10 +89,10 @@ Graph queries read the daemon's live graph. Instrumentation tools can change loc
 
 ## Where OBSERVED comes from
 
-The observed-facing read tools (`get_observed_dependencies`, `get_divergences`, `get_incident_history`, `get_recent_stale_edges`) reflect two OBSERVED sources, not one:
+The observed-facing read tools — `get_observed_dependencies`, `get_divergences`, `get_incident_history`, `get_recent_stale_edges` — reflect two OBSERVED sources, not one:
 
-- **OTel spans**: pushed by the instrumented app at runtime. The `/neat extend` tools above are how that gets wired up.
-- **Provider connectors**: NEAT polls supported provider APIs or receives their telemetry through a configured drain, then folds that data into the OBSERVED layer. Run `npx neat.is connector --help` for the current provider list; its usage text reads the connector registry. A provider can supply observed edges, incidents, and staleness even without an app span.
+- **OTel spans** — pushed by the instrumented app at runtime. The `/neat extend` tools above are how that gets wired up.
+- **Provider connectors** — NEAT polls supported provider APIs or receives their telemetry through a configured drain, then folds that data into the OBSERVED layer. Run `npx neat.is connector --help` for the current provider list; its usage text reads the connector registry. A provider can supply observed edges, incidents, and staleness even without an app span.
 
 Connectors are configured out of band, not through this skill: `npx neat.is connector add <provider>` / `list` / `remove <id>` / `test <id>` (ADR-130). Credentials are stored as an env-var reference (`$VAR`) resolved at run time and redacted everywhere, so the agent reads the resulting OBSERVED data but never sees a secret. `GET /:project/connectors` reports each connector's poll health over REST if you need it.
 
@@ -110,12 +110,12 @@ This merges the `neat` MCP server into `~/.claude.json` without replacing other 
 
 <!-- GRAPH_FIRST_START -->
 <!-- NEAT graph-first directive. Paste this block into your agent's project
-     instructions, CLAUDE.md, AGENTS.md, .cursorrules, or the equivalent.
+     instructions — CLAUDE.md, AGENTS.md, .cursorrules, or the equivalent.
      Agent-agnostic: it is plain guidance, no Claude Code features required. -->
 
 ## Let NEAT investigate before you search files
 
-**Anything failing, slow, or crashing: call `investigate` first**: give it the
+**Anything failing, slow, or crashing: call `investigate` first** — give it the
 service, the symptom, or a node id, before kubectl, logs, Read, or Grep. One call
 composes the incident: the cause with its provenance, the blast radius, and the
 fix locus.
@@ -145,7 +145,7 @@ npx neat.is ask "what breaks if I change the orders table?"
 npx neat.is ask "what does the payments service depend on at runtime?"
 ```
 
-For a failing system, start with `investigate`, give it the service or the
+For a failing system, start with `investigate` — give it the service or the
 symptom and it composes one work order: the recorded failure with its deploy/env
 context, the likely cause chain with provenance, the blast radius, the governing
 policies, and where declared and observed behaviour diverge. (`get_incident_card`
@@ -165,7 +165,7 @@ shows only seen runtime/provider calls. `semantic_search` finds node labels,
 not arbitrary source text.
 
 Trust the graph's answer by its provenance, and stop when the fault is localized
-, the failing node and what is wrong with it. Match one query to the symptom
+— the failing node and what is wrong with it. Match one query to the symptom
 rather than re-running the same query or sweeping every tool; a provenance-tagged
 result is the answer, not a cue to re-confirm it by reading source.
 
@@ -190,6 +190,6 @@ with `npx neat.is list` or restart it with `npx neat.is up`; wire MCP with
 
 ## Where to look when it doesn't work
 
-- `npx neat.is list`: shows registered projects and their daemon status/ports.
-- `~/.claude.json`: the config file. Look for `mcpServers.neat`.
-- `claude mcp list`: Claude Code's built-in inventory of MCP servers.
+- `npx neat.is list` — shows registered projects and their daemon status/ports.
+- `~/.claude.json` — the config file. Look for `mcpServers.neat`.
+- `claude mcp list` — Claude Code's built-in inventory of MCP servers.
