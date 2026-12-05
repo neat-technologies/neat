@@ -23,8 +23,8 @@ Each `FlagAttr` carries:
 
 | field | provenance | meaning |
 |---|---|---|
-| `key` | (none) | the flag key |
-| `provenances` | (none) | deduped, sorted: `EXTRACTED` when `declared` is set, `OBSERVED` when `observed` or `observedVariant` is set |
+| `key` | — | the flag key |
+| `provenances` | — | deduped, sorted: `EXTRACTED` when `declared` is set, `OBSERVED` when `observed` or `observedVariant` is set |
 | `declared`, `declaredIn` | EXTRACTED | the committed definition (§2) and the flag file it came from |
 | `readers` | EXTRACTED | `{ file, service, line }` for each code location holding the key as a literal (§3) |
 | `observed`, `observedAt` | OBSERVED | the definition the store is serving (§4) and when it was read |
@@ -41,7 +41,7 @@ A flag file is a `.json` file under the scan root, outside test paths, that:
 
 Only the `flags` object is read. This is the one fenced content read ADR-242 adds to ADR-016's paths-only rule, and it never applies to an `.env`-shaped file (Rule 13). When two flag files declare the same key for one provider, the first by sorted path wins, so the result is stable.
 
-**A second source: a ConfigMap (#1454).** Flag definitions can also be committed inside a Kubernetes manifest (plain YAML or a Helm template under any `.yaml` / `.yml` path outside test paths) as a `kind: ConfigMap` whose `data.<key>` holds a flag document (YAML or JSON, the same `flags` object). A ConfigMap carries no `$schema`, so the provider is the one from `compat.json`'s `flagStores[].provider` whose name appears in the ConfigMap's `metadata.name` or in the data key (`flagd-config`, `flagd.json`). Helm templates are read as text and never rendered: a line holding only a template action is dropped, every `{{ … }}` expression becomes an opaque marker, and a flag whose key or definition holds one is unclaimed while the rest of the file is read. A manifest that doesn't parse yields nothing. Declarations from both sources merge under the same first-by-sorted-path rule. Only the flag document in the data value is read, the same fenced read as a flag file. The reader is `extract/flags-configmap.ts`.
+**A second source: a ConfigMap (#1454).** Flag definitions can also be committed inside a Kubernetes manifest — plain YAML or a Helm template under any `.yaml` / `.yml` path outside test paths — as a `kind: ConfigMap` whose `data.<key>` holds a flag document (YAML or JSON, the same `flags` object). A ConfigMap carries no `$schema`, so the provider is the one from `compat.json`'s `flagStores[].provider` whose name appears in the ConfigMap's `metadata.name` or in the data key (`flagd-config`, `flagd.json`). Helm templates are read as text and never rendered: a line holding only a template action is dropped, every `{{ … }}` expression becomes an opaque marker, and a flag whose key or definition holds one is unclaimed while the rest of the file is read. A manifest that doesn't parse yields nothing. Declarations from both sources merge under the same first-by-sorted-path rule. Only the flag document in the data value is read, the same fenced read as a flag file.
 
 The extraction pass replaces the EXTRACTED side whole. A flag deleted from the file, or a reader deleted from the code, drops out. The OBSERVED side of each flag is kept across passes.
 
@@ -66,7 +66,7 @@ The daemon reads `~/.neat/flag-stores.json`:
 
 - **Not a `neat connector` provider.** Like the k8s substrate (ADR-224), a flag store is a dependency, not a SaaS vendor, so it has its own enable file and no `connectors.json` entry.
 - **The endpoint is configuration.** How the daemon reaches the store (in-cluster DNS, a port-forward, a NodePort) is the operator's fact, never inferred.
-- **Readers by provider.** `flag-stores/index.ts` holds the provider → reader table, and the machine plane (`daemon-machine-plane.ts`) starts the poll per slot. `flagd` is read by `flag-stores/flagd-sync.ts`, which calls `flagd.sync.v1.FlagSyncService/FetchAllFlags`: one unary gRPC request over Node's `http2`, no auth, decoding `flag_configuration` (field 1) and skipping unknown fields.
+- **Readers by provider.** `flag-stores/index.ts` holds the provider → reader table. `flagd` calls `flagd.sync.v1.FlagSyncService/FetchAllFlags`: one unary gRPC request over Node's `http2`, no auth, decoding `flag_configuration` (field 1) and skipping unknown fields.
 - **The fold.** Each poll goes through ingest's `mergeObservedFlags`, so the mutation stays with ingest.ts (ADR-030). Only a declared flag takes an observed definition. A served flag with no committed twin mints nothing and is returned as `undeclared`. A declared flag the store no longer serves loses its observed copy.
 - **A failed poll** (unreachable, timeout, non-zero `grpc-status`) writes nothing, so the last observed state stands. A change of state is logged once.
 - **Evaluations are not definitions.** An evaluation endpoint (flagd's OFREP or `ResolveBoolean`) evaluates under a caller's context, so a targeting fault can read as the default. It never fills `observed`.
@@ -112,10 +112,10 @@ Computed, never stored, in `divergences.ts`, over every `flag-store` InfraNode. 
 - Policies on flags.
 - Per-SDK call recognizers.
 - YAML flag files and flags embedded in a manifest's ConfigMap.
+
+  On main, flags committed in a ConfigMap are read, as §2 describes (`configMapFlagsFromYaml`, `packages/core/src/extract/flags.ts:113`).
 - Providers other than flagd. The node, grain and divergence are provider-neutral; a provider adds a `compat.json` entry and a reader.
 - Writing flags, and evaluating targeting.
-
-On main, flags committed in a ConfigMap are read, as §2 describes (`configMapFlagsFromYaml`, `packages/core/src/extract/flags.ts:113`).
 
 ## Enforcement
 

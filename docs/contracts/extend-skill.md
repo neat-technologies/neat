@@ -1,9 +1,8 @@
 ---
 name: extend-skill
-description: "/neat extend is a set of six MCP surgical tools for long-tail instrumentation: three diagnostic (read-only), three operative (file-scope-restricted, idempotent, reversible, observable). The user's MCP agent reasons; NEAT operates. NEAT holds no LLM key and never auto-applies. No standalone CLI variant. Discovery is explicit: the orchestrator surfaces libraries needing extension at init/sync time, single-sourced from one registry-coverage classifier shared with the MCP tools."
+description: "/neat extend is a set of six MCP surgical tools for long-tail instrumentation — three diagnostic (read-only), three operative (file-scope-restricted, idempotent, reversible, observable). The user's MCP agent reasons; NEAT operates. NEAT holds no LLM key and never auto-applies. No standalone CLI variant. Discovery is explicit: the orchestrator surfaces libraries needing extension at init/sync time, single-sourced from one registry-coverage classifier shared with the dashboard and the MCP tools."
 governs:
   - "packages/mcp/src/index.ts"
-  - "packages/mcp/src/tools/instrumentation.ts"
   - "packages/core/src/extend/**"
   - "packages/core/src/orchestrator.ts"
 adr: [ADR-081, ADR-086, ADR-080]
@@ -16,11 +15,11 @@ enforcement: [lint, review]
 
 ## 1. Six tools, two roles
 
-**Diagnostic (read-only):** `neat_list_uninstrumented(project)`, `neat_lookup_instrumentation(library, installedVersion?)`, `neat_describe_project_instrumentation(project)`.
+**Diagnostic (read-only):** `neat_list_uninstrumented(project)`, `neat_lookup_instrumentation(library, installed_version?)`, `neat_describe_project_instrumentation(project)`.
 
-**Operative (mutate the instrumentation surface):** `neat_apply_extension(library, instrumentation_package, version, registration_snippet)`, `neat_dry_run_extension(library, instrumentation_package, version, registration_snippet)`, `neat_rollback_extension(library)`. `neat_dry_run_extension` writes nothing: it returns the diff, dependencies and install command an apply would produce.
+On main, the lookup tool's parameter is `installedVersion`, and every tool also takes an optional `project` (`packages/mcp/src/tools/instrumentation.ts:280`).
 
-Every tool also takes an optional `project`. The tools are defined in `packages/mcp/src/tools/instrumentation.ts` and call the six REST routes under `/extend/*` (`api.ts`), which run `packages/core/src/extend/index.ts`.
+**Operative (mutate the instrumentation surface):** `neat_apply_extension(library, instrumentation_package, version, registration_snippet)`, `neat_dry_run_extension(...)`, `neat_rollback_extension(library)`.
 
 Each operative tool does exactly one thing. No macro tool applies multiple extensions in one call.
 
@@ -40,27 +39,30 @@ Operative tools modify only `instrumentation*.ts` / `otel-init*`, `.env.neat`, `
 
 ## 5. Idempotent, reversible, observable
 
-`apply` called twice with the same args is a no-op the second time. Every apply logs its diff to `~/.neat/extend-log.ndjson` (`NEAT_EXTEND_LOG` overrides the path) so `rollback` can undo it. Apply returns the exact files touched, deps added, and install-command output. Rollback removes the `package.json` dependency and the hook registration; it does not refresh the lockfile, so the user runs the package manager afterwards.
+`apply` called twice with the same args is a no-op the second time. Every apply logs its diff to `~/.neat/extend-log.ndjson` so `rollback` can undo it. Apply returns the exact files touched, deps added, and install-command output.
 
 ## 6. NEAT never auto-applies
 
-Every operative call is an explicit MCP invocation. The daemon's background processes (file watch, OTel ingest, staleness loop) are read-only against the user's repository and never trigger an extension.
+Every operative call is an explicit MCP invocation. The daemon's background processes — file watch, OTel ingest, staleness loop — are read-only against the user's repository and never trigger an extension.
 
 ## 7. Discovery — the user is told what needs extending
 
-The user never has to guess that extension is needed. After computing the install plan, the orchestrator classifies every detected dependency against the registry and surfaces the libraries that need more than the bundle or the HTTP fallback. Two surfaces, same source:
+The user never has to guess that extension is needed. After computing the install plan, the orchestrator classifies every detected dependency against the registry and surfaces the libraries that need more than the bundle or the HTTP fallback. Three surfaces, same source:
 
-- **Init/sync-time hint (CLI).** The orchestrator emits a closing block naming each library whose coverage is `first-party`, `third-party`, or `gap`, and distinguishes two cases: a **registry hit** ("`@prisma/client` → registered; run `/neat extend` and it's deterministic") from a **registry miss** ("`some-orm` → no registry entry; `/neat extend` can reason about it"). It points the user's agent at the skill. Libraries that are `bundled` or `http-only` are **not** surfaced: they already work, and noise there would erode the signal.
+- **Init/sync-time hint (CLI).** The orchestrator emits a closing block naming each library whose coverage is `first-party`, `third-party`, or `gap`, and distinguishes two cases: a **registry hit** ("`@prisma/client` → registered; run `/neat extend` and it's deterministic") from a **registry miss** ("`some-orm` → no registry entry; `/neat extend` can reason about it"). It points the user's agent at the skill. Libraries that are `bundled` or `http-only` are **not** surfaced — they already work, and noise there would erode the signal.
+
+  On main, the hint names only libraries whose coverage is `gap`, as one warning per service, without the registry hit/miss split or a pointer to the skill (`packages/core/src/orchestrator.ts:391`, `packages/core/src/installers/javascript.ts:428`).
+- **Dashboard coverage view.** A row per detected library with its coverage glyph and a "click to extend" affordance (lands with the frontend work).
+
+  Superseded by ADR-289: there is no local dashboard.
 - **MCP self-description.** `neat_list_uninstrumented(project)` returns the same set on demand for the agent.
-
-On main, the init-time hint names only libraries whose coverage is `gap`, prints one warning per service without the registry hit/miss split, and does not mention the skill by name (`packages/core/src/orchestrator.ts:391`, `packages/core/src/installers/javascript.ts:428`).
 
 This is distinct from out-of-scope **runtime** detection ([`installer-scope.md`](./installer-scope.md) §3), which fires on Bun / Deno / Workers and points at the BYO-OTel path. §7 fires on libraries *within* an in-scope runtime that need instrumentation beyond the bundle. Together they cover everything NEAT detects it cannot deterministically instrument on contact.
 
 ## 8. One classifier, every surface
 
-The init-time hint and `neat_list_uninstrumented` both derive from a single coverage-classification function over the registry (`resolve(library, version).coverage`, from `@neat.is/instrumentation-registry`). No surface computes coverage independently, so the CLI and the agent never disagree about what needs extending.
+The init-time hint, the dashboard coverage view, and `neat_list_uninstrumented` all derive from a single coverage-classification function over the registry (`resolve(library, version).coverage`). No surface computes coverage independently, so the CLI, the dashboard, and the agent never disagree about what needs extending.
 
-On main, both surfaces read `resolve(...).coverage`, but they filter differently: the init-time hint keeps `gap` only (`uninstrumentedLibraries`, `packages/core/src/installers/javascript.ts:423`), while `neat_list_uninstrumented` keeps `first-party`, `third-party` and `gap` (`listUninstrumented`, `packages/core/src/extend/index.ts:191`).
+On main, the two surfaces filter `resolve(...).coverage` differently: the init-time hint keeps `gap` only (`uninstrumentedLibraries`, `packages/core/src/installers/javascript.ts:423`), while `neat_list_uninstrumented` keeps `first-party`, `third-party` and `gap` (`listUninstrumented`, `packages/core/src/extend/index.ts:191`). The dashboard coverage view is superseded by ADR-289.
 
-Boundary (stated so it isn't a silent omission): **runtime** coverage-gap detection (a `bundled` library that produces no OBSERVED spans despite live traffic) is a separate, future surface. It needs runtime observation rather than static dependency classification and is out of scope for this contract.
+Boundary (stated so it isn't a silent omission): **runtime** coverage-gap detection — a `bundled` library that produces no OBSERVED spans despite live traffic — is a separate, future surface. It needs runtime observation rather than static dependency classification and is out of scope for this contract.

@@ -21,7 +21,7 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 ## 2. Identity
 
 - `findingId` is the no-regression gate's (ADR-277): `sha256("divergence\0" + divergenceIdentity)` for a divergence, the gate's vulnerability finding id for a vulnerability. One function serves the gate and this ledger.
-- A row's `affectedNode` is the gate's: the divergence's declaring side, and for a vulnerability the node it points at by fix type ([`no-regression-gate.md`](./no-regression-gate.md), ruled 2026-11-21, #1751), which is the importing service for a bump and the first first-party caller otherwise (the head of the call path for `reachable-static` and `reachable-release-change`, the first importer seen running for `reachable-observed`, the service when there is no such caller). `vulnerabilityTarget` in `findings-ledger.ts` is that one rule.
+- A row's `affectedNode` is the gate's: the divergence's declaring side, and for a vulnerability the node it points at by fix type ([`no-regression-gate.md`](./no-regression-gate.md), ruled 2026-11-21, #1751), which is the importing service for a bump and the first first-party caller otherwise.
 - The commit is the `ready` `sourceBaselines` entry of the repository that declares the affected node ([`source-baseline.md`](./source-baseline.md)). For a vulnerability the repository is the importing service's, whichever node it points at. No `ready` baseline, no record.
 - A vulnerability is recorded against the default-branch baseline only.
 - The ledger key is `(findingId, sha)`.
@@ -33,23 +33,25 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 - A key already in the ledger is never written again while the finding stays present.
 - **Cleared.** When a finding recorded as present is absent at an evaluation, one `{ findingId, kind, sha, clearedAt, cleared: true }` row is appended. If it returns, it is a first appearance again and gets a new row.
 - **Baseline.** The first evaluation after the ledger is created writes the findings then present with `baseline: true`. A baseline row is never served on the stream and never emitted as an event.
-- **Bound.** 16 MiB or 10,000 rows (`FINDINGS_MAX_BYTES`, `FINDINGS_MAX_ROWS`). At the bound the rows of the oldest commits are dropped first.
+- **Bound.** 16 MiB or 10,000 rows. At the bound the rows of the oldest commits are dropped first.
 
 ## 4. When the daemon evaluates
 
-- After the project's `extraction-complete`, a `stale-transition`, an OBSERVED `edge-added`, each dependency-loop tick and each repo-sync extraction, debounced (`startFindingsLoop`, started by the daemon per slot).
+- After `extraction-complete`, a `stale-transition`, an OBSERVED `edge-added`, and each dependency-loop tick, debounced.
+
+  On main, each repo-sync extraction also schedules an evaluation (`packages/core/src/daemon.ts:755`).
 - Evaluation calls the pure queries and writes only to the ledger. It never mutates the graph.
 - `computeDivergences` and the security card composition are not changed and persist nothing (ADR-060).
 
 ## 5. The event
 
-- A tenth bus event, `finding` (`NEAT_EVENT_TYPES`), whose payload is the ledger row. It is emitted after the row is appended, and on a hosted daemon after the sidecar has committed it.
+- A tenth bus event, `finding`, whose payload is the ledger row. It is emitted after the row is appended, and on a hosted daemon after the sidecar has committed it.
 
 ## 6. The stream
 
 - `GET /projects/:project/finding-triggers`, with the dedicated stream token of [`incident-trigger-stream.md`](./incident-trigger-stream.md): at least 32 bytes, different from the general token, unavailable without it.
 - `event: finding`, `id: <findingId>:<sha>`, the row as data.
-- `X-NEAT-Event-Scope: finding-only-v1` (`FINDING_TRIGGER_STREAM_SCOPE`), with `X-NEAT-Project` and `X-NEAT-Replay-Complete: 1`. A reader requires all three and refuses a `finding` frame seen on any other stream.
+- `X-NEAT-Event-Scope: finding-only-v1`, with `X-NEAT-Project` and `X-NEAT-Replay-Complete: 1`. A reader requires all three and refuses a `finding` frame seen on any other stream.
 - Replay is from the ledger after the exact `Last-Event-ID`. An unknown cursor, a corrupt ledger or a ledger above the bound refuses the stream.
 - Unavailable by default, under the same durability assertion as the incident stream.
 - The incident stream is unchanged, and a `finding` never appears on it.

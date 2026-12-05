@@ -26,10 +26,12 @@ enforcement: [lint, review]
 
 ## 2. What counts as proven
 
-- A theorem is proven only when Lean added it and `#print axioms` names nothing beyond `propext`, `Classical.choice` and `Quot.sound` (`STANDARD_AXIOMS` in `formal/lean.ts`; `lean/Audit.lean` prints the axioms of each headline theorem). A failed proof rests on `sorryAx` and never counts. `native_decide` (`Lean.ofReduceBool`) never counts.
+- A theorem is proven only when Lean added it and `#print axioms` names nothing beyond `propext`, `Classical.choice` and `Quot.sound`. A failed proof rests on `sorryAx` and never counts. `native_decide` (`Lean.ofReduceBool`) never counts.
 - NEAT's own proofs use `decide +kernel`, so the kernel evaluates the decision.
 - Each result is `proven`, `refuted` (Lean showed the property false and checked the counterexample) or `unproven` (Lean unavailable, timed out, or rejected the proof). `unproven` fails closed wherever it is a required condition.
-- An agent-supplied proof is a Lean term placed under NEAT's own theorem statement. Terms using `sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`, `extern`, `unsafe`, `opaque`, `ofReduceBool`, `ofReduceNat`, attributes (`@[`), `#eval` or `#exit`, `import`, `namespace` or `end`, `set_option`, `macro`, `syntax` or `elab` are refused before Lean runs (`FORBIDDEN_IN_AGENT_PROOF` in `formal/proofs.ts`). The axiom rule above still decides.
+- An agent-supplied proof is a Lean term placed under NEAT's own theorem statement. Terms using `sorry`, `admit`, `axiom`, `native_decide`, attributes, `#` commands, `import`, `namespace`, `set_option` or macros are refused before Lean runs. The axiom rule above still decides.
+
+  On main, the refused words also include `implemented_by`, `extern`, `unsafe`, `opaque`, `ofReduceBool`, `ofReduceNat`, `end`, `syntax` and `elab`, and the `#` commands refused are `#eval` and `#exit` (`FORBIDDEN_IN_AGENT_PROOF`, `packages/core/src/formal/proofs.ts:352`).
 
 ## 3. The four properties
 

@@ -44,7 +44,7 @@ data: {"edge":{...}}
 
 ## Event taxonomy (locked)
 
-Ten event types (`NEAT_EVENT_TYPES` in `events.ts`). New types still require a successor ADR: the taxonomy held at eight under ADR-051 and grew by exactly one, `incident`, under ADR-221, on the principle that only an append-only, non-reconstructable fact earns a type (a re-derivable query like divergence stays off the bus). ADR-279 added the tenth, `finding`, on the same principle.
+Ten event types. New types still require a successor ADR: the taxonomy held at eight under ADR-051 and grew by exactly one — `incident` — under ADR-221, on the principle that only an append-only, non-reconstructable fact earns a type (a re-derivable query like divergence stays off the bus). ADR-279 added the tenth, `finding`, on the same principle.
 
 | Event | Payload | Trigger |
 |---|---|---|
@@ -53,15 +53,15 @@ Ten event types (`NEAT_EVENT_TYPES` in `events.ts`). New types still require a s
 | `node-removed` | `{ id: string }` | retire path in extract |
 | `edge-added` | `{ edge: GraphEdge }` | any provenance |
 | `edge-removed` | `{ id: string }` | retire / promotion rewire |
-| `extraction-complete` | `{ project, fileCount, nodesAdded, edgesAdded }` | an extraction pass finishes (`extract/index.ts`, `watch.ts`) |
+| `extraction-complete` | `{ project, fileCount, nodesAdded, edgesAdded }` | watch.ts re-extract finishes |
 | `policy-violation` | `{ violation: PolicyViolation }` | evaluator emits a new violation |
 | `stale-transition` | `{ edgeId, from: 'OBSERVED', to: 'STALE' }` | staleness loop tick |
-| `incident` | `{ incidentId, affectedNode, service, incidentKind, at }` | ingest appends an ErrorEvent (`ingest/error-events.ts`, ADR-221) |
+| `incident` | `{ incidentId, affectedNode, service, incidentKind, at }` | ingest.ts appends an ErrorEvent (ADR-221) |
 | `finding` | the findings ledger row: `{ findingId, kind, affectedNode, repository, sha, firstSeenAt, divergenceType?, advisoryId? }`, or `{ findingId, kind, sha, clearedAt, cleared: true }` | findings-ledger.ts appends a row that is not a baseline row (ADR-279) |
 
 ## Heartbeat
 
-Every 30 seconds (`SSE_HEARTBEAT_MS`): a comment line (`:heartbeat\n\n`) keeps proxies / load balancers from idle-timing out the connection. EventSource clients ignore comments by spec.
+Every 30 seconds: a comment line (`:heartbeat\n\n`) keeps proxies / load balancers from idle-timing out the connection. EventSource clients ignore comments by spec.
 
 ## Multi-project switcher
 
@@ -69,11 +69,13 @@ Every 30 seconds (`SSE_HEARTBEAT_MS`): a comment line (`:heartbeat\n\n`) keeps p
 GET /projects
 ```
 
-Returns `Array<{ name, path, status, registeredAt, lastSeenAt?, languages, hostedHere }>`: the entries of `listProjects()` from `registry.ts` (ADR-048), each marked `hostedHere` when this daemon serves it (#884). A single-project daemon returns its one project. Distinct from the dual-mount routing in ADR-026 (which exposes per-project endpoints); this exposes the registry itself for a project picker.
+Returns `Array<{ name, path, status, registeredAt, lastSeenAt?, languages }>` — direct passthrough of `listProjects()` from `registry.ts` (ADR-048). Distinct from the dual-mount routing in ADR-026 (which exposes per-project endpoints); this exposes the registry itself for a project picker.
+
+On main, each entry also carries `hostedHere`, and a single-project daemon returns only its own project (`packages/core/src/api.ts:2126`, `packages/core/src/api.ts:2150`).
 
 ## Backpressure
 
-SSE writes are non-blocking. If a client's socket is slow, events queue up to a per-connection cap (default 1000 messages, `SSE_BACKPRESSURE_CAP`) before the connection is dropped with `event: error` payload `{ reason: 'backpressure' }`. Independent of OTel span dropping at the ingest layer (ADR-033).
+SSE writes are non-blocking. If a client's socket is slow, events queue up to a per-connection cap (default 1000 messages) before the connection is dropped with `event: error` payload `{ reason: 'backpressure' }`. Independent of OTel span dropping at the ingest layer (ADR-033).
 
 ## Error shape unchanged
 
@@ -83,18 +85,19 @@ Same `{ error, status, details? }` envelope from ADR-040. SSE errors land as a f
 
 A single `EventEmitter` singleton in `packages/core/src/events.ts` is the bus. Producers emit:
 
-- `attachGraphToEventBus` (`events.ts`) → `node-added`, `node-updated`, `node-removed`, `edge-added`, `edge-removed`. It subscribes to a project's graph and re-emits every node and edge mutation, whichever module made it (extract, ingest, promotion). The daemon and `neat watch` attach it before the first extraction.
-- `ingest.ts` → `stale-transition` (a provenance flip is an attribute update to the graph, so ingest emits it itself)
-- `ingest/error-events.ts` → `incident`
-- `extract/index.ts` and `watch.ts` → `extraction-complete`
+- `ingest.ts` → `node-added`, `node-updated`, `edge-added`, `edge-removed` (for promotion rewire), `stale-transition`
+- `extract/index.ts` → `node-added`, `node-removed`, `edge-added`, `edge-removed`, `extraction-complete`
+- `watch.ts` → `extraction-complete`
 - `policy.ts` → `policy-violation`
 - `findings-ledger.ts` → `finding`
+
+On main, node and edge events come from `attachGraphToEventBus`, which re-emits every graph mutation whichever module makes it; `ingest.ts` emits `stale-transition` itself and `ingest/error-events.ts` emits `incident` (`packages/core/src/events.ts:145`).
 
 Consumers subscribe inside the SSE handler in `api.ts` / `streaming.ts`. No direct producer-to-handler coupling.
 
 ## WebSocket transport (deferred)
 
-Symmetric subscription (client subscribes to specific node ids, sends ping/pong, etc.) waits for a successor ADR. Triggered when a client surfaces a concrete need SSE can't cover. SSE is sufficient for one-way streaming and is the MVP transport.
+Symmetric subscription (client subscribes to specific node ids, sends ping/pong, etc.) waits for a successor ADR. Triggered when v0.3.0 frontend work surfaces a concrete need SSE can't cover. SSE is sufficient for one-way streaming and is the MVP transport.
 
 ## Per-event filtering inside SSE (deferred)
 
@@ -102,10 +105,12 @@ The default-project mount streams every event for the default graph; the `/proje
 
 ## Authority
 
-`packages/core/src/api.ts` for `/projects` and the `/events` routes. The SSE writer (heartbeat, backpressure, the trigger streams) in `packages/core/src/streaming.ts`. Event bus in `packages/core/src/events.ts`. Producers in ingest / extract / watch / policy / findings modules emit through the bus.
+`packages/core/src/api.ts` (extend) for `/projects`. SSE endpoint in `packages/core/src/api.ts` or a new `packages/core/src/streaming.ts` if the surface grows. Event bus in `packages/core/src/events.ts`. Producers in ingest / extract / watch / policy modules emit through the bus.
 
 ## Enforcement
 
-Regression tests in `contracts.test.ts` cover: `/events` endpoint with `text/event-stream` content-type, dual-mount per ADR-026, event-type taxonomy locked (ten types), `/projects` endpoint shape, heartbeat interval, backpressure cap.
+`it.todo` for v0.2.8 #24. Regression tests cover: `/events` endpoint with `text/event-stream` content-type, dual-mount per ADR-026, event-type taxonomy locked (ten types), `/projects` endpoint shape, heartbeat interval, backpressure cap.
+
+On main, these are live tests in the `Frontend-facing API contract (ADR-051)` block (`packages/core/test/audits/contracts.test.ts:7045`).
 
 Full rationale: [ADR-051](../decisions.md#adr-051--frontend-facing-api-contract).
