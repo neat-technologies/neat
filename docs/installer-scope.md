@@ -2,13 +2,13 @@
 
 `neat init` installs OTel deterministically for the following runtimes and frameworks:
 
-**Node.js** — Express, Fastify, Koa, raw HTTP  
-**Next.js** — Pages + App Router, Webpack + Turbopack, flat and src/ layouts  
-**Remix** — v2+  
-**SvelteKit** — adapter-node  
-**Nuxt** — Nuxt 3  
-**Astro** — @astrojs/node adapter  
-**Python** — Flask, FastAPI, Django
+**Node.js**: Express, Fastify, Koa, raw HTTP  
+**Next.js**: Pages + App Router, Webpack + Turbopack, flat and src/ layouts  
+**Remix**: v2+  
+**SvelteKit**: adapter-node  
+**Nuxt**: Nuxt 3  
+**Astro**: @astrojs/node adapter  
+**Python**: Flask, FastAPI, Django
 
 ## Manual setup for out-of-scope runtimes
 
@@ -40,7 +40,7 @@ Use the Cloudflare OTel binding or `@microlabs/otel-cf-workers`. Export to:
 http://localhost:4318/projects/<your-project>/v1/traces
 ```
 
-Workers can't reach localhost in production — use NEAT's hosted receiver URL there.
+Workers can't reach localhost in production, use NEAT's hosted receiver URL there.
 
 ### AWS Lambda (ADOT)
 
