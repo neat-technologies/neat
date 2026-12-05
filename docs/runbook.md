@@ -79,10 +79,10 @@ NEAT_SCAN_PATH=./demo \
 
 ## Common failure modes
 
-- **`tsup` build fails with `Cannot find module '.../packages/<pkg>/node_modules/tsup/dist/cli-default.js'`** — leftover per-package node_modules from a different package manager. Wipe and reinstall (see "First-time setup").
-- **`npx turbo build` says `Could not resolve workspaces. Missing packageManager field in package.json`** — the root `package.json` lost its `"packageManager": "npm@x.y.z"` line. Turbo 2.x requires it.
-- **README CI badge 404s** — the workflow path changed. The badge URL must match `/.github/workflows/<file>.yml`.
-- **`npm install` adds 80 packages out of nowhere** — someone added `demo/*` back into root `workspaces` before M2 is ready. Drop it again until `docker-compose.demo.yml` actually launches the services.
+- **`tsup` build fails with `Cannot find module '.../packages/<pkg>/node_modules/tsup/dist/cli-default.js'`**: leftover per-package node_modules from a different package manager. Wipe and reinstall (see "First-time setup").
+- **`npx turbo build` says `Could not resolve workspaces. Missing packageManager field in package.json`**: the root `package.json` lost its `"packageManager": "npm@x.y.z"` line. Turbo 2.x requires it.
+- **README CI badge 404s**: the workflow path changed. The badge URL must match `/.github/workflows/<file>.yml`.
+- **`npm install` adds 80 packages out of nowhere**: someone added `demo/*` back into root `workspaces` before M2 is ready. Drop it again until `docker-compose.demo.yml` actually launches the services.
 
 ## Publishing to npm
 
@@ -104,11 +104,11 @@ Full process + troubleshooting tree: [`runbook-publish.md`](./runbook-publish.md
 - One issue → one branch `<num>-<slug>` → one PR.
 - `Refs #N` in the PR body, not `Closes #N`. User closes issues manually after verifying.
 - No `Co-Authored-By: Claude` trailers.
-- Plain-English commit messages — colleague tone, not release notes.
+- Plain-English commit messages, colleague tone, not release notes.
 
 ## Milestone end-of-session checklist
 
-1. Update `docs/milestones.md` — flip status, tick verification boxes, add date.
+1. Update `docs/milestones.md`, flip status, tick verification boxes, add date.
 2. Add an ADR to `docs/decisions.md` for any decision that wasn't already there.
 3. Make sure `CLAUDE.md` references are still accurate.
-4. Open PRs ready for human review — don't merge automatically.
+4. Open PRs ready for human review, don't merge automatically.
