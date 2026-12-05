@@ -1,6 +1,6 @@
 ---
 name: env-dimension
-description: Environment is a dimension of runtime evidence, not part of a code node's identity (ADR-280). A service static extraction knows is one node whatever environments run it; OBSERVED, INFERRED and STALE edges and incidents carry the environment, and a runtime edge id includes it. `deployment.environment(.name)` is read span-attr → resource-attr → `unknown` and normalised once at ingest (trim, lower-case). `unknown` is written as absence, so an unlabelled graph is byte-identical to before. Snapshot v10 → v11 folds env-tagged service twins. Built so far is slice one, the evidence; env-scoped reads, the default environment, and per-environment divergence, policies and baseline are not built yet.
+description: Environment is a dimension of runtime evidence, not part of a code node's identity (ADR-280). A service static extraction knows is one node whatever environments run it; OBSERVED, INFERRED and STALE edges and incidents carry the environment, and a runtime edge id includes it. `deployment.environment(.name)` is read span-attr → resource-attr → `unknown` and normalised once at ingest (trim, lower-case). `unknown` is written as absence, so an unlabelled graph is byte-identical to before. Snapshot v10 → v11 folds env-tagged service twins. Built: the evidence, the runtime-edge accessor and the default environment, read by observed dependencies and the policy check. Not built yet: per-environment divergence, root cause, blast radius, incident card and baseline.
 governs:
   - "packages/types/src/identity.ts"
   - "packages/core/src/ingest.ts"
@@ -18,7 +18,7 @@ OTel spans carry `deployment.environment.name`, which tells production traffic f
 
 ADR-280 amends ADR-074 §1, which made a service a distinct node per environment. That rule held only for a service static extraction never found, and #880 / #988 had already stopped ingest applying it to an extracted one. This contract now says what the code does.
 
-ADR-280 is built in slices. **Slice one, built:** the evidence carries its environment (§1 to §6). **Not built yet:** every read that should take an environment (§7). Until §7 lands, no query reads `env`, and for a project whose telemetry is in one environment every answer is the one it was before slice one.
+ADR-280 is built in slices. **Built:** the evidence carries its environment (§1 to §6), and the accessor and default environment (§7) that observed dependencies, the stitcher and the policy check read through. **Not built yet:** the other reads that should take an environment (§8). For a project whose telemetry is in one environment every answer is the one it was before slice one.
 
 ## 1. Code nodes have no environment
 
@@ -70,22 +70,16 @@ A 4xx burst is per `(service, environment, peer)`: staging's run of 404s and pro
 - An OTel-only ServiceNode whose `env` is not normalised moves to its normalised id (`service:search:Prod` → `service:search:prod`), its edges with it.
 - Every other edge keeps its id. An existing OBSERVED edge with no environment is already the `unknown` edge.
 
-The step is idempotent. `SCHEMA_VERSION` is 11 ([persistence.md](./persistence.md)). Incidents in `errors.ndjson` are not rewritten: one whose `affectedNode` names a folded twin keeps that id.
+The step is idempotent. It runs in the migration chain that brings a snapshot to the current `SCHEMA_VERSION` (12, [persistence.md](./persistence.md)). Incidents in `errors.ndjson` are not rewritten: one whose `affectedNode` names a folded twin keeps that id.
 
 ## 6. ServiceNodes carry a `framework:` field
 
-Unchanged from ADR-074. Static extraction records
-
-```
-framework: 'next' | 'remix' | 'sveltekit' | 'nuxt' | 'astro' | 'node' | 'python' | undefined
-```
-
-on the ServiceNode, aligned with the JS installer's detection ([framework-installers.md](./framework-installers.md)). It is enrichment, never identity, and `undefined` when the extractor cannot tell.
+Unchanged from ADR-074. Static extraction records `framework` (a string, or absent) on the ServiceNode. For a JS service `detectJsFramework` (`extract/services.ts`) reads the manifest's dependencies and gives `next`, `remix`, `sveltekit`, `nuxt`, `astro` or `nestjs`, aligned with the JS installer's detection ([framework-installers.md](./framework-installers.md)). Go (`gin`, `echo`, `fiber`, `chi`, `gorilla/mux`) and PHP (`laravel`) services record theirs the same way. It is enrichment, never identity, and absent when the extractor cannot tell.
 
 ## 7. Reading runtime evidence for one environment
 
-- **The accessor** (ADR-280 decision 3): `packages/core/src/runtime-env.ts`. `runtimeEdgesIn(graph, edgeIds, env)` returns only that environment's OBSERVED, INFERRED and STALE edges; it has no form that returns every environment's together. `isRuntimeEdgeIn`, `edgeEnv`, `hasObservedIn` and `runtimeEnvironments(graph)` sit beside it. `getObservedDependencies` and the stitcher's OBSERVED-twin check read through it. Staleness needs no environment: it ages each runtime edge on its own, and each environment's evidence is its own edge.
-- **The default environment** (decision 4, ruling (c)): `resolveEnvironment(graph, { env?, productionEnv? })`. The named environment; else the project's production environment if the graph has evidence in it; else the only environment present (`unknown` for a project with no environment labels); else a refusal that lists them (`EnvironmentRequiredError`, code `environment_required`). The project's production environment is `productionEnv` in `<project>/.neat/environments.json`, starting as `production` when the file or the field is absent (`project-environments.ts`). An answer that reads runtime evidence carries `env` for the environment it is for, absent for `unknown`.
+- **The accessor** (ADR-280 decision 3): `packages/core/src/runtime-env.ts`. `runtimeEdgesIn(graph, edgeIds, env)` returns only that environment's OBSERVED, INFERRED and STALE edges; it has no form that returns every environment's together. `isRuntimeEdgeIn`, `edgeEnv`, `hasObservedIn` and `runtimeEnvironments(graph)` sit beside it. `getObservedDependencies` and the stitcher's OBSERVED-twin check read through it (`hasObservedIn`). Staleness needs no environment: it ages each runtime edge on its own, and each environment's evidence is its own edge.
+- **The default environment** (decision 4, ruling (c)): `resolveEnvironment(graph, { env?, productionEnv? })`. The named environment; else the project's production environment if the graph has evidence in it; else the only environment present (`unknown` for a project with no environment labels); else a refusal that lists them (`EnvironmentRequiredError`, code `environment_required`). The project's production environment is `productionEnv` in `<project>/.neat/environments.json`, starting as `production` when the file or the field is absent (`project-environments.ts`). `environmentFor` is the throwing form. An answer that reads runtime evidence carries `env` for the environment it is for, absent for `unknown` (`envField`). Callers today: `getObservedDependencies` (REST passes the project's `productionEnv`), the REST policy check, and the PR verdict.
 - **Policies per environment** (decision 7): see [`policy-evaluation.md`](./policy-evaluation.md).
 
 ## 8. Not built yet
@@ -97,7 +91,7 @@ ADR-280 decides these; no code does them yet, and nothing above should be read a
 - **The healthy baseline per environment** (§8).
 - **Runtime attributes on a static node held per environment** (§2): a service's observed image, replicas and similar still have one value.
 - **A Kubernetes namespace as an environment only when configured** (ruling (a)).
-- **REST `env` parameters, MCP tools taking an optional environment** (ruling (d)), and the web UI. Until then REST reads answer for the default environment and say which.
+- **REST `env` parameters and MCP tools taking an optional environment** (ruling (d)). Until then the reads that resolve an environment answer for the default one and say which.
 
 ## Authority
 
@@ -105,7 +99,7 @@ ADR-280 decides these; no code does them yet, and nothing above should be read a
 - `packages/types/src/edges.ts`, `events.ts`: the optional `env` on an edge and on an `ErrorEvent`.
 - `packages/core/src/otel.ts`: reading and normalising the environment.
 - `packages/core/src/ingest/`: `resolveFusedServiceId`, the edge minting sites, the stitcher call, incident stamping and the burst key.
-- `packages/core/src/persist.ts`: `migrateV10ToV11`, `SCHEMA_VERSION = 11`.
+- `packages/core/src/persist.ts`: `migrateV10ToV11` in the migration chain to `SCHEMA_VERSION`.
 - `packages/core/src/runtime-env.ts`: the runtime-edge accessor, `resolveEnvironment`, `EnvironmentRequiredError`. `runtime-view.ts`: the per-environment and static views policy evaluation reads. `project-environments.ts`: `readProductionEnv`.
 
 ## Enforcement
