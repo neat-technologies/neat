@@ -26,6 +26,8 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 
 **What this PR builds, and what follows.** This PR builds the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. Storing the full scrubbed transcript locally under retention lands in PR 2; the read and submit surface (REST and MCP) lands in PR 2; the Codex reader lands in PR 3. Each is marked below.
 
+On main, the graph model, the Claude Code reader and ingest, and the read queries are built, but nothing calls `recordAgentSessions` from the daemon or the CLI (packages/core/src/sessions/ingest.ts:189). The transcript store, the REST and MCP surface, and the Codex reader are not built.
+
 ## 2. The node and its edges
 
 A recorded session is one `AgentSessionNode`, `session:<agent>:<sessionId>`, built via `agentSessionId(agent, sessionId)`. `agent` is `claude-code`, `codex`, or `mcp`. The node carries the session's `gitBranch` and `title` (both credential-scrubbed), `startedAt` / `endedAt`, `messageCount`, and `touchesOutsideGraph`. No absolute path is stored: the working directory the session ran in is used only to resolve touches and is not kept on the node. Ids are constructed only through the `@neat.is/types/identity` helpers, never literals (identity.md).
@@ -44,6 +46,8 @@ The agent-session layer sits outside every first-party query, exactly as the dep
 
 Recording is off unless the user enables it (`sessionRecordingEnabled`, fail-closed). The ingest reads that flag before it opens `~/.claude` or `~/.codex`: with recording off, no session file is read. A test proves no filesystem read happens when recording is off.
 
+On main, the flag is `NEAT_RECORD_SESSIONS`, on only for `1`, `true` or `on` (packages/core/src/sessions/config.ts:12).
+
 ## 5. Scrub and `.env`
 
 Every stored string (the session id, the git branch and the title) passes `redactSecretValues` (credential-scrub.ts) before it is written, and no absolute path is stored. The title additionally passes `relativizeHomePaths`, which rewrites an absolute home path to `~` so a title that quotes one carries no username. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
@@ -51,6 +55,8 @@ Every stored string (the session id, the git branch and the title) passes `redac
 ## 6. Retention and local-only
 
 A session whose last activity is older than the retention window is not ingested, and an existing session node past the window is expired (its node and edges are dropped; `expireOldSessions`). NEAT expires its own session nodes only; it never deletes a transcript under `~/.claude` or `~/.codex`, which belong to the agent. Session nodes and edges are local only. Excluding them from any hosted snapshot push is a precondition the daemon-wiring and hosted-sync PR must meet before that path carries them; this PR touches no push path.
+
+On main, the window is 30 days unless `NEAT_SESSION_RETENTION_DAYS` holds a positive integer (packages/core/src/sessions/config.ts:21).
 
 ## 7. Sources
 
