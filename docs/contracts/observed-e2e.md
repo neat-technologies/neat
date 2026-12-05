@@ -58,7 +58,7 @@ spans, not throughput.
 materializes, with a 30 second budget (override via `ASSERT_TIMEOUT_MS`).
 
 1. `service:brief-api` is present as a ServiceNode.
-2. At least one edge with `provenance: 'OBSERVED'` originates from brief-api —
+2. At least one edge with `provenance: 'OBSERVED'` originates from brief-api:
    either `service:brief-api` (no call site) or a `file:brief-api:<relPath>`
    source (call site captured). File-first (ADR-089): brief-api's outbound
    CLIENT spans land on a FileNode when the injected call-site processor
@@ -66,7 +66,7 @@ materializes, with a 30 second budget (override via `ASSERT_TIMEOUT_MS`).
 3. At least one of those edges carries `signal.spanCount > 0` and a
    `lastObserved` ISO8601 timestamp within the last 60 seconds.
 4. At least one OBSERVED edge originates from a brief-api **source file**
-   (`file:brief-api:<relPath>`) — the file-first claim under live test
+   (`file:brief-api:<relPath>`), the file-first claim under live test
    (file-awareness.md §4). Only service-level OBSERVED edges means the
    call-site processor isn't landing `code.*` on outbound spans.
 5. `/projects/brief/graph/divergences` returns 200 (per ADR-060).
@@ -77,6 +77,8 @@ service:brief-api, found none within 30000ms — the OTLP path between Brief
 and neatd is silent` is the canonical failure line for the silent-OTLP case;
 the file-grained failure names the call-site processor (point 4).
 
+On main, the silent-OTLP message reads `expected at least one OBSERVED edge from service:brief-api, found none within <timeout>ms`, followed by the same clause about the OTLP path (`e2e/brief/assertions.ts:79-83`).
+
 ## Scoped out (intentional)
 
 - **`brief-api → brief-db` CONNECTS_TO**: Brief's Prisma client doesn't
@@ -85,7 +87,7 @@ the file-grained failure names the call-site processor (point 4).
   CALLS-family edges from `service:brief-api` rather than the more specific
   DB shape. Adding Prisma instrumentation belongs on Brief's roadmap.
 - **Multi-service edges (`brief-web → brief-api`)**: Brief's frontend is
-  Next.js + a React Native app — bringing them up under CI is its own track.
+  Next.js + a React Native app; bringing them up under CI is its own track.
   The harness assertions are scoped to `service:brief-api` only.
 - **Performance budgets**: N=20 is correctness. The harness does not assert
   on edge counts beyond the floor of one.
@@ -109,7 +111,7 @@ the workflow seeds Brief's schema via `prisma db push` before booting Brief.
 ## Bumping the pinned Brief SHA
 
 The pinned SHA in `e2e/brief/.brief-sha` lives at exactly one place so the
-harness's expected shape doesn't drift when Brief changes. Update procedure:
+harness's expected shape only moves when the pin does. Update procedure:
 
 1. Make the change in `brief-app/api` first; land it on Brief's default
    branch.
@@ -120,7 +122,7 @@ harness's expected shape doesn't drift when Brief changes. Update procedure:
    matching shape in this contract.
 
 A SHA bump that breaks an assertion is the contract telling you the OBSERVED
-shape changed — either Brief intentionally moved (update the assertion) or
+shape changed: either Brief intentionally moved (update the assertion) or
 Brief's instrumentation regressed (file against Brief).
 
 ## Enforcement
@@ -139,9 +141,9 @@ Brief's instrumentation regressed (file against Brief).
 Static extraction is what every other tool already does. The provenance
 contract (ADR-029 + ADR-068) treats OBSERVED as the highest-trust tier
 because it carries direct observation; that trust is only earned when the
-OBSERVED layer actually fires on a real codebase, not just on the in-tree
+OBSERVED layer actually fires on a real codebase, not only on the in-tree
 fixture. Brief is the smallest real-world surface NEAT instruments, runs
-under the orchestrator (ADR-073 §1), and shares Deniz's hardware — so it's
+under the orchestrator (ADR-073 §1), and shares Deniz's hardware, so it's
 the cheapest place to put the OBSERVED tier under a live test.
 
 The harness pulls a sibling repo and runs Postgres + Mongo containers; it

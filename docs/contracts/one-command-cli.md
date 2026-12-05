@@ -1,14 +1,18 @@
 ---
 name: one-command-cli
-description: NEAT's CLI reaches a one-command shape — `neat <path>` orchestrates discovery + extraction + apply + daemon + summary in one verb. `neat deploy` emits substrate-appropriate artifacts. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`; loopback-only without one. OTLP honors the same bearer with `NEAT_OTEL_TOKEN` rotation. `.env.neat` keeps the localhost default and rides OTel SDK env precedence in production. `neat-out/` is appended to `.gitignore` automatically.
+description: NEAT's CLI has a one-command shape. `neat <path>` orchestrates discovery + extraction + apply + daemon + summary in one verb. `neat deploy` emits substrate-appropriate artifacts. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`; loopback-only without one. OTLP honors the same bearer with `NEAT_OTEL_TOKEN` rotation. `.env.neat` keeps the localhost default and rides OTel SDK env precedence in production. `neat-out/` is appended to `.gitignore` automatically.
 governs:
   - "packages/core/src/cli.ts"
+  - "packages/core/src/orchestrator.ts"
   - "packages/core/src/server.ts"
+  - "packages/core/src/auth.ts"
   - "packages/core/src/daemon.ts"
   - "packages/core/src/otel.ts"
   - "packages/core/src/otel-grpc.ts"
   - "packages/core/src/neatd.ts"
   - "packages/core/src/registry.ts"
+  - "packages/core/src/gitignore.ts"
+  - "packages/core/src/deploy/detect.ts"
   - "Dockerfile"
 adr: [ADR-073, ADR-046, ADR-047, ADR-049, ADR-051, ADR-052, ADR-058, ADR-063, ADR-069, ADR-070, ADR-231]
 enforcement: [lint, review]
@@ -16,7 +20,7 @@ enforcement: [lint, review]
 
 # One-command CLI + deployment + delegated auth contract
 
-The first v0.3.8 contract. Locks the shape of `neat <path>`, `neat deploy`, and the bearer-token boundary at the daemon before the implementation bundles land in A1 / A2 / A3.
+Locks the shape of `neat <path>`, `neat deploy`, and the bearer-token boundary at the daemon.
 
 Six sections, one rule each. Each maps to one of the six ADR-073 numbered decisions.
 
@@ -26,28 +30,30 @@ When the first positional argument resolves to a directory and does **not** matc
 
 1. Discovery + extraction (per [`static-extraction.md`](./static-extraction.md)).
 2. Project registration (per [`project-registry.md`](./project-registry.md)).
-3. SDK install by **attachment** (per [`sdk-install.md`](./sdk-install.md), ADR-232) — adds the language's register dependency and writes `.env.neat` (with `NODE_OPTIONS` for Node), editing no source. Source-edit injection runs only under `--source-edit`.
-4. Daemon spawn (per [`daemon.md`](./daemon.md)) — `neatd start` if no daemon is already running.
-5. Summary block — what landed on disk, plus the OTel env-vars block the operator pastes into their deploy platform (matches §5 below).
+3. SDK install by **attachment** (per [`sdk-install.md`](./sdk-install.md), ADR-232): adds the language's register dependency and writes `.env.neat` (with `NODE_OPTIONS` for Node), editing no source. Source-edit injection runs only under `--source-edit`.
+4. Daemon spawn (per [`daemon.md`](./daemon.md)): `neatd start` if no daemon is already running.
+5. Summary block: what landed on disk, plus the OTel env-vars block the operator pastes into their deploy platform (matches §5 below).
+
+On main, `runOrchestrator` (`orchestrator.ts:1170-1340`) also writes the snapshot, the `.gitignore` entry (§6) and the project identity (`project-identity.md`) between steps 1 and 2, and step 4 spawns this project's own daemon (ADR-096) and polls its `/health`.
 
 **Registration leaves other projects alone (ADR-231).** Step 2 registers this project as `active` and changes no other entry's status. Each project has its own daemon on its own ports (`project-daemon.md`), so step 4 for a second project starts a second daemon beside the first; nothing already running is paused, stopped, or re-pointed. `neat init` registers under the same rule. `paused` is a status an operator sets by name with `neat pause`, and a project paused that way stays paused through a sibling's run.
 
-The orchestrator is a **run-once command that returns the prompt**. It spawns the daemon fully detached — its own session, `unref`'d — with stdout and stderr redirected to `<project>/neat-out/daemon.log`, never inherited from the caller. The daemon keeps running in the background exactly as [`project-daemon.md`](./project-daemon.md) describes (binds, serves REST/OTLP, steps ports, writes `daemon.json`, reconciles on exit); the caller prints its summary and hands the terminal back cleanly, so the daemon's ongoing logs never stream into the operator's shell. Daemon startup faults — a `BindAuthorityError`, a bind collision — land in the log file; the orchestrator's own `/health` readiness poll is what surfaces a failed start to the operator, pointing at `neat-out/daemon.log` for the detail.
+The orchestrator is a **run-once command that returns the prompt**. It spawns the daemon fully detached (its own session, `unref`'d) with stdout and stderr redirected to `<project>/neat-out/daemon.log`, never inherited from the caller. The daemon keeps running in the background exactly as [`project-daemon.md`](./project-daemon.md) describes (binds, serves REST/OTLP, steps ports, writes `daemon.json`, reconciles on exit); the caller prints its summary and hands the terminal back cleanly, so the daemon's ongoing logs never stream into the operator's shell. Daemon startup faults (a `BindAuthorityError`, a bind collision) land in the log file; the orchestrator's own `/health` readiness poll is what surfaces a failed start to the operator, pointing at `neat-out/daemon.log` for the detail.
 
-The summary block leads its closing guidance with how to read the graph locally: query it from the operator's coding agent over NEAT's MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`) — that is the local experience and it comes first. Local NEAT is **CLI-first**: the local dashboard was removed (ADR-289), so the summary advertises no local web URL. A visual dashboard is the hosted experience, surfaced as a single `neat login` pointer. It then closes with the onboarding signpost: the daemon is running, where its log lives, and the honest next step — run the operator's **own app or test suite** so OBSERVED edges fill in as it executes and divergences surface where code and runtime disagree. It never suggests generating synthetic traffic.
+The summary block leads its closing guidance with how to read the graph locally: query it from the operator's coding agent over NEAT's MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). That is the local experience and it comes first. Local NEAT is **CLI-first**: the local dashboard was removed (ADR-289), so the summary advertises no local web URL. A visual dashboard is the hosted experience, surfaced as a single `neat login` pointer. It then closes with the onboarding signpost: the daemon is running, where its log lives, and the honest next step: run the operator's **own app or test suite** so OBSERVED edges fill in as it executes and divergences surface where code and runtime disagree. It never suggests generating synthetic traffic.
 
 Defaults: instrument yes. Overrides:
 
-- `--no-instrument` — skip step 3. Useful for read-only first-look runs.
-- `--source-edit` — opt into source-edit injection (the pre-ADR-232 delivery) instead of attachment: write `otel-init` and inject the entry-point require/import. For runtimes that cannot set a `NODE_OPTIONS` / preload. Never chosen automatically, and never on the front-door path.
+- `--no-instrument`: skip step 3. Useful for read-only first-look runs.
+- `--source-edit`: opt into source-edit injection (the pre-ADR-232 delivery) instead of attachment: write `otel-init` and inject the entry-point require/import. For runtimes that cannot set a `NODE_OPTIONS` / preload. Never chosen automatically, and never on the front-door path.
 
 The removed `--open` / `--no-open` flags (ADR-289) are no longer parsed. A known flag like `--no-instrument` is stripped, so a bare `neat --no-instrument` still reaches the orchestrator; `--no-open` is not a known flag, so a bare `neat --no-open` is read as the command and exits 1 (`unknown command`). `neat <path> --no-open` runs the orchestrator on `<path>` and silently ignores the unrecognized `--no-open`.
 
-`npx neat.is <path>` is the documented shorthand. It forwards through `@neat.is/cli`'s bin entry into the same orchestrator dispatch — no second code path.
+`npx neat.is <path>` is the documented shorthand. The `neat.is` package's bin shim requires `@neat.is/core`'s CLI, so it reaches the same orchestrator dispatch, with no second code path.
 
-The orchestrator is **distinct from `neat init`**. `neat init` keeps its patch-by-default contract (ADR-046 §5): no manifest mutation without `--apply`. The orchestrator instruments unconditionally because the bare-`<path>` shape's intent is "make this work end-to-end" — but by **attachment** (ADR-232): it adds a dependency and an env setting and never edits the user's source. Source-edit injection is a strictly-gated fallback that runs only under an explicit `--source-edit`, never automatically, and never on the front-door path.
+The orchestrator is **distinct from `neat init`**. `neat init` keeps its patch-by-default contract (ADR-046 §5): no manifest mutation without `--apply`. The orchestrator instruments unconditionally because the bare-`<path>` shape's intent is "make this work end-to-end", but by **attachment** (ADR-232): it adds a dependency and an env setting and never edits the user's source. Source-edit injection is a strictly-gated fallback that runs only under an explicit `--source-edit`, never automatically, and never on the front-door path.
 
-**One exception, and only one: the interactive front door asks first.** When the first-run menu's local path reaches the orchestrator (`cli-surface.md` §First-run front door), it asks `Instrument the services for OpenTelemetry now?` and names what that does — under attachment (ADR-232) it adds the register dependency, writes `.env.neat`, and runs the package manager to install it; it edits no source, and `--source-edit` can never be reached from this path. Enter takes it, because the OBSERVED layer is the reason the local path exists; `n` runs the same orchestrator with `--no-instrument`. The exception is scoped to that one path and exists because it is the only case where NEAT writes to a repo the person has not yet asked it to touch — every other route here was invoked deliberately, with a path or a flag. A run that already carries `--no-instrument` or `--dry-run` is not asked, because it has answered. Non-interactive runs are unchanged and still apply unconditionally: there is nobody to ask, and a scripted invocation means what it says.
+**One exception, and only one: the interactive front door asks first.** When the first-run menu's local path reaches the orchestrator (`cli-surface.md` §First-run front door), it asks `Instrument the services for OpenTelemetry now?` and names what that does: under attachment (ADR-232) it adds the register dependency, writes `.env.neat`, and runs the package manager to install it; it edits no source, and `--source-edit` can never be reached from this path. Enter takes it, because the OBSERVED layer is the reason the local path exists; `n` runs the same orchestrator with `--no-instrument`. The exception is scoped to that one path and exists because it is the only case where NEAT writes to a repo the person has not yet asked it to touch. Every other route here was invoked deliberately, with a path or a flag. A run that already carries `--no-instrument` or `--dry-run` is not asked, because it has answered. Non-interactive runs are unchanged and still apply unconditionally: there is nobody to ask, and a scripted invocation means what it says.
 
 ## 2. `neat deploy` emits substrate-appropriate artifacts
 
@@ -71,9 +77,11 @@ OTEL_SERVICE_NAME=<service>
 
 The token in the printed block matches `NEAT_AUTH_TOKEN` unless `--otel-token <value>` overrides it (see §4).
 
+On main, `runDeploy` (`deploy/detect.ts`) writes `docker-compose.neat.yml` for Docker and `neat.service` for systemd; the unit names no service user; and there is no `--otel-token` flag, so the printed block always carries the generated token.
+
 ## 3. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`
 
-The token is the daemon-side configuration surface. NEAT does not issue, rotate, or distribute it — that is the deploy platform's job.
+The token is the daemon-side configuration surface. NEAT does not issue, rotate, or distribute it: that is the deploy platform's job.
 
 **`NEAT_AUTH_TOKEN` set:**
 
@@ -81,9 +89,11 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 - Missing header → `401 Unauthorized` with a JSON error body.
 - Wrong token → `401`. Constant-time comparison only.
 - A browser read client (the hosted dashboard) carries the token via the same header, reading it from the `/api/config` negotiation surface (§3a).
-- Lifecycle probes `/healthz` and `/readyz` stay unauthenticated — orchestrator probes need to reach them.
+- Lifecycle probes `/healthz` and `/readyz` stay unauthenticated: orchestrator probes need to reach them.
 - Mounted **before** any project router; no per-project bypass.
-- The read/write split is opt-in via `NEAT_PUBLIC_READ` — see §3a below.
+- The read/write split is opt-in via `NEAT_PUBLIC_READ`: see §3a below.
+
+On main, `mountBearerAuth` (`auth.ts`) requires the bearer on every route, not only `/api/*` and `/events`. It leaves open, matched exactly, `/health`, `/healthz`, `/readyz` and `/api/config` at the root and as `/projects/<project>/<probe>` (`auth.ts:101-114`), and stands aside for routes marked `BEARER_DELEGATED`, which check their own bearer (the OTLP routes on the REST listener, the trigger streams). Missing or wrong token gets `401` with `{ "error": "unauthorized" }`. `NEAT_AUTH_PROXY=true` mounts no hook.
 
 **`NEAT_AUTH_TOKEN` unset:**
 
@@ -91,19 +101,23 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 - Setting any future bind-override env-var to a non-loopback value with no token → `neatd start` exits non-zero with: `NEAT_AUTH_TOKEN is required when binding outside loopback`.
 - Loopback-only binds remain unauthenticated. The laptop dev experience is unchanged.
 
+On main, the bind host comes from `HOST` (`resolveHost`, `daemon.ts:821-834`), which defaults to `127.0.0.1` with no token; `localhost`, `::1` and `::ffff:127.0.0.1` also count as loopback. A non-loopback bind with no token throws `BindAuthorityError` with `NEAT refuses to bind on a public interface without NEAT_AUTH_TOKEN set` (`auth.ts:38-51`), and `neatd start` exits non-zero on it.
+
 ## 3a. `NEAT_PUBLIC_READ` — read-anonymous, write-authenticated
 
 Reference deployments (e.g. `try.neat.is`) want the daemon's graph reads publicly available without losing the bearer gate on writes. `NEAT_PUBLIC_READ=true` (or `=1`) flips that split:
 
 - The bearer hook lets `GET` / `HEAD` / `OPTIONS` through anonymously. SSE `/events` is a GET, so the live event stream passes through too.
 - Every other verb (`POST` / `PUT` / `PATCH` / `DELETE`) keeps the existing `401`-without-token treatment. Constant-time comparison still applies.
-- OTLP ingest at `:4318` (and `:4317` when opt-in) is **not** part of the split — that surface mounts its own middleware against `NEAT_AUTH_TOKEN` / `NEAT_OTEL_TOKEN` and stays gated unconditionally. Randoms can't push spans into a publicly readable reference daemon.
-- The bind-authority gate is unchanged. `NEAT_PUBLIC_READ=true` does **not** unlock public binding without a token — `NEAT_HOST=0.0.0.0` plus `NEAT_AUTH_TOKEN` unset still throws `BindAuthorityError`. Public-read enables anonymous reads on top of an already-bound, token-authorized daemon.
+- OTLP ingest at `:4318` (and `:4317` when opt-in) is **not** part of the split: that surface mounts its own middleware against `NEAT_AUTH_TOKEN` / `NEAT_OTEL_TOKEN` and stays gated unconditionally. Randoms can't push spans into a publicly readable reference daemon.
+- The bind-authority gate is unchanged. `NEAT_PUBLIC_READ=true` does **not** unlock public binding without a token: `NEAT_HOST=0.0.0.0` plus `NEAT_AUTH_TOKEN` unset still throws `BindAuthorityError`. Public-read enables anonymous reads on top of an already-bound, token-authorized daemon.
 - Default: `false`. Anything other than literal `'true'` or `'1'` reads as off. The laptop dev path and the existing reference-implementation auth posture are unchanged.
+
+On main, the bind-host variable is `HOST`, not `NEAT_HOST` (`daemon.ts:821-834`); `HOST=0.0.0.0` with no token throws `BindAuthorityError`.
 
 ### `/api/config` — the negotiation surface
 
-`GET /api/config` is **always unauthenticated** — even when the daemon is fully token-gated. It returns exactly three booleans and nothing else:
+`GET /api/config` is **always unauthenticated**, even when the daemon is fully token-gated. It returns exactly three booleans and nothing else:
 
 ```json
 { "publicRead": true, "authProxy": false, "requiresAuth": true }
@@ -111,19 +125,19 @@ Reference deployments (e.g. `try.neat.is`) want the daemon's graph reads publicl
 
 - `publicRead` mirrors the `NEAT_PUBLIC_READ` env.
 - `authProxy` mirrors `NEAT_AUTH_PROXY` so a read client knows when an upstream reverse proxy terminates auth.
-- `requiresAuth` is `true` iff the daemon actually enforces a daemon-side bearer — `NEAT_AUTH_TOKEN` set **and** `NEAT_AUTH_PROXY` unset, the exact condition under which the bearer hook mounts (§3). A tokenless daemon (loopback dev path) and a proxy-terminated one both report `requiresAuth: false`; those two states serve requests with no bearer, so there is nothing to log in with (ADR-139).
+- `requiresAuth` is `true` iff the daemon actually enforces a daemon-side bearer: `NEAT_AUTH_TOKEN` set **and** `NEAT_AUTH_PROXY` unset, the exact condition under which the bearer hook mounts (§3). A tokenless daemon (loopback dev path) and a proxy-terminated one both report `requiresAuth: false`; those two states serve requests with no bearer, so there is nothing to log in with (ADR-139).
 - No project list, no version, no environment info, no whoami. A read client (the hosted dashboard) uses the three booleans to decide whether to prompt for login and which mutation affordances to render disabled; nothing else belongs on this surface.
 
 A read client hits `/api/config` before any bearer-carrying call and caches the result. Two separate decisions ride the payload, and they are kept apart (ADR-139):
 
-- **Login redirect** is suppressed when the daemon needs no bearer — `publicRead`, `authProxy`, **or** `requiresAuth === false` (a tokenless local daemon has no bearer to paste, so bouncing it to `/login` is the bug). When `/api/config` is unreachable, `requiresAuth` defaults to `true` — assume secured, keep the gate.
+- **Login redirect** is suppressed when the daemon needs no bearer: `publicRead`, `authProxy`, **or** `requiresAuth === false` (a tokenless local daemon has no bearer to paste, so bouncing it to `/login` is the bug). When `/api/config` is unreachable, `requiresAuth` defaults to `true`: assume secured, keep the gate.
 - **Read-only rendering** stays gated on `publicRead` alone. A `NEAT_PUBLIC_READ=true` reference deployment serves reads with mutations disabled; a tokenless local daemon serves fully writable, because anonymous writes actually work there.
 
 ## 4. OTLP ingest honors the same bearer; `NEAT_OTEL_TOKEN` rotates independently
 
 The OTLP HTTP receiver at `:4318` checks `Authorization: Bearer <token>` against `NEAT_AUTH_TOKEN` by default.
 
-For rotation independence, the operator may set `NEAT_OTEL_TOKEN` — when set, OTLP validates against that value while the REST host keeps validating against `NEAT_AUTH_TOKEN`. The two are rotated on independent schedules.
+For rotation independence, the operator may set `NEAT_OTEL_TOKEN`: when set, OTLP validates against that value while the REST host keeps validating against `NEAT_AUTH_TOKEN`. The two are rotated on independent schedules.
 
 When neither is set, OTLP ingest is unauthenticated and inherits the loopback-only refusal from §3.
 
@@ -133,11 +147,11 @@ The OTLP/gRPC receiver on `:4317` (opt-in via `NEAT_OTLP_GRPC=true` per ADR-049)
 
 ## 5. `.env.neat` keeps the localhost default; production overrides through OTel SDK env precedence
 
-The SDK installer (ADR-047 §3) continues to write `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` into each instrumented service's `.env.neat`. Localhost stays the default — that is what makes the orchestrator's "one command and it works" property hold.
+The SDK installer (ADR-047 §3) continues to write `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` into each instrumented service's `.env.neat`. Localhost stays the default: that is what makes the orchestrator's "one command and it works" property hold.
 
 Production redirects through whichever deploy platform the operator picked. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` on the platform's env dashboard overrides the file-based default per the OTel SDK's documented precedence (process env > `.env`-loaded vars on most runtimes).
 
-NEAT does **not** codegen a second `.env.neat` for prod. NEAT does **not** edit the operator's deploy-platform config. The orchestrator summary (§1) and `neat deploy` (§2) both surface the exact override block — same format — so the operator never composes the headers by hand.
+NEAT does **not** codegen a second `.env.neat` for prod. NEAT does **not** edit the operator's deploy-platform config. The orchestrator summary (§1) and `neat deploy` (§2) both surface the exact override block (same format) so the operator never composes the headers by hand.
 
 ## 6. `neat-out/` is appended to `<path>/.gitignore` automatically
 
@@ -147,21 +161,24 @@ Rules:
 
 - **Idempotent.** If the line already exists (exact match against `neat-out/` or `neat-out`, ignoring surrounding whitespace), no write occurs.
 - **Created when absent.** If `.gitignore` is missing, it is created with the single line.
-- **One file outside `neat-out/` itself** that the init flow may modify without an `--apply` opt-in — an un-ignored `neat-out/` leaks the snapshot into git history within one commit, which is a foot-gun no operator wants.
+- **One file outside `neat-out/` itself** that the init flow may modify without an `--apply` opt-in: an un-ignored `neat-out/` leaks the snapshot into git history within one commit, which is a foot-gun no operator wants.
 - **Surfaced in dry-run.** `neat init --dry-run` lists the planned `.gitignore` write in the summary alongside the other planned writes.
 
 ## Authority
 
-- `packages/core/src/cli.ts` — bare-path dispatch, `neat deploy` verb, summary-block renderer, `.gitignore` append composition.
-- `packages/core/src/server.ts` — bearer middleware on `/api/*` and `/events`.
-- `packages/core/src/daemon.ts` — pre-bind validation (`NEAT_AUTH_TOKEN` vs bind address), OTLP bearer wiring.
-- `packages/core/src/otel.ts` / `otel-grpc.ts` — `NEAT_OTEL_TOKEN` precedence at the receivers.
-- `packages/core/src/neatd.ts` — `neatd start` exit-code branch on the loopback-only refusal.
-- `packages/core/src/registry.ts` — the `.gitignore` append helper composes onto the existing init path.
-- `Dockerfile` — the deploy-image surface that `neat deploy`'s docker-compose snippet binds against.
+- `packages/core/src/cli.ts`: bare-path dispatch and the `neat deploy` verb.
+- `packages/core/src/orchestrator.ts`: the orchestrator's steps and the summary-block renderer.
+- `packages/core/src/auth.ts`: `assertBindAuthority`, `mountBearerAuth`, `readAuthEnv`.
+- `packages/core/src/server.ts` and `api.ts`: mount the bearer hook ahead of every route, and `/api/config`.
+- `packages/core/src/daemon.ts`: pre-bind validation (`NEAT_AUTH_TOKEN` vs bind address, `resolveHost`), OTLP bearer wiring.
+- `packages/core/src/otel.ts` / `otel-grpc.ts`: `NEAT_OTEL_TOKEN` precedence at the receivers.
+- `packages/core/src/neatd.ts`: `neatd start` exit-code branch on `BindAuthorityError`.
+- `packages/core/src/gitignore.ts`: the `.gitignore` append helper both init paths call.
+- `packages/core/src/deploy/detect.ts`: substrate detection, token generation, the artifacts.
+- `Dockerfile`: the deploy-image surface that `neat deploy`'s docker-compose snippet binds against.
 
 ## Enforcement
 
-`describe('ADR-073 — one-command CLI + deployment-target + delegated auth')` in `packages/core/test/audits/contracts.test.ts`. Assertions land alongside their implementing PRs; pre-implementation rows surface as `it.todo`. Six families, one per section above.
+`describe('ADR-073: one-command CLI + deployment-target + delegated auth')` in `packages/core/test/audits/contracts.test.ts`. Six families, one per section above; a row whose behavior has not landed stays an `it.todo`.
 
 Full rationale: [ADR-073](../decisions.md#adr-073--one-command-cli-neat-deploy-and-delegated-auth-at-the-daemon-boundary).

@@ -4,6 +4,7 @@ description: "@neat.is/instrumentation-registry ships a curated, separately-vers
 governs:
   - "packages/instrumentation-registry/**"
   - "packages/core/src/installers/javascript.ts"
+  - "packages/core/src/extend/index.ts"
 adr: [ADR-080, ADR-086]
 enforcement: [lint, review]
 ---
@@ -27,7 +28,7 @@ The dataset is a flat map keyed by library name. Each entry holds a `versions` a
 }
 ```
 
-The seed JSON validates against a Zod schema covering this structure. A version entry that claims `first-party`/`third-party` without the three install fields is a schema violation.
+The seed JSON (`src/registry.json`) validates against a Zod schema covering this structure when the loader module loads. A version entry that claims `first-party`/`third-party` without the three install fields is a schema violation.
 
 ## 2. Coverage enum is the five-value set
 
@@ -35,16 +36,20 @@ The seed JSON validates against a Zod schema covering this structure. A version 
 
 ## 3. Core consumes through the loader, never raw JSON
 
-`packages/instrumentation-registry/src/index.ts` exports `resolve(library, installedVersion?)` (range-matched lookup returning the matching version entry or null) and `list()`. Core and the installer call these. No direct `import registry.json` or `fs.readFile` of the dataset anywhere in core — the loader is the only access path, so range-matching stays in one place.
+`packages/instrumentation-registry/src/index.ts` exports `resolve(library, installedVersion?)` (range-matched lookup returning the first matching version entry, flattened into a `RegistryEntry`, or null) and `list()`. Core calls these from the installer (`installers/javascript.ts`) and the extend tools (`extend/index.ts`). No direct `import registry.json` or `fs.readFile` of the dataset anywhere in core. The loader is the only access path, so range-matching stays in one place.
 
 ## 4. Independent versioning is the reason this package exists
 
 The registry ships on its own minor/patch cadence, decoupled from `neat.is`. `@neat.is/core` depends on it at a compatible range so registry refreshes reach users without bumping NEAT. This independent-versioning benefit is the structurally-unique reason the registry splits out while the rest of the substrate stays unified (ADR-086 §4). First published version is `1.0.0`; the schema is treated as stable from launch.
 
+On main, the package is at `1.0.1` and `@neat.is/core` depends on it at `^1.0.0`.
+
 ## 5. The registry stays outside the publish lockstep; core pins it by caret range
 
-The six-package lockstep (publish-system contract) does not include the registry — bumping it on every NEAT release would defeat the independent cadence §4 exists for. Version safety comes from the dependency range instead: `@neat.is/core` depends on `@neat.is/instrumentation-registry` at `^1.0.0`, so refreshes within the stable schema (1.x) reach users without a NEAT release, and a breaking schema change (2.0) reaches no one until a NEAT release deliberately adopts it.
+The six-package lockstep (`LOCKSTEP_PACKAGES` in `scripts/publish.sh`; publish-system contract) does not include the registry. Bumping it on every NEAT release would defeat the independent cadence §4 exists for. `publish.sh` and `publish.yml` still publish it, at its own version. Version safety comes from the dependency range instead: `@neat.is/core` depends on `@neat.is/instrumentation-registry` at `^1.0.0`, so refreshes within the stable schema (1.x) reach users without a NEAT release, and a breaking schema change (2.0) reaches no one until a NEAT release deliberately adopts it.
 
 ## 6. Refresh is offline, LLM-assisted, maintainer-reviewed, never auto-merged
 
-`.github/workflows/refresh-registry.yml` runs monthly, walks the canonical OTel sources, queries an LLM with public package metadata to propose entries, and opens a PR. A maintainer reviews and accepts before publish. The LLM sees public package metadata only — never user code (see [`llm-policy.md`](./llm-policy.md)). No refresh auto-merges.
+`.github/workflows/refresh-registry.yml` runs monthly, walks the canonical OTel sources, queries an LLM with public package metadata to propose entries, and opens a PR. A maintainer reviews and accepts before publish. The LLM sees public package metadata only, never user code (see [`llm-policy.md`](./llm-policy.md)). No refresh auto-merges.
+
+On main, there is no `.github/workflows/refresh-registry.yml` and no refresh script in the repo. The dataset is `packages/instrumentation-registry/src/registry.json`.

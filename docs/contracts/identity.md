@@ -4,6 +4,8 @@ description: Node ids are constructed via @neat.is/types/identity helpers, never
 governs:
   - "packages/core/src/extract/**"
   - "packages/core/src/ingest.ts"
+  - "packages/core/src/ingest/**"
+  - "packages/core/src/identity/**"
   - "packages/types/src/nodes.ts"
   - "packages/types/src/identity.ts"
 adr: [ADR-028, ADR-122, ADR-123, ADR-125, ADR-158, ADR-274]
@@ -17,9 +19,10 @@ Every node id in NEAT is constructed via the helpers in `packages/types/src/iden
 ## Helpers
 
 ```ts
-import { serviceId, databaseId, configId, infraId, frontierId, graphqlOperationId, grpcMethodId, websocketChannelId, symbolId } from '@neat.is/types'
+import { serviceId, databaseId, localDatabaseId, configId, infraId, frontierId, graphqlOperationId, grpcMethodId, websocketChannelId, symbolId, serverActionId, dependencyId, dependencySymbolId } from '@neat.is/types'
 
 serviceId('checkout')                     // 'service:checkout'
+serviceId('checkout', 'prod')             // 'service:checkout:prod'
 databaseId('postgresql', 'db.example.com')  // 'database:postgresql:db.example.com'
 configId('apps/web/.env')                 // 'config:apps/web/.env'
 infraId('redis', 'cache.internal')        // 'infra:redis:cache.internal'
@@ -32,7 +35,7 @@ symbolId('orders-api', 'src/order-service.ts', 'merge', 1)             // 'symbo
 serverActionId('web', 'src/app/actions.ts', 'createUser')  // 'action:web:src/app/actions.ts#createUser'
 ```
 
-Inverses (`parseServiceId`, `parseDatabaseId`, etc.) return the inner segment or `null` if the id doesn't match. Use them anywhere a consumer strips a prefix.
+Inverses (`parseServiceId`, `parseDatabaseId`, etc.) return the parsed parts or `null` if the id doesn't match. Use them anywhere a consumer strips a prefix.
 
 ## Wire format (locked)
 
@@ -44,20 +47,22 @@ Inverses (`parseServiceId`, `parseDatabaseId`, etc.) return the inner segment or
 | InfraNode     | `infra:<kind>:<name>`         | free-string kind sub-typing per ADR-022             |
 | FrontierNode  | `frontier:<host>`             | host:port from OTel peer attribute                  |
 | GraphQLOperationNode | `graphql:<service>:<type> <name>` | serving service + lower-cased operation type + client operation name (ADR-122) |
-| GrpcMethodNode | `grpc:<rpcService>/<rpcMethod>` | fully-qualified gRPC `rpc.service` (`<package>.<Service>`) + method — the wire contract, NOT the NEAT manifest name, so OBSERVED span and static `.proto` fuse (ADR-123) |
-| WebSocketChannelNode | `ws:<service>:<channel>` | serving service manifest name + connection path/channel — scoped to the service like a route (a WS path is not globally unique), OBSERVED-only (ADR-125) |
-| SymbolNode | `symbol:<service>:<relPath>#<qualname>` | owning service manifest name + service-relative path (the same two tokens as `fileId`, so a symbol scopes to its file) + source-declared qualname; an ordinal `~<n>` is appended only to separate same-named siblings. No provider/platform/framework/language token — the node is language-neutral (ADR-158) |
-| ServerActionNode | `action:<service>:<module>#<exportName>` | owning service manifest name + service-relative module path (the same two tokens as `fileId` / `symbolId`, so an action scopes to its file) + exported binding name the client imports; `#` separates module from export name. No provider/platform/framework token — Next-specific in producer, not in id shape (ADR-168) |
+| GrpcMethodNode | `grpc:<rpcService>/<rpcMethod>` | fully-qualified gRPC `rpc.service` (`<package>.<Service>`) + method. This is the wire contract, NOT the NEAT manifest name, so an OBSERVED span and a static `.proto` fuse (ADR-123) |
+| WebSocketChannelNode | `ws:<service>:<channel>` | serving service manifest name + connection path/channel. Scoped to the service like a route (a WS path is not globally unique); OBSERVED-only (ADR-125) |
+| SymbolNode | `symbol:<service>:<relPath>#<qualname>` | owning service manifest name + service-relative path (the same two tokens as `fileId`, so a symbol scopes to its file) + source-declared qualname; an ordinal `~<n>` is appended only to separate same-named siblings. No provider/platform/framework/language token: the node is language-neutral (ADR-158) |
+| ServerActionNode | `action:<service>:<module>#<exportName>` | owning service manifest name + service-relative module path (the same two tokens as `fileId` / `symbolId`, so an action scopes to its file) + exported binding name the client imports; `#` separates module from export name. No provider/platform/framework token: Next-specific logic lives in the producer, not in the id shape (ADR-168) |
 | DependencyNode | `dep:<ecosystem>:<name>@<version>` | OSV ecosystem name verbatim + package name + resolved version, built by `dependencyId`. One node per resolved version, shared across a project's services (ADR-274) |
 | Dependency SymbolNode | `symbol:dep:<ecosystem>:<name>@<version>:<relPath>#<qualname>` | a symbol inside dependency code, owned by its DependencyNode and never by a first-party service, built by `dependencySymbolId` (ADR-274) |
 
+On main, `serviceId(name, env)` appends `:<env>` when the environment is known and not `unknown` (`packages/types/src/identity.ts:54-57`, env-dimension.md), so a runtime service id can read `service:<name>:<env>`.
+
 ## Reconciliation rules
 
-**Auto-created and static-extracted nodes merge by id.** When OTel ingest auto-creates a `ServiceNode` for an unseen `span.service` (issue #134) and static extraction later produces a `ServiceNode` with the same id, attributes merge — they do not coexist as duplicates. The id is the merge key. Static-extracted fields (`language`, `version`, `dependencies`) override OTel-derived fields where both exist.
+**Auto-created and static-extracted nodes merge by id.** When OTel ingest auto-creates a `ServiceNode` for an unseen `span.service` (issue #134) and static extraction later produces a `ServiceNode` with the same id, attributes merge; they do not coexist as duplicates. The id is the merge key. Static-extracted fields (`language`, `version`, `dependencies`) override OTel-derived fields where both exist.
 
-**FrontierNode promotion preserves identity continuity.** When a `frontier:<host>` is promoted to a typed node (typically `service:<name>` after an alias resolves), the FrontierNode is removed and the typed node takes its place. Edges that pointed at the frontier id are rewritten to the new id. This is what `promoteFrontierNodes` already does in `ingest.ts`.
+**FrontierNode promotion preserves identity continuity.** When a `frontier:<host>` is promoted to a typed node (typically `service:<name>` after an alias resolves), the FrontierNode is removed and the typed node takes its place. Edges that pointed at the frontier id are rewritten to the new id. `promoteFrontierNodes` in `ingest.ts` does this.
 
-**A foreign-key edge resolves both endpoints to the same `infra:sql-table:<name>` node (ADR-161).** A `REFERENCES` edge (`infra:sql-table:<child> ──▶ infra:sql-table:<parent>`) uses `infraId('sql-table', name)` for both tables — the one id the column/table extractors and the OTLP `db.statement` parse already share. The parent is reproduced at the DATABASE table name the ORM actually uses (Drizzle's variable→`pgTable('...')` table, Prisma's `@@map`/model name, SQLAlchemy's `ForeignKey('table.col')` string), so the FK lands on the fused table node rather than minting a code-model twin — the same fidelity-is-the-fusion-key discipline as ADR-152/ADR-157. A parent NEAT cannot resolve to a real declared table is left unclaimed, never given an invented id.
+**A foreign-key edge resolves both endpoints to the same `infra:sql-table:<name>` node (ADR-161).** A `REFERENCES` edge (`infra:sql-table:<child> ──▶ infra:sql-table:<parent>`) uses `infraId('sql-table', name)` for both tables, the one id the column/table extractors and the OTLP `db.statement` parse share. The parent is reproduced at the DATABASE table name the ORM actually uses (Drizzle's variable→`pgTable('...')` table, Prisma's `@@map`/model name, SQLAlchemy's `ForeignKey('table.col')` string), so the FK lands on the fused table node rather than minting a code-model twin. This is the same fidelity-is-the-fusion-key discipline as ADR-152/ADR-157. A parent NEAT cannot resolve to a real declared table is left unclaimed, never given an invented id.
 
 **A differently-named observed service reconciles to its extracted twin by code path (#1707, ruled by Deniz 2026-11-15, recorded on that issue).** A telemetry `service.name` that is neither an extracted `ServiceNode` id nor a case or alias match for one (`resolveFusedServiceId`) would otherwise fork an observed-only `service:<name>` twin: its spans never attach to the extracted routes, files and databases, and the divergence list fills with false entries on both sides (NodeGoat sends `nodegoat`, NEAT extracts `owasp-nodejs-goat`). The service resolver takes three inputs, in order, the first that resolves winning:
 
@@ -74,6 +79,8 @@ It does not merge, and the observed service stays distinct, when the observed se
 An observed service that is not reconciled (no match, ambiguous, or unlocated) is made visible, not left silent: one clear divergence for the observed service as a whole, a `neat doctor` check and a `/health` line, in place of the list of false per-edge divergences the split produces today.
 
 Reconciling changes which node an observed edge attaches to, so it changes ids where it applies (spans move off `service:<telemetry-name>` onto the extracted service). A snapshot already holding the orphan `service:<telemetry-name>` node is migrated: its observed edges are rewired onto the extracted service and the orphan is removed, the same rewrite the ingest pass performs.
+
+On main, none of this reconciliation is built. `resolveFusedServiceId` (`packages/core/src/ingest/service.ts:204-229`) fuses a telemetry name onto an extracted service only by exact or case-insensitive name; it reads no alias and no explicit mapping, and there is no code-path merge, no re-evaluation, and no unreconciled-service divergence, doctor check or `/health` line.
 
 ## Identity modules (one per node kind)
 
@@ -94,10 +101,10 @@ Node creation and attribute merging stay with the callers (ADR-030 is unchanged)
 
 ## Enforcement
 
-`packages/core/test/audits/contracts.test.ts` scans `packages/core/src/` and `packages/mcp/src/` for hand-rolled `` `service:${...}` `` template literals and fails CI on any match. The only allowed sites are inside `packages/types/src/identity.ts` itself, and inside test fixtures.
+`packages/core/test/audits/contracts.test.ts` (Rule 16) scans `packages/core/src/` and `packages/mcp/src/` for hand-rolled template literals that open with `service:`, `database:`, `config:`, `infra:`, `frontier:`, `file:` or `symbol:` followed by `${...}`, and fails CI on any match. Comment lines are skipped. The only allowed sites are inside `packages/types/src/identity.ts` itself, and inside test fixtures.
 
 ## Rationale
 
-If two producers disagree on what id a node gets, OBSERVED edges from one never match EXTRACTED edges from the other and the coexistence contract (provenance.md) silently fails. Twelve hand-rolled id sites across nine files were kept consistent by good behavior alone before this contract; the contract makes that consistency mechanical.
+If two producers disagree on what id a node gets, OBSERVED edges from one never match EXTRACTED edges from the other and the coexistence contract (provenance.md) silently fails. Without the helpers, twelve hand-rolled id sites across nine files stay consistent only by care. The contract makes that consistency mechanical.
 
 Full rationale and historical context: [ADR-028](../decisions.md#adr-028--node-identity-is-constructed-via-helpers-not-string-literals).
