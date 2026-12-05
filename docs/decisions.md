@@ -4282,7 +4282,7 @@ Reproduced on `origin/main` at `bd6d5e9` with `packages/core/test/retire-scope.t
 
 The first #1294 fixture written for this gave both repos the same relative path and reproduced nothing: the sweep's existence check is tolerant (it tries every base), so a path that happens to exist in the *other* repo counts as found. The retire half needs the repos to differ in path; the identity half needs them to agree. Two fixtures, not one.
 
-### Open: the identity half (#1294), ruled but not yet designed
+### Open — the identity half (#1294), ruled but not yet designed
 
 Deniz ruled that node identity carries the repository. Three findings constrain the shape, and none of them has been measured yet, so the decision waits for its own ADR rather than being asserted here.
 
@@ -5515,7 +5515,7 @@ The bench's next k=3 run is the production check. The graphs behind #1479 and #1
 - The onset window is a fixed 10 minutes. A fault that began more than a window before the store's newest incident, and has since gone steady, ranks by volume among the steady ones.
 
 
-### Amendment: root cause reads the same traffic-source predicate (2026-10-18)
+### Amendment — root cause reads the same traffic-source predicate (2026-10-18)
 
 On bench pass 1 (57c6005), valkey_auth_disruption's lead moved to frontend as intended, but `get_root_cause(service:frontend)` still answered "load-generator is the root cause: it overloads the failing subgraph" and said to throttle it. The seed was flagd. Its 48 inbound errors and 4992 ms p95 were load-generator's own 5 s connect timeouts against flagd's OFREP port, the chronic noise the lead already sets apart, and load-generator was the only pure source above it. The traffic-source test lived only in the lead.
 
@@ -5614,7 +5614,7 @@ Verified in `connectors-kubernetes-pod-template.test.ts`: a fixture carrying a s
 
 **Status:** Proposed. Written under Deniz's think-tank go (2026-10-18) to reshape the card; the design here is the seat's, not his ruling. Refs #1495. Amends ADR-221 (the card shape) and ADR-244 (the node-composed card); reads ADR-238 (the grade bands) and ADR-264 (onset ranking). **Contract:** amends [`incident-card.md`](contracts/incident-card.md), shared with ADR-270 (#1494, `changedSinceHealthy`) which defines the card order. Proposed until the fix-set rerun moves recall@3 and the judge; Accepted with those numbers.
 
-### Context: the measured premise
+### Context — the measured premise
 
 Reproduced from the bench's pass-0 card fields (0.10.9, 20 scored SREGym problems; `card-fields.py` over the neat-card records):
 
@@ -5628,7 +5628,8 @@ The headroom is the **ranking** (the true node is reachable at 10/20, ranked at 
 
 ### Decision
 
-- **The card produces a ranked candidate set.** `rankedCandidates` is a **card-level** field, named distinctly from `rootCause.candidates` (the ADR-189 navigation set) so readers never conflate the two. It holds the nodes on the failing path, deduped, in this order: the onset-ranked incident nodes (ADR-264, traffic sources already excluded), then the root-cause chain hops, then the nearest blast-radius neighbours (`buildRankedCandidates` in `goodybag.ts`).
+- **The card produces a ranked candidate set.** `rankedCandidates` is a new **card-level** field, named distinctly from `rootCause.candidates` (the ADR-189 navigation set) so readers never conflate the two: the nodes on the failing path (the root-cause chain hops, the onset-ranked incident nodes (ADR-264), and the blast-radius neighbours), deduped, ranked by **onset + change**, never by count or traffic volume.
+  On main, `buildRankedCandidates` (`goodybag.ts:300-352`) orders onset-lead, then chain, then nearest, with no change signal.
 - **Every candidate carries mechanism evidence, never a bare node name.** The deploy-context fault (ADR-243/247), the config/version divergence (ADR-265), STALE/saturation, errors-emitted-here vs errors-from-callers, and the fused process-log line (#1477) where one exists. A candidate with no mechanism evidence is dropped rather than listed bare: the judge fails right-node answers that lack a why (3/20 < 5/20).
 - **The ADR-238 band gates which leads.** Band `full` → the single verdict leads, as today. Band `diagnose-only` or `out` → the card **leads with `rankedCandidates`** and demotes the verdict to the top candidate. No second scale: the band is ADR-238's, the ranking is ADR-264's onset.
 - **One composer, one shape (rule 2).** `rankedCandidates` is computed pure in `goodybag.ts` (`buildIncidentCard` / `composeNodeCard`) from the graph, only when the band is not `full`, and the same composed card is returned on pull (`investigate` / `get_incident_card`) and push (the session lead / monitor). The order is the shared one (ADR-270): `changedSinceHealthy` → [band-gated: `rankedCandidates` | verdict] → the rest of the card.
@@ -5758,7 +5759,7 @@ NEAT alone holds the **declared** graph (EXTRACTED: the services and edges that 
 
 - **`incident-lead.ts`: the silent-cause candidate, on the incident-window clock.** The lead has a window, so "went quiet at onset" is read from the edge's `lastObserved` against that window, **not** the day-scale STALE marking. A dependency blocked minutes ago during an incident is still OBSERVED with an old `lastObserved`, far short of the staleness threshold, and that is exactly a cause that went quiet at onset. `incidentLead` walks declared `CALLS`/`CONNECTS_TO` from the ranked victims (multi-source BFS, a method/route target rolled up to its owning service), and for each reachable declared service that has no live OBSERVED traffic in the window, was observed before it, and last served within one window before onset (not chronically dead), emits a candidate row with `silent: true`, `dependents`, and `onset: 'new'`. It stays pure and reads the one ranking every surface already consumes (`ask`, the MCP session lead, the search hook, `investigate`).
 
-### Verification (the Accept gate, reproduced before this ADR moves to Accepted)
+### Verification (the Accept gate — reproduced before this ADR moves to Accepted)
 
 On the fix-set's ABSENCE subset, the SREGym blocked-traffic faults where the cause is silent (`network_policy_block`, `calico_route_reflector_label_drift`, `node_conntrack_exhaustion`, `wrong_dns_policy`): **recall@3** (the silent declared node in the card's top-3 or named in the RCR chain) against today's victim-led baseline of ~0 on that subset, **fix-set pass rate**, and **precision** (no new noise-led cards: zero false silent-flags on healthy-quiet nodes across the full fix-set). `init_container_dependency_hang` bounds the scope (it needs the deferred replica-shortfall) and `workload_imbalance` is a precision negative. Unit tests encode the fault shapes and every precision negative: the quiet-but-unreached node, the live dependency, the chronically-dead one, the never-observed one, the healthy-only depender (`incident-lead-silent-cause.test.ts`, `stale-at-onset-divergence.test.ts`). The bench recall@3 / precision lift is reproduced on the fix-set before Accept. The number is the gate, not the hypothesis (cf. the ADR-210 miscount).
 
