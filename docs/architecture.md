@@ -11,7 +11,7 @@ neat/
   packages/
     types/   shared Zod schemas + runtime constants. Zero @neat.is/* deps.
     core/    graph engine, tree-sitter extraction, OTel ingest, REST API.
-    mcp/     stdio MCP server. Twenty-four tools (MCP_TOOL_NAMES in @neat.is/types)
+    mcp/     stdio MCP server. Thirty-one tools (MCP_TOOL_NAMES in @neat.is/types)
              mapped to core's traversal endpoints plus the /neat extend surface.
     otel-node/  the attachment preload loaded into a user's Node app with
              --require/--import (ADR-232). No @neat.is/* deps.
