@@ -11,10 +11,10 @@ enforcement: [lint, review]
 
 `@neat.is/types` schemas have two kinds of changes. The contract treats them very differently because they have very different costs.
 
-## Growth — additive change. Allowed in any commit.
+## Growth: additive change. Allowed in any commit.
 
 - A new optional field on an existing schema.
-- A new enum value (existing switches don't crash on it; they just don't match).
+- A new enum value (existing switches don't crash on it; they don't match it).
 - A new helper export.
 - A new exported schema or type.
 
@@ -32,7 +32,7 @@ Code that consumes the previous schema continues to work. Data persisted under t
 
 No ADR needed. The snapshot diff itself is the structural record.
 
-## Shape change — breaking. Requires an ADR.
+## Shape change: breaking. Requires an ADR.
 
 - Renaming a field (`drivers` → `dependencies`).
 - Changing a field's type (`string` → `number`, `string` → `enum`).
@@ -55,33 +55,36 @@ Code consuming the previous schema breaks. Data persisted under the previous sch
 4. Re-run with `UPDATE_SNAPSHOT=1`. Commit the regenerated snapshot.
 5. The ADR + the snapshot diff + the migration code are the audit trail.
 
-Existing precedent: [ADR-019](../decisions.md#adr-019--remove-pgdriverversion-from-servicenodeschema-snapshot-v1v2-migrates-on-load) (`pgDriverVersion` removal, v1→v2 migration in `persist.ts:13-23`).
+Existing precedent: [ADR-019](../decisions.md#adr-019--remove-pgdriverversion-from-servicenodeschema-snapshot-v1v2-migrates-on-load) (`pgDriverVersion` removal, the v1→v2 migration `migrateV1ToV2` in `persist.ts`).
 
-A node-union growth is recorded as a shape event when the ADR chooses to stamp the version, even where the migration is a no-op backfill. [ADR-158](../decisions.md#adr-158) adds `SymbolNode` to `GraphNodeSchema` and steps the snapshot to **v5**: the v5 wire format is a strict superset of v4, so `migrateV4ToV5` is a version-only bump — an older snapshot carries no symbols and re-extraction mints them on the next pass — and the version records the node-union change so a loader knows which node types a snapshot may contain. The `symbolId` helper and its `symbol:<service>:<relPath>#<qualname>` wire format are governed by [identity.md](./identity.md), not the snapshot.
+A node-union growth is recorded as a shape event when the ADR chooses to stamp the version, even where the migration is a no-op backfill. [ADR-158](../decisions.md#adr-158) adds `SymbolNode` to `GraphNodeSchema` and steps the snapshot to **v5**: the v5 wire format is a strict superset of v4, so `migrateV4ToV5` is a version-only bump (an older snapshot carries no symbols and re-extraction mints them on the next pass), and the version records the node-union change so a loader knows which node types a snapshot may contain. The `symbolId` helper and its `symbol:<service>:<relPath>#<qualname>` wire format are governed by [identity.md](./identity.md), not the snapshot.
 
-A new edge type is plain growth — a new `EdgeTypeSchema` enum value, no version step. [ADR-161](../decisions.md#adr-161) adds `REFERENCES` (foreign-key `infra:sql-table:<child> ──▶ infra:sql-table:<parent>`) to `EdgeTypeSchema`, exactly as ADR-158 §3 added `INHERITS`/`IMPLEMENTS`: an older snapshot simply carries no FK edges and re-extraction mints them on the next pass, so `SCHEMA_VERSION` is unchanged and only the schema-snapshot (the enum-value diff) records the addition. Adding a new edge type never migrates a snapshot; adding a node union (ADR-158) or a node attribute grain (ADR-157) does.
+A new edge type is plain growth: a new `EdgeTypeSchema` enum value, no version step. [ADR-161](../decisions.md#adr-161) adds `REFERENCES` (foreign-key `infra:sql-table:<child> ──▶ infra:sql-table:<parent>`) to `EdgeTypeSchema`, exactly as ADR-158 §3 added `INHERITS`/`IMPLEMENTS`: an older snapshot carries no FK edges and re-extraction mints them on the next pass, so `SCHEMA_VERSION` is unchanged and only the schema-snapshot (the enum-value diff) records the addition. Adding a new edge type never migrates a snapshot; adding a node union (ADR-158) or a node attribute grain (ADR-157) does.
 
-A new `InfraNode` **kind** is not a schema change at all — `kind` is `z.string().optional()`, an open sub-type per ADR-022 (`kafka-topic`, `sql-table`, `cloudflare-kv`, …), not an enum. [ADR-170](../decisions.md#adr-170) adds a `zod-schema` kind (a top-level `z.object` / `z.enum` literal minted at `infraId('zod-schema', <name>)`, its declared fields folded on as the same `ColumnAttr` grain), and because `kind` is a free string this is neither growth nor shape: no `NodeType`, no `SCHEMA_VERSION` step, no snapshot diff. The node reuses the existing `InfraNodeSchema` — a new value in an open string field the schema already accepts.
+A new `InfraNode` **kind** is not a schema change at all: `kind` is `z.string().optional()`, an open sub-type per ADR-022 (`kafka-topic`, `sql-table`, `cloudflare-kv`, …), not an enum. [ADR-170](../decisions.md#adr-170) adds a `zod-schema` kind (a top-level `z.object` / `z.enum` literal minted at `infraId('zod-schema', <name>)`, its declared fields folded on as the same `ColumnAttr` grain), and because `kind` is a free string this is neither growth nor shape: no `NodeType`, no `SCHEMA_VERSION` step, no snapshot diff. The node reuses the existing `InfraNodeSchema`: a new value in an open string field the schema already accepts.
 
-A new-grain attribute on an existing node is stamped for the same reason. [ADR-157](../decisions.md#adr-157) adds `columns: { name, provenances, confidence }[]` to the `InfraNode` schema — column grain on a table node — and steps the snapshot to **v6**. `provenances` is a deduped set (`Provenance[]`): one column records every side it has been seen with, so a column that is both declared and observed carries `[EXTRACTED, OBSERVED]` rather than one side clobbering the other — the shape that lets column drift (ADR-157 §4) read the declared set and the observed set off a single entry. The field is an optional array (growth on its face), but the ADR stamps the version because the field records a grain the graph can now carry: `migrateV5ToV6` backfills `columns: []` on every table InfraNode (`sql-table` / `supabase-table`) so a loaded snapshot reads present-and-empty rather than absent, the same shape the mint path grows thereafter. The v6 wire format is a strict superset of v5 — an older snapshot's table nodes simply carry no columns, and re-ingestion lands them from the next production `db.statement`. Columns are attributes on the table node, never their own node type, so `GraphNodeSchema`'s variant list is unchanged.
+A new-grain attribute on an existing node is stamped for the same reason. [ADR-157](../decisions.md#adr-157) adds `columns: { name, provenances, confidence }[]` to the `InfraNode` schema (column grain on a table node) and steps the snapshot to **v6**. `provenances` is a deduped set (`Provenance[]`): one column records every side it has been seen with, so a column that is both declared and observed carries `[EXTRACTED, OBSERVED]` rather than one side clobbering the other. That shape lets the column divergence (ADR-157 §4) read the declared set and the observed set off a single entry. The field is an optional array (growth on its face), but the ADR stamps the version because the field records a grain the graph can now carry: `migrateV5ToV6` backfills `columns: []` on every table InfraNode (`sql-table` / `supabase-table`) so a loaded snapshot reads present-and-empty rather than absent, the same shape the mint path grows thereafter. The v6 wire format is a strict superset of v5: an older snapshot's table nodes carry no columns, and re-ingestion lands them from the next production `db.statement`. Columns are attributes on the table node, never their own node type, so `GraphNodeSchema`'s variant list is unchanged.
 
-The node-union growth precedent repeats at **v7**. [ADR-168](../decisions.md#adr-168) adds `ServerActionNode` to `GraphNodeSchema` and steps the snapshot to v7, the same shape as the ADR-158 SymbolNode step: the v7 wire format is a strict superset of v6, so `migrateV6ToV7` is a version-only bump — an older snapshot carries no Server Actions and re-extraction mints them on the next pass — and the version records the node-union change so a loader knows which node types a snapshot may contain. The `serverActionId` helper and its `action:<service>:<module>#<exportName>` wire format are governed by [identity.md](./identity.md), not the snapshot. This is the only feature in its batch to stamp the version; the sibling additive features (a new `InfraNode` kind, a new optional attribute, a new policy rule) carry no version step.
+The node-union growth precedent repeats at **v7**. [ADR-168](../decisions.md#adr-168) adds `ServerActionNode` to `GraphNodeSchema` and steps the snapshot to v7, the same shape as the ADR-158 SymbolNode step: the v7 wire format is a strict superset of v6, so `migrateV6ToV7` is a version-only bump (an older snapshot carries no Server Actions and re-extraction mints them on the next pass), and the version records the node-union change so a loader knows which node types a snapshot may contain. The `serverActionId` helper and its `action:<service>:<module>#<exportName>` wire format are governed by [identity.md](./identity.md), not the snapshot. This is the only feature in its batch to stamp the version; the sibling additive features (a new `InfraNode` kind, a new optional attribute, a new policy rule) carry no version step.
 
 It repeats again at **v8**. [ADR-274](../decisions.md#adr-274) adds `DependencyNode` (a resolved third-party package version, `dep:<ecosystem>:<name>@<version>`) to `GraphNodeSchema`, and an optional `dependency` object (`scope`, `dev`, `introducedBy`) to `GraphEdgeSchema` for a service's DEPENDS_ON edge to one. `migrateV7ToV8` is a version-only bump: a v7 snapshot carries neither, and re-extraction mints both.
 
-[ADR-167](../decisions.md#adr-167) grows `ColumnAttr` by one optional dimension — `sdkWrites: ('client'|'admin')[]`, a deduped set like `provenances`, recording which Firestore SDK wrote each field on a `firestore-collection` node (`client` = firebase/firestore, `admin` = firebase-admin/firestore). This is plain optional growth on top of the v7 wire format, **not** a version step of its own: the field is `.optional()`, appears only on nodes minted after the feature ships, needs no backfill, and rides no `migrateV*`. It is folded by a parallel `foldSdkWrites` helper, leaving `foldColumns` untouched, and is the seam the field-guard policy (ADR-169) joins on. The schema-snapshot records the added enum-typed optional field; `SCHEMA_VERSION` stays at v7.
+[ADR-167](../decisions.md#adr-167) grows `ColumnAttr` by one optional dimension, `sdkWrites: ('client'|'admin')[]`, a deduped set like `provenances`, recording which Firestore SDK wrote each field on a `firestore-collection` node (`client` = firebase/firestore, `admin` = firebase-admin/firestore). This is plain optional growth on top of the v7 wire format, **not** a version step of its own: the field is `.optional()`, appears only on nodes minted after the feature ships, needs no backfill, and rides no `migrateV*`. It is folded by a parallel `foldSdkWrites` helper, leaving `foldColumns` untouched, and is the seam the field-guard policy (ADR-169) joins on. The schema-snapshot records the added enum-typed optional field; it did not step `SCHEMA_VERSION`.
+
+Later steps follow the same rules. `SCHEMA_VERSION` in `persist.ts` is 12 today: v9 re-keys a networked `DatabaseNode` on engine and host (ADR-276), v10 records `declaredBy` on static nodes and EXTRACTED edges (#1729), v11 makes environment a dimension of runtime evidence rather than of code-node identity (ADR-280), and v12 adds `AgentSessionNode` to the node union, a version-only bump (ADR-287). Each has its `migrateV*` function in `persist.ts`.
 
 ## What's snapshotted
 
-The binding schemas in `@neat.is/types`:
+The binding schemas in `@neat.is/types`, as listed in `BINDING_SCHEMAS` in the schema-snapshot test:
 
-- `GraphNodeSchema` (and the five node variants: Service, Database, Config, Infra, Frontier)
+- `ProvenanceSchema`, `EdgeTypeSchema`, `NodeTypeSchema` (Zod enums)
+- `GraphNodeSchema` (and every node variant in its union: Service, Database, Config, Infra, Frontier, File, Route, GraphQLOperation, GrpcMethod, WebSocketChannel, Symbol, ServerAction, Dependency, AgentSession)
 - `GraphEdgeSchema`
-- `ProvenanceSchema` (Zod enum)
-- `EdgeTypeSchema` (Zod enum)
 - `ErrorEventSchema`
-- `RootCauseResultSchema`
-- `BlastRadiusResultSchema`
+- `RootCauseResultSchema`, `BlastRadiusResultSchema`, `TransitiveDependenciesResultSchema`
+- `IncidentCardSchema`
+- `PolicyFileSchema`, `PolicyViolationSchema`
+- `DivergenceSchema`, `DivergenceResultSchema`
 
 Identity helpers (`serviceId`, `extractedEdgeId`, etc.) are functions and are governed by ADR-028 / ADR-029 directly, not by the snapshot.
 
@@ -93,9 +96,9 @@ Internal Zod refinements (`.min`, `.max`, `.int`) are recorded when load-bearing
 - Test-only schemas in `packages/*/test/`.
 - Frontmatter fields on per-contract markdown files.
 
-## How drift fails
+## How a schema change fails the test
 
-The schema-snapshot test produces a normalized JSON tree of every binding schema and compares to the committed `schemas.snapshot.json`. On any difference:
+The schema-snapshot test produces a normalized JSON tree of every binding schema and compares it to the committed `schemas.snapshot.json`. On any difference it fails with:
 
 ```
 Schema drift detected — the @neat.is/types schemas have changed since the snapshot was taken.
@@ -106,9 +109,11 @@ If the change is GROWTH (new optional field, new enum value, additive only):
 If the change is SHAPE (rename, removal, type change):
   Open an ADR documenting why and how persist.ts will migrate old snapshots,
   then regenerate.
+
+See ADR-031 / docs/contracts/schema.md.
 ```
 
-The diff between current and committed snapshot is printed alongside the failure so the developer can read at a glance whether the change is additive (new field appears, nothing removed) or breaking (field disappears, type changes, enum value missing).
+The committed and current snapshots are printed with the failure so the developer can read at a glance whether the change is additive (new field appears, nothing removed) or breaking (field disappears, type changes, enum value missing).
 
 ## Why this contract is small
 

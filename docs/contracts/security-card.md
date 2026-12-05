@@ -3,6 +3,7 @@ name: security-card
 description: The security card is the work order for one vulnerability in one service, parallel to the incident card. One card per (advisory, dependency version, service), composed purely from the graph and an advisory snapshot. Reachability is a five-step ladder (present, imported, reachable-release-change, reachable-static, reachable-observed), each step with its evidence and provenance. Grain is the finest the evidence supports (symbol from the fix-diff or curated data, else package). Findings rank by exposure, then severity, then direct before transitive; present is context, never a finding. Observed coverage is stated on every card.
 governs:
   - "packages/core/src/security-card.ts"
+  - "packages/core/src/security/**"
   - "packages/types/src/security-card.ts"
 adr: [ADR-274, ADR-221, ADR-158, ADR-029]
 enforcement: [lint, review]
@@ -14,7 +15,7 @@ The incident card says "this broke, here is where and why". The security card sa
 
 ## 1. Pure composition
 
-`buildSecurityCard(graph, match, snapshot)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3) and the advisory snapshot: no I/O, no mutation, no clock. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
+`buildSecurityCard(graph, match, snapshot, serviceId, context?)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3), the advisory snapshot and the service it judges: no I/O, no mutation, no clock. The optional `context` names the dependency versions the caller looked for and found not installed. The ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/` and are re-exported from `security-card.ts`. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
 
 ## 2. The reachability ladder
 
@@ -71,12 +72,12 @@ A path to a strong target always wins over one to a weak target. The by-name fal
   service,
   advisory:   { id, aliases[], summary, severity, cwe[], published, modified, asOf },
   dependency: { id, ecosystem, name, version, scope, dev, introducedBy[], manifest: { file, line? } },
-  fix:        { fixedIn: string[] | null },
+  fix:        { fixedIn: string[] | null, action? },   // action: SecurityFixActionSchema, the fix loop (ADR-274)
   reachability: {
     level, grain, grainSource,
     changedInFix: [{ symbol, file, namedInAdvisory, inFixCommit? }],
     fixScope?: 'fix-commit' | 'release',   // absent without a fix-diff
-    importers:    [{ file, symbol?, line, provenance: 'EXTRACTED' }],
+    importers:    [{ file, symbol?, line, bindings?, provenance: 'EXTRACTED' }],
     path:         [{ from, to, provenance }] | null,
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
     supporting:   [{ kind: 'importer-observed', symbol, at }],
@@ -104,4 +105,4 @@ A list surface orders cards by:
 
 A scan or diff run by the CLI carries `coverage` (`ScanCoverage`): whether every source file was read, which were skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). A card's grade is only as complete as that coverage. A daemon's live-graph answer isn't an extraction run, and leaves `coverage` absent.
 
-The MCP and REST surfaces that return cards (`get_cves`, `get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity) return this shape. Their names and parameters are set by the surface PR under mcp-tools.md and rest-api.md, against this card.
+The MCP and REST surfaces that return cards (`get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity under `/graph/security/*`) return this shape. Their names and parameters are governed by mcp-tools.md and rest-api.md.
