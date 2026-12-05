@@ -34,14 +34,15 @@ The dependency direction is `instrumenter → core's public types + CLI/HTTP sur
 
 ## 5. The Claude Code plugin is a bundle, not a package (ADR-159)
 
-The Claude Code plugin lives at `/plugin` in the repo root, deliberately outside `packages/`, because it is not an npm package. It carries no build, no `package.json`, and never enters the six-package lockstep or the publish pipeline (`publish-system.md` §"Repo-hosted plugin"). It is a bundle: a Claude-Code plugin layout that repackages surface NEAT already ships à la carte.
+The Claude Code plugin lives at `/plugin` in the repo root: deliberately outside `packages/`, because it is not an npm package. It carries no build, no `package.json`, and never enters the six-package lockstep or the publish pipeline (`publish-system.md` §"Repo-hosted plugin"). It is a bundle: a Claude-Code plugin layout that repackages surface NEAT already ships à la carte.
 
 What it contains, and where each piece comes from:
 
-- `plugin/.mcp.json`: the NEAT MCP server, mirroring `packages/claude-skill/claude_code_config.json`'s `mcpServers.neat` (stdio, `npx -y @neat.is/mcp`, no pinned daemon address; the MCP server resolves its own daemon). Same server the `neat skill` command wires.
+- `plugin/.mcp.json`: the NEAT MCP server, mirroring `packages/claude-skill/claude_code_config.json`'s `mcpServers.neat` (stdio, `npx -y @neat.is/mcp`, `NEAT_CORE_URL`). Same server the `neat skill` command wires.
+
+  On main, `plugin/.mcp.json` sets no `NEAT_CORE_URL`; the MCP server resolves its own daemon. The plugin also carries `plugin/monitors/monitors.json`, one always-on monitor running `npx -y neat.is monitor`, and the packaging test checks it (`packages/core/test/plugin-packaging.test.ts:104`).
 - `plugin/hooks/neat-search-nudge.mjs`: a byte-identical copy of `packages/claude-skill/hooks/neat-search-nudge.mjs`, invoked by `plugin/hooks/hooks.json` via `${CLAUDE_PLUGIN_ROOT}` with the same `Grep|Glob|Bash|mcp__neat__.*` matcher `neat hooks` writes (`HOOK_MATCHER`). The `mcp__neat__` calls are how the hook learns the graph was consulted (ADR-261).
 - `plugin/skills/graph-first/SKILL.md`: the shipped `packages/claude-skill/SKILL.md` body, with plugin frontmatter (`name: graph-first`) prepended.
-- `plugin/monitors/monitors.json`: one always-on monitor that runs `npx -y neat.is monitor`, so live graph facts (a new incident's card, divergences, tripped policies) reach the session.
 - `plugin/.claude-plugin/plugin.json`: the plugin manifest (only this file lives under `.claude-plugin/`; everything else sits at the plugin root, per the Claude Code plugin layout).
 
-The bundle reuses shipped surface rather than forking it. It invents no capability: the à-la-carte `neat skill` / `neat hooks` commands remain the other install path. Because the bundle carries copies, a contract test (`packages/core/test/plugin-packaging.test.ts`) asserts the plugin's `.mcp.json` server equals the shipped `mcpServers.neat`, the hooks matcher equals `HOOK_MATCHER` (`hooks-cli.ts`), the bundled hook is byte-identical to the shipped one, and `monitors.json` arms the one `neat monitor` monitor, so the copies cannot silently diverge from their source of truth.
+The bundle reuses shipped surface rather than forking it. It invents no capability: the à-la-carte `neat skill` / `neat hooks` commands remain the other install path. Because the bundle carries copies, a contract test (`packages/core/test/plugin-packaging.test.ts`) asserts the plugin's `.mcp.json` server equals the shipped `mcpServers.neat` and the hooks matcher equals `HOOK_MATCHER`, and that the bundled hook is byte-identical to the shipped one, so the copies cannot silently diverge from their source of truth.

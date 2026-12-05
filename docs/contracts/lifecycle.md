@@ -3,9 +3,7 @@ name: lifecycle
 description: When nodes and edges are created, transition, get rewritten, or retire. Authority over each transition is locked to one module.
 governs:
   - "packages/core/src/ingest.ts"
-  - "packages/core/src/ingest/**"
   - "packages/core/src/extract/index.ts"
-  - "packages/core/src/extract/retire.ts"
   - "packages/core/src/watch.ts"
   - "packages/core/src/persist.ts"
   - "packages/core/src/traverse.ts"
@@ -17,27 +15,26 @@ enforcement: [lint, review]
 
 # Lifecycle contract
 
-When does a node enter the graph. When does it transition. When does it leave. Same for edges. The graph is mutated by exactly two modules (ingest and extract); every other module is read-only.
+When does a node enter the graph. When does it transition. When does it leave. Same for edges. The graph is mutated by exactly two modules: every other module is read-only.
 
 ## Mutation authority
 
 ```
-ingest.ts + ingest/*  OBSERVED, INFERRED, FRONTIER edges; FrontierNodes;
-                      OBSERVED ↔ STALE transitions; FrontierNode promotion;
-                      edge rewrite during promotion; the OBSERVED symbol landing
-                      (auto-created discoveredVia:'otel' SymbolNodes + their
-                      OBSERVED file ──CONTAINS──▶ symbol edge, ADR-158).
-extract/*             Static (EXTRACTED) nodes and edges only, including
-                      discoveredVia:'static' SymbolNodes and their file
-                      ──CONTAINS──▶ symbol edges (extract/symbols.ts, ADR-158);
-                      ghost cleanup (extract/retire.ts).
-extract/index.ts      triggers promoteFrontierNodes after an extract pass.
-watch.ts              triggers promoteFrontierNodes + the staleness loop.
+ingest.ts          — OBSERVED, INFERRED, FRONTIER edges; FRONTIER nodes;
+                     OBSERVED ↔ STALE transitions; FrontierNode promotion;
+                     edge rewrite during promotion; the OBSERVED symbol landing
+                     (auto-created discoveredVia:'otel' SymbolNodes + their
+                     OBSERVED file ──CONTAINS──▶ symbol edge, ADR-158).
+extract/*          — Static (EXTRACTED) nodes and edges only, including
+                     discoveredVia:'static' SymbolNodes and their file
+                     ──CONTAINS──▶ symbol edges (extract/symbols.ts, ADR-158).
+extract/index.ts   — triggers promoteFrontierNodes after extract pass.
+watch.ts           — triggers promoteFrontierNodes + staleness loop on tick.
 ```
 
 **Every other module is read-only.** `traverse.ts`, `compat.ts`, `persist.ts` (except snapshot load/save), `api.ts`, and all of `packages/mcp/` must not call `addNode`, `addEdge*`, `dropNode`, `dropEdge`, `replaceEdgeAttributes`, or `replaceNodeAttributes`.
 
-On main, the contract test also forbids `addEdgeWithKey`, `addDirectedEdge*`, `mergeEdgeAttributes` and `mergeNodeAttributes` outside ingest and extract, and allows the `ingest/` modules beside `ingest.ts` (`packages/core/test/audits/contracts.test.ts:384-418`). A module outside them that detects something (the hang sensor) writes through an ingest function such as `stageFrontierEdge`.
+On main, the contract test also forbids `addEdgeWithKey`, `addDirectedEdge*`, `mergeEdgeAttributes` and `mergeNodeAttributes`, and allows the `packages/core/src/ingest/` modules beside `ingest.ts` (`packages/core/test/audits/contracts.test.ts:384-418`). Several ingest functions live in `ingest/` (`upsertObservedEdge`, `upsertInferredEdge` in `ingest/edges.ts`; `stageFrontierEdge`, `promoteFrontierEdges` in `ingest/frontier.ts`).
 
 ## Node lifecycle
 
@@ -45,14 +42,16 @@ On main, the contract test also forbids `addEdgeWithKey`, `addDirectedEdge*`, `m
 |-------|-------|---------|
 | **Created (typed)** | `extract/{services,databases,configs,infra}` | static analysis on `init` or on a `watch` re-extract pass |
 | **Created (symbol, static)** | `extract/symbols.ts` | static analysis: one `SymbolNode` per definition, `discoveredVia:'static'`, owned by its file via `CONTAINS` (ADR-158) |
-| **Created (auto)** | `ingest.ts` `handleSpan` (`ensureServiceNode`, `ingest/service.ts`) | OTel span for an unseen `service.name` (#134) |
-| **Created (symbol, auto)** | `ingest.ts` `handleSpan` (`ingest/call-site.ts`) | an OBSERVED call site lands where static produced no symbol: mints a `discoveredVia:'otel'` `SymbolNode` (missing-extracted at symbol grain, ADR-158) |
-| **Created (frontier)** | `ingest.ts` `handleSpan` (`ensureFrontierNode`) | OTel resolves a peer host that doesn't match any known service or database |
-| **Promoted** | `ingest.ts` `promoteFrontierNodes` | a FrontierNode's `host` matches a known service name or alias |
+| **Created (auto)** | `ingest.ts` `handleSpan` | OTel span for unseen `service.name` (queued under #134) |
+| **Created (symbol, auto)** | `ingest.ts` `handleSpan` | an OBSERVED call site lands where static produced no symbol: mints a `discoveredVia:'otel'` `SymbolNode` (missing-extracted at symbol grain, ADR-158) |
+| **Created (frontier)** | `ingest.ts` `handleSpan` | OTel resolves a peer host that doesn't match any known service or database |
+| **Promoted** | `ingest.ts` `promoteFrontierNodes` | a FrontierNode's `host` matches a known service alias |
 | **Retired (frontier-on-promote)** | `ingest.ts` `promoteFrontierNodes` | atomic with promotion |
-| **Retired (ghost cleanup)** | `extract/retire.ts` (`retireExtractedEdgesByMissingFile` on an extract pass, `retireEdgesByFile` from `watch.ts`) | source file disappears between extract passes, within the retiring pass's own source only (ADR-233); a FileNode left with no edges goes with it |
+| **Retired (ghost cleanup)** | `watch.ts` (queued under #140) | source file disappears between extract passes: within the retiring pass's own source only (ADR-233) |
 
-Auto-created and static-extracted nodes **merge by id**. Static fields (language, version, dependencies) override auto-created fields. OTel-derived fields (lastObserved on associated edges) survive untouched. This holds one grain finer for symbols (ADR-158): an ingest-minted `discoveredVia:'otel'` `SymbolNode` is a static-first inventory node the extractor missed, so when a later extract pass produces the same symbol its `discoveredVia:'static'` fields override. The observed placeholder is the missing-extracted signal, not a competing source of truth.
+On main, auto-creation (#134) ships (`ensureServiceNode`, `packages/core/src/ingest/service.ts:231`). Ghost cleanup (#140) lives in `packages/core/src/extract/retire.ts` (`retireExtractedEdgesByMissingFile` on an extract pass, `retireEdgesByFile` called from `watch.ts`). There is no `upsertFrontierEdge`: FRONTIER edges are written by `stageFrontierEdge` (`packages/core/src/ingest/frontier.ts:27`), and an unresolved peer gets an OBSERVED edge to its FrontierNode (ADR-068).
+
+Auto-created and static-extracted nodes **merge by id**. Static fields (language, version, dependencies) override auto-created fields. OTel-derived fields (lastObserved on associated edges) survive untouched. This holds one grain finer for symbols (ADR-158): an ingest-minted `discoveredVia:'otel'` `SymbolNode` is a static-first inventory node the extractor missed, so when a later extract pass produces the same symbol its `discoveredVia:'static'` fields override, the observed placeholder is the missing-extracted signal, not a competing source of truth.
 
 FrontierNode promotion is **atomic per node**: a FrontierNode never persists in a partial state. Its incident edges are rewritten and the node itself is dropped in one synchronous pass.
 
@@ -61,15 +60,15 @@ FrontierNode promotion is **atomic per node**: a FrontierNode never persists in 
 | Stage | Owner | Trigger |
 |-------|-------|---------|
 | **Created (EXTRACTED)** | `extract/*` | static analysis |
-| **Created (OBSERVED)** | `ingest/edges.ts` `upsertObservedEdge` | OTel cross-service span; both endpoints must exist (returns null otherwise). A call to an unresolved peer is an OBSERVED edge to its FrontierNode (ADR-068) |
-| **Created (INFERRED)** | `ingest/edges.ts` `upsertInferredEdge` | trace stitcher (`stitchTrace`), walking EXTRACTED edges out from an erroring service up to `STITCH_MAX_DEPTH` hops |
-| **Created (FRONTIER)** | `ingest/frontier.ts` `stageFrontierEdge` | a staged surface the graph can reach toward but not yet see, such as a hung hop from the hang sensor (ADR-226) |
-| **Updated (OBSERVED)** | `ingest/edges.ts` `upsertObservedEdge` | repeat span on an existing edge id; refreshes `lastObserved`, increments `callCount` and the signal block |
-| **OBSERVED → STALE** | `ingest.ts` `markStaleEdges` | `startStalenessLoop` tick (default 60s); per-edge-type thresholds (ADR-024); the transition is in place, the id stays the same |
-| **STALE → OBSERVED (resurrection)** | `ingest/edges.ts` `upsertObservedEdge` | implicit on the next span arrival; same edge id, attributes overwritten |
-| **FRONTIER → OBSERVED** | `ingest/frontier.ts` `promoteFrontierEdges` | only via promotion; never standalone |
-| **Retired (rewrite-on-promote)** | `ingest.ts` `rewireFrontierEdges` / `rebuildEdge` | edges incident to a promoted FrontierNode are dropped and rebuilt under the typed-node id, provenance carried forward (ADR-068) |
-| **Retired (ghost cleanup)** | `extract/retire.ts` | source file edited or removed; EXTRACTED edges keyed to the file are dropped, within the retiring pass's own source (ADR-233) |
+| **Created (OBSERVED)** | `ingest.ts` `upsertObservedEdge` | OTel cross-service span; both endpoints must exist (returns null otherwise: see #134) |
+| **Created (INFERRED)** | `ingest.ts` `upsertInferredEdge` | trace stitcher, depth ≤ 2 from an error span |
+| **Created (FRONTIER)** | `ingest.ts` `upsertFrontierEdge` | OTel peer host doesn't match any known node |
+| **Updated (OBSERVED)** | `ingest.ts` `upsertObservedEdge` | repeat span on existing edge id; refreshes `lastObserved`, increments `callCount` |
+| **OBSERVED → STALE** | `ingest.ts` `markStaleEdges` | background `setInterval` (default 60s); per-edge-type thresholds (ADR-024); transition is in place: id stays the same |
+| **STALE → OBSERVED (resurrection)** | `ingest.ts` `upsertObservedEdge` | implicit on next span arrival; same edge id, attributes overwritten |
+| **FRONTIER → OBSERVED** | `ingest.ts` `rebuildEdge` (during promotion) | only via FrontierNode promotion; never standalone |
+| **Retired (rewrite-on-promote)** | `ingest.ts` `rewireFrontierEdges` | edges incident to a promoted FrontierNode are dropped and rebuilt under the typed-node id |
+| **Retired (ghost cleanup)** | `watch.ts` (queued under #140) | source file edited or removed; EXTRACTED edges keyed to the file are dropped, within the retiring pass's own source (ADR-233) |
 
 ## Transition rules (binding)
 
@@ -79,9 +78,9 @@ FrontierNode promotion is **atomic per node**: a FrontierNode never persists in 
 
   On main, the resurrected edge's `confidence` is re-graded from its signal block (ADR-066), not set to `1.0`; the contract test asserts it lands above STALE's 0.3 floor (`packages/core/src/ingest/edges.ts:137`, `packages/core/test/audits/contracts.test.ts:576-580`).
 
-- **FRONTIER → OBSERVED only via promotion.** A FRONTIER edge cannot become OBSERVED in isolation. It transitions only when its FrontierNode endpoint resolves to a typed node and the edge is rebuilt under the typed-node id. The provenance is upgraded during the rebuild because the call certainty was always there; only the target identity was unknown.
+- **FRONTIER → OBSERVED only via promotion.** A FRONTIER edge cannot become OBSERVED in isolation. It transitions only when its FrontierNode endpoint resolves to a typed node and the edge is rebuilt under the typed-node id. The provenance is upgraded during the rebuild because the call certainty was always there, only the target identity was unknown.
 
-  On main, FrontierNode promotion carries each edge's provenance forward (an OBSERVED edge to a FrontierNode is rebuilt as OBSERVED, ADR-068; `packages/core/src/ingest.ts:536-560`). FRONTIER-provenance edges come only from `stageFrontierEdge`, and `promoteFrontierEdges` graduates one by dropping it once an OBSERVED edge with the same source, target and type exists (`packages/core/src/ingest/frontier.ts:27-57`).
+  On main, FrontierNode promotion carries each edge's provenance forward (an OBSERVED edge to a FrontierNode is rebuilt as OBSERVED, ADR-068; `packages/core/src/ingest.ts:536-560`). A FRONTIER-provenance edge graduates when `promoteFrontierEdges` drops it once an OBSERVED edge with the same source, target and type exists (`packages/core/src/ingest/frontier.ts:47-57`).
 
 - **EXTRACTED never decays.** EXTRACTED edges either exist (the static analyzer found them) or they don't. They have no `lastObserved` and don't participate in the staleness loop.
 
@@ -93,7 +92,7 @@ FrontierNode promotion is **atomic per node**: a FrontierNode never persists in 
 
 - **INFERRED never transitions.** INFERRED edges live until either (a) ghost cleanup retires them when their underlying static evidence is gone, or (b) an OBSERVED edge for the same node pair lands and traversal preference makes them invisible. They don't decay on a clock.
 
-- **No backward transitions for FrontierNode.** A typed node never reverts to FrontierNode. If OTel later observes a peer that matches no known node, a *new* FrontierNode is created; the old typed node is unaffected.
+- **No backward transitions for FrontierNode.** A typed node never reverts to FrontierNode. If OTel later observes a peer that matches no known node, a *new* FrontierNode is created: the old typed node is unaffected.
 
 ## The mutation path branches on provenance — the kernel gate (ADR-093 / ADR-094)
 
@@ -104,7 +103,7 @@ On top of the authority table above, the kernel routes a mutation by its incomin
 
 This adds a gate *before* the `FRONTIER → OBSERVED` transition already in the edge table; it does not change any settled transition. Mutation authority stays locked to `ingest.ts` and `extract/*`: the proposal channel writes FRONTIER through `ingest.ts` (`upsertFrontierEdge`), and the gate is a read-only evaluation over the proposed graph before promotion.
 
-On main, no policy gate runs before a FRONTIER edge graduates: `promoteFrontierEdges` drops a staged FRONTIER edge as soon as its OBSERVED twin exists, with no evaluation, no refusal path and no observation-window cull (`packages/core/src/ingest/frontier.ts:47-57`, called from `packages/core/src/hang-sensor.ts:59`). There is no `upsertFrontierEdge`; the hang sensor writes FRONTIER edges to the live graph through `stageFrontierEdge` (`hang-sensor.ts:44`). The sandbox candidate assessment stages and promotes FRONTIER edges on in-memory copies only (`extract/candidate-stage.ts`).
+On main, no policy gate runs before a FRONTIER edge graduates: `promoteFrontierEdges` drops a staged FRONTIER edge as soon as its OBSERVED twin exists, with no evaluation, no refusal path and no observation-window cull (`packages/core/src/ingest/frontier.ts:47-57`, called from `packages/core/src/hang-sensor.ts:59`). The hang sensor writes FRONTIER edges to the live graph through `stageFrontierEdge` (`hang-sensor.ts:44`); the sandbox candidate assessment stages them on in-memory copies only (`extract/candidate-stage.ts`).
 
 ## Idempotency
 
@@ -112,18 +111,20 @@ Every creation path is idempotent. Re-running the same producer with the same in
 
 ## Atomicity
 
-Each lifecycle operation is synchronous within a single call to its owner function. Node's single-threaded event loop guarantees no partial transition is observable to a concurrent reader. Multi-process ingest is not a concern at current scale; if it becomes one (for example with eBPF ingest), atomicity gets its own ADR.
+Each lifecycle operation is synchronous within a single call to its owner function. Node's single-threaded event loop guarantees no partial transition is observable to a concurrent reader. Multi-process ingest is not a concern at MVP scale; if it becomes one (post-v1.0 / post-eBPF), atomicity gets its own ADR.
 
 ## Enforcement
 
 `packages/core/test/audits/contracts.test.ts` includes:
 
-- A scan asserting no graph-mutation method (`addNode`, `addEdge`, `addEdgeWithKey`, `addDirectedEdge*`, `dropNode`, `dropEdge`, `replaceEdgeAttributes`, `replaceNodeAttributes`, `mergeEdgeAttributes`, `mergeNodeAttributes`) is called on `graph` or `g` from outside `packages/core/src/ingest.ts`, `packages/core/src/ingest/` and `packages/core/src/extract/`, and a second scan that `packages/mcp/src` never mutates the graph.
+- A scan asserting no graph-mutation method (`addNode`, `addEdge*`, `dropNode`, `dropEdge`, `replaceEdgeAttributes`, `replaceNodeAttributes`) is called from outside `packages/core/src/ingest.ts` and `packages/core/src/extract/`.
 - A round-trip test for STALE → OBSERVED resurrection on a single edge id.
-- A round-trip test for FrontierNode promotion preserving provenance (ADR-068).
+- A round-trip test for FRONTIER → OBSERVED on FrontierNode promotion.
+
+  On main, that test asserts FrontierNode promotion preserves provenance (ADR-030 + ADR-068) (`packages/core/test/audits/contracts.test.ts:585`).
 
 ## Rationale
 
-Each transition lives inside ingest or extract. This contract says who owns which one. The schema growth-vs-shape contract and every producer and consumer depend on the lifecycle being explicit; without it, "auto-create" has no definition and the merge rule gets re-argued each time.
+Lifecycle was correct but invisible: each transition lived inside `ingest.ts` or `extract/` with no document specifying who owned what. Contract #4 (schema growth vs shape) and every producer / consumer rebuild from v0.2.1 onward depends on the lifecycle being explicit. Without it, v0.2.2's OTel rebuild can't define what "auto-create" means without re-litigating the merge rule.
 
 Full rationale and historical context: [ADR-030](../decisions.md#adr-030--node-and-edge-lifecycle).

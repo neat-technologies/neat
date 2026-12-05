@@ -20,11 +20,13 @@ Default project: `<scanPath>/neat-out/graph.json` per ADR-017.
 
 Named projects: `~/.neat/projects/<name>/graph.json` per ADR-026.
 
-On main, a named project's snapshot is `<name>.json` in the same `neat-out/` directory, with its sidecars named `errors.<name>.ndjson`, `stale-events.<name>.ndjson` and so on (`pathsForProject`, `packages/core/src/projects.ts:34-56`).
+On main, a named project's snapshot is `<name>.json` in the same `neat-out/` directory, with sidecars named `errors.<name>.ndjson`, `stale-events.<name>.ndjson` and so on (`pathsForProject`, `packages/core/src/projects.ts:34-56`).
 
 ## Schema versioning
 
-`SCHEMA_VERSION = 12` today. Migration chain:
+`SCHEMA_VERSION = 11` today. Migration chain:
+
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
 
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
@@ -36,15 +38,14 @@ On main, a named project's snapshot is `<name>.json` in the same `neat-out/` dir
 - **v8 → v9** keyed a networked DatabaseNode on engine and host (ADR-276). `migrateV8ToV9` re-keys every `database:<host>` node to `database:<engine>:<host>` and re-points its edges.
 - **v9 → v10** added `declaredBy` to every static node and EXTRACTED edge (#1729, #1698 slice zero). `migrateV9ToV10` seeds each FileNode's `declaredBy` from its ADR-233 `source`, the one owner a v9 snapshot records. Every other element's declarers stay absent, which reads as unknown, until the next pass that names a source stamps them.
 - **v10 → v11** put the environment on runtime evidence instead of on a service's identity (ADR-280). `migrateV10ToV11` folds each env-tagged OTel ServiceNode twin into the extracted ServiceNode of the same name (case-insensitive), re-pointing its OBSERVED, INFERRED and STALE edges and re-keying them with the twin's normalised environment (`OBSERVED@<env>`), merging into an edge already at that id (counters add, the later `lastObserved` wins). An OTel-only ServiceNode whose `env` is not normalised moves to its normalised id. Every other edge keeps its id: an OBSERVED edge with no environment is already the `unknown` edge. Idempotent. Incidents are not rewritten; one with no `env` reads as `unknown` ([env-dimension.md](./env-dimension.md) §5).
-- **v11 → v12** added `AgentSessionNode` to the node union and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287). The v12 wire format is a superset of v11, so `migrateV11ToV12` is a version-only bump; the session ingest mints both when recording is on.
 
 **Schema growth (ADR-031) does not bump the version.** Adding optional fields → snapshot regenerates, version stays. Only **shape changes** bump the version. Each shape change adds a `migrate_vN_to_vN+1` function and bumps the constant.
 
 ## Forward-only migrations
 
-Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code. That is intentional.
+Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code: intentional.
 
-That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and merged; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. An exact-equality version check would make every bump turn every published CLI's `sync --to` into a 400 until the user upgraded (#1307).
+That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and merged; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
 
 ## Credential scrub on load
 
@@ -52,7 +53,9 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 
 ## Lifecycle
 
-- **Loaded once at startup.** `loadGraphFromDisk` runs in `server.ts` / `watch.ts` boot, and in `daemon.ts` per project slot.
+- **Loaded once at startup.** `loadGraphFromDisk` runs in `server.ts` / `watch.ts` boot.
+
+  On main, `daemon.ts` also loads each project slot's snapshot (`packages/core/src/daemon.ts:637`).
 - **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
 
 Nothing else reads `graph.json` per Rule 6.

@@ -1,6 +1,6 @@
 ---
 name: mcp-tools
-description: MCP tool surface. Manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
+description: MCP tool surface — manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
 governs:
   - "packages/mcp/src/**"
 adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287]
@@ -13,11 +13,13 @@ Governs `packages/mcp/src/`. Tools call REST against `NEAT_CORE_URL`; never read
 
 ## Tool surface (manifest-driven)
 
-The registered tool set is whatever `MCP_TOOL_NAMES` exports from `@neat.is/types` (`packages/types/src/mcp-tools.ts`). One manifest, every surface: the MCP server registration and the contracts audit both derive from it, so they never disagree about what tools exist. Adding or renaming a tool is a single edit in that file; the count is not locked here.
+The registered tool set is whatever `MCP_TOOL_NAMES` exports from `@neat.is/types`. One manifest, every surface: the MCP server registration and the contracts audit both derive from it, so they never disagree about what tools exist. Adding or renaming a tool is a single edit in that file; the count is not locked here.
 
 **Lean session and tool families (opt-in, #1610, #1675, #1694).** Switches keep a session's setup small and identical from one session to the next. The default surface is the manifest minus any opt-in family.
 
-- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, gate, ops, extend, connectors), and the family map `TOOL_FAMILIES` in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security, gate) without extend, connectors, or ops; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
+- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, extend, connectors, ops), and a family map in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security) without extend, connectors, or ops; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
+
+  On main, the families also include `gate`, which is on by default and part of `core` (`TOOL_FAMILIES`, `packages/mcp/src/session-surface.ts:36-79`).
 - A family left out of the default set is opt-in: its tools are hidden unless named (or with `all`), so the per-turn tool schema stays flat as the surface grows. `ops` is such a family (the read-only operational tools below).
 - `NEAT_SESSION_LEAD=0` keeps the server `instructions` to the static protocol. The ADR-260 session-start lead is neither read nor prepended, so the instructions are byte-identical across sessions and a client's prompt cache can reuse them. A live incident still reaches the agent through the search hook's incident-loud note, the monitor and `ask`.
 
@@ -65,9 +67,9 @@ This tool lands with the #1885 code PR. `check_conditions` is the agent's one ca
 ## Three-part response (issue #143)
 
 ```
-{NL paragraph: what was found, why it matters}
+{NL paragraph — what was found, why it matters}
 
-{structured block: typed payload, formatted}
+{structured block — typed payload, formatted}
 
 confidence: X.XX · provenance: OBSERVED|EXTRACTED|...
 ```
@@ -92,13 +94,15 @@ Every tool calls the daemon's REST API via `client.ts`. No `graph.json` reads.
 
 ## Profile resolution and remote mode (ADR-102)
 
-The base URL the tools call is the selected **profile's** `endpoint`, the one seam shared with the CLI ([`client-profiles.md`](./client-profiles.md)). The MCP server resolves it (`packages/mcp/src/base-url.ts`) by precedence: `NEAT_CORE_URL` (+ `NEAT_AUTH_TOKEN`; `NEAT_API_URL` honored as alias) → the cwd's registered project and its daemon discovery record → for an unregistered cwd, the nearest `neat-out/daemon.json` walking up from cwd → the loopback default `http://localhost:8080`. Resolution never throws: a missing, malformed, or `status:"stopped"` daemon record falls through to the next level.
+The base URL the tools call is the selected **profile's** `endpoint`: the one seam shared with the CLI and the GUI ([`client-profiles.md`](./client-profiles.md)). The MCP server resolves it (`packages/mcp/src/base-url.ts`) by precedence: `NEAT_CORE_URL` (+ `NEAT_AUTH_TOKEN`; `NEAT_API_URL` honored as alias) → the nearest `neat-out/daemon.json` walking up from cwd → the loopback default. Resolution never throws: a missing, malformed, or `status:"stopped"` daemon record falls through to the next level.
+
+On main, `base-url.ts` checks the cwd's registered project and its daemon discovery record before walking up to `neat-out/daemon.json`, which it does only for an unregistered cwd (`packages/mcp/src/base-url.ts:1-30`). The GUI is superseded by ADR-289: there is no local web UI.
 
 A profile may point at a local per-project daemon or a hosted one, so an agent can be pinned at a hosted daemon and run the read/OBSERVED tool surface against production data. The read tools are profile-routable; the `/neat extend` operative tools mutate the local filesystem and stay local-only.
 
 ## Startup endpoint validation (#1069)
 
-Resolution never throws, but the URL it lands on can still be the wrong server: outside any NEAT project, with no `NEAT_CORE_URL`, resolution falls back to `http://localhost:8080`, and if another service happens to hold that port, the tools would silently query it and hand the agent an opaque HTML/404 on every call. So once, at boot (before the MCP handshake), the server probes the resolved URL's `/health`, NEAT's identity signal: `{ ok: true, uptimeMs, … }` JSON, mounted ahead of every project route so a real daemon never 404s it ([`rest-api.md`](./rest-api.md), #343). Three outcomes:
+Resolution never throws, but the URL it lands on can still be the wrong server: outside any NEAT project, with no `NEAT_CORE_URL`, resolution falls back to `http://localhost:8080`, and if another service happens to hold that port, the tools would silently query it and hand the agent an opaque HTML/404 on every call. So once, at boot (before the MCP handshake), the server probes the resolved URL's `/health`: NEAT's identity signal, `{ ok: true, uptimeMs, … }` JSON, mounted ahead of every project route so a real daemon never 404s it ([`rest-api.md`](./rest-api.md), #343). Three outcomes:
 
 - **NEAT**: `/health` answered with that shape → start normally. The happy path costs one extra loopback GET.
 - **foreign**: a real HTTP response that is definitively not NEAT (HTML, a 404, some other JSON) → the server prints an actionable error naming the URL, the resolution source, and the fix (run from inside a NEAT project, or set `NEAT_CORE_URL`), then exits non-zero. A fast, legible failure beats a confusing 404 on every tool call.
@@ -110,7 +114,7 @@ Resolution never throws, but the URL it lands on can still be the wrong server: 
 
 ## Project scoping
 
-Optional `project?: string`, defaulting to `'default'` per ADR-026 (`tools/shared.ts`), which a per-project daemon maps to its one project. Multi-project routing happens at REST.
+Optional `project?: string`, defaulting to `'default'` per ADR-026. Multi-project routing happens at REST.
 
 ## No demo-name hardcoding
 
@@ -118,11 +122,11 @@ Optional `project?: string`, defaulting to `'default'` per ADR-026 (`tools/share
 
 ## `semantic_search`
 
-Tool description reflects the ADR-025 embedder chain (Ollama `nomic-embed-text` → in-process MiniLM → substring), not "keyword search."
+Tool description reflects the ADR-025 embedder chain (Ollama → MiniLM → substring), not "keyword search."
 
 ## `ask` — the plain-language door (ADR-198)
 
-`ask` is the front door: one natural-language `question`, one compact provenance-tagged answer. It exists so an agent does not have to know *which* structured tool or the *exact node id* before it can reach the graph. That prerequisite is what pushes an agent to grep instead. `ask` calls `GET /graph/ask?q=…`; the core resolves the question to nodes (token/label overlap + the `semantic_search` embedder against node labels) and routes it to the traversals that already exist (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), leading with `get_root_cause`'s navigation when the question is root-cause-shaped. It is deterministic: the engine calls no LLM ([`llm-policy.md`](./llm-policy.md)); the agent that calls `ask` is the only model. The response routes through `formatToolResponse` like every tool: the compact answer is the summary, the composed sections are the block, and the footer carries the aggregate confidence + provenance. The structured tools stay the right reach when a node id is already in hand and only one traversal is wanted.
+`ask` is the front door: one natural-language `question`, one compact provenance-tagged answer. It exists so an agent does not have to know *which* structured tool or the *exact node id* before it can reach the graph: that prerequisite is what pushes an agent to grep instead. `ask` calls `GET /graph/ask?q=…`; the core resolves the question to nodes (token/label overlap + the `semantic_search` embedder against node labels) and routes it to the traversals that already exist (root cause, dependencies, observed runtime calls, incidents, divergences, blast radius), leading with `get_root_cause`'s navigation when the question is root-cause-shaped. Deterministic: the engine calls no LLM ([`llm-policy.md`](./llm-policy.md)); the agent that calls `ask` is the only model. The response routes through `formatToolResponse` like every tool: the compact answer is the summary, the composed sections are the block, and the footer carries the aggregate confidence + provenance. The structured tools stay the right reach when a node id is already in hand and only one traversal is wanted.
 
 A broad opening question that names no entity ("give me an overview", "any divergences?", "recent incidents") is answered graph-wide rather than dead-ending: `overview` returns a system summary, `divergence` runs the divergence query over the whole graph, `incidents` aggregates the incident store across all nodes. A subject-less **failure** question (`root-cause` with no entity named, e.g. "what is failing right now and why?", the most natural on-call opener and the one the `## neat` directive sends through `ask`) answers graph-wide too: the ranked incident store, leading with the top culprit and pointing at `investigate` for its card, instead of dead-ending on a node it never named. The ranking is core's incident lead (ADR-264, `incident-lead.ts`, `GET /incidents/lead`), the same one the MCP session-start lead (ADR-260) and the search hook read, so every surface names the same culprit. It ranks by onset, before volume: a node whose incidents started or rose sharply in the recent window leads, and steady-state noise sits below it. A traffic source is never a culprit, and root cause never names one as the load origin (the same predicate, `traffic-source.ts`). That is a node no runtime edge calls and that consumes from no queue, with at least as many errors on its outbound calls as incidents of its own, such as a load generator. It is listed apart, naming the callees whose calls failed. The remaining intents (dependencies / blast-radius / observed) need a subject and return naming guidance when none resolves. The result carries an optional `scope` (`'node'` | `'global'`) recording which path answered; `sections` / `primaryNode` are unchanged, so the shape stays back-compatible.
 
@@ -130,20 +134,22 @@ A broad opening question that names no entity ("give me an overview", "any diver
 
 `investigate` is the obvious entry tool for a failing, slow, or crashing system. It takes a `target` (a service name, a symptom, or a node id) and returns the composed incident card (the ADR-244 pull side) for the node it resolves, so the entry point to incident work does not require a node id in hand. It exists because, under Claude Code's deferred MCP tools, the agent's first impression is the server `instructions` and the tool names/descriptions it searches; a tool literally named `investigate` and described as the first call is what an SRE agent's search lands on, and it leads to the composed card in one call rather than losing the comparison to `kubectl get pods`.
 
-Resolution stays on the MCP surface, with no new core route. The card route (`GET /graph/incident-card/:nodeId`, ADR-221/244) already composes a card for any node, including one with no recorded incident, so `investigate` only adds name→node resolution in front of it:
+Resolution stays on the MCP surface: no new core route. The card route (`GET /graph/incident-card/:nodeId`, ADR-221/244) already composes a card for any node, including one with no recorded incident, so `investigate` only adds name→node resolution in front of it:
 
 1. a `target` that already matches a node id (`<kind>:…`) composes that node's card directly;
-2. a bare name is tried as `service:<name>`, the common operations case, and a service with no incident still returns its composed card (ADR-244), so only a genuinely absent service node falls through;
+2. a bare name is tried as `service:<name>`: the common operations case, and a service with no incident still returns its composed card (ADR-244), so only a genuinely absent service node falls through;
 3. on that miss, the same `/search` that backs `semantic_search` resolves the best-matching node, and the card names what it resolved to plus the next matches, so a wrong top match costs one re-aim rather than a dead end back to the shell.
 4. a text match can be any node: a generated proto file, a UI component, an idle deployment. So when the project has failing nodes (the incident lead's `ranked`, ADR-264), a failing node among the top four matches wins. That includes the service of a failing file or symbol. If none of them is failing, the target named no failure NEAT can see. The card is then composed for the lead culprit, and the card says so, naming the closest text match and the other failing nodes (#1481). With no failing node in the project, step 3 stands.
 
-`investigate` and `get_incident_card` share one renderer (`composeCardResponse` in `tools/investigation.ts`), so the work order reads identically however the agent reached the node; `get_incident_card` remains the exact-node-id form (and the push side's `?errorId=` pin). The tool is read-only: it composes from the daemon's graph over REST like every other graph tool, and the no-graph-mutation invariant holds.
+`investigate` and `get_incident_card` share one renderer (`composeCardResponse` in `tools.ts`), so the work order reads identically however the agent reached the node; `get_incident_card` remains the exact-node-id form (and the push side's `?errorId=` pin). The tool is read-only: it composes from the daemon's graph over REST like every other graph tool, and the no-graph-mutation invariant holds.
+
+On main, `composeCardResponse` is in `packages/mcp/src/tools/investigation.ts:162`.
 
 ## Hosted connector control (ADR-228)
 
-Four tools (`neat_list_connectable`, `neat_connect`, `neat_connection_status`, `neat_disconnect`) let an agent connect a provider to its hosted project headlessly, the point of the bring-your-own-token path (an agent has no browser to complete an OAuth redirect). They are the **only** tools that call the **control plane**, not the daemon: base `NEAT_CP_URL`, authenticated by the durable NEAT API key `NEAT_API_KEY` (`neat_pat_…`, org-scoped, minted from a browser session; durable-api-key design). Every other tool still calls the daemon at the selected profile's endpoint per the sections above; this is the documented exception to "REST-only against `NEAT_CORE_URL`".
+Four tools (`neat_list_connectable`, `neat_connect`, `neat_connection_status`, `neat_disconnect`) let an agent connect a provider to its hosted project headlessly, the point of the bring-your-own-token path (an agent has no browser to complete an OAuth redirect). They are the **only** tools that call the **control plane**, not the daemon: base `NEAT_CP_URL`, authenticated by the durable NEAT API key `NEAT_API_KEY` (`neat_pat_…`, org-scoped, minted from a browser session, durable-api-key design). Every other tool still calls the daemon at the selected profile's endpoint per the sections above; this is the documented exception to "REST-only against `NEAT_CORE_URL`".
 
-They map 1:1 onto the control plane's connect-broker routes (INFRA-ADR-009/010): `GET /me/connectable`, `POST` and `DELETE /me/projects/:id/connections/:provider`, `GET /me/projects/:id/connections`. Project scope for the three project-scoped tools resolves from `NEAT_CP_PROJECT_ID`, or, when unset, the sole project on `GET /me`; an account with several projects and no `NEAT_CP_PROJECT_ID` gets a clear error naming the fix, never a wrong guess. When `NEAT_CP_URL`/`NEAT_API_KEY` are unset the tools degrade to a plain "hosted connectors aren't configured" message rather than erroring, so a local-only MCP server still starts clean.
+They map 1:1 onto the control plane's connect-broker routes (INFRA-ADR-009/010): `GET /me/connectable`, `POST` and `DELETE /me/projects/:id/connections/:provider`, `GET /me/projects/:id/connections`. Project scope for the three project-scoped tools resolves from `NEAT_CP_PROJECT_ID`, or (when unset) the sole project on `GET /me`; an account with several projects and no `NEAT_CP_PROJECT_ID` gets a clear error naming the fix, never a wrong guess. When `NEAT_CP_URL`/`NEAT_API_KEY` are unset the tools degrade to a plain "hosted connectors aren't configured" message rather than erroring, so a local-only MCP server still starts clean.
 
 `neat_connect` and `neat_disconnect` **write**, but they write provider-connection state on the control plane (seal a credential, drop it), never the graph. The credential rides in as a tool argument, is sent only in the POST body, and is never logged or echoed back (the control plane returns a redacted view). These tools route through `formatToolResponse` like every other; connection state is operational, not a graph claim, so the footer reads `n/a · n/a`.
 

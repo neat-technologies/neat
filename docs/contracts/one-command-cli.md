@@ -1,18 +1,14 @@
 ---
 name: one-command-cli
-description: NEAT's CLI has a one-command shape. `neat <path>` orchestrates discovery + extraction + apply + daemon + summary in one verb. `neat deploy` emits substrate-appropriate artifacts. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`; loopback-only without one. OTLP honors the same bearer with `NEAT_OTEL_TOKEN` rotation. `.env.neat` keeps the localhost default and rides OTel SDK env precedence in production. `neat-out/` is appended to `.gitignore` automatically.
+description: NEAT's CLI reaches a one-command shape — `neat <path>` orchestrates discovery + extraction + apply + daemon + summary in one verb. `neat deploy` emits substrate-appropriate artifacts. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`; loopback-only without one. OTLP honors the same bearer with `NEAT_OTEL_TOKEN` rotation. `.env.neat` keeps the localhost default and rides OTel SDK env precedence in production. `neat-out/` is appended to `.gitignore` automatically.
 governs:
   - "packages/core/src/cli.ts"
-  - "packages/core/src/orchestrator.ts"
   - "packages/core/src/server.ts"
-  - "packages/core/src/auth.ts"
   - "packages/core/src/daemon.ts"
   - "packages/core/src/otel.ts"
   - "packages/core/src/otel-grpc.ts"
   - "packages/core/src/neatd.ts"
   - "packages/core/src/registry.ts"
-  - "packages/core/src/gitignore.ts"
-  - "packages/core/src/deploy/detect.ts"
   - "Dockerfile"
 adr: [ADR-073, ADR-046, ADR-047, ADR-049, ADR-051, ADR-052, ADR-058, ADR-063, ADR-069, ADR-070, ADR-231]
 enforcement: [lint, review]
@@ -20,7 +16,7 @@ enforcement: [lint, review]
 
 # One-command CLI + deployment + delegated auth contract
 
-Locks the shape of `neat <path>`, `neat deploy`, and the bearer-token boundary at the daemon.
+The first v0.3.8 contract. Locks the shape of `neat <path>`, `neat deploy`, and the bearer-token boundary at the daemon before the implementation bundles land in A1 / A2 / A3.
 
 Six sections, one rule each. Each maps to one of the six ADR-073 numbered decisions.
 
@@ -34,7 +30,7 @@ When the first positional argument resolves to a directory and does **not** matc
 4. Daemon spawn (per [`daemon.md`](./daemon.md)): `neatd start` if no daemon is already running.
 5. Summary block: what landed on disk, plus the OTel env-vars block the operator pastes into their deploy platform (matches §5 below).
 
-On main, `runOrchestrator` (`orchestrator.ts:1170-1340`) also writes the snapshot, the `.gitignore` entry (§6) and the project identity (`project-identity.md`) between steps 1 and 2, and step 4 spawns this project's own daemon (ADR-096) and polls its `/health`.
+   On main, `runOrchestrator` (`packages/core/src/orchestrator.ts:1170-1340`) also writes the snapshot, the `.gitignore` entry (§6) and the project identity between steps 1 and 2, and step 4 spawns this project's own daemon (ADR-096) and polls its `/health`.
 
 **Registration leaves other projects alone (ADR-231).** Step 2 registers this project as `active` and changes no other entry's status. Each project has its own daemon on its own ports (`project-daemon.md`), so step 4 for a second project starts a second daemon beside the first; nothing already running is paused, stopped, or re-pointed. `neat init` registers under the same rule. `paused` is a status an operator sets by name with `neat pause`, and a project paused that way stays paused through a sibling's run.
 
@@ -49,7 +45,9 @@ Defaults: instrument yes. Overrides:
 
 The removed `--open` / `--no-open` flags (ADR-289) are no longer parsed. A known flag like `--no-instrument` is stripped, so a bare `neat --no-instrument` still reaches the orchestrator; `--no-open` is not a known flag, so a bare `neat --no-open` is read as the command and exits 1 (`unknown command`). `neat <path> --no-open` runs the orchestrator on `<path>` and silently ignores the unrecognized `--no-open`.
 
-`npx neat.is <path>` is the documented shorthand. The `neat.is` package's bin shim requires `@neat.is/core`'s CLI, so it reaches the same orchestrator dispatch, with no second code path.
+`npx neat.is <path>` is the documented shorthand. It forwards through `@neat.is/cli`'s bin entry into the same orchestrator dispatch: no second code path.
+
+On main, there is no `@neat.is/cli`; the `neat.is` package's bin shim requires `@neat.is/core/dist/cli.cjs` (`packages/neat.is/bin/neat`).
 
 The orchestrator is **distinct from `neat init`**. `neat init` keeps its patch-by-default contract (ADR-046 §5): no manifest mutation without `--apply`. The orchestrator instruments unconditionally because the bare-`<path>` shape's intent is "make this work end-to-end", but by **attachment** (ADR-232): it adds a dependency and an env setting and never edits the user's source. Source-edit injection is a strictly-gated fallback that runs only under an explicit `--source-edit`, never automatically, and never on the front-door path.
 
@@ -65,6 +63,8 @@ Detection order:
 2. **Raw machine / systemd-aware host** (no Docker, `systemctl --version` resolves) → emit a `neatd.service` systemd unit running `neatd start --foreground` under a service user. `EnvironmentFile=/etc/neat/neatd.env` holds the token.
 3. **Fallback** (neither) → emit a single `docker run` snippet adaptable to the operator's substrate.
 
+   On main, `runDeploy` (`packages/core/src/deploy/detect.ts`) writes `docker-compose.neat.yml` for Docker and `neat.service` for systemd; the unit names no service user; and there is no `--otel-token` flag, so the printed block carries the generated token.
+
 Token generation: 32 bytes cryptographically random, base64url-encoded. Printed once. The artifact written to disk names the env-var but **never** embeds the token value.
 
 `neat deploy` also prints the OTel env-vars block ready to paste into the operator's application services:
@@ -77,8 +77,6 @@ OTEL_SERVICE_NAME=<service>
 
 The token in the printed block matches `NEAT_AUTH_TOKEN` unless `--otel-token <value>` overrides it (see §4).
 
-On main, `runDeploy` (`deploy/detect.ts`) writes `docker-compose.neat.yml` for Docker and `neat.service` for systemd; the unit names no service user; and there is no `--otel-token` flag, so the printed block always carries the generated token.
-
 ## 3. Auth at the daemon boundary is delegated via `NEAT_AUTH_TOKEN`
 
 The token is the daemon-side configuration surface. NEAT does not issue, rotate, or distribute it: that is the deploy platform's job.
@@ -86,6 +84,8 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 **`NEAT_AUTH_TOKEN` set:**
 
 - Middleware on the REST host requires `Authorization: Bearer <token>` on every request under `/api/*` and on the SSE stream at `/events`.
+
+  On main, `mountBearerAuth` requires the bearer on every route, not only `/api/*` and `/events`. It leaves open `/health`, `/healthz`, `/readyz` and `/api/config`, at the root and as `/projects/<project>/<probe>`, matched exactly (`packages/core/src/auth.ts:101-114`), and stands aside for routes marked `BEARER_DELEGATED` (the OTLP routes on the REST listener, the trigger streams). The response body is `{ "error": "unauthorized" }`.
 - Missing header → `401 Unauthorized` with a JSON error body.
 - Wrong token → `401`. Constant-time comparison only.
 - A browser read client (the hosted dashboard) carries the token via the same header, reading it from the `/api/config` negotiation surface (§3a).
@@ -93,15 +93,13 @@ The token is the daemon-side configuration surface. NEAT does not issue, rotate,
 - Mounted **before** any project router; no per-project bypass.
 - The read/write split is opt-in via `NEAT_PUBLIC_READ`: see §3a below.
 
-On main, `mountBearerAuth` (`auth.ts`) requires the bearer on every route, not only `/api/*` and `/events`. It leaves open, matched exactly, `/health`, `/healthz`, `/readyz` and `/api/config` at the root and as `/projects/<project>/<probe>` (`auth.ts:101-114`), and stands aside for routes marked `BEARER_DELEGATED`, which check their own bearer (the OTLP routes on the REST listener, the trigger streams). Missing or wrong token gets `401` with `{ "error": "unauthorized" }`. `NEAT_AUTH_PROXY=true` mounts no hook.
-
 **`NEAT_AUTH_TOKEN` unset:**
 
 - Daemon refuses to bind on any address other than `127.0.0.1`.
 - Setting any future bind-override env-var to a non-loopback value with no token → `neatd start` exits non-zero with: `NEAT_AUTH_TOKEN is required when binding outside loopback`.
-- Loopback-only binds remain unauthenticated. The laptop dev experience is unchanged.
 
-On main, the bind host comes from `HOST` (`resolveHost`, `daemon.ts:821-834`), which defaults to `127.0.0.1` with no token; `localhost`, `::1` and `::ffff:127.0.0.1` also count as loopback. A non-loopback bind with no token throws `BindAuthorityError` with `NEAT refuses to bind on a public interface without NEAT_AUTH_TOKEN set` (`auth.ts:38-51`), and `neatd start` exits non-zero on it.
+  On main, the bind host comes from `HOST` (`resolveHost`, `packages/core/src/daemon.ts:821-834`), which defaults to `127.0.0.1` with no token; `localhost`, `::1` and `::ffff:127.0.0.1` also count as loopback. The thrown error is `BindAuthorityError`: `NEAT refuses to bind on a public interface without NEAT_AUTH_TOKEN set` (`packages/core/src/auth.ts:38-51`).
+- Loopback-only binds remain unauthenticated. The laptop dev experience is unchanged.
 
 ## 3a. `NEAT_PUBLIC_READ` — read-anonymous, write-authenticated
 
@@ -111,9 +109,9 @@ Reference deployments (e.g. `try.neat.is`) want the daemon's graph reads publicl
 - Every other verb (`POST` / `PUT` / `PATCH` / `DELETE`) keeps the existing `401`-without-token treatment. Constant-time comparison still applies.
 - OTLP ingest at `:4318` (and `:4317` when opt-in) is **not** part of the split: that surface mounts its own middleware against `NEAT_AUTH_TOKEN` / `NEAT_OTEL_TOKEN` and stays gated unconditionally. Randoms can't push spans into a publicly readable reference daemon.
 - The bind-authority gate is unchanged. `NEAT_PUBLIC_READ=true` does **not** unlock public binding without a token: `NEAT_HOST=0.0.0.0` plus `NEAT_AUTH_TOKEN` unset still throws `BindAuthorityError`. Public-read enables anonymous reads on top of an already-bound, token-authorized daemon.
-- Default: `false`. Anything other than literal `'true'` or `'1'` reads as off. The laptop dev path and the existing reference-implementation auth posture are unchanged.
 
-On main, the bind-host variable is `HOST`, not `NEAT_HOST` (`daemon.ts:821-834`); `HOST=0.0.0.0` with no token throws `BindAuthorityError`.
+  On main, the bind-host variable is `HOST`, not `NEAT_HOST` (`packages/core/src/daemon.ts:821-834`).
+- Default: `false`. Anything other than literal `'true'` or `'1'` reads as off. The laptop dev path and the existing reference-implementation auth posture are unchanged.
 
 ### `/api/config` — the negotiation surface
 
@@ -166,19 +164,18 @@ Rules:
 
 ## Authority
 
-- `packages/core/src/cli.ts`: bare-path dispatch and the `neat deploy` verb.
-- `packages/core/src/orchestrator.ts`: the orchestrator's steps and the summary-block renderer.
-- `packages/core/src/auth.ts`: `assertBindAuthority`, `mountBearerAuth`, `readAuthEnv`.
-- `packages/core/src/server.ts` and `api.ts`: mount the bearer hook ahead of every route, and `/api/config`.
-- `packages/core/src/daemon.ts`: pre-bind validation (`NEAT_AUTH_TOKEN` vs bind address, `resolveHost`), OTLP bearer wiring.
+- `packages/core/src/cli.ts`: bare-path dispatch, `neat deploy` verb, summary-block renderer, `.gitignore` append composition.
+- `packages/core/src/server.ts`: bearer middleware on `/api/*` and `/events`.
+
+  On main, `mountBearerAuth`, `assertBindAuthority` and `readAuthEnv` live in `packages/core/src/auth.ts`, the orchestrator in `orchestrator.ts`, the `.gitignore` helper `ensureNeatOutIgnored` in `gitignore.ts`, and `neat deploy` in `deploy/detect.ts`.
+- `packages/core/src/daemon.ts`: pre-bind validation (`NEAT_AUTH_TOKEN` vs bind address), OTLP bearer wiring.
 - `packages/core/src/otel.ts` / `otel-grpc.ts`: `NEAT_OTEL_TOKEN` precedence at the receivers.
-- `packages/core/src/neatd.ts`: `neatd start` exit-code branch on `BindAuthorityError`.
-- `packages/core/src/gitignore.ts`: the `.gitignore` append helper both init paths call.
-- `packages/core/src/deploy/detect.ts`: substrate detection, token generation, the artifacts.
+- `packages/core/src/neatd.ts`: `neatd start` exit-code branch on the loopback-only refusal.
+- `packages/core/src/registry.ts`: the `.gitignore` append helper composes onto the existing init path.
 - `Dockerfile`: the deploy-image surface that `neat deploy`'s docker-compose snippet binds against.
 
 ## Enforcement
 
-`describe('ADR-073: one-command CLI + deployment-target + delegated auth')` in `packages/core/test/audits/contracts.test.ts`. Six families, one per section above; a row whose behavior has not landed stays an `it.todo`.
+`describe('ADR-073 — one-command CLI + deployment-target + delegated auth')` in `packages/core/test/audits/contracts.test.ts`. Assertions land alongside their implementing PRs; pre-implementation rows surface as `it.todo`. Six families, one per section above.
 
 Full rationale: [ADR-073](../decisions.md#adr-073--one-command-cli-neat-deploy-and-delegated-auth-at-the-daemon-boundary).

@@ -4,14 +4,14 @@ description: "NEAT holds no LLM API key and makes no LLM call on any user-facing
 governs:
   - "packages/core/**"
   - "packages/mcp/**"
-  - "packages/instrumentation-registry/**"
+  - "packages/instrumentation-registry/scripts/**"
 adr: [ADR-084, ADR-086]
 enforcement: [review]
 ---
 
 # LLM usage policy contract
 
-NEAT's substrate is deterministic, fast, privacy-clean, and reproducible. LLMs operate only where the tradeoffs are positive and never as the author of NEAT's own substrate. Under ADR-086 there is no internal post-hoc validator, and NEAT holds no LLM key.
+NEAT's substrate is deterministic, fast, privacy-clean, and reproducible. LLMs operate only where the tradeoffs are positive and never as the author of NEAT's own substrate. This contract reflects ADR-086's correction: the internal post-hoc validator is dropped, and NEAT holds no LLM key.
 
 ## 1. NEAT holds no LLM API key
 
@@ -24,9 +24,9 @@ LLMs are never invoked at `neat init` / `neat sync` time as a code generator, ne
 ## 3. Two approved LLM use cases, both off the substrate
 
 1. **Offline registry refresh.** The monthly batch job updating `@neat.is/instrumentation-registry` queries an LLM with public package + version metadata. A maintainer reviews and accepts every proposed entry before publish. The LLM sees public metadata only, never user code.
+2. **Agent reasoning over the extend tools.** Inside the user's already-trusted agent session, the agent's own model reasons about novel libraries and proposes instrumentation. The user confirms via `neat_dry_run_extension` before any write. NEAT exposes data + write primitives; it supplies no model.
 
    On main, no scheduled job runs this refresh (instrumentation-registry.md §6).
-2. **Agent reasoning over the extend tools.** Inside the user's already-trusted agent session, the agent's own model reasons about novel libraries and proposes instrumentation. The user confirms via `neat_dry_run_extension` (`packages/mcp/src/tools/instrumentation.ts`) before any write. NEAT exposes data + write primitives; it supplies no model.
 
 ## 4. No LLM-authored code reaches a user repo without confirmation
 
