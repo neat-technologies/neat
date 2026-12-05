@@ -34,7 +34,9 @@ repository:
 }
 ```
 
-The other per-entry status is `syncing`. Only `ready` carries a SHA. A consumer
+The other per-entry status is `syncing`. Only `ready` carries a SHA. On a ref
+view's own entry (`?ref=<key>`, ref-views.md §5.4) a `ready` entry also carries
+`state` (`commit` or `worktree`) and, for a worktree, its `dirtyDigest`. A consumer
 reads the entry for the repository it was dispatched for and requires `ready`
 and an exact commit match before model spend. A missing entry, an empty list,
 or an older daemon without the field is unverified. One repository's status
