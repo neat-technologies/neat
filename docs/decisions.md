@@ -6,18 +6,18 @@ Forward-looking framing applies (comms-voice contract).
 
 The public record starts at ADR-076. ADR-001 through ADR-075 were written before NEAT was open-sourced and aren't published here. Where a contract or a later ADR cites one of them, the rule it settled is stated in full in the contract under `docs/contracts/`, which is the binding form; the citation names where the rule came from, and the contract is what to read.
 
-**Research and experiment first; write the ADR second.** An ADR records a decision whose evidence already holds — every measurement, benchmark figure, and claim about how the system behaves that motivates the decision must be reproduced and verified (run the experiment, read the code, check the data) before it is written here. An ADR is not a hypothesis or a plan. When a supporting claim can't yet be verified, the honest entry states what was tested and what remains open rather than asserting the unverified; where a figure is load-bearing, cite how it was reproduced. (ADR-210 illustrates the cost of skipping this: a benchmark figure that motivated it was later corrected in #1067.)
+**Research and experiment first; write the ADR second.** An ADR records a decision whose evidence already holds: every measurement, benchmark figure, and claim about how the system behaves that motivates the decision must be reproduced and verified (run the experiment, read the code, check the data) before it is written here. An ADR is not a hypothesis or a plan. When a supporting claim can't yet be verified, the honest entry states what was tested and what remains open rather than asserting the unverified; where a figure is load-bearing, cite how it was reproduced. (ADR-210 illustrates the cost of skipping this: a benchmark figure that motivated it was later corrected in #1067.)
 
 ---
 
 ## ADR-076 — OTLP routing via project-scoped URLs
 
-**Status:** Accepted. Lands in v0.4.4.
+**Status:** Accepted. Lands in v0.4.4. ADR-183 keeps the bare `/v1/traces` route mounted.
 **Contract:** `docs/contracts/otlp-routing.md`
 
 ### Context
 
-The v0.4.x OTLP receiver dispatches spans to projects via a `service.name` heuristic that ADR-072 token-aware-matches against project basenames. The shape works for flat repositories where the project name and the single service name coincide. Multi-service monorepos and nested-app shapes ask routing decisions of `service.name` that the OTel data model does not promise — `service.name` describes the emitter, not the routing target.
+The v0.4.x OTLP receiver dispatches spans to projects via a `service.name` heuristic that ADR-072 token-aware-matches against project basenames. The shape works for flat repositories where the project name and the single service name coincide. Multi-service monorepos and nested-app shapes ask routing decisions of `service.name` that the OTel data model does not promise: `service.name` describes the emitter, not the routing target.
 
 ### Decision
 
@@ -27,6 +27,8 @@ OTLP ingest gains a two-step routing model:
 2. **`service.name` identifies the ServiceNode.** Inside the URL-resolved project's graph, the span attaches to `service:<resource.service.name>`. Missing ServiceNodes auto-create per ADR-033.
 
 The legacy `/v1/traces` route remains available for backwards-compatibility with v0.4.x deployments; first invocation per service.name logs a deprecation pointing operators at the project-scoped URL. Slated for retirement in v0.6.0.
+
+On main, the bare `/v1/traces` route is still mounted and routes by `service.name`, with the once-per-service deprecation warning (`packages/core/src/otel.ts:1036`); ADR-183 keeps it.
 
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is what generated templates write (not the base `OTEL_EXPORTER_OTLP_ENDPOINT`), so the trace exporter uses the project-scoped URL verbatim per OTel spec.
 
@@ -58,13 +60,15 @@ Two refinements land in v0.4.4:
 
 The installer's classification pipeline:
 
-1. **Lib-only check** — no resolvable entry point → `lib-only`, halt
-2. **Framework detection** — Next / Remix / SvelteKit / Nuxt / Astro / vanilla Node
-3. **Runtime-kind detection** — Node / browser-bundle (Vite without server framework) / react-native (Expo or RN deps)
-4. **Hook-file detection** — does the framework-expected hook file already exist?
-5. **Outcome** — `instrumented` (write the hook) / `already-instrumented` (hook exists) / `browser-bundle` / `react-native` / `lib-only`
+1. **Lib-only check**, no resolvable entry point → `lib-only`, halt
+2. **Framework detection**: Next / Remix / SvelteKit / Nuxt / Astro / vanilla Node
+3. **Runtime-kind detection**: Node / browser-bundle (Vite without server framework) / react-native (Expo or RN deps)
+4. **Hook-file detection**: does the framework-expected hook file already exist?
+5. **Outcome**: `instrumented` (write the hook) / `already-instrumented` (hook exists) / `browser-bundle` / `react-native` / `lib-only`
 
 Browser-bundle and react-native packages bucket as their own outcome with no file writes. The orchestrator summary names every skipped package and the reason.
+
+On main, `ApplyOutcome` also carries `failed` and the out-of-scope runtimes `bun`, `deno`, `cloudflare-workers` and `electron`, each with no writes (`packages/core/src/installers/shared.ts:107`), and `already-instrumented` is returned when the plan has nothing left to write (`installers/javascript.ts:1709`).
 
 ### Consequences
 
@@ -105,6 +109,8 @@ new NodeSDK({
 
 The Next.js variants follow the same shape inside `instrumentation.node.{ts,js}`. `OTEL_SERVICE_NAME` carries the ServiceNode id; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` carries the project-scoped URL per ADR-076. Both are placeholder-substituted at apply time.
 
+On main, the endpoint is resolved before the `||=` default: an explicit OTLP env var wins, then `neat-out/daemon.json` found by walking up from the cwd (`packages/core/src/installers/templates.ts:86`); the array is built as `const instrumentations = [getNodeAutoInstrumentations()]` and the SDK setup is wrapped so a missing OTel package degrades to running without tracing.
+
 Non-bundled instrumentations (Prisma via `@prisma/instrumentation`, OpenAI via `@traceloop/instrumentation-openai`, etc.) compose into the `instrumentations: [...]` array. The `/neat extend` skill (ADR-081) is the canonical surface for adding them.
 
 `dotenv` drops from the installer's added-deps list. The generated code no longer needs it.
@@ -112,7 +118,7 @@ Non-bundled instrumentations (Prisma via `@prisma/instrumentation`, OpenAI via `
 ### Consequences
 
 - Templates survive every common JS bundler.
-- Operator overrides via deploy-platform env vars work seamlessly (the `||=` idiom yields to a pre-set env value).
+- Operator overrides via deploy-platform env vars work (the `||=` idiom yields to a pre-set env value).
 - Adding non-bundled instrumentations becomes a structural composition into the SDK construction, not a separate parallel file.
 - `.env.neat` remains emitted as documentation but stops being runtime-load-bearing.
 
@@ -139,6 +145,8 @@ Two orchestrator-side refinements:
 1. **Auto-pause siblings on activation.** When the orchestrator activates a project (via `neat <path>` or `npx neat.is <path>`), every other `active` project in the registry transitions to `paused`. `broken` projects are not touched. Operators who want concurrent multi-project activation use the existing `neat resume <name>` verb explicitly.
 2. **Port-availability probe before daemon spawn.** The orchestrator probes `:8080`, `:4318`, and `:6328` for availability before spawning `neatd`. On collision, the orchestrator emits a clear message naming the held port plus the recovery commands (`neatd stop`, `lsof -i :<port>`), and exits non-zero. No silent process leak; no opaque exit-1.
 
+On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/orchestrator.ts:631`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
+
 ### Consequences
 
 - Cold-boot cost scales with the active project surface (typically 1) rather than the total registered set.
@@ -155,13 +163,15 @@ Two orchestrator-side refinements:
 
 ### Context
 
-OTel's `@opentelemetry/auto-instrumentations-node` bundle covers ~30 libraries by curation. The long tail of useful instrumentation (Prisma, OpenAI, Stripe, Anthropic, LangChain, Drizzle, BetterAuth, BullMQ, and growing weekly) lives outside the bundle in first-party (`@prisma/instrumentation`) or community packages (`@traceloop/instrumentation-*`, `openinference-instrumentation-*`, `@opentelemetry/instrumentation-bullmq`). NEAT covers the bundle deterministically; the long tail asks a different shape of question — "for library X version Y, what's the current canonical instrumentation?" — that changes with the ecosystem.
+OTel's `@opentelemetry/auto-instrumentations-node` bundle covers ~30 libraries by curation. The long tail of useful instrumentation (Prisma, OpenAI, Stripe, Anthropic, LangChain, Drizzle, BetterAuth, BullMQ, and growing weekly) lives outside the bundle in first-party (`@prisma/instrumentation`) or community packages (`@traceloop/instrumentation-*`, `openinference-instrumentation-*`, `@opentelemetry/instrumentation-bullmq`). NEAT covers the bundle deterministically; the long tail asks a different shape of question ("for library X version Y, what's the current canonical instrumentation?") that changes with the ecosystem.
 
 ### Decision
 
 NEAT ships a curated instrumentation registry as a separately-versioned npm package: `@neat.is/instrumentation-registry`. Per-library entries describe coverage status (`bundled` / `first-party` / `third-party` / `http-only` / `gap`), the instrumentation package + version range, the registration pattern, and notes. The installer consumes the registry at init time to drive the gap-warning and the `/neat extend` skill's deterministic path.
 
-The registry refreshes monthly via an offline batch job (ADR-084's use case 2) — LLM-curated, maintainer-reviewed, never auto-merged. Distribution via npm preserves the loopback-only privacy posture of `neat init`; no network calls during user installs.
+The registry refreshes monthly via an offline batch job (ADR-084's use case 2): LLM-curated, maintainer-reviewed, never auto-merged. Distribution via npm preserves the loopback-only privacy posture of `neat init`; no network calls during user installs.
+
+On main, no refresh job exists in `.github/workflows/` or `scripts/`; the package is `packages/instrumentation-registry`, versioned on 1.x apart from the lockstep packages (`scripts/publish.sh:36`).
 
 ### Consequences
 
@@ -174,7 +184,7 @@ The registry refreshes monthly via an offline batch job (ADR-084's use case 2) �
 
 ## ADR-081 — `/neat extend` agent skill for long-tail instrumentation
 
-**Status:** Accepted. Lands in v0.5.0.
+**Status:** Accepted. Lands in v0.5.0. The standalone CLI fallback and the `NEAT_LLM_API_KEY` path are superseded by ADR-086.
 **Contract:** `docs/contracts/extend-skill.md`.
 
 ### Context
@@ -207,7 +217,7 @@ The skill lives inside `neat-mcp`. A standalone CLI fallback (`npx @neat.is/inst
 
 ## ADR-082 — Installer scope narrowing + bring-your-own-OTel escape hatch
 
-**Status:** Accepted. Lands in v0.5.0.
+**Status:** Accepted. Lands in v0.5.0. The in-scope set was later widened by ADR-155 (NestJS) and ADR-186 (Ruby, PHP).
 **Contract:** `docs/contracts/installer-scope.md`.
 
 ### Context
@@ -221,9 +231,11 @@ The installer's scope is explicit and bounded:
 - **In-scope:** vanilla Node (Express, Fastify, Koa, raw HTTP), Next.js (all Router + bundler + layout variants), Remix, SvelteKit, Nuxt, Astro, Python (Flask, FastAPI, Django). Each in-scope target carries a baseline fixture, contract assertions, and the `/neat extend` skill recognizing the framework's hook file.
 - **Out-of-scope:** Bun runtime, Deno, Cloudflare Workers, AWS Lambda layers (ADOT), Vercel Edge Functions, React Native / Expo, Electron. For each out-of-scope target, README + runbook documents the manual OTel setup pointing at NEAT's project-scoped URL.
 
+On main, the manual setup lives in `docs/installer-scope.md`, and each out-of-scope runtime has its own no-write outcome (`packages/core/src/installers/javascript.ts:1677`).
+
 On detecting an out-of-scope shape, the orchestrator emits a clear message naming the runtime and the manual setup path. The receiver works regardless of how spans got there.
 
-Graduation from out-of-scope to in-scope requires (a) demand signal — 10+ users or top-20 npm framework rank, (b) stability — recommended OTel pattern stable across two minor versions, (c) test coverage — fixture + contract assertions + CI smoke landing alongside.
+Graduation from out-of-scope to in-scope requires (a) demand signal: 10+ users or top-20 npm framework rank, (b) stability: recommended OTel pattern stable across two minor versions, (c) test coverage: fixture + contract assertions + CI smoke landing alongside.
 
 ### Consequences
 
@@ -236,7 +248,7 @@ Graduation from out-of-scope to in-scope requires (a) demand signal — 10+ user
 
 ## ADR-083 — Package split: `@neat.is/core` (substrate) vs `@neat.is/instrumenter` (installer)
 
-**Status:** Accepted. Lands in v0.5.0.
+**Status:** Accepted. Lands in v0.5.0. The full split is deferred by ADR-086 §4.
 **Contract:** `docs/contracts/package-split.md`.
 
 ### Context
@@ -247,12 +259,14 @@ The substrate (receiver + graph + REST + MCP) and the installer (orchestrator + 
 
 v0.5.0 separates the two concerns into two packages:
 
-- **`@neat.is/core`** — OTLP receiver, graph engine, REST API, MCP tool surface, daemon lifecycle
-- **`@neat.is/instrumenter`** — orchestrator, init / deploy / sync / extend verbs, framework detection, template emission, registry consumer
+- **`@neat.is/core`**: OTLP receiver, graph engine, REST API, MCP tool surface, daemon lifecycle
+- **`@neat.is/instrumenter`**: orchestrator, init / deploy / sync / extend verbs, framework detection, template emission, registry consumer
 
 The `neat.is` umbrella depends on both at compatible ranges and ships the unified CLI experience. Direct dependents on `@neat.is/core` v0.4.x receive a deprecation pointing at the split in v0.5.0; v0.6.0 retires the deprecated installer surface from `@neat.is/core`.
 
 The dependency direction is acyclic: `instrumenter → core's public types + CLI/HTTP surface`. No internal-module imports cross the boundary.
+
+On main, there is no `@neat.is/instrumenter` package; `@neat.is/core` holds the installer (`packages/core/src/installers/`, `orchestrator.ts`), per ADR-086 §4.
 
 ### Consequences
 
@@ -265,7 +279,7 @@ The dependency direction is acyclic: `instrumenter → core's public types + CLI
 
 ## ADR-084 — LLM usage policy: validator + offline curator, not author
 
-**Status:** Accepted. Lands in v0.5.0.
+**Status:** Accepted. Lands in v0.5.0. Use case 1 is superseded by ADR-086 §3.
 **Contract:** `docs/contracts/llm-policy.md`.
 
 ### Context
@@ -307,7 +321,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 1. **The receiver + attribution layer** is the durable engineering surface. New features (project-scoped routing per ADR-076, multi-service attribution, env-dimension per ADR-074) compound here.
 2. **The installer surface** is bounded explicitly (ADR-082) and supplemented by the `/neat extend` skill (ADR-081). Coverage grows by validated promotion, not speculative breadth.
-3. **The integration test corpus is the regression boundary.** Every supported codebase shape — Brief, northsea, the in-scope fixtures — runs in CI on every release. Static extraction's regression surface is unit-test-sized; OTel's regression surface is fixture-test-sized.
+3. **The integration test corpus is the regression boundary.** Every supported codebase shape (Brief, northsea, the in-scope fixtures) runs in CI on every release. Static extraction's regression surface is unit-test-sized; OTel's regression surface is fixture-test-sized.
 4. **Static extraction operates in steady-state.** Cosmetic improvements (noise reduction, venv walk-skipping per #344) ship via cleanup batches; no major architectural work is planned for the static layer in v0.5–v0.6.
 
 ### Consequences
@@ -321,7 +335,7 @@ NEAT's engineering attention concentrates on the OTel substrate. Specifically:
 
 ## ADR-086 — Agent-driven extension: NEAT exposes surgical tools, the agent reasons
 
-**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9.
+**Status:** Accepted. Supersedes the standalone-CLI and operator-LLM-key portions of ADR-081; supersedes use case 1 of ADR-084; sets ADR-083's full split to deferred. Lands across v0.4.7–v0.4.9. The dashboard named in §5 was removed with the local web UI (ADR-289).
 **Contracts:** `docs/contracts/extend-skill.md`, `docs/contracts/llm-policy.md`, `docs/contracts/package-split.md`.
 
 ### Context
@@ -332,13 +346,17 @@ ADR-081 scoped `/neat extend` with a standalone CLI fallback and an operator-sup
 
 1. **NEAT holds no LLM API key.** The user's MCP-capable agent (Claude Code / Codex / Cursor / Windsurf) supplies all reasoning. NEAT exposes data + scoped write primitives; the agent's own model decides what to invoke. There is no `NEAT_LLM_API_KEY` and no LLM call originating from NEAT during install or extend.
 
-2. **`/neat extend` is a set of MCP surgical tools, not a CLI.** Three diagnostic (read-only) tools — `neat_list_uninstrumented`, `neat_lookup_instrumentation`, `neat_describe_project_instrumentation` — and three operative tools — `neat_apply_extension`, `neat_dry_run_extension`, `neat_rollback_extension`. Each is bounded, idempotent, reversible, file-scope-restricted, and observable. NEAT never auto-applies; every operative call is an explicit agent invocation. No standalone CLI variant — users without an MCP agent get the deterministic `npx neat.is` install; extension requires an agent.
+2. **`/neat extend` is a set of MCP surgical tools, not a CLI.** Three diagnostic (read-only) tools (`neat_list_uninstrumented`, `neat_lookup_instrumentation`, `neat_describe_project_instrumentation`) and three operative tools: `neat_apply_extension`, `neat_dry_run_extension`, `neat_rollback_extension`. Each is bounded, idempotent, reversible, file-scope-restricted, and observable. NEAT never auto-applies; every operative call is an explicit agent invocation. No standalone CLI variant: users without an MCP agent get the deterministic `npx neat.is` install; extension requires an agent.
 
-3. **The internal post-hoc validator is dropped.** ADR-084 use case 1 is subsumed: the agent does the validation a built-in validator would have done, by reading `neat_describe_project_instrumentation` after an apply. The two remaining approved LLM use cases stand — offline registry refresh (maintainer-reviewed) and the agent's own reasoning over the tools.
+On main, the six tools are `defineTool` entries in `packages/mcp/src/tools/instrumentation.ts:268`, backed by `/extend/*` routes (`packages/core/src/api.ts:1704`).
+
+3. **The internal post-hoc validator is dropped.** ADR-084 use case 1 is subsumed: the agent does the validation a built-in validator would have done, by reading `neat_describe_project_instrumentation` after an apply. The two remaining approved LLM use cases stand: offline registry refresh (maintainer-reviewed) and the agent's own reasoning over the tools.
 
 4. **The full package split is deferred (#385).** Only `@neat.is/instrumentation-registry` splits out (ADR-080) because independent versioning is its structurally-unique benefit. `@neat.is/core` stays unified; a monorepo directory boundary plus lint rules carry the substrate/installer separation until a concrete consumer needs core without the installer.
 
-5. **Discovery is explicit and single-sourced.** Extension is surfaced, never guessed. The orchestrator classifies every detected dependency against the registry at init/sync time and emits a closing hint naming the libraries that need more than the bundle or the HTTP fallback — distinguishing a registry hit (deterministic; run the skill) from a registry miss (the agent reasons). The dashboard renders the same set as a coverage view, and `neat_list_uninstrumented` returns it to the agent. All three derive from one registry-coverage classifier, so they never disagree. This is distinct from out-of-scope runtime detection (ADR-082), which fires on the runtime; this fires on libraries within an in-scope runtime.
+5. **Discovery is explicit and single-sourced.** Extension is surfaced, never guessed. The orchestrator classifies every detected dependency against the registry at init/sync time and emits a closing hint naming the libraries that need more than the bundle or the HTTP fallback: distinguishing a registry hit (deterministic; run the skill) from a registry miss (the agent reasons). The dashboard renders the same set as a coverage view, and `neat_list_uninstrumented` returns it to the agent. All three derive from one registry-coverage classifier, so they never disagree. This is distinct from out-of-scope runtime detection (ADR-082), which fires on the runtime; this fires on libraries within an in-scope runtime.
+
+On main, the hint and the MCP list use two different functions: the hint calls `uninstrumentedLibraries`, which keeps `gap` entries only (`packages/core/src/installers/javascript.ts:423`, called at `orchestrator.ts:391`), while `neat_list_uninstrumented` calls `listUninstrumented`, which keeps `first-party`, `third-party` and `gap` (`packages/core/src/extend/index.ts:191`). The hint tells the user to run `neat list-uninstrumented` and `neat extend` (`orchestrator.ts:400`), and neither is a CLI verb. The dashboard coverage view went with the local web UI (ADR-289).
 
 ### Consequences
 
@@ -351,14 +369,14 @@ ADR-081 scoped `/neat extend` with a standalone CLI fallback and an operator-sup
 
 ## ADR-087 — File-native at the instrumentation source, then topology
 
-**Status:** Accepted. Lands across v0.4.7 (source) → v0.4.8 (model + dashboard).
+**Status:** Accepted. Lands across v0.4.7 (source) → v0.4.8 (model + dashboard). Premise superseded by ADR-089; capture mechanism amended by ADR-090; the dashboard parts superseded by ADR-289.
 **Contract:** `docs/contracts/file-awareness.md`.
 
 ### Context
 
 The graph is service-based: nodes are services/databases/configs/infra, edges connect services, traversal results carry node IDs, and the dashboard renders services. For an AI agent consuming NEAT, a service-level answer to "what's the root cause" still makes the agent reason about *where in the code* the relationship originates. File-level granularity removes that reasoning step.
 
-The file-grained data must exist at the source on both layers. On EXTRACTED, the call extractors already compute `file:line:snippet` and then collapse it up to one evidence location per service edge (`extract/calls/http.ts` `seenTargets` is first-write-wins). On OBSERVED — the load-bearing layer — edges carry no file origin at all: OTel spans attribute to `service.name`, and the optional `code.*` semconv attributes that would carry file/line are not emitted by default. Surfacing evidence at the query layer alone is a decoration on a service-grained model; it does not make NEAT file-native, and it leaves the runtime layer (where the findings concentrate) with no file origin.
+The file-grained data must exist at the source on both layers. On EXTRACTED, the call extractors already compute `file:line:snippet` and then collapse it up to one evidence location per service edge (`extract/calls/http.ts` `seenTargets` is first-write-wins). On OBSERVED (the load-bearing layer) edges carry no file origin at all: OTel spans attribute to `service.name`, and the optional `code.*` semconv attributes that would carry file/line are not emitted by default. Surfacing evidence at the query layer alone is a decoration on a service-grained model; it does not make NEAT file-native, and it leaves the runtime layer (where the findings concentrate) with no file origin.
 
 ### Decision
 
@@ -370,13 +388,13 @@ NEAT becomes file-native by fixing the grain where the data is born, then buildi
    - **OBSERVED:** NEAT's injected instrumentation gains a call-site `SpanProcessor` that attaches `code.filepath`/`code.lineno`/`code.function` on CLIENT/PRODUCER spans; ingest parses those into file-grained `evidence` on OBSERVED edges. The injected template is version-stamped so re-runs upgrade existing installs onto it.
    - **EXTRACTED:** preserve per-call-site `file:line` instead of collapsing to one evidence location per service edge.
 
-3. **File-native model + dashboard (v0.4.8).** `FileNode`/function nodes + `CONTAINS` edges; services become aggregation views; traversal + MCP results carry file grain natively (no separate "surface evidence" step — the model carries it once both layers emit it at the source); dashboard gains service→file drill-down.
+3. **File-native model + dashboard (v0.4.8).** `FileNode`/function nodes + `CONTAINS` edges; services become aggregation views; traversal + MCP results carry file grain natively (no separate "surface evidence" step: the model carries it once both layers emit it at the source); dashboard gains service→file drill-down.
 
-The query-layer "surface existing evidence" idea is not a separate first step — it dissolves into step 3, because once the source emits file grain on both layers the model carries it natively rather than as a lossy per-edge annotation.
+The query-layer "surface existing evidence" idea is not a separate first step: it dissolves into step 3, because once the source emits file grain on both layers the model carries it natively rather than as a lossy per-edge annotation.
 
 ### Consequences
 
-- The load-bearing OBSERVED layer gains file origin, not just the static layer — the determinism win lands where the findings actually are.
+- The load-bearing OBSERVED layer gains file origin, not just the static layer: the determinism win lands where the findings actually are.
 - The injected template reaches its file-native form once (v0.4.7), and re-runs migrate existing installs, so users aren't carried through intermediate templates.
 - The dashboard's legibility (service-level top view) is preserved; file detail comes via drill-down, never a flat file hairball.
 - The make-or-break uncertainty (does call-site capture land on the user frame?) is validated by v0.4.7's smoke before the model and dashboard build on it.
@@ -390,7 +408,7 @@ The query-layer "surface existing evidence" idea is not a separate first step �
 
 ### Context
 
-A milestone that bundles several breakage-prone changes into one publish couples their risk: a regression in any one change is hard to attribute, and the milestone artifact can't advance to `latest` until every change is proven together. Incremental delivery decouples that risk — one change per artifact makes each independently smoke-able and keeps the published `latest` always at least as good as its predecessor. The subrelease train formalizes this for the v0.5-bound work.
+A milestone that bundles several breakage-prone changes into one publish couples their risk: a regression in any one change is hard to attribute, and the milestone artifact can't advance to `latest` until every change is proven together. Incremental delivery decouples that risk: one change per artifact makes each independently smoke-able and keeps the published `latest` always at least as good as its predecessor. The subrelease train formalizes this for the v0.5-bound work.
 
 ### Decision
 
@@ -399,7 +417,7 @@ A milestone that bundles 3+ substantial, breakage-prone changes ships as a subre
 1. Each meaningful change ships as its own patch subrelease (v0.4.7, v0.4.8, v0.4.9, …).
 2. Each subrelease gets a focused smoke battery.
 3. The npm `latest` dist-tag advances to a subrelease only when its smoke is clean. A dirty smoke leaves `latest` at the last-known-good version while the regression is fixed.
-4. The milestone version (v0.5.0) is a graduation bump after the complete feature set passes a comprehensive smoke across every supported shape — a no-risk version bump, not a big risky ship.
+4. The milestone version (v0.5.0) is a graduation bump after the complete feature set passes a smoke across every supported shape: a no-risk version bump, not a big risky ship.
 
 ### Consequences
 
@@ -411,22 +429,25 @@ A milestone that bundles 3+ substantial, breakage-prone changes ships as a subre
 
 ## ADR-089 — File-first graph: the file is the subject, the service is the rollup
 
-**Status:** Accepted. Supersedes ADR-087's premise that "services remain the aggregation layer — a file belongs to a service," and folds its v0.4.7-source / v0.4.8-model staging into one file-first build. Lands in v0.4.7 (model + capture) → v0.4.8 (dashboard drill-down).
+**Status:** Accepted. Supersedes ADR-087's premise that "services remain the aggregation layer — a file belongs to a service," and folds its v0.4.7-source / v0.4.8-model staging into one file-first build. Lands in v0.4.7 (model + capture) → v0.4.8 (dashboard drill-down). Decision items 4 and 5 amended by ADR-090; the dashboard drill-down superseded by ADR-289.
 **Contract:** `docs/contracts/file-awareness.md` (rewritten).
 
 ### Context
 
-ADR-087 made the graph file-aware while keeping services the atomic unit. Working the model through, the file is the truer subject: a relationship *originates* in a file, and a service exists only because the runtime hands NEAT a `service.name` and NEAT attributes down to files. The service is a grouping recovered from repo structure, not the irreducible thing. Inverting the model — file as subject, service as rollup — is more faithful to where findings actually live and removes the agent's "now reason about where in the code" step the file grain exists to delete.
+ADR-087 made the graph file-aware while keeping services the atomic unit. Working the model through, the file is the truer subject: a relationship *originates* in a file, and a service exists only because the runtime hands NEAT a `service.name` and NEAT attributes down to files. The service is a grouping recovered from repo structure, not the irreducible thing. Inverting the model (file as subject, service as rollup) is more faithful to where findings actually live and removes the agent's "now reason about where in the code" step the file grain exists to delete.
 
-A second clarification: capturing a call site is not the hard profiling problem it resembles. Attributing CPU *time* to a span needs a sampler correlated to span context across async hops (genuinely hard in Node, unshipped in OSS). NEAT needs only the *call site* of an outbound call — which sits on the synchronous stack at the moment the CLIENT/PRODUCER span is created, because the instrumentation patches the client method and the span is created inside the user's synchronous call. A stack capture at `onStart` reads it. No profiler, no sample-to-span correlation.
+A second clarification: capturing a call site is not the hard profiling problem it resembles. Attributing CPU *time* to a span needs a sampler correlated to span context across async hops (genuinely hard in Node, unshipped in OSS). NEAT needs only the *call site* of an outbound call, which sits on the synchronous stack at the moment the CLIENT/PRODUCER span is created, because the instrumentation patches the client method and the span is created inside the user's synchronous call. A stack capture at `onStart` reads it. No profiler, no sample-to-span correlation.
 
 ### Decision
 
-1. **Files are first-class nodes.** `FileNode` joins service/database/config/infra. Function-level nodes are deferred — file grain now ("file-only where that's all that's available").
-2. **A service is a grouping of files, not a layer above them.** A service is a repo root dir / monorepo package, recovered by static analysis (two packages → two services). It exists to own files — `service ──CONTAINS──▶ file` — and to be the fallback identity where a relationship cannot be attributed to a file. It is not an aggregation the graph rolls up to.
-3. **The graph is file-first; there is no service rollup.** Relationships originate from files: a `CALLS` edge runs `file:<svc>:<path>` ──▶ target. `FileNode` is the primary node type and `CONTAINS` a new edge type. The graph, the queries, and the dashboard are file-grained — file edges are never collapsed into service edges and there is no service-level view. Service-level nodes and edges persist **only** as the honest fallback where a relationship genuinely cannot be attributed to a file (an inbound SERVER span, an un-instrumented service), never as an aggregation of file edges. Consumers — traversal, divergence, REST — walk this graph generically and return file-grained answers. `retire.ts` keys ghost-cleanup off `evidence.file`, now the originating file, and gains `FileNode` lifecycle.
+1. **Files are first-class nodes.** `FileNode` joins service/database/config/infra. Function-level nodes are deferred: file grain now ("file-only where that's all that's available").
+2. **A service is a grouping of files, not a layer above them.** A service is a repo root dir / monorepo package, recovered by static analysis (two packages → two services). It exists to own files (`service ──CONTAINS──▶ file`) and to be the fallback identity where a relationship cannot be attributed to a file. It is not an aggregation the graph rolls up to.
+3. **The graph is file-first; there is no service rollup.** Relationships originate from files: a `CALLS` edge runs `file:<svc>:<path>` ──▶ target. `FileNode` is the primary node type and `CONTAINS` a new edge type. The graph, the queries, and the dashboard are file-grained: file edges are never collapsed into service edges and there is no service-level view. Service-level nodes and edges persist **only** as the honest fallback where a relationship genuinely cannot be attributed to a file (an inbound SERVER span, an un-instrumented service), never as an aggregation of file edges. Consumers (traversal, divergence, REST) walk this graph generically and return file-grained answers. `retire.ts` keys ghost-cleanup off `evidence.file`, now the originating file, and gains `FileNode` lifecycle.
+
+On main, orphaned FileNodes are dropped by `dropOrphanedFileNodes` (`packages/core/src/extract/retire.ts:13`).
+
 4. **OBSERVED is file-first where `code.*` exists, service-fallback otherwise.** An injected call-site `SpanProcessor` captures the first user frame on CLIENT/PRODUCER spans (skipping `node_modules` / `@opentelemetry/*`) and sets `code.filepath` / `code.lineno` / `code.function`; ingest joins the runtime path against the service root to land it on a `FileNode`. Inbound SERVER spans, un-instrumented services, and the callee side of any edge stay service-level, honestly. Evidence is never fabricated.
-5. **Mechanism is synchronous stack capture, not profiler correlation.** The profiler/CPU-sample-to-span approach (the Grafana/Pyroscope model, unshipped for Node) is explicitly out of scope — it solves a problem NEAT does not have.
+5. **Mechanism is synchronous stack capture, not profiler correlation.** The profiler/CPU-sample-to-span approach (the Grafana/Pyroscope model, unshipped for Node) is explicitly out of scope: it solves a problem NEAT does not have.
 6. **Risk ordering holds even though release ordering folds.** A throwaway capture spike validates that the user frame lands on real async Node code (the Brief harness) before the file-node model is built on it. The make-or-break is confirmed first; it is now a confidence check, not a high-risk gate.
 
 Node id format follows `packages/types/src/identity.ts`: `fileId(service, relPath)` → `file:<service>:<relPath>` (service-scoped so a shared relative path across monorepo packages stays distinct), with a matching `parseFileId`.
@@ -434,8 +455,8 @@ Node id format follows `packages/types/src/identity.ts`: `fileId(service, relPat
 ### Consequences
 
 - The load-bearing OBSERVED layer gains caller file origin for outbound calls; the static layer is fully file-grained.
-- File-grained divergence becomes expressible: the declared call site (EXTRACTED) vs. the observed call site (OBSERVED) for the same pair — the divergence finding at street level.
-- Service legibility is preserved — the top view rolls up to services; files surface on drill-down, never as a flat hairball.
+- File-grained divergence becomes expressible: the declared call site (EXTRACTED) vs. the observed call site (OBSERVED) for the same pair: the divergence finding at street level.
+- Service legibility is preserved: the top view rolls up to services; files surface on drill-down, never as a flat hairball.
 - Node is not a blocker: NEAT captures the call site, it does not sample CPU time, so the async-correlation problem that stalls profiler-based attribution in Node does not apply.
 - The deferred pieces (function nodes; service identity as a pure derived rollup) layer on later without re-cutting the file foundation.
 
@@ -448,34 +469,44 @@ Node id format follows `packages/types/src/identity.ts`: `fileId(service, relPat
 
 ### Context
 
-ADR-087's capture mechanism reads the user call-site frame from `new Error().stack` at SpanProcessor `onStart` on CLIENT/PRODUCER spans. An ecosystem inventory of 24 common Node instrumentations (pinned to OTel JS contrib `03c6ed0`, `auto-instrumentations-node@0.76.0`) finds **22 follow the sync-wrapper pattern** — the patched library method creates the span synchronously in the caller's stack — and **2 are off-stack**:
+ADR-087's capture mechanism reads the user call-site frame from `new Error().stack` at SpanProcessor `onStart` on CLIENT/PRODUCER spans. An ecosystem inventory of 24 common Node instrumentations (pinned to OTel JS contrib `03c6ed0`, `auto-instrumentations-node@0.76.0`) finds **22 follow the sync-wrapper pattern** (the patched library method creates the span synchronously in the caller's stack) and **2 are off-stack**:
 
-- **`diagnostics_channel`-based** — `@opentelemetry/instrumentation-undici`, which instruments Node 18+'s built-in `fetch`. The span is created inside a `node:diagnostics_channel` subscriber (`undici.ts:308`), detached from the caller's stack.
-- **Post-hoc backdated** — `@prisma/instrumentation` receives span data from Prisma's Rust engine after the query resolves and dispatches the DB CLIENT span from a separate loop (`dispatchEngineSpans`, `dist/index.js:167`), with no user frame on the dispatch stack. Prisma is the dominant Node ORM and is not in the auto-bundle.
+- **`diagnostics_channel`-based**: `@opentelemetry/instrumentation-undici`, which instruments Node 18+'s built-in `fetch`. The span is created inside a `node:diagnostics_channel` subscriber (`undici.ts:308`), detached from the caller's stack.
+- **Post-hoc backdated**: `@prisma/instrumentation` receives span data from Prisma's Rust engine after the query resolves and dispatches the DB CLIENT span from a separate loop (`dispatchEngineSpans`, `dist/index.js:167`), with no user frame on the dispatch stack. Prisma is the dominant Node ORM and is not in the auto-bundle.
 
 A spike against undici validated the context-capture mechanism: when the caller pushes the user frame into the active OTel context via `context.with(activeCtx.setValue(USER_FRAME, frame), () => clientCall())`, the span created in the channel subscriber inherits the context, and the processor reads the frame at `onStart` from `parentContext.getValue(USER_FRAME) ?? context.active().getValue(USER_FRAME)`.
 
-Second inventory observation: the framework instrumentations (express, koa, fastify, nestjs, connect, restify, hapi) already wrap the user's route handler in `context.with(...)` to scope request context. NEAT enriches that pre-existing context — no new boundary.
+Second inventory observation: the framework instrumentations (express, koa, fastify, nestjs, connect, restify, hapi) already wrap the user's route handler in `context.with(...)` to scope request context. NEAT enriches that pre-existing context, no new boundary.
 
-NEAT controls the instrumentation surface end-to-end. The bundled installer wires the in-scope frameworks (`installer-scope.md`); `/neat extend` (ADR-086, `extend-skill.md`) lets the user's agent wire instrumentation for libraries the bundle doesn't cover. Together they ensure every service in the graph runs NEAT-injected instrumentation — there is no design-level "BYO-OTel hole" within an in-scope runtime.
+NEAT controls the instrumentation surface end-to-end. The bundled installer wires the in-scope frameworks (`installer-scope.md`); `/neat extend` (ADR-086, `extend-skill.md`) lets the user's agent wire instrumentation for libraries the bundle doesn't cover. Together they ensure every service in the graph runs NEAT-injected instrumentation: there is no design-level "BYO-OTel hole" within an in-scope runtime.
 
 ### Decision
 
 Every CLIENT, PRODUCER, and SERVER span NEAT emits carries `code.filepath` / `code.lineno` / `code.function`. The layered capture mechanism guarantees it:
 
-1. **Stack walk at `onStart`** — sync-wrapper CLIENT/PRODUCER instrumentations (the 22-of-24 majority across HTTP, DB, queues, cloud SDKs). The user frame is on the synchronous stack; the walk finds it; skip `node_modules` / `@opentelemetry` / `node:`.
+1. **Stack walk at `onStart`**: sync-wrapper CLIENT/PRODUCER instrumentations (the 22-of-24 majority across HTTP, DB, queues, cloud SDKs). The user frame is on the synchronous stack; the walk finds it; skip `node_modules` / `@opentelemetry` / `node:`.
 
-2. **Handler-entry attribution.** At every framework route-handler entry, NEAT (a) stamps `code.*` on the active SERVER span — `trace.getActiveSpan()` is the framework's SERVER span at that point — and (b) enriches the framework's existing handler context with the same frame under a `neat.user-frame` context key. The SpanProcessor's `onStart` falls back to that context value on downstream CLIENT/PRODUCER spans when the synchronous stack yields no user frame, so every downstream span inherits at minimum the handler-file grain.
+2. **Handler-entry attribution.** At every framework route-handler entry, NEAT (a) stamps `code.*` on the active SERVER span: `trace.getActiveSpan()` is the framework's SERVER span at that point, and (b) enriches the framework's existing handler context with the same frame under a `neat.user-frame` context key. The SpanProcessor's `onStart` falls back to that context value on downstream CLIENT/PRODUCER spans when the synchronous stack yields no user frame, so every downstream span inherits at minimum the handler-file grain.
 
-3. **Facade wrappers for off-stack patterns** — for instrumentations whose span creation is detached from the caller's stack, NEAT wraps the user-visible library facade and pushes the exact call-site frame into context for the inner call. The registry enumerates the set; current members are **undici / built-in `fetch`** and **`@prisma/instrumentation`** (Prisma's `<model>.<op>` entries). The set grows as new off-stack patterns are identified.
+On main, the context key is `Symbol.for('neat.user-frame')` (`packages/core/src/installers/templates.ts:166`). Handler-entry wrappers exist for express and connect in the generated init (`templates.ts:400`) and for connect-style apps, fastify and koa-router in `packages/otel-node/src/facades/`; there are none for nestjs, restify or hapi.
+
+3. **Facade wrappers for off-stack patterns**: for instrumentations whose span creation is detached from the caller's stack, NEAT wraps the user-visible library facade and pushes the exact call-site frame into context for the inner call. The registry enumerates the set; current members are **undici / built-in `fetch`** and **`@prisma/instrumentation`** (Prisma's `<model>.<op>` entries). The set grows as new off-stack patterns are identified.
+
+On main, the Prisma facade hooks `@prisma/client` (`packages/core/src/installers/templates.ts:309`).
 
 4. **Provider wiring.** On `@opentelemetry/sdk-node` 0.218+, `NodeSDK({ spanProcessors: [...] })` does not reliably attach custom processors to the TracerProvider the auto-instrumentations resolve. The injected `otel-init` uses manual `trace.setGlobalTracerProvider(provider)` + `registerInstrumentations({ tracerProvider: provider, ... })` and asserts post-init that the call-site processor is attached to the resolved provider.
 
+On main, the init starts the `NodeSDK` and then adds the processor to the started provider with `getDelegate()` + `addSpanProcessor()`, throwing at boot if it is not registered (`neatWireCaptureSource`, `packages/core/src/installers/templates.ts:459`; `packages/otel-node/src/wire.ts:69`). It does not call `setGlobalTracerProvider` or `registerInstrumentations`.
+
 5. **`dist→src` resolution.** Captured frames on built TS services point at `dist/...js`. The processor resolves to the original source via the file's source map (disk-adjacent `.map` at capture time, or ingest-time resolution if maps are shipped). `code.filepath` carries the resolved `src/...ts`; the raw dist frame is preserved as `code.original_filepath` for diagnostic.
 
-A NEAT-emitted span without `code.*` is a capture-mechanism bug, not a permitted service-level state. Ingest treats it as such — observability + a loud audit, not silent acceptance. Spans from outside NEAT-controlled services (out-of-scope runtimes per `installer-scope.md` §3, where the operator runs their own SDK) are outside this contract's design surface.
+On main, resolution happens at ingest from a disk-adjacent `.map` (`resolveDistToSrc`, `packages/core/src/ingest/call-site.ts:153`), and the dist path is kept as `FileNode.originalPath` (`packages/types/src/nodes.ts:348`), not as a `code.original_filepath` attribute.
 
-The make-or-break validation evolves with the layered mechanism: the harness exercises **real auto-instrumentations** across all three tiers — a sync-wrapper case (`pg` or `http`), the floor (a request through an express/fastify handler with no facade-wrapped library), and both off-stack cases (`undici/fetch` + `@prisma/instrumentation`) — and asserts file-grained `code.filepath` on every resulting CLIENT/PRODUCER/SERVER span emitted by the production code path.
+A NEAT-emitted span without `code.*` is a capture-mechanism bug, not a permitted service-level state. Ingest treats it as such: observability + a loud audit, not silent acceptance. Spans from outside NEAT-controlled services (out-of-scope runtimes per `installer-scope.md` §3, where the operator runs their own SDK) are outside this contract's design surface.
+
+On main, the only call-site audit at ingest is for a dist frame with no source map (`packages/core/src/ingest/call-site.ts:31`); no audit fires for a span that arrives without `code.*`.
+
+The make-or-break validation evolves with the layered mechanism: the harness exercises **real auto-instrumentations** across all three tiers: a sync-wrapper case (`pg` or `http`), the floor (a request through an express/fastify handler with no facade-wrapped library), and both off-stack cases (`undici/fetch` + `@prisma/instrumentation`), and asserts file-grained `code.filepath` on every resulting CLIENT/PRODUCER/SERVER span emitted by the production code path.
 
 ### Consequences
 
@@ -494,11 +525,13 @@ The make-or-break validation evolves with the layered mechanism: the harness exe
 
 ### Context
 
-ADR-039 locked the MCP tool surface at nine named tools. ADR-060 extended that count to ten when `get_divergences` landed. As the tool surface grows — v0.4.12 (#387) adds six extend tools — each extension requires a paired edit across three artifact sites: the `server.tool(...)` registrations in `packages/mcp/src/index.ts`, the allowlist in the contracts audit, and the count stated in the contract doc. A manifest approach consolidates this to a single edit point that every other surface derives from.
+ADR-039 locked the MCP tool surface at nine named tools. ADR-060 extended that count to ten when `get_divergences` landed. As the tool surface grows: v0.4.12 (#387) adds six extend tools: each extension requires a paired edit across three artifact sites: the `server.tool(...)` registrations in `packages/mcp/src/index.ts`, the allowlist in the contracts audit, and the count stated in the contract doc. A manifest approach consolidates this to a single edit point that every other surface derives from.
 
 ### Decision
 
-`@neat.is/types` exports a single `MCP_TOOL_NAMES` const tuple and a derived `MCPToolName` type. The MCP server registers tools via a thin `registerTool(name: MCPToolName, ...)` wrapper — `tsc` rejects an unrecognized name at compile time. The contracts audit imports `MCP_TOOL_NAMES` and compares it to the `registerTool(` literals in `index.ts` both ways: registered-but-not-in-manifest and manifest-but-not-registered are both failures. The count is not stated in the contract; the manifest is the count.
+`@neat.is/types` exports a single `MCP_TOOL_NAMES` const tuple and a derived `MCPToolName` type. The MCP server registers tools via a thin `registerTool(name: MCPToolName, ...)` wrapper: `tsc` rejects an unrecognized name at compile time. The contracts audit imports `MCP_TOOL_NAMES` and compares it to the `registerTool(` literals in `index.ts` both ways: registered-but-not-in-manifest and manifest-but-not-registered are both failures. The count is not stated in the contract; the manifest is the count.
+
+On main (#1660), each tool is a `defineTool({ name, ... })` entry in a per-family module under `packages/mcp/src/tools/`, with `name` typed `MCPToolName` (`packages/mcp/src/tools/registry.ts:35`); `allTools` collects them (`packages/mcp/src/tools.ts:35`) and `index.ts` registers them in one loop (`packages/mcp/src/index.ts:95`). The audit matches both `registerTool(` and `defineTool({ name:` literals (`packages/core/test/audits/contracts.test.ts:2604`).
 
 Adding a tool is one edit in `MCP_TOOL_NAMES` plus the `registerTool(...)` call. Removing or renaming a tool requires the same paired edit. The audit catches any mismatch on every PR.
 
@@ -506,7 +539,7 @@ Adding a tool is one edit in `MCP_TOOL_NAMES` plus the `registerTool(...)` call.
 
 - One source of truth for the tool surface; the registration, the audit, and the manifest stay structurally in sync.
 - `tsc` rejects an unrecognized tool name before the audit runs.
-- The six extend tools from v0.4.12 (#387) extend `MCP_TOOL_NAMES` in the same change that registers them — no separate amendment needed.
+- The six extend tools from v0.4.12 (#387) extend `MCP_TOOL_NAMES` in the same change that registers them, no separate amendment needed.
 - ADR-039's locked count is superseded; the tool surface grows and shrinks by manifest edit, not by ADR amendment.
 
 ---
@@ -518,88 +551,95 @@ Adding a tool is one edit in `MCP_TOOL_NAMES` plus the `registerTool(...)` call.
 
 ### Context
 
-NEAT builds `FileNode`s as a byproduct of finding an extractable external call — `ensureFileNode()` fires only when a call site parses successfully. Files with no detected HTTP, AWS, database, or queue calls are invisible. This makes NEAT structurally edge-first: the graph covers the network boundary of a service but misses the module structure inside it.
+NEAT builds `FileNode`s as a byproduct of finding an extractable external call: `ensureFileNode()` fires only when a call site parses successfully. Files with no detected HTTP, AWS, database, or queue calls are invisible. This makes NEAT structurally edge-first: the graph covers the network boundary of a service but misses the module structure inside it.
 
-Running NEAT against Brief-env's API service (17 TypeScript source files) produces exactly one `FileNode`: `src/services/s3.ts`, because the S3 client call is the one pattern the extractor recognises. `src/routes/briefing.ts` — the file that orchestrates mongo, mistral, s3, wikipedia, auth, and jobStore — does not appear. Neither does `src/services/mongo.ts`, `src/services/mistral.ts`, `src/services/stripe.ts`, or any of the other 12 source files.
+Running NEAT against Brief-env's API service (17 TypeScript source files) produces exactly one `FileNode`: `src/services/s3.ts`, because the S3 client call is the one pattern the extractor recognises. `src/routes/briefing.ts` (the file that orchestrates mongo, mistral, s3, wikipedia, auth, and jobStore) does not appear. Neither does `src/services/mongo.ts`, `src/services/mistral.ts`, `src/services/stripe.ts`, or any of the other 12 source files.
 
-The intra-service module graph — how files depend on each other — is entirely absent. A question like "what breaks if `mongo.ts` changes?" has no graph answer, because the relationship between `briefing.ts → mongo.ts` doesn't exist in NEAT's model.
+The intra-service module graph (how files depend on each other) is entirely absent. A question like "what breaks if `mongo.ts` changes?" has no graph answer, because the relationship between `briefing.ts → mongo.ts` doesn't exist in NEAT's model.
 
-External-call precision and source-level coverage are separate concerns, and the extraction architecture matures by giving each its own phase. Today the extraction pipeline addresses both in one pass: scanning for known external patterns, creating `FileNode`s as a byproduct of matching them. A file that matches no pattern is invisible — which is precise for external calls but leaves the module interior unrepresented.
+External-call precision and source-level coverage are separate concerns, and the extraction architecture matures by giving each its own phase. Today the extraction pipeline addresses both in one pass: scanning for known external patterns, creating `FileNode`s as a byproduct of matching them. A file that matches no pattern is invisible, which is precise for external calls but leaves the module interior unrepresented.
 
 ### Decision
 
 Restructure static extraction into three ordered phases:
 
-**Phase 1 — File enumeration (new).** Before any call extraction, walk every source file matching `SERVICE_FILE_EXTENSIONS` within each service directory and emit a `FileNode`. This runs unconditionally: a source file gets a node regardless of whether the later phases find anything in it. `FileNode` IDs are unchanged: `file:<service>:<relPath>`. The `service ──CONTAINS──▶ file` edge is emitted here too — previously it was a side effect of call extraction.
+**Phase 1: File enumeration (new).** Before any call extraction, walk every source file matching `SERVICE_FILE_EXTENSIONS` within each service directory and emit a `FileNode`. This runs unconditionally: a source file gets a node regardless of whether the later phases find anything in it. `FileNode` IDs are unchanged: `file:<service>:<relPath>`. The `service ──CONTAINS──▶ file` edge is emitted here too: previously it was a side effect of call extraction.
 
-**Phase 2 — Import graph extraction (new).** Walk each source file's AST for import and require statements. For each import that resolves to another source file within the same service, emit an `IMPORTS` edge: `file:<svc>:<importer>` ──IMPORTS──▶ `file:<svc>:<importee>`. Cross-service imports remain out of scope for this phase; they surface as `CALLS` edges later where the external-call pattern matches.
+**Phase 2: Import graph extraction (new).** Walk each source file's AST for import and require statements. For each import that resolves to another source file within the same service, emit an `IMPORTS` edge: `file:<svc>:<importer>` ──IMPORTS──▶ `file:<svc>:<importee>`. Cross-service imports remain out of scope for this phase; they surface as `CALLS` edges later where the external-call pattern matches.
 
 Resolution rules:
 - Relative imports (`./mongo`, `../utils/auth`) resolve relative to the importing file within the service directory.
 - TypeScript path aliases (`@/services/mongo`) resolve via `tsconfig.json` `compilerOptions.paths` when a `tsconfig.json` is discoverable at the service root or `scanPath`.
 - Python relative imports (`from .mongo import ...`) resolve relative to the module's package root.
-- Unresolvable imports — Node built-ins, `node_modules` packages, env-dependent paths — are silently skipped.
+- Unresolvable imports (Node built-ins, `node_modules` packages, env-dependent paths) are silently skipped.
 
-**Phase 3 — External call annotation (unchanged).** Existing `CALLS` producers (`calls/http.ts`, `calls/aws.ts`, etc.) run after Phase 1 has emitted every `FileNode`. `ensureFileNode()` inside these producers becomes a no-op on the vast majority of files — the node already exists. The external call edges annotate a richer file graph rather than building it piecemeal.
+**Phase 3: External call annotation (unchanged).** Existing `CALLS` producers (`calls/http.ts`, `calls/aws.ts`, etc.) run after Phase 1 has emitted every `FileNode`. `ensureFileNode()` inside these producers becomes a no-op on the vast majority of files: the node already exists. The external call edges annotate a richer file graph rather than building it piecemeal.
 
-**New edge type: `IMPORTS`.** Static module dependency between two `FileNode`s within a service. Provenance: `EXTRACTED`. Evidence: the import statement's file, line, and snippet (same shape as `CALLS` evidence). Ghost-edge cleanup keys on `evidence.file` exactly as it does for `CALLS` — when the importing file changes, its `IMPORTS` edges are retired before re-extraction. Blast-radius and transitive-dependency traversal walk `IMPORTS` edges as first-class members of the path. `IMPORTS` is a new value in the edge-type enum and follows ADR-031's schema-growth rules — an additive change, no migration of existing edges required.
+**New edge type: `IMPORTS`.** Static module dependency between two `FileNode`s within a service. Provenance: `EXTRACTED`. Evidence: the import statement's file, line, and snippet (same shape as `CALLS` evidence). Ghost-edge cleanup keys on `evidence.file` exactly as it does for `CALLS`: when the importing file changes, its `IMPORTS` edges are retired before re-extraction. Blast-radius and transitive-dependency traversal walk `IMPORTS` edges as first-class members of the path. `IMPORTS` is a new value in the edge-type enum and follows ADR-031's schema-growth rules: an additive change, no migration of existing edges required.
 
 ### Consequences
 
 - Every source file in every tracked service appears in the graph.
 - The module graph inside a service is queryable: blast radius for a single file traverses `IMPORTS` edges to show intra-service dependents before crossing service boundaries.
 - `get_divergences` gains a new comparison surface: declared import structure versus what the runtime actually exercises (via `OBSERVED` spans that carry `code.filepath`).
-- Test-scope exclusion (precision filter §1 of the static-extraction contract) applies to `IMPORTS` edges — test files do not emit outbound `IMPORTS` edges.
+- Test-scope exclusion (precision filter §1 of the static-extraction contract) applies to `IMPORTS` edges: test files do not emit outbound `IMPORTS` edges.
 - Import resolution is best-effort. Alias resolution failure degrades gracefully to missing edges, not extraction failure.
 - Phase ordering is the guarantee: file enumeration precedes import extraction, which precedes external-call annotation. Callers that already call `ensureFileNode()` as a consistency guard do not need to change.
-- The `IMPORTS` edge type is new schema — `packages/types/src/edges.ts` grows one value. Existing snapshots load cleanly; no existing edge needs migration.
+- The `IMPORTS` edge type is new schema: `packages/types/src/edges.ts` grows one value. Existing snapshots load cleanly; no existing edge needs migration.
+
+On main, the `EdgeType` enum, including `IMPORTS`, is in `packages/types/src/constants.ts:34`.
 
 ## ADR-093 — Governance kernel: provenance-routed mutation gating
 
-**Status:** Accepted. Lands in the post-v0.5 governance arc (toward v1.0). Build sequence in `docs/plans/2026-06-09-governance-kernel-build-ladder.md`.
+**Status:** Accepted. Lands in the post-v0.5 governance arc. Build sequence in `docs/plans/2026-06-09-governance-kernel-build-ladder.md`. FRONTIER got its first writer on the promote path through ADR-226; the gate described here is not built.
 **Contract:** `docs/contracts/policy-evaluation.md` (synchronous gate path), `docs/contracts/policy-actions.md` (widens `block` scope; amends ADR-044), `docs/contracts/lifecycle.md` (mutation path branches on provenance).
 
 ### Context
 
-The policy engine evaluates assertions against the graph, but `block` gates one operation only — frontier-promotion (ADR-044) — and evaluation is async, post-lifecycle. The thesis is a governance kernel: policies that prevent violations, not just report them. The naive form ("evaluate every mutation, reject on violation") fails on a category distinction — a mutation describes something that already happened (an OBSERVED span, parsed code) or something that has not (a proposed change), and only the latter can be prevented. Rejecting an OBSERVED edge means discarding telemetry, which makes the graph lie about production to satisfy a rule reality already broke. A fact cannot be rejected; it can only go unrecorded, which is worse than recording it. The provenance of a mutation already encodes which case it is.
+The policy engine evaluates assertions against the graph, but `block` gates one operation only: frontier-promotion (ADR-044), and evaluation is async, post-lifecycle. The thesis is a governance kernel: policies that prevent violations, not just report them. The naive form ("evaluate every mutation, reject on violation") fails on a category distinction: a mutation describes something that already happened (an OBSERVED span, parsed code) or something that has not (a proposed change), and only the latter can be prevented. Rejecting an OBSERVED edge means discarding telemetry, which makes the graph lie about production to satisfy a rule reality already broke. A fact cannot be rejected; it can only go unrecorded, which is worse than recording it. The provenance of a mutation already encodes which case it is.
 
 ### Decision
 
 The mutation path branches on the incoming provenance.
 
-**Settled provenance (OBSERVED / EXTRACTED / INFERRED / STALE) → record-and-flag.** The write lands unconditionally; policies evaluate after; a violation surfaces as a divergence/incident. Retrospective. This is the existing async evaluate path, generalised — no blocking check enters the high-volume OTLP ingest path, because a fact is settled on arrival and blocking it is meaningless.
+**Settled provenance (OBSERVED / EXTRACTED / INFERRED / STALE) → record-and-flag.** The write lands unconditionally; policies evaluate after; a violation surfaces as a divergence/incident. Retrospective. This is the existing async evaluate path, generalised, no blocking check enters the high-volume OTLP ingest path, because a fact is settled on arrival and blocking it is meaningless.
 
 **FRONTIER provenance (not-yet-real, ADR-094) → gate.** Policies evaluate first, against `(live graph + the FRONTIER delta)`, before anything graduates. A `block` violation refuses the graduation; nothing lands. Synchronous. Foreign-key-constraint semantics. This widens ADR-044's `block` scope from frontier-promotion-only to the FRONTIER-graduation gate.
 
-**Hypothetical evaluation — the clone → overlay → slice ladder.** `evaluateAllPolicies` is pure and the evaluators are read-only over a five-method graph surface (`forEachNode`, `forEachEdge`, `getNodeAttributes`, `getEdgeAttributes`, `outboundEdges`), so:
+On main, `block` still gates FrontierNode promotion only (`canPromoteFrontier`, `packages/core/src/policy.ts:445`), and `POST /policies/check` accepts a `hypotheticalAction` but evaluates the current graph without applying it (`packages/core/src/api.ts:1693`).
+
+**Hypothetical evaluation: the clone → overlay → slice ladder.** `evaluateAllPolicies` is pure and the evaluators are read-only over a five-method graph surface (`forEachNode`, `forEachEdge`, `getNodeAttributes`, `getEdgeAttributes`, `outboundEdges`), so:
 - *Rung 1 (ships first):* `graph.copy()`, apply the delta to the copy, evaluate the copy unchanged. No observer leak (the copy has no event bus attached). Cheap because proposal checks are rare.
 - *Rung 2 (scale):* a five-method `ReadableGraph` interface plus an overlay answering reads over `(real ∪ delta)` with no copy. Built when per-check clone cost matters (the mandatory tier).
+
+On main, no `ReadableGraph` overlay exists.
+
 - *Rung 3 (optimization):* local-slice evaluation for local policies, if the overlay's whole-graph scan is too slow under load.
 
-**Two enforcement tiers, one kernel.** Cooperative — an agent calls the kernel before acting and honors the verdict (ships with rung 1). Mandatory — the kernel wired as a required gate (CI check, deploy webhook, admission controller), built when an enterprise design partner asks. The strength of the guarantee is the gate's position, not a property of the kernel.
+**Two enforcement tiers, one kernel.** Cooperative: an agent calls the kernel before acting and honors the verdict (ships with rung 1). Mandatory: the kernel wired as a required gate (CI check, deploy webhook, admission controller), built when an enterprise design partner asks. The strength of the guarantee is the gate's position, not a property of the kernel.
 
 ### Consequences
 
 - `block` becomes a prevention primitive at the FRONTIER gate, not frontier-promotion-only. Amends ADR-044.
-- The OTLP ingest path is untouched — settled facts keep their async flag path; only the new FRONTIER channel gates synchronously.
+- The OTLP ingest path is untouched: settled facts keep their async flag path; only the new FRONTIER channel gates synchronously.
 - The proposal channel is net-new surface (a check primitive: REST endpoint + MCP tool taking a delta, returning `{ allowed, violations }`); nothing in the current flow proposes mutations.
 - Rung 1 ships the proof-of-thesis demo with the existing read-only evaluators unchanged.
 - Post-v0.5 arc. v0.5.0 stays the graduation bump of what ships today; the kernel half-built under a graduation bump would violate the honesty the claim depends on.
 
 ## ADR-094 — FRONTIER provenance: the staged-proposal tense
 
-**Status:** Accepted. Coupled to ADR-093. Post-v0.5 governance arc.
+**Status:** Accepted. Coupled to ADR-093. Post-v0.5 governance arc. FRONTIER is written since ADR-226.
 **Contract:** `docs/contracts/provenance.md` (FRONTIER gains write semantics), `PROVENANCE.md` (the reserved value gets its purpose).
 
 ### Context
 
-The provenance enum carries five values; four describe settled state (EXTRACTED, OBSERVED, INFERRED, STALE) and `FRONTIER` is reserved-but-unwritten ("nothing writes FRONTIER today" — PROVENANCE.md). Separately, the node-type `FrontierNode` is a placeholder for an unresolved external host. The two share a root word on different axes — a node *type* versus an edge *provenance* — and the node type keeps its name (maintainer decision). The kernel (ADR-093) needs a provenance that means "proposed, not yet real" to route a mutation into the gate path.
+The provenance enum carries five values; four describe settled state (EXTRACTED, OBSERVED, INFERRED, STALE) and `FRONTIER` is reserved-but-unwritten ("nothing writes FRONTIER today": PROVENANCE.md). Separately, the node-type `FrontierNode` is a placeholder for an unresolved external host. The two share a root word on different axes (a node *type* versus an edge *provenance*) and the node type keeps its name (maintainer decision). The kernel (ADR-093) needs a provenance that means "proposed, not yet real" to route a mutation into the gate path.
 
 ### Decision
 
-`FRONTIER` provenance is the staged-proposal tense: a relationship a change intends to create but has not enacted — an agent's proposed deploy, a PR's would-be edges, an experiment staged and watched. It is the only provenance describing the future; the other four describe the past or the parsed present.
+`FRONTIER` provenance is the staged-proposal tense: a relationship a change intends to create but has not enacted: an agent's proposed deploy, a PR's would-be edges, an experiment staged and watched. It is the only provenance describing the future; the other four describe the past or the parsed present.
 
-Lifecycle: a proposal enters the graph as a FRONTIER-tagged edge and exits through exactly one of three transitions —
+Lifecycle: a proposal enters the graph as a FRONTIER-tagged edge and exits through exactly one of three transitions:
 - **graduate** to OBSERVED (passed the gate, traffic confirmed),
 - **refused** (a `block` violation at the gate; never lands),
 - **culled** (the observation window expired unconfirmed).
@@ -609,13 +649,13 @@ The policy gate (ADR-093) sits on the FRONTIER→OBSERVED transition. Graduation
 ### Consequences
 
 - The reserved FRONTIER provenance value gets write semantics; PROVENANCE.md's "nothing writes FRONTIER today" is resolved.
-- Proposals become graph-native staged state — the substrate for experiment graduation and autonomous remediation (VISION geometry).
+- Proposals become graph-native staged state: the substrate for experiment graduation and autonomous remediation (VISION geometry).
 - Provenance becomes the single signal the kernel routes on: settled → flag, FRONTIER → gate.
 - The node-type/provenance name overlap is accepted, not renamed; the two never occupy the same slot, and code touching both carries a comment convention to keep them unambiguous.
 
 ## ADR-095 — Divergence as a standard policy bundle
 
-**Status:** Accepted. Follows ADR-093. Post-v0.5.
+**Status:** Accepted. Follows ADR-093. Post-v0.5. Not built yet.
 **Contract:** `docs/contracts/divergence-query.md` (becomes a view over a policy bundle), `docs/contracts/policy-evaluation.md` (built-in bundle).
 
 ### Context
@@ -624,109 +664,117 @@ Divergence (declared-vs-observed mismatch, dead-dependency audit) is its own eng
 
 ### Decision
 
-The divergence engine collapses into a standard, built-in policy bundle. The five divergence types are expressed as policies shipped by default. The policy engine is the general form; divergence is a built-in bundle, not a separate primitive. `get_divergences` (REST + MCP + CLI) stays as a convenience view over that bundle's violations — the consumer surface is unchanged; the implementation is unified underneath.
+The divergence engine collapses into a standard, built-in policy bundle. The five divergence types are expressed as policies shipped by default. The policy engine is the general form; divergence is a built-in bundle, not a separate primitive. `get_divergences` (REST + MCP + CLI) stays as a convenience view over that bundle's violations: the consumer surface is unchanged; the implementation is unified underneath.
+
+On main, divergence runs as its own engine (`computeDivergences`, `packages/core/src/divergences.ts:1367`); ADR-169 notes the bundle view lands when this unification does.
 
 ### Consequences
 
 - One engine with a rich policy vocabulary, not two. Every future analysis feature is expressed as a policy rather than a new engine.
-- The policy file becomes the complete expression of organisational health — structural, ownership, provenance, and data-quality constraints in one place.
+- The policy file becomes the complete expression of organisational health: structural, ownership, provenance, and data-quality constraints in one place.
 - `get_divergences` keeps working; no consumer-visible change.
 - Lower risk than it appears: ADR-093's flag path already makes "settled edge violating a policy" the divergence output, so this is re-expression of existing checks, not new mechanism.
 
 ## ADR-096 — Project-scoped daemons: one daemon per project, no shared coordination registry
 
-**Status:** Accepted. Supersedes ADR-026 (single shared daemon + dual-mount routing) and the coordination role of ADR-048 (the machine registry as a write-locked coordination point). Resolves #366. Lands in a dedicated daemon-refactor arc.
+**Status:** Accepted. Supersedes ADR-026 (single shared daemon + dual-mount routing) and the coordination role of ADR-048 (the machine registry as a write-locked coordination point). Resolves #366. Lands in a dedicated daemon-refactor arc. Amended by ADR-112 and ADR-183; ADR-229 marks the `/projects/:project` mount legacy. The per-project dashboard bullet was superseded by ADR-101, then by ADR-289.
 **Contract:** new `docs/contracts/project-daemon.md`; amends `daemon.md`, `project-registry.md`, `init.md`, `web-bootstrap.md`, `rest-api.md`, `one-command-cli.md`.
 
 ### Context
 
 The hosted architecture is per-project: each customer/project gets its own authoritative graph and daemon. Local NEAT graduates to the same shape, so one architecture serves both scales.
 
-The current local model (ADR-026) is a machine-level control plane — one `neatd` on fixed ports (`8080`/`4318`/`6328`), a global `~/.neat/projects.json` that `neat` processes coordinate through under a write-lock, and the daemon bootstrapping every registered project into a slot, served via project-scoped URLs. That model centralizes coordination: a shared daemon, a shared registry, a shared write-lock, and a shared port set, all rendezvous points that multiple `neat` processes meet at. The per-project model distributes that coordination into each project's own daemon, so the centralized rendezvous surfaces — the write-locked machine registry, the fixed-port binding, the `default`-project root mount (#500) — are retired in favor of per-project self-description. As NEAT moves onto a hosted per-project substrate, the local model maturing to match it is the natural next step rather than a second model to maintain.
+The current local model (ADR-026) is a machine-level control plane: one `neatd` on fixed ports (`8080`/`4318`/`6328`), a global `~/.neat/projects.json` that `neat` processes coordinate through under a write-lock, and the daemon bootstrapping every registered project into a slot, served via project-scoped URLs. That model centralizes coordination: a shared daemon, a shared registry, a shared write-lock, and a shared port set, all rendezvous points that multiple `neat` processes meet at. The per-project model distributes that coordination into each project's own daemon, so the centralized rendezvous surfaces: the write-locked machine registry, the fixed-port binding, the `default`-project root mount (#500): are retired in favor of per-project self-description. As NEAT moves onto a hosted per-project substrate, the local model maturing to match it is the natural next step rather than a second model to maintain.
 
 ### Decision
 
 **One daemon per project.** `neat init` / the orchestrator spawns a daemon scoped to that project; there is no shared coordination registry.
 
 - **Per-project daemon lifecycle.** Each project's daemon owns only that project's graph, OTLP ingest, REST, dashboard, and MCP surface. It binds its own ports, holds its own state, and has no knowledge of other projects.
-- **Self-description, not a coordination registry.** A project's daemon writes `<project>/neat-out/daemon.json` recording its allocated ports + pid + status. That file is the source of truth for "where is this project's daemon," read by the instrumentation (OTLP endpoint), the MCP config, the dashboard, and `neat list`/`neat ps`. No write-lock — each daemon owns its own file.
-- **Stable port reuse.** On first spawn the daemon allocates free ports and persists them to `daemon.json`; subsequent spawns reuse the same ports (reallocating only on genuine conflict). This keeps the instrumented app's exporter endpoint stable across daemon restarts — critical, or the app's `.env.neat`/`NODE_OPTIONS` config would drift every restart.
-- **The global `~/.neat/projects.json` is no longer a coordination point.** Optionally a thin, append-only, lock-free machine-wide "running daemons" index supports `neat ps`; but it is *not* a correctness dependency — losing it costs discovery convenience, not correctness.
-- **No default-project routing.** Each daemon serves its own project at the root; no dual-mount, no `default` ambiguity. The #500 fix is subsumed — a project's daemon serves exactly one project.
+
+On main, the daemon serves graph, OTLP ingest and REST; the MCP server is a separate stdio process that reads `daemon.json` (`packages/mcp/src/base-url.ts:43`), and there is no local dashboard (ADR-289).
+
+- **Self-description, not a coordination registry.** A project's daemon writes `<project>/neat-out/daemon.json` recording its allocated ports + pid + status. That file is the source of truth for "where is this project's daemon," read by the instrumentation (OTLP endpoint), the MCP config, the dashboard, and `neat list`/`neat ps`. No write-lock: each daemon owns its own file.
+- **Stable port reuse.** On first spawn the daemon allocates free ports and persists them to `daemon.json`; subsequent spawns reuse the same ports (reallocating only on genuine conflict). This keeps the instrumented app's exporter endpoint stable across daemon restarts: critical, or the app's `.env.neat`/`NODE_OPTIONS` config would drift every restart.
+- **The global `~/.neat/projects.json` is no longer a coordination point.** Optionally a thin, append-only, lock-free machine-wide "running daemons" index supports `neat ps`; but it is *not* a correctness dependency: losing it costs discovery convenience, not correctness.
+
+On main, the running-daemons index is `~/.neat/daemons/<project>.json` (`daemonsDir`, `packages/core/src/registry.ts:117`), and `~/.neat/projects.json` stays as the legacy registry with its lock, off the discovery path (`registry.ts:6`).
+
+- **No default-project routing.** Each daemon serves its own project at the root; no dual-mount, no `default` ambiguity. The #500 fix is subsumed: a project's daemon serves exactly one project.
 - **Per-project dashboard** on the daemon's own port (from `daemon.json`); no local multi-project switcher (that belongs to the hosted dashboard).
 
 ### Consequences
 
 - The machine-wide write-locked registry rendezvous is retired; coordination becomes per-project self-description, so there is no shared lock for processes to wait on.
 - Bare-verb resolution simplifies to one-project-per-daemon; the `default`-project root mount (#500) is retired in favor of each daemon serving its own project at the root.
-- **Port allocation + `daemon.json` self-description is the one real new surface to get right** — the complexity this trades the shared-coordination complexity for.
+- **Port allocation + `daemon.json` self-description is the one real new surface to get right**: the complexity this trades the shared-coordination complexity for.
 - N active projects = N daemons. Acceptable: daemons run only for projects under active work; idle projects have none. Lazy/auto-stop of idle daemons (#365) pairs naturally and gains value here.
-- Local NEAT now matches the hosted per-project model — one architecture at two scales, simplifying the sync/onboarding/hosted path.
+- Local NEAT now matches the hosted per-project model: one architecture at two scales, simplifying the sync/onboarding/hosted path.
 - Migration: existing single-daemon installs + the global registry need a one-time migration to per-project daemons; the global file is read-once for migration, then retired as a coordination surface.
 - Supersedes ADR-026 (single daemon + dual-mount); amends ADR-048 (registry → self-description, not locked coordination), ADR-049/063 (daemon lifecycle), ADR-059 (per-project dashboard port), ADR-073 (orchestrator spawns a project daemon).
 
 ## ADR-097 — Web shell IA: the fused graph as the spine of a multi-page SaaS shell
 
-**Status:** Accepted. Opens the GUI-redo arc. Builds on the four web-shell contracts (ADR-056/057/058/059) and stays compliant with the multi-project routing locked in ADR-057/062.
-**Contract:** new `docs/contracts/web-shell.md`; governed alongside `web-completeness.md` (#26) and `web-multi-project.md` (#27).
+**Status:** Accepted. Opens the GUI-redo arc. Builds on the four web-shell contracts (ADR-056/057/058/059) and stays compliant with the multi-project routing locked in ADR-057/062. Superseded by ADR-289.
+**Contract:** new `docs/contracts/archive/web-shell.md`; governed alongside `web-completeness.md` (#26) and `web-multi-project.md` (#27).
 
 ### Context
 
-NEAT has matured from a single canvas into a SaaS product whose graph is one view among several. The product is the fused graph — code and observed runtime in one file-grained model — and that model is what an agent reads as full-stack context. The shell has to make the fused graph the spine: what your system *is* and *does*, unified. Divergence is one query that falls out of that model, not the thing the product is; an IA that frames NEAT as a divergence detector reads the product at the wrong altitude and undersells the graph. The same applies to root-cause, blast-radius, and dependencies — they are questions you ask of a node, not destinations in the nav.
+NEAT has matured from a single canvas into a SaaS product whose graph is one view among several. The product is the fused graph (code and observed runtime in one file-grained model) and that model is what an agent reads as full-stack context. The shell has to make the fused graph the spine: what your system *is* and *does*, unified. Divergence is one query that falls out of that model, not the thing the product is; an IA that frames NEAT as a divergence detector reads the product at the wrong altitude and undersells the graph. The same applies to root-cause, blast-radius, and dependencies: they are questions you ask of a node, not destinations in the nav.
 
 The product is now multi-project (hosted serves a project per customer), so the shell needs a project switcher that honors the resolution chain locked in ADR-057/062 without reintroducing the `default` fallback that was deliberately removed (#461). And the user wants a real policy *enforcement* surface, which lands directly on the web-completeness honesty line (#26): the enforcement kernel is unshipped (ADR-093/094/095; audit do-not-say #2; #533), so the GUI has to show the enforcement layer honestly rather than fake a working gate.
 
 ### Decision
 
-1. **Spine = the fused graph as the agent's eyes.** The headline and onboarding story is the fused model — *what your system is and does, unified; accurate full-stack context for your agent.* The value is the graph being true and complete, not the delta between declared and observed.
-2. **Multi-page shell.** A left page-nav sidebar (jedorini `sidebar`) carries the pages; a topbar carries the project switcher, the ⌘K command palette, and env/account; a status bar carries connection state (web-debugging #28). The canvas is one page among list/table views — the graph is the *spatial* view, not the only view.
+1. **Spine = the fused graph as the agent's eyes.** The headline and onboarding story is the fused model: *what your system is and does, unified; accurate full-stack context for your agent.* The value is the graph being true and complete, not the delta between declared and observed.
+2. **Multi-page shell.** A left page-nav sidebar (jedorini `sidebar`) carries the pages; a topbar carries the project switcher, the ⌘K command palette, and env/account; a status bar carries connection state (web-debugging #28). The canvas is one page among list/table views: the graph is the *spatial* view, not the only view.
 3. **Divergence is a peer query, not the marquee.** It joins root-cause / blast-radius / dependencies as an "ask the graph" view. The graph carries the primary nav weight; the nav never reads "divergence detector."
-4. **Node-scoped queries are actions, not pages.** Blast-radius, dependencies, and root-cause are reached by selecting a node — the inspector offers them and they focus the canvas (BFS highlight), they do not navigate to a dedicated page. The marketing "sandboxed-feature blast radius" framing is not a GUI surface.
+4. **Node-scoped queries are actions, not pages.** Blast-radius, dependencies, and root-cause are reached by selecting a node: the inspector offers them and they focus the canvas (BFS highlight), they do not navigate to a dedicated page. The marketing "sandboxed-feature blast radius" framing is not a GUI surface.
 5. **Project switcher complies with ADR-057/062.** AppShell owns project state as `useState<string | null>`; resolution is URL → localStorage → first active `/projects` entry → `null`. No `default` fallback, no invented name, every data-fetching consumer gates on `null`.
-6. **Policies = a real violation view live, the enforcement layer as explicit preview.** The GUI is the shipped product governed by web-completeness #26 (unlike the marketing site). The violation *view* (`check_policies` / `evaluateAllPolicies` surfacing what currently flags) wires live and read-only. Everything that *acts* — the gate, block, approve/reject, would-violate-on-change simulation, and block-on-FrontierNode-promotion (dead in production: the gate at `ingest.ts:1278` only fires when policy opts are passed, but both production callers pass the graph only — `watch.ts:185` and `extract/index.ts:109`) — renders as explicit `preview` / disabled-with-intent per #26's "wired or explicitly disabled" clause. The preview→live flip is a future `policy-actions` contract change when the governance kernel (ADR-093/094/095) ships, so the enable is an ADR, never silent.
+6. **Policies = a real violation view live, the enforcement layer as explicit preview.** The GUI is the shipped product governed by web-completeness #26 (unlike the marketing site). The violation *view* (`check_policies` / `evaluateAllPolicies` surfacing what currently flags) wires live and read-only. Everything that *acts*: the gate, block, approve/reject, would-violate-on-change simulation, and block-on-FrontierNode-promotion (dead in production: the gate at `ingest.ts:1278` only fires when policy opts are passed, but both production callers pass the graph only: `watch.ts:185` and `extract/index.ts:109`): renders as explicit `preview` / disabled-with-intent per #26's "wired or explicitly disabled" clause. The preview→live flip is a future `policy-actions` contract change when the governance kernel (ADR-093/094/095) ships, so the enable is an ADR, never silent.
 7. **No stub pages.** Each sidebar page maps to a shipped capability; the shell ships on graph + the two-mode overlay first, with sibling list pages progressive. STALE is a legend entry / edge style, not a live decay surface; there is no one-click deploy/sync hero.
 
 ### Consequences
 
 - The fused graph leads the product narrative; divergence, root-cause, blast-radius, and dependencies are queries over the one model rather than separate destinations.
-- The shell ships incrementally without violating #26 — unshipped surfaces render explicitly disabled or `preview`, so a sidebar page never promises a feature that is not there.
+- The shell ships incrementally without violating #26: unshipped surfaces render explicitly disabled or `preview`, so a sidebar page never promises a feature that is not there.
 - The policy enforcement layer is build-ahead UI, designed now and honestly labeled, flipping preview→live behind an ADR when the kernel lands.
 - The switcher inherits the multi-project routing contract intact, so the hosted multi-project shape and the local single-project shape share one resolution chain.
 
 ## ADR-098 — Live canvas layout: deterministic structure, incremental live placement
 
-**Status:** Accepted. Part of the GUI-redo arc. Pairs with ADR-097 (the shell) and ADR-099 (the design system).
-**Contract:** new `docs/contracts/canvas-layout.md`.
+**Status:** Accepted. Part of the GUI-redo arc. Pairs with ADR-097 (the shell) and ADR-099 (the design system). Superseded by ADR-289.
+**Contract:** new `docs/contracts/archive/canvas-layout.md`.
 
 ### Context
 
 The canvas runs ELK `layered` for a deterministic, tiered dependency flow. The hard problem is the live layer: NEAT streams OBSERVED edges in over SSE, and re-running ELK on every `node-added` / `edge-added` reflows the whole graph and reads as a jarring reshuffle. The signature moment of the redo is the OBSERVED layer landing on top of the static EXTRACTED graph, so that motion has to be smooth and the static structure has to stay put under it.
 
-The signature moment is also frequently the *absence* of that moment. On real apps the OBSERVED layer often does not engage — no entry point, an uninstrumented database, a leaf service with no outbound calls (#545/#546). The canvas needs a first-class state for that, and it needs to read as the model completing, not as an error or a gap.
+The signature moment is also frequently the *absence* of that moment. On real apps the OBSERVED layer often does not engage, no entry point, an uninstrumented database, a leaf service with no outbound calls (#545/#546). The canvas needs a first-class state for that, and it needs to read as the model completing, not as an error or a gap.
 
 ### Decision
 
 1. **Deterministic ELK for structure.** ELK `layered` runs on initial load and on an explicit user **re-tidy** only. Deterministic topology means a re-tidy produces the same positions, so it is safe and predictable when the user asks for it.
-2. **Incremental in-place for the live stream.** On SSE `node-added` / `edge-added`: pin all existing positions, place only the new node near its connecting neighbor's existing position, never auto-reflow. SSE events batch/debounce into a ~750 ms window so a burst lands as one update, not a stutter. The new edge pulses in *in place* — highlight, don't relayout.
-3. **The observed-overlay is one continuous completion story, two modes.** Framed as fusion / completion — incomplete → completing → complete — not contrast. **Mode A (healthy, idle):** instrumentation wired, no traffic yet → *"Your code's mapped — run your app to complete the picture with what it actually does."* **Mode B (didn't engage):** the #545/#546 cases → diagnosis + the one fix, surfacing the same signal as the CLI (#547) and `errors.ndjson` — *"No entry point — add a `start` script,"* *"sqlite3 isn't instrumented — run `neat extend`."* This is the GUI face of file-awareness §4's loud audit.
+2. **Incremental in-place for the live stream.** On SSE `node-added` / `edge-added`: pin all existing positions, place only the new node near its connecting neighbor's existing position, never auto-reflow. SSE events batch/debounce into a ~750 ms window so a burst lands as one update, not a stutter. The new edge pulses in *in place*: highlight, don't relayout.
+3. **The observed-overlay is one continuous completion story, two modes.** Framed as fusion / completion (incomplete → completing → complete) not contrast. **Mode A (healthy, idle):** instrumentation wired, no traffic yet → *"Your code's mapped — run your app to complete the picture with what it actually does."* **Mode B (didn't engage):** the #545/#546 cases → diagnosis + the one fix, surfacing the same signal as the CLI (#547) and `errors.ndjson`, *"No entry point — add a `start` script,"* *"sqlite3 isn't instrumented — run `neat extend`."* This is the GUI face of file-awareness §4's loud audit.
 4. **Mode B gets equal design weight.** Until ecosystem coverage closes, Mode B is the common case, not the exception. It is designed to the same standard as the signature pulse; it is the moment a user would otherwise churn, turned into the most helpful screen.
-5. **Designed states throughout.** Loading skeleton, empty-graph, daemon-down, and disconnected nodes parked deliberately — no clipped orphan row, no dead empty state.
+5. **Designed states throughout.** Loading skeleton, empty-graph, daemon-down, and disconnected nodes parked deliberately, no clipped orphan row, no dead empty state.
 
 ### Consequences
 
 - The static structure stays stable while the live layer arrives, so the OBSERVED layer reads as reality fusing into the model rather than the graph jumping.
 - Re-tidy is deterministic and user-triggered, so the only layout motion the user sees is one they asked for or the pulse-in of a new live node.
 - The observed-overlay unifies the observed=0 / didn't-engage / live states into one continuous "the picture completing" arc, which carries NEAT's runtime-led story even when the live layer is absent.
-- The ~750 ms debounce trades a sub-second delay on live arrival for a calm canvas under a burst of spans — the right trade for legibility.
+- The ~750 ms debounce trades a sub-second delay on live arrival for a calm canvas under a burst of spans: the right trade for legibility.
 
 ## ADR-099 — Design-system adoption: the jedorini component system
 
-**Status:** Accepted. Part of the GUI-redo arc. The heaviest step of the redo (a full-dashboard Tailwind migration), sequenced first.
-**Contract:** new `docs/contracts/design-system.md`.
+**Status:** Accepted. Part of the GUI-redo arc. The heaviest step of the redo (a full-dashboard Tailwind migration), sequenced first. Superseded by ADR-289. Decision 4 was corrected by ADR-101.
+**Contract:** new `docs/contracts/archive/design-system.md`.
 
 ### Context
 
-The GUI redo adopts a vendored component system, "jedorini" — neatified shadcn / Base UI: DM Mono, hard corners (`--radius: 0`), monochrome black/white plus the one OBSERVED green (`#5fcf9e`). jedorini is built on Tailwind v4 and imports Base UI under its current official package name, `@base-ui-components/react`. `packages/web` today is React 18 / Next 14 on Tailwind v3 and imports the older `@base-ui/react` alias. Two reconciliations follow: the Tailwind v3→v4 migration, and the Base UI package consolidation. The redo is a *design* change, so it does not take the React 19 / Next 15 jump — that is risk and churn that does not serve the goal, and the dashboard already mounts client-only (ADR-062), so little of Next's SSR is in use.
+The GUI redo adopts a vendored component system, "jedorini": neatified shadcn / Base UI: DM Mono, hard corners (`--radius: 0`), monochrome black/white plus the one OBSERVED green (`#5fcf9e`). jedorini is built on Tailwind v4 and imports Base UI under its current official package name, `@base-ui-components/react`. `packages/web` today is React 18 / Next 14 on Tailwind v3 and imports the older `@base-ui/react` alias. Two reconciliations follow: the Tailwind v3→v4 migration, and the Base UI package consolidation. The redo is a *design* change, so it does not take the React 19 / Next 15 jump: that is risk and churn that does not serve the goal, and the dashboard already mounts client-only (ADR-062), so little of Next's SSR is in use.
 
 ### Decision
 
@@ -737,19 +785,19 @@ The GUI redo adopts a vendored component system, "jedorini" — neatified shadcn
 
 ### Consequences
 
-- The whole product shares one coherent look — hard corners, DM Mono, monochrome plus the one green — that reads as deliberate, not generic.
+- The whole product shares one coherent look (hard corners, DM Mono, monochrome plus the one green) that reads as deliberate, not generic.
 - One framework jump (Tailwind), not three; React 18 / Next 14 stay, keeping the redo a design change rather than a platform migration.
 - The Tailwind v4 and Base UI passes are real work with regression risk, budgeted and sequenced first so the rest of the redo builds on a stable foundation.
 - The OBSERVED green is a system token reserved for the runtime layer, so the live layer reads consistently across the canvas and the list pages.
 
 ## ADR-100 — File-awareness: the service CONTAINS-grouping renders as a collapsible compound container
 
-**Status:** Accepted. Part of the GUI-redo arc. A clarifying amendment to ADR-089's file-first model — it adds a canvas-rendering clause, it does not change the model.
-**Contract:** `docs/contracts/file-awareness.md` (amended — new clause added; §3's hard lines reaffirmed, not rewritten).
+**Status:** Accepted. Part of the GUI-redo arc. A clarifying amendment to ADR-089's file-first model: it adds a canvas-rendering clause, it does not change the model. The local canvas it was written for was removed by ADR-289; the clause stays in `file-awareness.md` §10.
+**Contract:** `docs/contracts/file-awareness.md` (amended: new clause added; §3's hard lines reaffirmed, not rewritten).
 
 ### Context
 
-The canvas needs to render services without reintroducing the hairball, and the file-first model already carries the structure to do it: every file hangs off its service through a `CONTAINS` edge (ADR-089 §2). Rendering that grouping as a collapsible compound container — the service as a box that nests its files — is grouping chrome over the existing `CONTAINS` hierarchy, not a rollup. ADR-089 §2 defines a service as "a grouping of files, not a layer above them," so this is compatible in spirit: files stay the primary visible nodes, and the service is a container over them. What the rendering must not do is cross any of §3's hard lines — those stay intact.
+The canvas needs to render services without reintroducing the hairball, and the file-first model already carries the structure to do it: every file hangs off its service through a `CONTAINS` edge (ADR-089 §2). Rendering that grouping as a collapsible compound container (the service as a box that nests its files) is grouping chrome over the existing `CONTAINS` hierarchy, not a rollup. ADR-089 §2 defines a service as "a grouping of files, not a layer above them," so this is compatible in spirit: files stay the primary visible nodes, and the service is a container over them. What the rendering must not do is cross any of §3's hard lines: those stay intact.
 
 ### Decision
 
@@ -758,55 +806,63 @@ The file-awareness contract gains a clause that blesses rendering the service `C
 - **Bless the compound container.** A service renders as a collapsible compound node that nests its files via the existing `service ──CONTAINS──▶ file` hierarchy. Collapsed by default to keep the hairball dead; the selected service (and its one-hop neighbors) auto-expands; tiny services may render expanded.
 - **Never collapse file edges into service-level edges.** Edges stay file→file / file→target. The compound container groups nodes; it never aggregates their edges.
 - **Never render a service as a leaf node that hides its files.** Compound-grouping yes; service-blob-standing-in-for-its-files no.
-- **Render service-coarse OBSERVED fallback edges honestly.** When an edge falls back to a service node (the parent-fallback case, #536), it renders as the honest coarse fallback — dashed into the service container with a marker — never as a confident file→file precision line.
+- **Render service-coarse OBSERVED fallback edges honestly.** When an edge falls back to a service node (the parent-fallback case, #536), it renders as the honest coarse fallback (dashed into the service container with a marker) never as a confident file→file precision line.
 
 ### Consequences
 
 - The canvas renders services as grouping chrome over the file-first graph, so the user sees service structure without the graph rolling up to services.
 - §3's hard lines are reaffirmed at the rendering layer: the visible canvas honors the same file-grain the graph, queries, and REST reads already do.
 - Service-coarse fallback edges are visibly distinct from file-grained edges, so the canvas never overstates the precision of a fallback.
-- This is additive — the file-first model, traversal, divergence, and capture are unchanged; only the canvas-rendering clause is new.
+- This is additive: the file-first model, traversal, divergence, and capture are unchanged; only the canvas-rendering clause is new.
 
 ## ADR-102 — One profile seam for every client (GUI · CLI · MCP), and remote mode
 
-**Status:** Accepted. Wave 1 of the launch-readiness feature arc. Generalizes ADR-101's per-daemon web profile into the canonical client↔daemon seam, adds the CLI and the MCP server as consumers, and adds a remote (hosted-read) mode. Built on ADR-096 (per-project daemon, served at the REST root). It does not supersede ADR-101 — it lifts ADR-101's profile definition to the shared one, and the web becomes its first consumer. (ADR-101 lands with the GUI-redo contracts in #548; ADR-102 references it ahead of that merge.)
+**Status:** Accepted. Wave 1 of the launch-readiness feature arc. Generalizes ADR-101's per-daemon web profile into the canonical client↔daemon seam, adds the CLI and the MCP server as consumers, and adds a remote (hosted-read) mode. Built on ADR-096 (per-project daemon, served at the REST root). It does not supersede ADR-101: it lifts ADR-101's profile definition to the shared one, and the web becomes its first consumer. (ADR-101 lands with the GUI-redo contracts in #548; ADR-102 references it ahead of that merge.) Hardened by ADR-212. Its GUI consumer, the local web UI, was removed by ADR-289.
 **Contract:** `docs/contracts/client-profiles.md` (new). Amends `docs/contracts/cli-surface.md` (ADR-050) and `docs/contracts/mcp-tools.md` (ADR-039 + ADR-091).
 
 ### Context
 
 A NEAT client reaches a daemon three different ways today. The GUI resolves a project and calls its `/api/*` proxy routes. The CLI hits `NEAT_API_URL` (default `http://localhost:8080`) and prefixes `/projects/:name` for a named project. The MCP server resolves its base URL by honoring `NEAT_CORE_URL`/`NEAT_API_URL`, else walking up from the cwd to the nearest `neat-out/daemon.json` and using its REST port, else the loopback default. Three resolutions, three mental models, and no shared notion of *which* NEAT a client is pointed at.
 
-That gap blocks two launch needs. First, hosted: the product launches local-first and hosted ~1–2 weeks later, and hosted must hook in **additively** — no client rewrite. Second, the developer story the marketing site sells — pointing an agent at NEAT during development — needs the CLI and MCP to reach a *hosted* daemon and run the read/OBSERVED query surface against it from the terminal, not just the local loopback daemon.
+That gap blocks two launch needs. First, hosted: the product launches local-first and hosted ~1–2 weeks later, and hosted must hook in **additively**, no client rewrite. Second, the developer story the marketing site sells (pointing an agent at NEAT during development) needs the CLI and MCP to reach a *hosted* daemon and run the read/OBSERVED query surface against it from the terminal, not just the local loopback daemon.
 
-ADR-096 already made every daemon serve its one project at the REST root (no `/projects/:name`, no `default`); a daemon *is* a project. ADR-101 gave the GUI a **profile** — `{ endpoint, authToken? }` — and a switcher over many of them. The clean move is to make that profile the *one* seam every client uses.
+ADR-096 already made every daemon serve its one project at the REST root (no `/projects/:name`, no `default`); a daemon *is* a project. ADR-101 gave the GUI a **profile** (`{ endpoint, authToken? }`) and a switcher over many of them. The clean move is to make that profile the *one* seam every client uses.
 
 ### Decision
 
 1. **Profile = `{ endpoint, authToken? }`.** The same shape for the GUI, the CLI, and the MCP server, local and hosted. A client's API base *is* the selected profile's `endpoint`; no client branches on local-vs-hosted.
-2. **Talk to the daemon at its root (ADR-096).** A profile endpoint is a daemon root (`GET /graph`); the project is the daemon and its name is the profile's label. The CLI's current `/projects/:name` prefix is legacy — reconciled to root-addressing as the daemon refactor lands. This ADR fixes the target without requiring that reconciliation to ship first.
-3. **Resolution precedence (CLI + MCP)** generalizes today's `NEAT_CORE_URL → daemon.json → loopback` chain by adding explicit profile selection on top, without removing the existing primitives: (1) `--profile <name>` / `NEAT_PROFILE` → a named profile from the per-user store; (2) `NEAT_CORE_URL` (+ `NEAT_AUTH_TOKEN`), kept verbatim — the unnamed ad-hoc pin the hosted/prod substrate already uses; (3) local project daemon discovery (`neat-out/daemon.json` → `http://localhost:<ports.rest>`, no token); (4) loopback default `http://localhost:8080`.
-4. **Named profiles persist in a per-user client config, not a daemon registry.** They live in `~/.neat/profiles.json` — a client *address book* of remote NEATs. Daemons never read it and never coordinate through it; losing it costs convenience, not correctness. ADR-096's "no shared coordination registry" rule governs daemons; a client's list of endpoints does not touch it.
-5. **Remote mode — reads are profile-routable; local mutations are local-only.** Every read/query verb and read MCP tool routes to any profile endpoint, including a hosted one with a bearer (the "OBSERVED queries against hosted from the CLI / point an agent at hosted" capability). `neat init`, `neat watch`, the bare-`<path>` orchestrator, and the `/neat extend` operative tools + SDK installers are local-only — they mutate the local filesystem / spawn a local daemon and never silently target a remote endpoint. `neat sync --to <url|profile>` stays the one deliberate remote *write* (ADR-074).
+2. **Talk to the daemon at its root (ADR-096).** A profile endpoint is a daemon root (`GET /graph`); the project is the daemon and its name is the profile's label. The CLI's current `/projects/:name` prefix is legacy: reconciled to root-addressing as the daemon refactor lands. This ADR fixes the target without requiring that reconciliation to ship first.
+
+On main, the CLI still adds the `/projects/:name` prefix when a project is named (`projectPath`, `packages/core/src/cli-client.ts:137`); ADR-229 marks the mount legacy.
+
+3. **Resolution precedence (CLI + MCP)** generalizes today's `NEAT_CORE_URL → daemon.json → loopback` chain by adding explicit profile selection on top, without removing the existing primitives: (1) `--profile <name>` / `NEAT_PROFILE` → a named profile from the per-user store; (2) `NEAT_CORE_URL` (+ `NEAT_AUTH_TOKEN`), kept verbatim: the unnamed ad-hoc pin the hosted/prod substrate already uses; (3) local project daemon discovery (`neat-out/daemon.json` → `http://localhost:<ports.rest>`, no token); (4) loopback default `http://localhost:8080`.
+
+On main, the CLI env pin reads `NEAT_API_URL` first with `NEAT_CORE_URL` as an alias (`packages/core/src/cli.ts:1982`); the MCP server reads `NEAT_PROFILE` only (no flag) and tries the sole running daemon before loopback (`packages/mcp/src/base-url.ts:254`).
+
+4. **Named profiles persist in a per-user client config, not a daemon registry.** They live in `~/.neat/profiles.json`: a client *address book* of remote NEATs. Daemons never read it and never coordinate through it; losing it costs convenience, not correctness. ADR-096's "no shared coordination registry" rule governs daemons; a client's list of endpoints does not touch it.
+5. **Remote mode: reads are profile-routable; local mutations are local-only.** Every read/query verb and read MCP tool routes to any profile endpoint, including a hosted one with a bearer (the "OBSERVED queries against hosted from the CLI / point an agent at hosted" capability). `neat init`, `neat watch`, the bare-`<path>` orchestrator, and the `/neat extend` operative tools + SDK installers are local-only: they mutate the local filesystem / spawn a local daemon and never silently target a remote endpoint. `neat sync --to <url|profile>` stays the one deliberate remote *write* (ADR-074).
 6. **Auth is per-profile, single-sourced.** The bearer travels as `Authorization: Bearer <token>` (ADR-073 §3's single-source rule holds). A loopback local profile omits the token; a hosted profile carries it. `NEAT_AUTH_TOKEN` remains the env primitive the named-profile token layer sits on.
 7. **The profile *source* is the only local↔hosted swap point.** Local: per-project daemon discovery (`neat-out/daemon.json` for the cwd project; the machine-wide running-list for the GUI switcher). Hosted (additive, later): the platform's project list with `endpoint` + bearer. Same clients, same code path.
 
 ### Consequences
 
 - One seam, three clients: "which NEAT am I talking to" has a single shared answer (the selected profile).
-- Hosted hooks in additively — swap the profile source, add the bearer. This is the launch principle (local-first, hosted-additive) made concrete, and the foundation every later hosted feature (remote query, the autonomous-remediation runner, the managed suite) sits on.
+- Hosted hooks in additively: swap the profile source, add the bearer. This is the launch principle (local-first, hosted-additive) made concrete, and the foundation every later hosted feature (remote query, the autonomous-remediation runner, the managed suite) sits on.
 - The developer/agent story works from the terminal: `neat --profile <hosted> blast-radius …` and an MCP server pinned at a hosted daemon both run the read surface against production data.
 - Back-compat preserved: `NEAT_CORE_URL` / `NEAT_AUTH_TOKEN` keep working as the explicit override; named profiles are additive over them.
 - ADR-096's no-shared-registry core is untouched; the client address book is not a coordination point.
 - Implementation is deferred to a later wave; this ADR + `client-profiles.md` are the prose the code is written against.
 
+On main, it is implemented: the store in `packages/core/src/profiles.ts`, the CLI in `resolveClientTarget` (`packages/core/src/cli.ts`), the MCP server in `packages/mcp/src/base-url.ts`.
+
 ## ADR-101 — One GUI over many daemons via per-daemon profiles (supersedes ADR-096 §5)
 
-**Status:** Accepted. Part of the GUI-redo arc. Supersedes ADR-096 §5 (the local single-project web stance). ADR-096's core — independent per-project daemons, no shared coordination registry — is unchanged. Amends ADR-097 (the switcher clause), ADR-057/062 (the resolution chain in `web-multi-project.md`), and carries two corrections into ADR-098 (`canvas-layout.md`) and ADR-099 (`design-system.md`).
-**Contract:** amends `docs/contracts/web-shell.md`, `web-multi-project.md`, `canvas-layout.md`, `design-system.md`.
+**Status:** Accepted. Part of the GUI-redo arc. Supersedes ADR-096 §5 (the local single-project web stance). ADR-096's core (independent per-project daemons, no shared coordination registry) is unchanged. Amends ADR-097 (the switcher clause), ADR-057/062 (the resolution chain in `web-multi-project.md`), and carries two corrections into ADR-098 (`canvas-layout.md`) and ADR-099 (`design-system.md`). Superseded by ADR-289.
+**Contract:** amends `docs/contracts/archive/web-shell.md`, `web-multi-project.md`, `canvas-layout.md`, `design-system.md`.
 
 ### Context
 
-ADR-096 moved NEAT to one daemon per project, each serving its single project at the REST root (no `/projects/:name` prefix, no `default`), self-describing in `~/.neat/daemons/<project>.json`, with no shared coordination registry. The GUI (#549), however, was built on the pre-ADR-096 model: a single `NEAT_CORE_URL` serving `/projects/:name/...` over the shared `~/.neat/projects.json` registry. The product is now primarily the multi-project SaaS experience, launching local first and hosted ~1–2 weeks later, with the launch constraint that hosted must hook in **additively** (no shell rewrite). One GUI must therefore drive many daemons — locally and hosted — through a single seam.
+ADR-096 moved NEAT to one daemon per project, each serving its single project at the REST root (no `/projects/:name` prefix, no `default`), self-describing in `~/.neat/daemons/<project>.json`, with no shared coordination registry. The GUI (#549), however, was built on the pre-ADR-096 model: a single `NEAT_CORE_URL` serving `/projects/:name/...` over the shared `~/.neat/projects.json` registry. The product is now primarily the multi-project SaaS experience, launching local first and hosted ~1–2 weeks later, with the launch constraint that hosted must hook in **additively** (no shell rewrite). One GUI must therefore drive many daemons (locally and hosted) through a single seam.
 
 ### Decision
 
@@ -814,48 +870,48 @@ The GUI drives many daemons via **profiles**.
 
 1. **Profile = `{ endpoint, authToken? }`.** The same shape local and hosted. The GUI's API base is the *selected profile's* `endpoint`; the GUI never branches on local-vs-hosted.
 2. **Talk to the daemon at its ROOT.** Per ADR-096, a daemon serves its one project at the root (`GET /graph`), so the GUI drops the `/projects/:name` prefix entirely. The project *is* the daemon; its name is a profile label.
-3. **Profile source is discovery, not a registry — and it is the only local↔hosted swap point.**
+3. **Profile source is discovery, not a registry, and it is the only local↔hosted swap point.**
    - **Local:** enumerate `~/.neat/daemons/*.json` → one profile per running daemon (`{ endpoint: http://localhost:<ports.rest>, project }`). The `~/.neat/projects.json` dependency is dropped.
    - **Hosted (additive, later):** profiles come from the platform's project list, each with its `endpoint` + bearer `authToken`. Same shell, same code path.
 4. **ADR-096 per-project daemons only.** The GUI does not speak the legacy `/projects/:name` multi-mount. If only a legacy daemon is running, discovery finds no profiles → the empty state, not a compatibility path. Maintaining two resolution paths for a model we are leaving is explicitly rejected.
 5. **The switcher is client-side aggregation** over independent per-daemon endpoints. No shared coordination registry is reintroduced; ADR-096's core holds.
-6. **Status is liveness, and the discovery file is a hint.** Status-awareness derives from the daemon record's `running | stopped` liveness (`daemon.json`), not the dropped `projects.json` `active | paused | broken` health vocabulary (not surfaced by the GUI in v1). `resolveProfile` treats the discovery file as a hint and confirms **reachability** (a cheap health probe on the profile `endpoint`) before auto-selecting, so a stale `running` record never cold-opens onto a dead endpoint (#419). The no-`default` rule (#461) carries over, now sourced from liveness.
-7. **URL / localStorage keys keep their shape.** `?project=<name>` and `neat:lastProject` remain names (the profile's label); only the resolution *target* changes — they resolve to the discovered, reachable profile whose `project` matches, and a stored name with no matching reachable daemon resolves to `null`, not an error.
+6. **Status is liveness, and the discovery file is a hint.** Status-awareness derives from the daemon record's `running | stopped` liveness (`daemon.json`), not the dropped `projects.json` `active | paused | broken` health vocabulary (not surfaced by the GUI). `resolveProfile` treats the discovery file as a hint and confirms **reachability** (a cheap health probe on the profile `endpoint`) before auto-selecting, so a stale `running` record never cold-opens onto a dead endpoint (#419). The no-`default` rule (#461) carries over, now sourced from liveness.
+7. **URL / localStorage keys keep their shape.** `?project=<name>` and `neat:lastProject` remain names (the profile's label); only the resolution *target* changes: they resolve to the discovered, reachable profile whose `project` matches, and a stored name with no matching reachable daemon resolves to `null`, not an error.
 
 ### Consequences
 
 - *Rework (#549), contained to the data/resolution/auth layer:* `lib/proxy.ts` (per-profile endpoint, drop prefix → root), `lib/resolve-project.ts` → profile discovery (`resolveProfile`), the ~13 `/api/*` proxy routes (drop prefix, target profile root), `/api/projects` → a daemon-discovery enumerator (`/api/profiles`), auth → per-profile (`authed-fetch.ts` / `use-auth-gate.ts` / `/login` read the profile's token, not a single `localStorage` token), `AppShell` `project`→`profile` state, and `?project=` identifier threading re-keyed to the profile.
-- *Insulated:* the canvas (ELK / shapes / taxi / compound / no-reflow live model), the two-mode overlay, policies-preview, sidebar nav, ⌘K — they consume resolved data and are unaffected.
-- *The seam:* hosted is reached by swapping the profile *source* + adding the bearer — no shell rewrite. This is the launch principle (local-first, hosted-additive) made concrete.
+- *Insulated:* the canvas (ELK / shapes / taxi / compound / no-reflow live model), the two-mode overlay, policies-preview, sidebar nav, ⌘K: they consume resolved data and are unaffected.
+- *The seam:* hosted is reached by swapping the profile *source* + adding the bearer, no shell rewrite. This is the launch principle (local-first, hosted-additive) made concrete.
 - *Operational:* the dev env must run projects as per-project daemons (orchestrator path) for the GUI to discover them.
-- *Corrections folded in alongside this ADR:* the `design-system.md` Base UI clause is a `1.4.1` → `1.6.0` version bump of the same `@base-ui/react` package (handling the 1.4→1.6 API deltas), not a package swap; and `canvas-layout.md` gains two binding clauses — the observed-overlay is escapable (always-visible close, backdrop-dismiss, persistent per-project dismissal, capped card height; ref `297e081`), and Mode B requires a real audit signal (`/api/instrumentation` `engaged?`), with `resolveOverlayMode` falling back to Mode A when the signal is absent.
+- *Corrections folded in alongside this ADR:* the `design-system.md` Base UI clause is a `1.4.1` → `1.6.0` version bump of the same `@base-ui/react` package (handling the 1.4→1.6 API deltas), not a package swap; and `canvas-layout.md` gains two binding clauses: the observed-overlay is escapable (always-visible close, backdrop-dismiss, persistent per-project dismissal, capped card height; ref `297e081`), and Mode B requires a real audit signal (`/api/instrumentation` `engaged?`), with `resolveOverlayMode` falling back to Mode A when the signal is absent.
 
 ## ADR-103 — Hosted storage: one Postgres (relational graph + pgvector + recursive-CTE traversal)
 
-**Status:** Accepted. Foundation of the hosted arc. The hosted counterpart to ADR-041 (local snapshot persistence); built on ADR-096 (per-project daemon shape) and the policy-overlay reasoning (L1/L2 — the graph gates, vectors reach).
-**Contract:** `docs/contracts/hosted-storage.md` (new, 🟡 contract-only — opens with the hosted build).
+**Status:** Accepted. Foundation of the hosted arc. The hosted counterpart to ADR-041 (local snapshot persistence); built on ADR-096 (per-project daemon shape) and the policy-overlay reasoning (L1/L2: the graph gates, vectors reach). ADR-217 §3 flags its contract for relocation to `neat-infra`.
+**Contract:** `docs/contracts/hosted-storage.md` (new, 🟡 contract-only: opens with the hosted build).
 
 ### Context
 
-Hosted NEAT needs a store for three jobs at once: the graph (nodes + typed, provenance-bearing edges), the embeddings behind fuzzy retrieval (`semantic_search` and the policy overlay's binding layer), and bounded-depth traversal (blast-radius, root-cause, dependencies, divergence). Local NEAT holds the graph in-memory (graphology) with a `neat-out/graph.json` snapshot (ADR-041) and embeds in-process (`search.ts`) — right for one small live graph per project. Hosted is many per-tenant graphs that must persist and be queried server-side.
+Hosted NEAT needs a store for three jobs at once: the graph (nodes + typed, provenance-bearing edges), the embeddings behind fuzzy retrieval (`semantic_search` and the policy overlay's binding layer), and bounded-depth traversal (blast-radius, root-cause, dependencies, divergence). Local NEAT holds the graph in-memory (graphology) with a `neat-out/graph.json` snapshot (ADR-041) and embeds in-process (`search.ts`): right for one small live graph per project. Hosted is many per-tenant graphs that must persist and be queried server-side.
 
-The reflex options were a dedicated graph DB (Memgraph / Neo4j), a search engine (Elastic / OpenSearch), or a fork of one. Each is the wrong primitive or the wrong cost: a search engine cannot do the deterministic graph traversal that is the core; a dedicated graph server is an extra system per tenant; and Elastic (SSPL), Neo4j (GPL + Enterprise-gated multi-tenancy), and Memgraph (BSL) each carry a source-available license hostile to a managed-hosting business — which is NEAT's revenue model. Forking any of them means owning database infrastructure forever instead of building the graph product.
+The reflex options were a dedicated graph DB (Memgraph / Neo4j), a search engine (Elastic / OpenSearch), or a fork of one. Each is the wrong primitive or the wrong cost: a search engine cannot do the deterministic graph traversal that is the core; a dedicated graph server is an extra system per tenant; and Elastic (SSPL), Neo4j (GPL + Enterprise-gated multi-tenancy), and Memgraph (BSL) each carry a source-available license hostile to a managed-hosting business, which is NEAT's revenue model. Forking any of them means owning database infrastructure forever instead of building the graph product.
 
 ### Decision
 
 Hosted NEAT stores the graph, the embeddings, and runs traversal in **one Postgres**:
 
-1. **Relational graph.** Nodes and edges are rows; the property-graph model (type, provenance, confidence, evidence, signal) maps to typed columns / JSONB. The same node/edge/provenance model as the local graphology — Postgres is the durable form, not a different model.
-2. **pgvector for the fuzzy-reach layer.** Node and policy embeddings live in a `pgvector` column; `semantic_search` and the policy overlay's binding step run as pgvector kNN — the same vector job `search.ts` does locally, at scale. Vectors retrieve; they never decide a constraint.
-3. **Recursive CTEs for bounded traversal.** Blast-radius, root-cause, dependencies, and divergence run as recursive CTEs at the same depth caps as local (blast-radius ≤ 10, root-cause ≤ 5), with the same `PROV_RANK` selection and confidence cascading. Traversal stays exact and deterministic — a relational computation, not a similarity search.
-4. **The policy overlay (L1/L2) runs on this store, wall intact.** Graph-pattern evaluation — the deterministic gate and the structural tail — is relational/CTE queries; the vector-reach is pgvector kNN; vectors resolve bindings upstream and never gate.
-5. **No dedicated graph DB, no search engine, no fork — for launch and until recursive-CTE traversal demonstrably strains under multi-tenant load.** Postgres + pgvector are PostgreSQL-licensed: clean for a hosting business.
+1. **Relational graph.** Nodes and edges are rows; the property-graph model (type, provenance, confidence, evidence, signal) maps to typed columns / JSONB. The same node/edge/provenance model as the local graphology: Postgres is the durable form, not a different model.
+2. **pgvector for the fuzzy-reach layer.** Node and policy embeddings live in a `pgvector` column; `semantic_search` and the policy overlay's binding step run as pgvector kNN: the same vector job `search.ts` does locally, at scale. Vectors retrieve; they never decide a constraint.
+3. **Recursive CTEs for bounded traversal.** Blast-radius, root-cause, dependencies, and divergence run as recursive CTEs at the same depth caps as local (blast-radius ≤ 10, root-cause ≤ 5), with the same `PROV_RANK` selection and confidence cascading. Traversal stays exact and deterministic: a relational computation, not a similarity search.
+4. **The policy overlay (L1/L2) runs on this store, wall intact.** Graph-pattern evaluation (the deterministic gate and the structural tail) is relational/CTE queries; the vector-reach is pgvector kNN; vectors resolve bindings upstream and never gate.
+5. **No dedicated graph DB, no search engine, no fork: for launch and until recursive-CTE traversal demonstrably strains under multi-tenant load.** Postgres + pgvector are PostgreSQL-licensed: clean for a hosting business.
 6. **Escape hatch, add-never-fork.** If CTE traversal strains: an **embedded** per-daemon graph engine (KùzuDB, Apache-2.0, fits the per-project-daemon shape) before an external server; a Bolt-compatible server (Memgraph) as the reversible fallback. Added behind the persistence layer, never forked.
-7. **Local is unchanged.** graphology + in-process embeddings stay the local substrate (ADR-041). Hosted is an additive backend behind the same persistence seam — the storage backend is the local↔hosted swap point, consistent with the profile seam (ADR-102) and the per-project-daemon shape (ADR-096).
+7. **Local is unchanged.** graphology + in-process embeddings stay the local substrate (ADR-041). Hosted is an additive backend behind the same persistence seam: the storage backend is the local↔hosted swap point, consistent with the profile seam (ADR-102) and the per-project-daemon shape (ADR-096).
 
 ### Consequences
 
-- One store, one ops surface for graph + vectors + traversal — matches the per-project-daemon shape (each tenant's graph is small and live) and avoids running a second datastore per tenant.
+- One store, one ops surface for graph + vectors + traversal: matches the per-project-daemon shape (each tenant's graph is small and live) and avoids running a second datastore per tenant.
 - The license landmine is sidestepped: PostgreSQL + pgvector carry no managed-hosting restriction, unlike Elastic / Neo4j-Enterprise / Memgraph-BSL.
 - Determinism holds end to end: traversal is exact relational/CTE; vectors stay strictly upstream of the gate.
 - The graph engine stays NEAT's; the database is a backend behind the persistence layer, swappable, never a fork we maintain.
@@ -863,85 +919,85 @@ Hosted NEAT stores the graph, the embeddings, and runs traversal in **one Postgr
 
 ## ADR-104 — The contract enforcement model: four pillars, one enforcement tag per clause
 
-**Status:** Accepted. Meta-governance — it governs how the contracts themselves are enforced. Frames the governance-kernel arc (ADR-093 / 094 / 095), which realizes its strongest pillar.
+**Status:** Accepted. Meta-governance: it governs how the contracts themselves are enforced. Frames the governance-kernel arc (ADR-093 / 094 / 095), which realizes its strongest pillar.
 **Contract:** `docs/contracts/contract-enforcement.md` (new).
 
 ### Context
 
-The contract system stores prose and surfaces it three ways: the session-start index, the PreToolUse hook at edit time, and a handful of assertions in `contracts.test.ts`. The first two are advisory — they show an agent the rule and trust it to comply. That is the exact failure mode NEAT exists to remove: an agent reading text and trying to remember it, instead of querying ground truth. Most contracts are held by discipline, not a mechanism, and nothing flags which ones.
+The contract system stores prose and surfaces it three ways: the session-start index, the PreToolUse hook at edit time, and a handful of assertions in `contracts.test.ts`. The first two are advisory: they show an agent the rule and trust it to comply. That is the exact failure mode NEAT exists to remove: an agent reading text and trying to remember it, instead of querying ground truth. Most contracts are held by discipline, not a mechanism, and nothing flags which ones.
 
 Enforcement cannot be one mechanism, because a contract carries four different kinds of clause, each with a different right tool.
 
 ### Decision
 
-1. **Enforcement matches the clause type — four pillars.**
+1. **Enforcement matches the clause type: four pillars.**
    - **Syntactic / structural → lint + CI** (`contracts.test.ts`). "Ids via helpers, never literals," "no raw provenance strings," "single-source the MCP manifest." Grep/AST assertions that fail the build. The pillar exists; the work is widening coverage.
-   - **Architectural / topological → NEAT-on-NEAT** (graph patterns over NEAT's own graph, gated by the governance kernel). "MCP is read-only," "no daemon code reads the client profile store," "the CLI and MCP share one REST helper." These are graph queries over the codebase's own topology. The strongest pillar and the north star — proven reachable because `divergences.ts` already evaluates graph patterns over the graph. Opens as ADR-093/094/095 build.
+   - **Architectural / topological → NEAT-on-NEAT** (graph patterns over NEAT's own graph, gated by the governance kernel). "MCP is read-only," "no daemon code reads the client profile store," "the CLI and MCP share one REST helper." These are graph queries over the codebase's own topology. The strongest pillar and the north star: proven reachable because `divergences.ts` already evaluates graph patterns over the graph. Opens as ADR-093/094/095 build.
    - **Behavioral / runtime → the breaker** (the outsider e2e harness). "Reads route to the selected endpoint, never swap," "resolution never throws," "the flow works end to end." Static analysis cannot see these; the harness drives the real system. The pillar exists; it grows one assertion per contract.
    - **Semantic / intent → review** (human + LLM). "Forward-looking framing," "provenance is the load-bearing semantic." These resist mechanization; they stay review, and we stop calling them enforced.
 2. **Every contract carries an `enforcement:` tag.** A frontmatter field `enforcement: [lint | breaker | policy | review]` names which pillar(s) hold each contract. The tag makes "this is unenforced prose" visible rather than discovered late. An untagged contract is treated as `review` until tagged.
-3. **New contracts ship enforced.** A new contract ships with its `enforcement:` tag and at least one *active* pillar (`lint` or `breaker`) — or, if genuinely unmechanizable, an explicit `review` with a one-line reason. No new prose-only contracts. Existing contracts get tagged in a backlog pass; tagging is cleanup, not blocking.
-4. **NEAT-on-NEAT is the destination.** The contract system asking an agent to read prose and self-comply is the brute-force pattern NEAT replaces. The end state for the `policy` pillar is NEAT enforcing its own architectural contracts — each compiled to a graph-pattern policy over the self-graph, evaluated deterministically and gated by the kernel. That is both enforcement and the strongest launch proof. It depends on the kernel and on the self-graph reaching the grain these rules need (ADR-092 gives file/import grain today; mutation grain is future), so the pillar lands partial and grows.
+3. **New contracts ship enforced.** A new contract ships with its `enforcement:` tag and at least one *active* pillar (`lint` or `breaker`), or, if genuinely unmechanizable, an explicit `review` with a one-line reason. No new prose-only contracts. Existing contracts get tagged in a backlog pass; tagging is cleanup, not blocking.
+4. **NEAT-on-NEAT is the destination.** The contract system asking an agent to read prose and self-comply is the brute-force pattern NEAT replaces. The end state for the `policy` pillar is NEAT enforcing its own architectural contracts: each compiled to a graph-pattern policy over the self-graph, evaluated deterministically and gated by the kernel. That is both enforcement and the strongest launch proof. It depends on the kernel and on the self-graph reaching the grain these rules need (ADR-092 gives file/import grain today; mutation grain is future), so the pillar lands partial and grows.
 
 ### Consequences
 
 - Enforcement stops being one-size-fits-all: each clause routes to the tool that can actually decide it.
 - The unenforced surface becomes visible (the tag) and shrinkable on purpose, instead of unknown.
 - The breaker and `contracts.test.ts` are recognized as the two *active* pillars today; the policy overlay is the third, opening with the governance-kernel arc; review is the honest fallback, not a pretense.
-- New contracts cannot quietly add prose-only rules — the binding rule forces a pillar or an explicit `review`.
+- New contracts cannot quietly add prose-only rules: the binding rule forces a pillar or an explicit `review`.
 - The governance-kernel work (ADR-093/094/095) is framed: that arc is not only a product feature, it is how NEAT enforces itself.
 
 ## ADR-105 — The policy overlay (L1): graph constraints over the graph, vectors for reach, a deterministic gate
 
-**Status:** Accepted. Opens the governance-kernel arc — the representation the ADR-093 (gate) / ADR-094 (FRONTIER) / ADR-095 (divergence-as-bundle) contracts are written against. It is the machinery of the `policy` enforcement pillar (ADR-104) and sits on the hosted substrate (ADR-103). It generalizes the policy schema (ADR-042) rather than superseding it.
-**Contract:** `docs/contracts/policy-overlay.md` (new, 🟡 contract-only — opens with the kernel build).
+**Status:** Accepted. Opens the governance-kernel arc: the representation the ADR-093 (gate) / ADR-094 (FRONTIER) / ADR-095 (divergence-as-bundle) contracts are written against. It is the machinery of the `policy` enforcement pillar (ADR-104) and sits on the hosted substrate (ADR-103). It generalizes the policy schema (ADR-042) rather than superseding it. ADR-217 §2 relabels its contract partial.
+**Contract:** `docs/contracts/policy-overlay.md` (new, 🟡 contract-only: opens with the kernel build).
 
 ### Context
 
-Policies, divergences, and the `policy` enforcement pillar all need one representation: how a rule is expressed, bound to graph elements, evaluated, gated, and explained. Derive it from function, not taste — the layer's decisive operation is **evaluate** (does the constraint hold against the graph), so judge each candidate representation by whether it can *evaluate a constraint*, not store one.
+Policies, divergences, and the `policy` enforcement pillar all need one representation: how a rule is expressed, bound to graph elements, evaluated, gated, and explained. Derive it from function, not taste: the layer's decisive operation is **evaluate** (does the constraint hold against the graph), so judge each candidate representation by whether it can *evaluate a constraint*, not store one.
 
-- **Vectors fail the decisive test.** A constraint is structural (the presence/absence of typed edges); similarity has no notion of satisfaction. Two graphs that differ by one edge — one violating, one not — can have arbitrarily close embeddings, so no function of similarity computes the predicate. A vector can say a policy is *about* some nodes; it cannot say it is *violated*.
+- **Vectors fail the decisive test.** A constraint is structural (the presence/absence of typed edges); similarity has no notion of satisfaction. Two graphs that differ by one edge (one violating, one not) can have arbitrarily close embeddings, so no function of similarity computes the predicate. A vector can say a policy is *about* some nodes; it cannot say it is *violated*.
 - **A flat schema passes but rigidly.** The five-type `policy.json` (ADR-042) evaluates via per-type dispatch code, so a new constraint shape needs new code and flat records do not compose.
-- **A graph pattern passes natively.** A policy expressed in L2's own node/edge vocabulary is a stored graph query — a forbidden or required subgraph. Evaluation is a subgraph match: deterministic, composable (multi-hop is free), and the matched subgraph *is* the explanation. `divergences.ts` already works this way (`missing-observed` = "an EXTRACTED edge with no OBSERVED twin"), so the representation is in use, not theoretical; ADR-095 makes user-authored policies the same kind of object.
+- **A graph pattern passes natively.** A policy expressed in L2's own node/edge vocabulary is a stored graph query: a forbidden or required subgraph. Evaluation is a subgraph match: deterministic, composable (multi-hop is free), and the matched subgraph *is* the explanation. `divergences.ts` already works this way (`missing-observed` = "an EXTRACTED edge with no OBSERVED twin"), so the representation is in use, not theoretical; ADR-095 makes user-authored policies the same kind of object.
 
 ### Decision
 
-1. **L1 (the policy overlay) has the same recipe as L2 — graph + schema + vectors — but its content is constraints over L2, not facts about the world.**
+1. **L1 (the policy overlay) has the same recipe as L2 (graph + schema + vectors) but its content is constraints over L2, not facts about the world.**
    - **Graph = the gate.** A policy is a stored graph query / pattern in L2's vocabulary. Evaluation = subgraph match against L2 (current state, or the proposed `real ∪ delta` state for gating, ADR-093). Deterministic; the matched subgraph is the explanation.
-   - **Schema = the grammar.** A policy's well-formedness — action (`log` / `alert` / `block`), severity, scope, provenance — generalizing ADR-042's flat form (which is the rigid per-type special case).
+   - **Schema = the grammar.** A policy's well-formedness: action (`log` / `alert` / `block`), severity, scope, provenance: generalizing ADR-042's flat form (which is the rigid per-type special case).
    - **Vectors = reach.** Resolve fuzzy predicates → concrete L2 ids ("billing data" → node ids), classify novel/FRONTIER nodes (ADR-094), power policy discovery. They run **strictly upstream** of the gate and are **frozen into the policy before evaluation**; they never enforce.
-2. **The wall: graph gates, vectors reach.** Enforcement is the deterministic graph-pattern match; the vector layer only ever resolves bindings before the match runs. Determinism holds end to end (NEAT's load-bearing word) — a constraint never fires on a similarity threshold.
-3. **A policy is a stored graph query plus an action**, evaluated continuously against current L2 (the flag path — facts) or against the proposed state (the gate path — proposals, ADR-093).
-4. **Retrieval is two-mode, matched to objective.** Fuzzy search for recall over the obvious/semantic majority; graph traversal for the worst-case structural tail — the far-away, unique, codebase-breaking constraint that similarity ranks low *because* it is unique. Union for surfacing; **graph-only for the gate.** A guardrail needs worst-case coverage, so the graph is non-negotiable on the tail.
-5. **Policy-blast-radius injection** is how the overlay reaches an agent. On an edit or read at node A, traverse the overlay from A's node(s) and inject the relevant policies — including far-away ones reachable through real edges. Relevance = the policy's declared **propagation scope × graph distance** (confidence-decayed), so a downstream-breaking invariant surfaces while a local style rule three hops away does not. Injection points: the PreToolUse hook (edit-time) and the MCP read surface (read-time). The far-away constraint surfaces because the graph knew `A → … → X`, not because the agent searched.
-6. **Substrate.** Local: graphology + in-process embeddings. Hosted: Postgres — graph patterns as recursive CTEs, vector reach as `pgvector` kNN (ADR-103).
-7. **Relation to the kernel ADRs.** ADR-093 (the gate: propose → evaluate-proposed → allow/refuse) runs L1 against `real ∪ delta`. ADR-094 (FRONTIER staged-proposal) is the lifecycle of a proposed node the vector classifier first-guesses policies for. ADR-095 (divergence-as-bundle) is L1's first built-in bundle — the five divergence patterns. Their contracts are written against this representation.
+2. **The wall: graph gates, vectors reach.** Enforcement is the deterministic graph-pattern match; the vector layer only ever resolves bindings before the match runs. Determinism holds end to end (NEAT's load-bearing word): a constraint never fires on a similarity threshold.
+3. **A policy is a stored graph query plus an action**, evaluated continuously against current L2 (the flag path: facts) or against the proposed state (the gate path: proposals, ADR-093).
+4. **Retrieval is two-mode, matched to objective.** Fuzzy search for recall over the obvious/semantic majority; graph traversal for the worst-case structural tail: the far-away, unique, codebase-breaking constraint that similarity ranks low *because* it is unique. Union for surfacing; **graph-only for the gate.** A guardrail needs worst-case coverage, so the graph is non-negotiable on the tail.
+5. **Policy-blast-radius injection** is how the overlay reaches an agent. On an edit or read at node A, traverse the overlay from A's node(s) and inject the relevant policies, including far-away ones reachable through real edges. Relevance = the policy's declared **propagation scope × graph distance** (confidence-decayed), so a downstream-breaking invariant surfaces while a local style rule three hops away does not. Injection points: the PreToolUse hook (edit-time) and the MCP read surface (read-time). The far-away constraint surfaces because the graph knew `A → … → X`, not because the agent searched.
+6. **Substrate.** Local: graphology + in-process embeddings. Hosted: Postgres: graph patterns as recursive CTEs, vector reach as `pgvector` kNN (ADR-103).
+7. **Relation to the kernel ADRs.** ADR-093 (the gate: propose → evaluate-proposed → allow/refuse) runs L1 against `real ∪ delta`. ADR-094 (FRONTIER staged-proposal) is the lifecycle of a proposed node the vector classifier first-guesses policies for. ADR-095 (divergence-as-bundle) is L1's first built-in bundle: the five divergence patterns. Their contracts are written against this representation.
 
 ### Boundary (stated, not overclaimed)
 
-Pure subgraph-existence covers **relational / architectural** constraints — the ones that matter for governance. Constraints that *count* ("≤ 3 services depend on X"), *threshold a signal* ("p99 < 200ms"), or reason over *time* are extensions to the query language (aggregation over L2) — still deterministic, still evaluated over L2, but beyond plain subgraph isomorphism. "Graph pattern" sometimes means "graph query with aggregation."
+Pure subgraph-existence covers **relational / architectural** constraints: the ones that matter for governance. Constraints that *count* ("≤ 3 services depend on X"), *threshold a signal* ("p99 < 200ms"), or reason over *time* are extensions to the query language (aggregation over L2): still deterministic, still evaluated over L2, but beyond plain subgraph isomorphism. "Graph pattern" sometimes means "graph query with aggregation."
 
 ### Consequences
 
-- One representation serves policies, divergences, and the `policy` enforcement pillar — they are all constraints over L2.
+- One representation serves policies, divergences, and the `policy` enforcement pillar: they are all constraints over L2.
 - Determinism is preserved: the gate is an exact graph match; vectors stay strictly upstream and frozen.
 - `divergences.ts` is the working proof and the migration path for ADR-095.
 - This governs the ADR-093/094/095 contracts and opens the kernel arc.
-- It runs on ADR-103's substrate — graphology locally, `pgvector` + recursive CTEs hosted — so local and hosted evaluate the same way at two scales.
+- It runs on ADR-103's substrate (graphology locally, `pgvector` + recursive CTEs hosted) so local and hosted evaluate the same way at two scales.
 
 ## ADR-106 — The autonomous-remediation runner ("run agents in your code")
 
-**Status:** Accepted. The agent layer on the governance kernel. Built on the policy gate (ADR-093), FRONTIER staging (ADR-094), the policy overlay (ADR-105), blast-radius (ADR-038), the client profile seam (ADR-102), and hosted storage (ADR-103). Governs ahead of code (the "all prose first" call) at **seam-altitude** — the loop and the invariants are fixed; the mechanics open with the build.
-**Contract:** `docs/contracts/autonomous-remediation.md` (new, 🟡 contract-only).
+**Status:** Accepted. The agent layer on the governance kernel. Built on the policy gate (ADR-093), FRONTIER staging (ADR-094), the policy overlay (ADR-105), blast-radius (ADR-038), the client profile seam (ADR-102), and hosted storage (ADR-103). Governs ahead of code (the "all prose first" call) at **seam-altitude**: the loop and the invariants are fixed; the mechanics open with the build. ADR-217 retired its contract; no runner is built.
+**Contract:** `docs/contracts/archive/autonomous-remediation.md` (new, 🟡 contract-only).
 
 ### Context
 
-The live site's "for new features, by sandbox" card (Soon) — *an agent proposes a feature as a sandboxed experiment, checks its blast radius, and ships to main only when it's safe* — is the autonomous-remediation story. It needs a **runner** that executes propose → assess → gate → graduate on top of the kernel. "Run agents in your code" (local) and "remediation by us" (hosted) are the two faces of the same loop.
+The live site's "for new features, by sandbox" card (Soon): *an agent proposes a feature as a sandboxed experiment, checks its blast radius, and ships to main only when it's safe*: is the autonomous-remediation story. It needs a **runner** that executes propose → assess → gate → graduate on top of the kernel. "Run agents in your code" (local) and "remediation by us" (hosted) are the two faces of the same loop.
 
 ### Decision
 
-The runner is a four-step loop, each step delegating to an existing layer — it adds orchestration, not new trust:
-1. **Propose.** Stage the intended change as `FRONTIER` edges (ADR-094) — a proposal, not yet real.
+The runner is a four-step loop, each step delegating to an existing layer: it adds orchestration, not new trust:
+1. **Propose.** Stage the intended change as `FRONTIER` edges (ADR-094): a proposal, not yet real.
 2. **Assess.** Compute blast radius (ADR-038) and evaluate the policy gate against the proposed state `real ∪ delta` (ADR-093 / ADR-105 gate path).
 3. **Gate.** A `block` violation **refuses** the proposal; nothing lands. A pass **graduates** the FRONTIER edges to OBSERVED. NEAT never auto-applies past a `block`; only a human overrides one (ADR-094).
 4. **Watch.** An observation window confirms the change in production; unconfirmed proposals are **culled** (ADR-094).
@@ -953,56 +1009,56 @@ The runner is a four-step loop, each step delegating to an existing layer — it
 
 ### Consequences
 
-- The marketed "sandbox feature" / autonomous remediation is governed and sits *entirely* on the kernel — it introduces no new enforcement primitive.
+- The marketed "sandbox feature" / autonomous remediation is governed and sits *entirely* on the kernel: it introduces no new enforcement primitive.
 - Hosted is its venue; the determinism wall keeps it safe; a human owns every `block` override.
 - Net-new orchestration surface only; the trust comes from layers already governed.
 
 ## ADR-107 — Hosted platform: the managed NEAT suite (Supabase-shape)
 
-**Status:** Accepted. The hosted arc's platform layer — the outer wrapper around the unchanged local core. Built on the client profile seam (ADR-102), hosted storage (ADR-103), and the remediation runner (ADR-106). Seam-altitude; mechanics open with the build.
+**Status:** Accepted. The hosted arc's platform layer: the outer wrapper around the unchanged local core. Built on the client profile seam (ADR-102), hosted storage (ADR-103), and the remediation runner (ADR-106). Seam-altitude; mechanics open with the build. ADR-217 §3 flags its contract for relocation to `neat-infra`.
 **Contract:** `docs/contracts/hosted-platform.md` (new, 🟡 contract-only).
 
 ### Context
 
-Hosted NEAT is the **full managed suite (Supabase-shape)** — graph, daemon, the remediation runner, dashboard, auth, and the CLI/MCP endpoints, managed — not a read replica. The business model is FOSS local + paid managed hosting; the launch is local-first, hosted ~1–2 weeks later, **additive** (no core rewrite).
+Hosted NEAT is the **full managed suite (Supabase-shape)** (graph, daemon, the remediation runner, dashboard, auth, and the CLI/MCP endpoints, managed) not a read replica. The business model is FOSS local + paid managed hosting; the launch is local-first, hosted ~1–2 weeks later, **additive** (no core rewrite).
 
 ### Decision
 
 Hosted is an **outer layer wrapping the tenant-agnostic local core.**
 1. **Auth + multi-tenancy** live in the outer layer: per-tenant isolation, bearer tokens. The GUI / CLI / MCP reach a tenant's daemon through the **profile** (ADR-102); the *only* difference from local is the profile **source** and the bearer.
-2. **Profile source = the platform's project list** — the single local↔hosted swap point (ADR-102 §7). Local enumerates `~/.neat/daemons/*.json`; hosted enumerates the platform list. Same clients, same code path.
+2. **Profile source = the platform's project list**: the single local↔hosted swap point (ADR-102 §7). Local enumerates `~/.neat/daemons/*.json`; hosted enumerates the platform list. Same clients, same code path.
 3. **Storage = Postgres + pgvector** per ADR-103.
-4. **The remediation runner (ADR-106) runs hosted "by us"** — hosted is its execution venue.
+4. **The remediation runner (ADR-106) runs hosted "by us"**: hosted is its execution venue.
 5. **The core stays tenant-agnostic.** Graph engine, daemon, MCP know nothing of tenants; tenancy, billing, and auth are the outer layer. Hosted **wraps, never forks.**
 - Mechanics (the control plane, tenant provisioning, billing, the auth provider) open with the build.
 
 ### Consequences
 
-- Hosted hooks in additively — swap the profile source, add the bearer — so the local product stands alone and the hosted layer wraps it.
+- Hosted hooks in additively (swap the profile source, add the bearer) so the local product stands alone and the hosted layer wraps it.
 - One architecture at two scales; the seam is the profile source, exactly as ADR-102 fixed it.
 - The runner has a managed venue; the FOSS core is unencumbered by tenancy concerns.
 
 ## ADR-108 — Policies as a soft guardrail (the launch MVP)
 
-**Status:** Accepted. The launch form of policies — distinct from, and a precursor to, the hard kernel gate (ADR-093). Built on the policy overlay (ADR-105 §5 injection), policy schema/eval (ADR-042 / ADR-043).
+**Status:** Accepted. The launch form of policies: distinct from, and a precursor to, the hard kernel gate (ADR-093). Built on the policy overlay (ADR-105 §5 injection), policy schema/eval (ADR-042 / ADR-043).
 **Contract:** `docs/contracts/policies-soft-guardrail.md` (new).
 
 ### Context
 
-The live site promises *"every agent stays inside the lines… dynamic guardrails as plain JSON rules."* The hard enforcement — the kernel gate that *blocks* a violating change (ADR-093) — is post-v0.5. For a truthful launch, policies ship as a **soft guardrail**: the relevant policies are injected into the agent's working context so it is *aware* of the rules, not blocked by them. This is policy-blast-radius injection (ADR-105 §5) **without the gate**.
+The live site promises *"every agent stays inside the lines… dynamic guardrails as plain JSON rules."* The hard enforcement: the kernel gate that *blocks* a violating change (ADR-093): is post-v0.5. For a truthful launch, policies ship as a **soft guardrail**: the relevant policies are injected into the agent's working context so it is *aware* of the rules, not blocked by them. This is policy-blast-radius injection (ADR-105 §5) **without the gate**.
 
 ### Decision
 
 At launch, policies are a soft guardrail delivered by **context injection, not a gate.**
-1. **Surfacing** = the policy overlay's blast-radius injection (ADR-105 §5): for the node/region the agent is working in, surface the reachable policies — including the far-away ones a similarity search would miss.
+1. **Surfacing** = the policy overlay's blast-radius injection (ADR-105 §5): for the node/region the agent is working in, surface the reachable policies, including the far-away ones a similarity search would miss.
 2. **Delivery** = the MCP read surface (`check_policies` returns the applicable policies as context) plus a memory/context hook ("a hook to the top of agent memory").
 3. **It informs, it does not block.** The hard gate is the kernel (ADR-093), post-launch; the soft guardrail never refuses an action.
-4. **Authoring stays plain `policy.json`** (ADR-042) — no new authoring surface.
+4. **Authoring stays plain `policy.json`** (ADR-042), no new authoring surface.
 - The soft guardrail is the launch-truthful reading of "stays inside the lines"; it graduates to the hard gate when the kernel lands.
 
 ### Consequences
 
-- The marketed "guardrails" claim is truthful at launch — soft and informative, honestly not a blocker.
+- The marketed "guardrails" claim is truthful at launch: soft and informative, honestly not a blocker.
 - It is policy-blast-radius injection minus the gate, so the kernel upgrade is additive (add the gate, keep the injection).
 - Cheap to ship; sits on the overlay already governed by ADR-105.
 
@@ -1013,26 +1069,26 @@ At launch, policies are a soft guardrail delivered by **context injection, not a
 
 ### Context
 
-The live site states, present-tense, *"NEAT remembers every state of your code and your traffic. Walk them back… finds exactly when a bug began."* This is unbuilt — only `get_graph_diff` and snapshots (ADR-041) exist, which are partway but not the full temporal walk-back. For a sprint whose definition is *behavior matches claims*, an unlabeled present-tense claim that isn't built is exactly the divergence to close.
+The live site states, present-tense, *"NEAT remembers every state of your code and your traffic. Walk them back… finds exactly when a bug began."* This is unbuilt: only `get_graph_diff` and snapshots (ADR-041) exist, which are partway but not the full temporal walk-back. For a sprint whose definition is *behavior matches claims*, an unlabeled present-tense claim that isn't built is exactly the divergence to close.
 
 ### Decision
 
-Time travel is **deferred for launch and relabeled "Soon"** on the marketing site — the same treatment as the sandbox-feature card. No temporal-graph build for launch; the existing snapshot / `get_graph_diff` mechanisms stay as they are and are **not** marketed as time travel. When it is built later it gets its own ADR + contract (temporal snapshots + a walk-back query, leveraging the existing snapshot and graph-diff machinery). The launch action is a **site-copy change** (`neat.is` / `neat-web-v1`) — outside this repo — flagged as a separate task.
+Time travel is **deferred for launch and relabeled "Soon"** on the marketing site: the same treatment as the sandbox-feature card. No temporal-graph build for launch; the existing snapshot / `get_graph_diff` mechanisms stay as they are and are **not** marketed as time travel. When it is built later it gets its own ADR + contract (temporal snapshots + a walk-back query, leveraging the existing snapshot and graph-diff machinery). The launch action is a **site-copy change** (`neat.is` / `neat-web-v1`) (outside this repo) flagged as a separate task.
 
 ### Consequences
 
 - The present-tense claim becomes truthful (labeled future); zero build risk under launch pressure.
-- The launch NEAT's behavior matches its (relabeled) claims — the sprint's whole point.
+- The launch NEAT's behavior matches its (relabeled) claims: the sprint's whole point.
 - The eventual build is a clean future ADR, not a rushed launch feature.
 
 ## ADR-110 — Blast radius is the inbound-dependents traversal (supersedes ADR-038's direction)
 
-**Status:** Accepted. Supersedes the walk *direction* of [ADR-038](#adr-038--getblastradius-contract); ADR-038's depth (10), positive-distance, per-path + cascaded-confidence, and schema validation all stand.
+**Status:** Accepted. Supersedes the walk *direction* of ADR-038; ADR-038's depth (10), positive-distance, per-path + cascaded-confidence, and schema validation all stand. Extended by ADR-263.
 **Contract:** [`get-blast-radius.md`](contracts/get-blast-radius.md) (+ `policy-schema.md` blast-radius rule, `contracts.md` index row).
 
 ### Context
 
-"What breaks if X changes, fails, or is removed?" is the set of nodes that **depend on** X — its dependents. An outbound walk (the origin's dependencies, the direction `get_dependencies` already serves) answers a different question, and returns an empty blast radius for every sink — databases, shared libraries, configs — which are exactly the nodes an agent asks "what depends on this?" about.
+"What breaks if X changes, fails, or is removed?" is the set of nodes that **depend on** X: its dependents. An outbound walk (the origin's dependencies, the direction `get_dependencies` already serves) answers a different question, and returns an empty blast radius for every sink (databases, shared libraries, configs) which are exactly the nodes an agent asks "what depends on this?" about.
 
 ### Decision
 
@@ -1045,7 +1101,7 @@ Time travel is **deferred for launch and relabeled "Soon"** on the marketing sit
 
 ## ADR-111 — The trace stitcher is scoped to runtime dependency edge types (amends ADR-034)
 
-**Status:** Accepted. Amends [ADR-034](#adr-034--trace-stitcher-contract) with a binding edge-type allowlist.
+**Status:** Accepted. Amends ADR-034 with a binding edge-type allowlist.
 **Contract:** [`trace-stitcher.md`](contracts/trace-stitcher.md).
 
 ### Context
@@ -1054,12 +1110,12 @@ ADR-034's stitcher fires on ERROR spans and walks EXTRACTED outbound edges to de
 
 ### Decision
 
-The stitcher considers an EXTRACTED edge only when its `type` is a **runtime dependency** type — `CALLS` / `CONNECTS_TO` / `DEPENDS_ON`. Structural types (`CONTAINS` / `IMPORTS` / `CONFIGURED_BY` / `RUNS_ON`) are never stitched and the BFS never recurses through them. Structural facts stay EXTRACTED until static extraction says otherwise; the stitcher gets no vote. `PUBLISHES_TO` / `CONSUMES_FROM` stay out of the allowlist pending their own ADR.
+The stitcher considers an EXTRACTED edge only when its `type` is a **runtime dependency** type: `CALLS` / `CONNECTS_TO` / `DEPENDS_ON`. Structural types (`CONTAINS` / `IMPORTS` / `CONFIGURED_BY` / `RUNS_ON`) are never stitched and the BFS never recurses through them. Structural facts stay EXTRACTED until static extraction says otherwise; the stitcher gets no vote. `PUBLISHES_TO` / `CONSUMES_FROM` stay out of the allowlist pending their own ADR.
 
 ### Consequences
 
 - A static containment/import edge keeps its EXTRACTED trust regardless of runtime errors.
-- The stitcher's honest case — bridging a sync dependency OTel couldn't instrument (ADR-014) — is preserved.
+- The stitcher's honest case: bridging a sync dependency OTel couldn't instrument (ADR-014): is preserved.
 
 ## ADR-112 — Daemon fault model: OTLP-port stepping, ingest fault containment, crash reconciliation (amends ADR-049 / ADR-063 / ADR-096)
 
@@ -1072,10 +1128,10 @@ ADR-049/063 make *any* failure to bind fatal, to hold shut the "supervisor up, n
 
 ### Decision
 
-- **REST bind stays fatal** — it is the daemon's spawn-reuse `/health` identity and must never move silently under a client.
-- **A held OTLP port steps** to the next free port and records the bound port in `daemon.json` (every consumer resolves `ports.otlp` dynamically). Only a non-`EADDRINUSE` failure or an exhausted step window aborts. A stepped-but-bound receiver is discoverable — distinct from the "nothing bound" failure the fatal clause holds shut.
-- **Ingest fault containment is `unhandledRejection`-only.** A rejected promise that escapes the drain loop is logged and the daemon keeps serving. An **`uncaughtException` stays fatal** — the process is in an undefined state after one, so it exits loud rather than serve from corrupt state.
-- **Crash reconciliation:** the daemon marks its `daemon.json` `stopped` and clears its discovery copy on exit — graceful `stop()` first, a process-exit handler as the backstop for the unsupervised case.
+- **REST bind stays fatal**: it is the daemon's spawn-reuse `/health` identity and must never move silently under a client.
+- **A held OTLP port steps** to the next free port and records the bound port in `daemon.json` (every consumer resolves `ports.otlp` dynamically). Only a non-`EADDRINUSE` failure or an exhausted step window aborts. A stepped-but-bound receiver is discoverable: distinct from the "nothing bound" failure the fatal clause holds shut.
+- **Ingest fault containment is `unhandledRejection`-only.** A rejected promise that escapes the drain loop is logged and the daemon keeps serving. An **`uncaughtException` stays fatal**: the process is in an undefined state after one, so it exits loud rather than serve from corrupt state.
+- **Crash reconciliation:** the daemon marks its `daemon.json` `stopped` and clears its discovery copy on exit: graceful `stop()` first, a process-exit handler as the backstop for the unsupervised case.
 - **`neat watch` writes `daemon.json`** with its real REST + OTLP ports; the free-port probe checks **both IP families** of the bind interface.
 
 ### Consequences
@@ -1085,36 +1141,39 @@ ADR-049/063 make *any* failure to bind fatal, to hold shut the "supervisor up, n
 
 ## ADR-113 — OTLP ingest: single-project span-ownership scoping, richer incident messages, one-incident-per-request (amends ADR-033 / ADR-096)
 
-**Status:** Accepted. Amends [ADR-033](#adr-033) (OTel ingest) and ADR-096 (single-project ownership).
+**Status:** Accepted. Amends ADR-033 (OTel ingest) and ADR-096 (single-project ownership).
 **Contract:** [`otel-ingest.md`](contracts/otel-ingest.md).
 
 ### Context
 
-The single-project daemon binds the shared default OTLP endpoint, which a sibling service of a *different* project reaches with default exporter settings — delivering its spans mints that service's ServiceNode + incidents into this project's graph. Separately, an incident reads `'unknown error'` when the failing span carries no exception event (an HTTP 5xx, a gRPC status, a connection refusal), and one failed request yields two records — the span that threw plus a synthesized HTTP echo.
+The single-project daemon binds the shared default OTLP endpoint, which a sibling service of a *different* project reaches with default exporter settings: delivering its spans mints that service's ServiceNode + incidents into this project's graph. Separately, an incident reads `'unknown error'` when the failing span carries no exception event (an HTTP 5xx, a gRPC status, a connection refusal), and one failed request yields two records: the span that threw plus a synthesized HTTP echo.
 
 ### Decision
 
-- **Ownership scoping:** single-project delivery is scoped to owned services — no `service.name` (routes to `service:unidentified`), a name matching the project the way the multi-project router matches, or an existing ServiceNode. A foreign span quarantines to the unrouted ledger instead of merging. ADR-096's per-project OTLP-port isolation stays the primary defense; this covers the shared-port fallback.
+- **Ownership scoping:** single-project delivery is scoped to owned services, no `service.name` (routes to `service:unidentified`), a name matching the project the way the multi-project router matches, or an existing ServiceNode. A foreign span quarantines to the unrouted ledger instead of merging. ADR-096's per-project OTLP-port isolation stays the primary defense; this covers the shared-port fallback.
 - **Incident messages:** the chain reads HTTP failure context ("500 on GET /users/:id"), then non-HTTP (gRPC status via the fixed `grpc/status.proto` enum kept as an `ingest.ts` constant, or a connection error) before the `'unknown error'` floor.
+
+On main, the gRPC status enum constant lives in `packages/core/src/ingest/span.ts:190` (`GRPC_STATUS_NAMES`).
+
 - **One incident per request:** a read-time collapse drops a synthesized HTTP echo that shares `(traceId, affectedNode)` with a real failure incident; the cross-service caller/callee split (different `affectedNode`s) is preserved. The sidecar stays append-only.
 
 ### Consequences
 
-- No cross-project contamination on the shared port. Trade: a brand-new *owned* service NEAT can't read statically and whose name doesn't echo the project name has its first spans quarantined until an extraction round registers it — small and self-healing.
+- No cross-project contamination on the shared port. Trade: a brand-new *owned* service NEAT can't read statically and whose name doesn't echo the project name has its first spans quarantined until an extraction round registers it: small and self-healing.
 - Incidents carry real messages; a failed request counts once.
 
 ## ADR-114 — Root cause follows the failing CALLS chain across services (amends ADR-037)
 
-**Status:** Accepted. Amends [ADR-037](#adr-037--getrootcause-contract) with a cross-service localization path.
+**Status:** Accepted. Amends ADR-037 with a cross-service localization path. Built on by ADR-189, ADR-209 and ADR-214.
 **Contract:** [`get-root-cause.md`](contracts/get-root-cause.md).
 
 ### Context
 
-ADR-037 walks incoming edges from the origin. An entry service surfaces a failure that originates downstream — nothing calls the entry service, so the incoming walk is empty and incident matching against the origin attributes the caller's CLIENT-side 500 to the entry service, naming a route it never serves.
+ADR-037 walks incoming edges from the origin. An entry service surfaces a failure that originates downstream: nothing calls the entry service, so the incoming walk is empty and incident matching against the origin attributes the caller's CLIENT-side 500 to the entry service, naming a route it never serves.
 
 ### Decision
 
-For a `ServiceNode` origin, before consulting its own incidents, `getRootCause` follows the **outbound failing CALLS chain** (`signal.errorCount > 0`, deterministic tie-break on error count → `PROV_RANK` → target id) to the deepest still-failing callee — the culprit — then localizes it through the incident store (handler `file:line` / `http.route`). The failing edges become the leading `traversalPath` hops. Cross-service confidence cascades over those edges + the incident hop, sitting below an edge-walked compat result. When no outbound call is failing, the failure is in-process and it falls through to the origin's incidents.
+For a `ServiceNode` origin, before consulting its own incidents, `getRootCause` follows the **outbound failing CALLS chain** (`signal.errorCount > 0`, deterministic tie-break on error count → `PROV_RANK` → target id) to the deepest still-failing callee (the culprit) then localizes it through the incident store (handler `file:line` / `http.route`). The failing edges become the leading `traversalPath` hops. Cross-service confidence cascades over those edges + the incident hop, sitting below an edge-walked compat result. When no outbound call is failing, the failure is in-process and it falls through to the origin's incidents.
 
 ### Consequences
 
@@ -1122,16 +1181,18 @@ For a `ServiceNode` origin, before consulting its own incidents, `getRootCause` 
 
 ## ADR-115 — url-literal-service-target grade + infra CONNECTS_TO extraction (amends ADR-066 / ADR-032)
 
-**Status:** Accepted. Amends [ADR-066](#adr-066) (confidence grading) and the static-extraction producer scope (ADR-032).
+**Status:** Accepted. Amends ADR-066 (confidence grading) and the static-extraction producer scope (ADR-032).
 **Contract:** [`static-extraction.md`](contracts/static-extraction.md), [`divergence-query.md`](contracts/divergence-query.md).
 
 ### Context
 
-A declared-but-never-driven in-mesh HTTP dependency — a scheme-qualified URL literal naming another service — grades below the precision floor as `hostname-shape-match` (0.2) and drops, so no EXTRACTED CALLS edge exists for `missing-observed` to measure and the dead dependency stays out of the graph (the OBSERVED-thesis blind spot). Infra producers (terraform / Dockerfile) emit orphan nodes, so declared-but-unused infra reads the same as in-use.
+A declared-but-never-driven in-mesh HTTP dependency (a scheme-qualified URL literal naming another service) grades below the precision floor as `hostname-shape-match` (0.2) and drops, so no EXTRACTED CALLS edge exists for `missing-observed` to measure and the dead dependency stays out of the graph (the OBSERVED-thesis blind spot). Infra producers (terraform / Dockerfile) emit orphan nodes, so declared-but-unused infra reads the same as in-use.
 
 ### Decision
 
-A scheme-qualified URL literal (`http://service-c:3102`) whose hostname exactly matches a registered service's name/dir/alias (via `urlMatchesHost` — scheme + exact host + exact port when present) is a **declared HTTP dependency**, graded `url-literal-service-target` **at** the precision floor — below `verified-call-site` (0.85, since no call expression wraps it) and above `url-with-structural-support` (0.5). It enters the EXTRACTED layer so `missing-observed` can measure it; a bare hostname token still grades 0.2 and stays out. Infra producers emit `CONNECTS_TO` with populated evidence so declared infra connects to the services that use it. `divergence-query.md` §5a names this a third evidence class backing `missing-observed`.
+A scheme-qualified URL literal (`http://service-c:3102`) whose hostname exactly matches a registered service's name/dir/alias (via `urlMatchesHost`: scheme + exact host + exact port when present) is a **declared HTTP dependency**, graded `url-literal-service-target` **at** the precision floor: below `verified-call-site` (0.85, since no call expression wraps it) and above `url-with-structural-support` (0.5). It enters the EXTRACTED layer so `missing-observed` can measure it; a bare hostname token still grades 0.2 and stays out. Infra producers emit `CONNECTS_TO` with populated evidence so declared infra connects to the services that use it. `divergence-query.md` §5a names this a third evidence class backing `missing-observed`.
+
+On main, the grade is 0.7 and the default floor is 0.7 (`packages/types/src/confidence.ts:73`).
 
 ### Consequences
 
@@ -1139,7 +1200,7 @@ A scheme-qualified URL literal (`http://service-c:3102`) whose hostname exactly 
 
 ## ADR-116 — Query-surface parity: observed-dependencies REST route, incident-history REST route, registry daemon resolution (amends ADR-039 / ADR-040 / ADR-050)
 
-**Status:** Accepted. Amends the MCP allowlist (ADR-039), REST endpoint set (ADR-040), and CLI daemon resolution (ADR-050).
+**Status:** Accepted. Amends the MCP allowlist (ADR-039), REST endpoint set (ADR-040), and CLI daemon resolution (ADR-050). Extended by ADR-190.
 **Contract:** [`rest-api.md`](contracts/rest-api.md) (+ the `getObservedDependencies` behavior in `traverse.ts`).
 
 ### Context
@@ -1148,7 +1209,9 @@ A scheme-qualified URL literal (`http://service-c:3102`) whose hostname exactly 
 
 ### Decision
 
-Add `GET /graph/observed-dependencies/:nodeId` and `GET /graph/incident-history/:nodeId` mirroring the MCP tools. `observed-dependencies` walks one `CONTAINS` hop to a service's files and surfaces their OBSERVED edges file-grained (respecting file-awareness §3 — no synthesized service→target rollup), and distinguishes a pure receiver ("observed inbound, no outbound") from a never-observed node. `resolveDaemonUrl` resolves the requested project's REST port from `~/.neat/daemons/<project>.json`, with env-pin precedence and a loopback fallback.
+Add `GET /graph/observed-dependencies/:nodeId` and `GET /graph/incident-history/:nodeId` mirroring the MCP tools. `observed-dependencies` walks one `CONTAINS` hop to a service's files and surfaces their OBSERVED edges file-grained (respecting file-awareness §3, no synthesized service→target rollup), and distinguishes a pure receiver ("observed inbound, no outbound") from a never-observed node. `resolveDaemonUrl` resolves the requested project's REST port from `~/.neat/daemons/<project>.json`, with env-pin precedence and a loopback fallback.
+
+On main, `resolveDaemonUrl` (`packages/core/src/cli.ts:2102`) delegates to `resolveClientTarget`, which tries a named profile, then the env pin, then the project's daemon record, then loopback.
 
 ### Consequences
 
@@ -1156,67 +1219,71 @@ Add `GET /graph/observed-dependencies/:nodeId` and `GET /graph/incident-history/
 
 ## ADR-117 — Incident recording covers any failure span, not only HTTP status (amends ADR-033 / ADR-113)
 
-**Status:** Accepted. Amends [ADR-033](#adr-033) (OTel ingest) and ADR-113 (incident messages). A bounded slice of the OBSERVED-coverage work; the queue/inbound *edge* coverage stays with #576.
+**Status:** Accepted. Amends ADR-033 (OTel ingest) and ADR-113 (incident messages). A bounded slice of the OBSERVED-coverage work; the queue/inbound *edge* coverage stays with #576. Error detection widened by ADR-210.
 **Contract:** [`otel-ingest.md`](contracts/otel-ingest.md).
 
 ### Context
 
-An incident records when a span carries HTTP failure signal. An async worker's failure — a queue job (bullmq / Redis Streams) or a background task that throws — carries an ERROR span status and an `exception` event but no HTTP response context, so it produces no incident. A whole class of runtime failures (async / queue / worker) stays out of `/incidents` and out of root-cause.
+An incident records when a span carries HTTP failure signal. An async worker's failure: a queue job (bullmq / Redis Streams) or a background task that throws: carries an ERROR span status and an `exception` event but no HTTP response context, so it produces no incident. A whole class of runtime failures (async / queue / worker) stays out of `/incidents` and out of root-cause.
 
 ### Decision
 
-Incident recording triggers on **any failure span** — an ERROR span status (`statusCode === 2`) or an `exception` event — independent of HTTP context. An async/worker failure records an incident attributed to its service, and to the handler file/line when the span carries `code.filepath`. The message follows the ADR-113 chain (exception → HTTP context → non-HTTP → `'unknown error'` floor). The existing HTTP-status path is a subset of this; the `(traceId, spanId)` and one-incident-per-request collapses (ADR-113) apply unchanged.
+Incident recording triggers on **any failure span**: an ERROR span status (`statusCode === 2`) or an `exception` event: independent of HTTP context. An async/worker failure records an incident attributed to its service, and to the handler file/line when the span carries `code.filepath`. The message follows the ADR-113 chain (exception → HTTP context → non-HTTP → `'unknown error'` floor). The existing HTTP-status path is a subset of this; the `(traceId, spanId)` and one-incident-per-request collapses (ADR-113) apply unchanged.
 
 ### Consequences
 
 - Async / queue / worker failures become visible to `/incidents` and `get_root_cause`.
-- Edge coverage across the queue boundary — the consumer-side OBSERVED edge — remains #576's inbound/in-process work; this ADR covers incident visibility, not topology.
+- Edge coverage across the queue boundary (the consumer-side OBSERVED edge) remains #576's inbound/in-process work; this ADR covers incident visibility, not topology.
 
 ## ADR-118 — In-process database spans mint a file-grained CONNECTS_TO edge (amends ADR-033)
 
-**Status:** Accepted. Amends [ADR-033](#adr-033) (OTel ingest). The first cut of #576's OBSERVED-coverage work; the inbound-server liveness edge and the queue / GraphQL / gRPC / WebSocket boundaries stay deferred to later cuts.
+**Status:** Accepted. Amends ADR-033 (OTel ingest). The first cut of #576's OBSERVED-coverage work; the inbound-server liveness edge and the queue / GraphQL / gRPC / WebSocket boundaries stay deferred to later cuts.
 **Contract:** [`otel-ingest.md`](contracts/otel-ingest.md).
 
 ### Context
 
-A database span mints its CONNECTS_TO OBSERVED edge by resolving the datastore host from the span's peer address (`server.address` / `net.peer.name`). A networked database — Postgres, a remote Redis — carries that address, so the edge lands. An in-process / embedded database — SQLite, better-sqlite3, an in-memory store — crosses no network boundary and carries no peer address, so host resolution finds nothing and the edge has no target to point at. A leaf service that serves requests and reads its own embedded database is the shape most of the OBSERVED thesis rides on, and its datastore reads are the edges that make that service legible.
+A database span mints its CONNECTS_TO OBSERVED edge by resolving the datastore host from the span's peer address (`server.address` / `net.peer.name`). A networked database (Postgres, a remote Redis) carries that address, so the edge lands. An in-process / embedded database (SQLite, better-sqlite3, an in-memory store) crosses no network boundary and carries no peer address, so host resolution finds nothing and the edge has no target to point at. A leaf service that serves requests and reads its own embedded database is the shape most of the OBSERVED thesis rides on, and its datastore reads are the edges that make that service legible.
 
 ### Decision
 
-An in-process database span mints the same file-grained service→database CONNECTS_TO OBSERVED edge a networked one does. When a `db.system` span carries no resolvable peer address, ingest keys the DatabaseNode on a service-scoped local identity — `localDatabaseId(service, name)` → `database:<service>/<name>`, where `name` is `db.name` when present and the engine string otherwise. Service-scoping keeps two services that each read their own `app.db` on distinct nodes rather than collapsing onto one. The node records no host — an embedded database has no network host, and evidence is never fabricated (file-awareness.md §6), so host-mismatch divergence cleanly skips it.
+An in-process database span mints the same file-grained service→database CONNECTS_TO OBSERVED edge a networked one does. When a `db.system` span carries no resolvable peer address, ingest keys the DatabaseNode on a service-scoped local identity: `localDatabaseId(service, name)` → `database:<service>/<name>`, where `name` is `db.name` when present and the engine string otherwise. Service-scoping keeps two services that each read their own `app.db` on distinct nodes rather than collapsing onto one. The node records no host: an embedded database has no network host, and evidence is never fabricated (file-awareness.md §6), so host-mismatch divergence cleanly skips it.
 
 The edge is file-grained through the existing call-site plumbing: the span processor stamps `code.*` on the synchronous DB CLIENT span (file-awareness.md §4), so the edge originates from the caller's FileNode at the exact file:line, reconciled onto the EXTRACTED path (`reconcileObservedRelPath`, #602) so the OBSERVED and EXTRACTED layers fuse into one node rather than a twin. This reuses the #526 / #536 call-site attribution work rather than inventing a new path.
 
 ### Consequences
 
-- A leaf service reading an embedded database now carries a file-grained CONNECTS_TO edge to it — the coverage #546 (a silent sqlite3 CRUD server) named.
-- The local-DB identity is service-scoped and env-unscoped, consistent with `databaseId` (env-dimension.md — DatabaseNode identity stays env-unscoped). `localDatabaseId` is a new identity helper; no schema field is added and no snapshot migration is needed (`DatabaseNode.host` was already optional).
+- A leaf service reading an embedded database now carries a file-grained CONNECTS_TO edge to it: the coverage #546 (a silent sqlite3 CRUD server) named.
+- The local-DB identity is service-scoped and env-unscoped, consistent with `databaseId` (env-dimension.md: DatabaseNode identity stays env-unscoped). `localDatabaseId` is a new identity helper; no schema field is added and no snapshot migration is needed (`DatabaseNode.host` was already optional).
 - Inbound-server liveness edges, and the queue / GraphQL / gRPC / WebSocket and non-DB in-process boundaries, remain deferred to #576's later cuts.
 
 ## ADR-119 — HTTP client call-site + cross-service route matching
 
-**Status:** Accepted. First slice of #595 (static extraction beyond file grain). Advances #592 (declared-vs-observed on the static half). Pairs with #576 (OBSERVED route-grained server edges), in parallel flight.
+**Status:** Accepted. First slice of #595 (static extraction beyond file grain). Advances #592 (declared-vs-observed on the static half). Pairs with #576 (OBSERVED route-grained server edges), in parallel flight. Amended by ADR-219.
 **Contracts:** [`static-extraction.md`](contracts/static-extraction.md), [`divergence-query.md`](contracts/divergence-query.md).
 
 ### Context
 
-Static extraction stops at the file. An HTTP client call resolves to the *service* it names (`url-literal-service-target`, ADR-115) and no further; the server side has no route representation at all. So the two static halves of an HTTP call — the client that declares "I call service X" and the server that declares "I serve GET /users/:id" — never meet, and divergence is one-sided on the static tier: there is no declared route surface for an observed server span to be compared against. Closing that is what makes the OBSERVED thesis two-sided at the grain agents actually reason about — the specific endpoint, not the whole service.
+Static extraction stops at the file. An HTTP client call resolves to the *service* it names (`url-literal-service-target`, ADR-115) and no further; the server side has no route representation at all. So the two static halves of an HTTP call (the client that declares "I call service X" and the server that declares "I serve GET /users/:id") never meet, and divergence is one-sided on the static tier: there is no declared route surface for an observed server span to be compared against. Closing that is what makes the OBSERVED thesis two-sided at the grain agents actually reason about: the specific endpoint, not the whole service.
 
 ### Decision
 
 Extraction reaches route grain, scoped to HTTP client↔route matching for mainstream routers and clients. Three things ship together:
 
-1. **Client call-site capture with method + path-template.** The HTTP client extractor recognizes real call expressions — `fetch`, `axios` (default instance, method calls, and `axios({url,method})`), and node `http`/`https` `.request`/`.get` — and captures the HTTP method and the URL path-template alongside the host, at file:line. Template-literal interpolations (`${id}`) are reconstructed as a `:param` segment. The pre-existing host-level `file ──CALLS──▶ service` edge is unchanged; method/path capture is additive.
+1. **Client call-site capture with method + path-template.** The HTTP client extractor recognizes real call expressions: `fetch`, `axios` (default instance, method calls, and `axios({url,method})`), and node `http`/`https` `.request`/`.get`, and captures the HTTP method and the URL path-template alongside the host, at file:line. Template-literal interpolations (`${id}`) are reconstructed as a `:param` segment. The pre-existing host-level `file ──CALLS──▶ service` edge is unchanged; method/path capture is additive.
 
 2. **Server-route extraction.** A new producer (`extract/routes.ts`) reads a mainstream router's route table and materializes each route as a `RouteNode` at `(method, path-template)` grain, owned by its service through a `service ──CONTAINS──▶ route` edge (structural, evidence pinned to the defining file:line). Supported routers: Express (`app`/`router.<method>`), Fastify (`.get(...)` and `.route({method,url})`), and Next.js (app-router `route.*` handler exports, `pages/api` handlers). The node id is `routeId(service, method, pathTemplate)` → `route:<service>:<METHOD> <tmpl>`, holding the router's *declared* template verbatim so an OBSERVED server span carrying the same `http.route` lands on the same node.
 
-3. **Cross-service matching.** A matcher (`extract/calls/route-match.ts`) resolves each client call site to the server route it names: the host through the existing `urlMatchesHost` / service-alias resolution (ADR-065 #5), and the path through a param-agnostic normalization (`normalizePathTemplate` — every dynamic segment, whether `:id`, `{id}`, `[id]`, a `${…}` interpolation, or a concrete id, collapses to `:param`; literals lowercase) so `/users/:id`, `/users/123`, and `/users/${id}` all agree. A match mints a route-grained `file ──CALLS──▶ route` EXTRACTED edge from the client's FileNode to the server's RouteNode, carrying the method + path-template on its evidence. This is the cross-service contract matching that bridges the two static islands.
+On main, the router set is wider (ADR-155, ADR-204, ADR-206 and others).
 
-Route extraction runs before the calls phase so the matcher sees the full route table. Coverage is a dependency-gated registry — a service is read for routes only when its manifest names a supported router — and the set grows one router at a time, the same way instrumentation coverage grows. Exhaustive router/client heuristics are a non-goal.
+3. **Cross-service matching.** A matcher (`extract/calls/route-match.ts`) resolves each client call site to the server route it names: the host through the existing `urlMatchesHost` / service-alias resolution (ADR-065 #5), and the path through a param-agnostic normalization (`normalizePathTemplate`: every dynamic segment, whether `:id`, `{id}`, `[id]`, a `${…}` interpolation, or a concrete id, collapses to `:param`; literals lowercase) so `/users/:id`, `/users/123`, and `/users/${id}` all agree. A match mints a route-grained `file ──CALLS──▶ route` EXTRACTED edge from the client's FileNode to the server's RouteNode, carrying the method + path-template on its evidence. This is the cross-service contract matching that bridges the two static islands.
+
+Route extraction runs before the calls phase so the matcher sees the full route table. Coverage is a dependency-gated registry (a service is read for routes only when its manifest names a supported router) and the set grows one router at a time, the same way instrumentation coverage grows. Exhaustive router/client heuristics are a non-goal.
 
 ### Grading
 
-A matched client↔route edge grades `verified-call-site` (0.85, ADR-066): both endpoints are recognized — a framework-aware client shape on one side, a parsed route definition on the other — which is tighter than the `url-literal-service-target` (0.7) host-only claim and clears the precision floor. No new confidence kind is introduced; the existing tier's meaning is extended to name the route match. The `RouteNode` is a graph node, not gated by the floor; its `CONTAINS` edge is `structural`.
+A matched client↔route edge grades `verified-call-site` (0.85, ADR-066): both endpoints are recognized (a framework-aware client shape on one side, a parsed route definition on the other) which is tighter than the `url-literal-service-target` (0.7) host-only claim and clears the precision floor. No new confidence kind is introduced; the existing tier's meaning is extended to name the route match. The `RouteNode` is a graph node, not gated by the floor; its `CONTAINS` edge is `structural`.
+
+On main, ADR-219 grades a match by how faithfully the URL was reconstructed and resolves interpolated base URLs.
 
 ### Schema
 
@@ -1224,7 +1291,7 @@ A matched client↔route edge grades `verified-call-site` (0.85, ADR-066): both 
 
 ### Divergence
 
-Because the `RouteNode` is the shared target an OBSERVED server-span edge lands on (#576), `get_divergences` compares declared against observed at route grain — the file-awareness §7 "shared grain" principle applied one level finer, same `(source, target, type)` triple with a route as the target. The five divergence types and their weighting are unchanged; a route-grained edge is an ordinary EXTRACTED CALLS edge to the query. What improves is precision: the target now names the specific endpoint both sides are talking about, not just the service.
+Because the `RouteNode` is the shared target an OBSERVED server-span edge lands on (#576), `get_divergences` compares declared against observed at route grain: the file-awareness §7 "shared grain" principle applied one level finer, same `(source, target, type)` triple with a route as the target. The five divergence types and their weighting are unchanged; a route-grained edge is an ordinary EXTRACTED CALLS edge to the query. What improves is precision: the target now names the specific endpoint both sides are talking about, not just the service.
 
 ### Scope / non-goals
 
@@ -1232,11 +1299,11 @@ Mainstream routers + clients only. Mount-prefix resolution (`app.use('/api', rou
 
 ### Consequences
 
-The static tier now carries a route surface that pairs with runtime for a file-precise, two-sided divergence — the cross-service contract check the divergence surface now gains. It costs a new node type, two new producers, and a registry that has to grow to keep pace with the router ecosystem; that growth is bounded and incremental by design. Amends the static-extraction and divergence-query contracts.
+The static tier now carries a route surface that pairs with runtime for a file-precise, two-sided divergence: the cross-service contract check the divergence surface now gains. It costs a new node type, two new producers, and a registry that has to grow to keep pace with the router ecosystem; that growth is bounded and incremental by design. Amends the static-extraction and divergence-query contracts.
 
 ## ADR-120 — OTLP ingest signals when it rejects unauthenticated spans (extends ADR-073 §4)
 
-**Status:** Accepted. Extends [ADR-073](#adr-073) §4 (bearer on `/v1/traces`). Applies the `otel-ingest` contract's standing "diagnostic visibility beats silent drop" position to the auth-rejection path; no contract behavior is amended, so this ADR records the activation for the ledger.
+**Status:** Accepted. Extends ADR-073 §4 (bearer on `/v1/traces`). Applies the `otel-ingest` contract's standing "diagnostic visibility beats silent drop" position to the auth-rejection path; no contract behavior is amended, so this ADR records the activation for the ledger.
 **Contract:** [`otel-ingest.md`](contracts/otel-ingest.md).
 
 ### Context
@@ -1245,7 +1312,7 @@ A token-secured daemon requires a valid bearer on `/v1/traces` and answers a req
 
 ### Decision
 
-When the OTLP receiver rejects a request for a missing or invalid bearer, it emits a **rate-limited** server-side warning (one line per 60s) naming the cause and the remedy — set `NEAT_OTEL_TOKEN` on the instrumented app. The signal is scoped to the OTLP ingest path: the REST bearer gate stays quiet, because a human running `curl` against the API needs no nudge, whereas an app failing to deliver telemetry fails invisibly. The `401` response body and status and the bind-authority gate are unchanged — this is diagnostics, not a protocol change. It rides an optional reject hook on the shared bearer middleware that only the OTLP receiver wires.
+When the OTLP receiver rejects a request for a missing or invalid bearer, it emits a **rate-limited** server-side warning (one line per 60s) naming the cause and the remedy: set `NEAT_OTEL_TOKEN` on the instrumented app. The signal is scoped to the OTLP ingest path: the REST bearer gate stays quiet, because a human running `curl` against the API needs no nudge, whereas an app failing to deliver telemetry fails invisibly. The `401` response body and status and the bind-authority gate are unchanged: this is diagnostics, not a protocol change. It rides an optional reject hook on the shared bearer middleware that only the OTLP receiver wires.
 
 ### Consequences
 
@@ -1255,16 +1322,16 @@ When the OTLP receiver rejects a request for a missing or invalid bearer, it emi
 
 ## ADR-121 — Queue producers and consumers mint file-grained OBSERVED messaging edges (extends ADR-118)
 
-**Status:** Accepted. Extends [ADR-118](#adr-118) (in-process file-grained OBSERVED edges); refs #614. A further cut of #576's OBSERVED-coverage work — the queue boundary. The worker-failure incident half shipped in ADR-117.
+**Status:** Accepted. Extends [ADR-118](#adr-118--in-process-database-spans-mint-a-file-grained-connects_to-edge-amends-adr-033) (in-process file-grained OBSERVED edges); refs #614. A further cut of #576's OBSERVED-coverage work: the queue boundary. The worker-failure incident half shipped in ADR-117.
 **Contract:** [`otel-ingest.md`](contracts/otel-ingest.md).
 
 ### Context
 
-The OBSERVED layer maps a span's caller/producer side to a graph edge. For queues that mapping is asymmetric: the caller-side gate (`spanMintsObservedEdge`) admits only CLIENT and PRODUCER wire kinds, so a queue **consumer** (CONSUMER, wire kind 5) mints nothing from its own side — its only observed trace is a possible service→service `CALLS` via the parent-span fallback, which reads decoupled async messaging as a synchronous call. A PRODUCER messaging span, routed through the generic cross-service branch, mints a `CALLS` edge to the **broker host** rather than the topic. Meanwhile the static extractor (`extract/calls/kafka.ts`) mints EXTRACTED `PUBLISHES_TO` (producer→topic) and `CONSUMES_FROM` (consumer→topic) edges to an `infra:kafka-topic:<topic>` node. Declared queue topology therefore has no observed counterpart to fuse with, and the divergence question queues make answerable — "is the topic we declared we consume actually being consumed?" — stays out of reach. The worker-failure incident path shipped in ADR-117; the topology edge is this cut.
+The OBSERVED layer maps a span's caller/producer side to a graph edge. For queues that mapping is asymmetric: the caller-side gate (`spanMintsObservedEdge`) admits only CLIENT and PRODUCER wire kinds, so a queue **consumer** (CONSUMER, wire kind 5) mints nothing from its own side: its only observed trace is a possible service→service `CALLS` via the parent-span fallback, which reads decoupled async messaging as a synchronous call. A PRODUCER messaging span, routed through the generic cross-service branch, mints a `CALLS` edge to the **broker host** rather than the topic. Meanwhile the static extractor (`extract/calls/kafka.ts`) mints EXTRACTED `PUBLISHES_TO` (producer→topic) and `CONSUMES_FROM` (consumer→topic) edges to an `infra:kafka-topic:<topic>` node. Declared queue topology therefore has no observed counterpart to fuse with, and the divergence question queues make answerable ("is the topic we declared we consume actually being consumed?") stays out of reach. The worker-failure incident path shipped in ADR-117; the topology edge is this cut.
 
 ### Decision
 
-`handleSpan` reads the OTel messaging semantic conventions off a span — `messaging.system` and the destination (`messaging.destination.name`, with the legacy `messaging.destination` as fallback) — and mints an OBSERVED edge to the destination node, mirroring the static side:
+`handleSpan` reads the OTel messaging semantic conventions off a span: `messaging.system` and the destination (`messaging.destination.name`, with the legacy `messaging.destination` as fallback), and mints an OBSERVED edge to the destination node, mirroring the static side:
 
 1. A **PRODUCER** span (wire kind 4) mints `PUBLISHES_TO`; a **CONSUMER** span (wire kind 5) mints `CONSUMES_FROM`. A dedicated gate (`spanMintsMessagingEdge`) admits only these two kinds, and only when the span names a destination. The generic caller-side gate is unchanged, so CONSUMER spans still never mint a service-level `CALLS`.
 2. The destination node is keyed identically to the static extractor: node kind `<messaging.system>-topic`, so `kafka` → `kafka-topic` and the id is exactly `infra:kafka-topic:<topic>`. The shape generalises to every messaging system the semconv names (Redis Streams and beyond). The node carries `provider: 'self'`, matching the static extractor, so an observed-first destination merges cleanly when static analysis later reaches the same topic.
@@ -1275,24 +1342,24 @@ The OBSERVED layer maps a span's caller/producer side to a graph edge. For queue
 - Declared and observed queue topology fuse into one edge on both the producer and consumer sides, so a divergence between "declared we consume topic X" and "observed consuming topic X" is answerable, and a consumer that never runs surfaces as a missing-observed edge.
 - The producer side moves off the broker-host `CALLS` twin onto the semantic topic node, aligning it with the static `PUBLISHES_TO`.
 - The change is additive and provenance-preserving: observed-first topics merge with later static extraction, and the ADR-117 worker-incident path is untouched. GraphQL, gRPC, and WebSocket boundaries remain deferred to their own slices.
-- End-to-end file-grain for NEAT-instrumented consumers depends on the SpanProcessor stamping `code.*` on CONSUMER spans (SDK kind 4), which the capture layer currently limits to CLIENT/PRODUCER — a follow-up under the capture-layers contract; ingest already reads `code.*` when any instrumentation supplies it.
+- End-to-end file-grain for NEAT-instrumented consumers depends on the SpanProcessor stamping `code.*` on CONSUMER spans (SDK kind 4), which the capture layer currently limits to CLIENT/PRODUCER: a follow-up under the capture-layers contract; ingest already reads `code.*` when any instrumentation supplies it.
 
 ## ADR-122 — GraphQL operations are observed at operation grain via the execution span
 
-**Status:** Accepted. Extends [ADR-118](#adr-118) (file-grained OBSERVED edges) and follows the [ADR-119](#adr-119) node-type pattern (RouteNode); refs #615. A further cut of #576's OBSERVED-coverage work — the GraphQL boundary. Resolver/field grain, static schema extraction, and client-side attribution stay deferred.
+**Status:** Accepted. Extends [ADR-118](#adr-118--in-process-database-spans-mint-a-file-grained-connects_to-edge-amends-adr-033) (file-grained OBSERVED edges) and follows the [ADR-119](#adr-119--http-client-call-site--cross-service-route-matching) node-type pattern (RouteNode); refs #615. A further cut of #576's OBSERVED-coverage work: the GraphQL boundary. Resolver/field grain, static schema extraction, and client-side attribution stay deferred.
 **Contracts:** [`otel-ingest.md`](contracts/otel-ingest.md), [`identity.md`](contracts/identity.md).
 
 ### Context
 
-A GraphQL API presents one HTTP surface: every query, mutation, and subscription is a `POST /graphql`. At HTTP grain the entire API is a single route, so the OBSERVED layer sees one edge for a service that may expose hundreds of distinct operations — the operation-level topology an agent needs to reason about a GraphQL service is absent. OpenTelemetry's GraphQL instrumentation emits an execution span that already carries the missing signal: `graphql.operation.name` (the client's operation name), `graphql.operation.type` (`query` / `mutation` / `subscription`), and `graphql.document`. NEAT has the file-grain OBSERVED plumbing (ADR-118, ADR-121) to turn that span into a graph edge, and a node-type pattern (RouteNode, ADR-119) for a server-side artifact that an OBSERVED span lands on and a later static extractor fuses onto.
+A GraphQL API presents one HTTP surface: every query, mutation, and subscription is a `POST /graphql`. At HTTP grain the entire API is a single route, so the OBSERVED layer sees one edge for a service that may expose hundreds of distinct operations: the operation-level topology an agent needs to reason about a GraphQL service is absent. OpenTelemetry's GraphQL instrumentation emits an execution span that already carries the missing signal: `graphql.operation.name` (the client's operation name), `graphql.operation.type` (`query` / `mutation` / `subscription`), and `graphql.document`. NEAT has the file-grain OBSERVED plumbing (ADR-118, ADR-121) to turn that span into a graph edge, and a node-type pattern (RouteNode, ADR-119) for a server-side artifact that an OBSERVED span lands on and a later static extractor fuses onto.
 
 ### Decision
 
 NEAT records GraphQL topology at **operation grain, OBSERVED-first**.
 
-1. A new `GraphQLOperationNode` (the eighth `NodeType`) represents one named operation, identified by `graphqlOperationId(service, operationType, operationName)` → `graphql:<service>:<type> <name>`. The service segment scopes the operation to its serving package (matching the FileNode/RouteNode convention); the operation type is normalised lower-case so an observed `query` and a future static `Query` resolver land on one node. The id is env-unscoped like FileNode/RouteNode, so an OBSERVED execution span and a future EXTRACTED schema fuse on the same node — which is what makes an operation-grain two-sided divergence possible.
+1. A new `GraphQLOperationNode` (the eighth `NodeType`) represents one named operation, identified by `graphqlOperationId(service, operationType, operationName)` → `graphql:<service>:<type> <name>`. The service segment scopes the operation to its serving package (matching the FileNode/RouteNode convention); the operation type is normalised lower-case so an observed `query` and a future static `Query` resolver land on one node. The id is env-unscoped like FileNode/RouteNode, so an OBSERVED execution span and a future EXTRACTED schema fuse on the same node, which is what makes an operation-grain two-sided divergence possible.
 
-2. When `handleSpan` sees a serving-side span carrying both `graphql.operation.name` and `graphql.operation.type`, it mints an OBSERVED `CONTAINS` edge from the serving service to that operation node — the same structural-ownership verb a service has over a route (ADR-119) and a file (file-awareness.md §2). The edge is file-grained through the standard `code.*` call-site path (the resolver call site) when the span carries one, reconciled onto the EXTRACTED service-relative path (ADR-118); it stays service-level otherwise. Only the serving side (SERVER / INTERNAL / unkinded spans) mints; CLIENT / PRODUCER / CONSUMER spans mint nothing.
+2. When `handleSpan` sees a serving-side span carrying both `graphql.operation.name` and `graphql.operation.type`, it mints an OBSERVED `CONTAINS` edge from the serving service to that operation node: the same structural-ownership verb a service has over a route (ADR-119) and a file (file-awareness.md §2). The edge is file-grained through the standard `code.*` call-site path (the resolver call site) when the span carries one, reconciled onto the EXTRACTED service-relative path (ADR-118); it stays service-level otherwise. Only the serving side (SERVER / INTERNAL / unkinded spans) mints; CLIENT / PRODUCER / CONSUMER spans mint nothing.
 
 3. This cut is OBSERVED-only. NEAT does not parse the GraphQL SDL or resolver map statically here; the operation node is minted observed-first, with an identity chosen so a future static GraphQL extractor fuses onto the same node rather than twinning.
 
@@ -1305,89 +1372,93 @@ NEAT records GraphQL topology at **operation grain, OBSERVED-first**.
 
 ## ADR-123 — gRPC gains a method-grain, two-sided topology (OBSERVED spans + static `.proto`)
 
-**Status:** Accepted. Extends [ADR-118](#adr-118) (file-grained OBSERVED edges) and follows the route (ADR-119) / GraphQL-operation (ADR-122) node-type pattern; refs #616. A further cut of #576's OBSERVED-coverage tier — the gRPC boundary. Error-detail, client-side attribution, message/field grain, and cross-file `.proto` imports stay deferred.
+**Status:** Accepted. Extends [ADR-118](#adr-118--in-process-database-spans-mint-a-file-grained-connects_to-edge-amends-adr-033) (file-grained OBSERVED edges) and follows the route (ADR-119) / GraphQL-operation (ADR-122) node-type pattern; refs #616. A further cut of #576's OBSERVED-coverage tier: the gRPC boundary. Error-detail, client-side attribution, message/field grain, and cross-file `.proto` imports stay deferred.
 **Contracts:** [`otel-ingest.md`](contracts/otel-ingest.md), [`static-extraction.md`](contracts/static-extraction.md), [`identity.md`](contracts/identity.md).
 
 ### Context
 
-gRPC engages only at service grain today. Every RPC method a service serves collapses onto one service→service edge, so the per-method shape of a gRPC API is invisible in the graph — a caller that hits `GetOrder` and one that hits `CancelOrder` are indistinguishable. It is also one-sided: the client-stub detector in `extract/calls/grpc.ts` maps a `new OrderServiceClient()` construction to a single `infra:grpc-service:*` node, and nothing reads the `.proto` service contract at all, so there is no declared surface for observed traffic to be measured against. This is the same gap routes (ADR-119) and GraphQL operations (ADR-122) closed for their protocols: a shared, finer-grained node that both a static reader and an OBSERVED span land on, turning a coarse service edge into a legible, two-sided relationship.
+gRPC engages only at service grain today. Every RPC method a service serves collapses onto one service→service edge, so the per-method shape of a gRPC API is invisible in the graph: a caller that hits `GetOrder` and one that hits `CancelOrder` are indistinguishable. It is also one-sided: the client-stub detector in `extract/calls/grpc.ts` maps a `new OrderServiceClient()` construction to a single `infra:grpc-service:*` node, and nothing reads the `.proto` service contract at all, so there is no declared surface for observed traffic to be measured against. This is the same gap routes (ADR-119) and GraphQL operations (ADR-122) closed for their protocols: a shared, finer-grained node that both a static reader and an OBSERVED span land on, turning a coarse service edge into a legible, two-sided relationship.
 
-gRPC is well-suited to this because the OTel RPC semconv gives both sides a canonical key. A serving span and a calling span both carry `rpc.system=grpc`, `rpc.service` (the fully-qualified `<package>.<Service>`, e.g. `orders.OrderService`), and `rpc.method` (e.g. `GetOrder`). That fully-qualified service name is exactly what a `.proto` declares — `package orders; service OrderService { … }` — so the wire and the source agree on identity without any reconciliation step.
+gRPC is well-suited to this because the OTel RPC semconv gives both sides a canonical key. A serving span and a calling span both carry `rpc.system=grpc`, `rpc.service` (the fully-qualified `<package>.<Service>`, e.g. `orders.OrderService`), and `rpc.method` (e.g. `GetOrder`). That fully-qualified service name is exactly what a `.proto` declares: `package orders; service OrderService { … }`, so the wire and the source agree on identity without any reconciliation step.
 
 ### Decision
 
-1. Introduce a `GrpcMethodNode` (the 9th `NodeType`) at `(rpcService, rpcMethod)` grain, identified by `grpcMethodId(rpcService, rpcMethod)` → `grpc:<rpcService>/<rpcMethod>`. The id keys on the fully-qualified `rpc.service`, globally — deliberately not scoped to the NEAT manifest service name, unlike RouteNode and GraphQLOperationNode. The FQN is the wire contract both sides carry verbatim and is unique across a gRPC mesh, so keying on it is what fuses the observed method and its declared definition onto one node. Implementing-service ownership is carried by a separate `CONTAINS` edge, never folded into identity.
+1. Introduce a `GrpcMethodNode` (the 9th `NodeType`) at `(rpcService, rpcMethod)` grain, identified by `grpcMethodId(rpcService, rpcMethod)` → `grpc:<rpcService>/<rpcMethod>`. The id keys on the fully-qualified `rpc.service`, globally: deliberately not scoped to the NEAT manifest service name, unlike RouteNode and GraphQLOperationNode. The FQN is the wire contract both sides carry verbatim and is unique across a gRPC mesh, so keying on it is what fuses the observed method and its declared definition onto one node. Implementing-service ownership is carried by a separate `CONTAINS` edge, never folded into identity.
 
 2. On the OBSERVED side, when `handleSpan` sees a serving span (`rpc.system=grpc` with both `rpc.service` and `rpc.method`), mint an OBSERVED `CONTAINS` edge from the serving service to the method node. The edge is file-grained through the standard `code.*` call-site path (reconciled onto the EXTRACTED service-relative path per ADR-118), service-level when the span carries no call site. The gate admits only the serving side (SERVER / INTERNAL / unkinded); a CLIENT span mints no ownership and instead falls through to the existing cross-service resolver, leaving the caller→callee edge intact.
 
-3. On the static side, a new `extract/proto.ts` producer reads each service's `.proto` files as data — a bounded, brace-balanced line-scan for `service X { rpc Method(Req) returns (Res); }`, in the manner of the Kafka and infra extractors — and mints the same method nodes with an EXTRACTED `service ──CONTAINS──▶ method` edge, evidence pinned to the `rpc` line. No tree-sitter grammar and no new language enter the toolchain; polyglot files are read as data.
+3. On the static side, a new `extract/proto.ts` producer reads each service's `.proto` files as data: a bounded, brace-balanced line-scan for `service X { rpc Method(Req) returns (Res); }`, in the manner of the Kafka and infra extractors, and mints the same method nodes with an EXTRACTED `service ──CONTAINS──▶ method` edge, evidence pinned to the `rpc` line. No tree-sitter grammar and no new language enter the toolchain; polyglot files are read as data.
 
 4. Scope this cut to method-grain edges and `.proto` service/method definitions. Defer `grpc.status_code` / error-detail enrichment on incidents, client-side method attribution, message/field grain, and `.proto` `import` resolution across files.
 
 ### Consequences
 
-- A gRPC service's methods become first-class nodes: the operations a client actually calls appear in the graph, and the methods a `.proto` declares appear alongside them. Because both sides key on the fully-qualified `rpc.service`, a declared method and its observed counterpart fuse onto one node carrying both provenances — a method-grain two-sided divergence surface (a `.proto`-declared method with no observed traffic, or observed traffic with no declaration), rather than the service-grain approximation gRPC offered before.
-- Node identity is decoupled from NEAT service ownership: a monorepo where `service.name` differs from the proto package still fuses correctly, since the node is the wire FQN and the manifest service is only the `CONTAINS` source. Two services that legitimately implement the same fully-qualified gRPC service would share the method node — acceptable and honest, since gRPC's own contract treats the FQN as the single identity.
-- `GrpcMethodNode` is additive schema growth (ADR-031): the schema snapshot regenerates with insertions only, and the `NodeType` count moves 8→9. Divergence computation is unchanged — `CONTAINS` remains excluded from the missing-observed/missing-extracted machinery, so fusion lives at the node exactly as it does for routes and GraphQL operations.
+- A gRPC service's methods become first-class nodes: the operations a client actually calls appear in the graph, and the methods a `.proto` declares appear alongside them. Because both sides key on the fully-qualified `rpc.service`, a declared method and its observed counterpart fuse onto one node carrying both provenances: a method-grain two-sided divergence surface (a `.proto`-declared method with no observed traffic, or observed traffic with no declaration), rather than the service-grain approximation gRPC offered before.
+- Node identity is decoupled from NEAT service ownership: a monorepo where `service.name` differs from the proto package still fuses correctly, since the node is the wire FQN and the manifest service is only the `CONTAINS` source. Two services that legitimately implement the same fully-qualified gRPC service would share the method node: acceptable and honest, since gRPC's own contract treats the FQN as the single identity.
+- `GrpcMethodNode` is additive schema growth (ADR-031): the schema snapshot regenerates with insertions only, and the `NodeType` count moves 8→9. Divergence computation is unchanged: `CONTAINS` remains excluded from the missing-observed/missing-extracted machinery, so fusion lives at the node exactly as it does for routes and GraphQL operations.
 - The client side of a gRPC call keeps its current behavior: the CLIENT span still resolves the cross-service edge through address/parent-span resolution, so introducing serving-side ownership does not drop or double the caller→callee topology. Richer client→method attribution and gRPC status-code enrichment remain available as later, self-contained slices.
 
 ### Amendment — project-root scan scope (#1459)
 
-The original producer walked each **service's own dir** for `.proto`, which fits a per-service layout (DeathStarBench hotelReservation keeps `services/<svc>/proto/<svc>.proto` under each service, so each binary's walk reaches its own contract). It misses a **centralized** one: otel-demo declares its whole gRPC surface in a single `pb/demo.proto` at the project root — a sibling of `src/`, inside no `src/<service>` dir — so `walkProtoFiles` never read it and the `oteldemo.*` methods had no static node at all. They existed only where an OBSERVED CLIENT span happened to mint one (`discoveredVia: otel`), with no declared twin and therefore no method-grain divergence for any `oteldemo` service.
+The original producer walked each **service's own dir** for `.proto`, which fits a per-service layout (DeathStarBench hotelReservation keeps `services/<svc>/proto/<svc>.proto` under each service, so each binary's walk reaches its own contract). It misses a **centralized** one: otel-demo declares its whole gRPC surface in a single `pb/demo.proto` at the project root (a sibling of `src/`, inside no `src/<service>` dir) so `walkProtoFiles` never read it and the `oteldemo.*` methods had no static node at all. They existed only where an OBSERVED CLIENT span happened to mint one (`discoveredVia: otel`), with no declared twin and therefore no method-grain divergence for any `oteldemo` service.
 
-`addGrpcMethods` now runs two passes. The per-service walk is unchanged — a `.proto` under a service's dir mints the node and the `service ──CONTAINS──▶ method` edge (ADR-255 narrows a shared-module binary to its own files via `excludeDirs`, so each binary claims only its protos). A second **project-root** pass then reads every `.proto` under `scanPath` that no service claimed. A centralized proto mints the method **node only**: there is no owning service dir to attribute a static `CONTAINS` to, and the OBSERVED serving span already carries the emitting service, so the node alone makes the observed methods two-sided. Both passes honour the shared ignore set, which already excludes `vendor/` (ADR-256), so a Go module's vendored dependency protos (google/protobuf, the grpc health contract) never enter either pass. Node ids are the wire FQN and idempotent, so a proto reachable by both passes mints once. Scan scope only; the parse, identity, and fusion are unchanged.
+`addGrpcMethods` now runs two passes. The per-service walk is unchanged: a `.proto` under a service's dir mints the node and the `service ──CONTAINS──▶ method` edge (ADR-255 narrows a shared-module binary to its own files via `excludeDirs`, so each binary claims only its protos). A second **project-root** pass then reads every `.proto` under `scanPath` that no service claimed. A centralized proto mints the method **node only**: there is no owning service dir to attribute a static `CONTAINS` to, and the OBSERVED serving span already carries the emitting service, so the node alone makes the observed methods two-sided. Both passes honour the shared ignore set, which already excludes `vendor/` (ADR-256), so a Go module's vendored dependency protos (google/protobuf, the grpc health contract) never enter either pass. Node ids are the wire FQN and idempotent, so a proto reachable by both passes mints once. Scan scope only; the parse, identity, and fusion are unchanged.
 
-The serving side needed a second recovery (#1460). C# `Grpc.AspNetCore` records a serving gRPC call as an ASP.NET **HTTP SERVER span** — `http.route` is `/<package.Service>/<Method>` with no `rpc.*` — so the serving `CONTAINS` (keyed on `rpc.service`) never fired and a C# service's own gRPC methods stayed unjoined even once the project-root scan gave them a static node. `parseOtlpRequest` now recovers `rpc.service` / `rpc.method` from a gRPC-shaped `http.route` on a SERVER span (no `rpc.*`, and the route exactly `/<lowercase.dotted.package>.<PascalCaseService>/<Method>`, so a REST template like `/api/users` is never misread), the same recovery `grpcFromSpanName` does for a Jaeger operation name (#1427). The identity flows into the existing serving branch, so with the static twin above, otel-demo's `cart` methods are finally two-sided. Ingest clause in [`otel-ingest.md`](contracts/otel-ingest.md); no separate ADR.
+The serving side needed a second recovery (#1460). C# `Grpc.AspNetCore` records a serving gRPC call as an ASP.NET **HTTP SERVER span** (`http.route` is `/<package.Service>/<Method>` with no `rpc.*`) so the serving `CONTAINS` (keyed on `rpc.service`) never fired and a C# service's own gRPC methods stayed unjoined even once the project-root scan gave them a static node. `parseOtlpRequest` now recovers `rpc.service` / `rpc.method` from a gRPC-shaped `http.route` on a SERVER span (no `rpc.*`, and the route exactly `/<lowercase.dotted.package>.<PascalCaseService>/<Method>`, so a REST template like `/api/users` is never misread), the same recovery `grpcFromSpanName` does for a Jaeger operation name (#1427). The identity flows into the existing serving branch, so with the static twin above, otel-demo's `cart` methods are finally two-sided. Ingest clause in [`otel-ingest.md`](contracts/otel-ingest.md); no separate ADR.
 
 ## ADR-124 — The Supabase connector and the connectors plane
 
-**Status:** Accepted. Refs #653. Opens the connectors plane — a second OBSERVED ingestion path (pull) alongside OTLP (push) — with Supabase as the first provider; Vercel is next. Follows the fusion discipline ADR-118/121/122/123 established for file-grained OBSERVED edges, applied to a pull model instead of a span model.
-**Contracts:** [`connectors.md`](contracts/connectors.md) (new), [`otel-ingest.md`](contracts/otel-ingest.md) (amended — connector-sourced edges share the span-derived minting path), [`identity.md`](contracts/identity.md).
+**Status:** Accepted. Refs #653. Opens the connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push): with Supabase as the first provider; Vercel is next. Follows the fusion discipline ADR-118/121/122/123 established for file-grained OBSERVED edges, applied to a pull model instead of a span model.
+**Contracts:** [`connectors.md`](contracts/connectors.md) (new), [`otel-ingest.md`](contracts/otel-ingest.md) (amended: connector-sourced edges share the span-derived minting path), [`identity.md`](contracts/identity.md).
 
 ### Context
 
-Every OBSERVED edge NEAT has ever minted starts from an OTel span the observed application was instrumented to emit. That's a real constraint: it requires the app to carry an SDK, and plenty of production behavior lives in a provider's own infrastructure rather than in application code the app's own spans would ever cover. Supabase is the sharpest example — a `supabase-js` call reads a table over PostgREST, and Supabase's own Management API and Postgres extensions already record which tables got hit, how often, and how expensively, entirely server-side, whether or not the calling app ever imports an OTel SDK. A connector pulls that existing telemetry instead of waiting for a push, and fuses it onto the same static call site OTLP ingest already targets — the `supabase-js` `createClient(...)` sites `extract/calls/supabase.ts` recognizes today, and the `.from()`/`.rpc()` call sites a follow-up extractor cut will add.
+Every OBSERVED edge NEAT has ever minted starts from an OTel span the observed application was instrumented to emit. That's a real constraint: it requires the app to carry an SDK, and plenty of production behavior lives in a provider's own infrastructure rather than in application code the app's own spans would ever cover. Supabase is the sharpest example: a `supabase-js` call reads a table over PostgREST, and Supabase's own Management API and Postgres extensions already record which tables got hit, how often, and how expensively, entirely server-side, whether or not the calling app ever imports an OTel SDK. A connector pulls that existing telemetry instead of waiting for a push, and fuses it onto the same static call site OTLP ingest already targets: the `supabase-js` `createClient(...)` sites `extract/calls/supabase.ts` recognizes today, and the `.from()`/`.rpc()` call sites a follow-up extractor cut will add.
 
-A survey of Supabase's telemetry surfaces (docs, `supabase-grafana`, the Management API reference, and Postgres's own stats-role documentation) found: the Metrics API is aggregate-only (no per-table or per-endpoint signal, so unusable as a fusion target); no native OpenTelemetry export exists for traces or metrics (only a Pro-gated log sink); the Management API's log-query endpoint (`analytics/endpoints/logs.all` over `edge_logs`) carries the request path, which names the table or RPC a PostgREST call hit; and `pg_stat_statements`, enabled by default on every Cloud project, gives per-table call counts and query cost to any role holding Postgres's built-in `pg_read_all_stats` — a role narrower than `service_role` or the project's `postgres` admin role, but one Supabase provides no OAuth- or Management-API-brokered way to provision; a customer has to grant it via SQL themselves. That gap is the crux of the hosted least-privilege question this ADR resolves in the Decision below.
+A survey of Supabase's telemetry surfaces (docs, `supabase-grafana`, the Management API reference, and Postgres's own stats-role documentation) found: the Metrics API is aggregate-only (no per-table or per-endpoint signal, so unusable as a fusion target); no native OpenTelemetry export exists for traces or metrics (only a Pro-gated log sink); the Management API's log-query endpoint (`analytics/endpoints/logs.all` over `edge_logs`) carries the request path, which names the table or RPC a PostgREST call hit; and `pg_stat_statements`, enabled by default on every Cloud project, gives per-table call counts and query cost to any role holding Postgres's built-in `pg_read_all_stats`: a role narrower than `service_role` or the project's `postgres` admin role, but one Supabase provides no OAuth- or Management-API-brokered way to provision; a customer has to grant it via SQL themselves. That gap is the crux of the hosted least-privilege question this ADR resolves in the Decision below.
 
 ### Decision
 
-1. **Introduce a provider-agnostic connector interface** inside `neatd`: `ObservedConnector { provider, poll(ctx) }`, returning `ObservedSignal[]` — a `(targetKind, targetName, callCount, errorCount, lastObservedIso)` tuple. The pull/map/fuse pipeline that turns a signal into a graph mutation is written once (`packages/core/src/connectors/index.ts`) and is identical across every provider; only signal-fetching and target-to-node-id resolution are provider-specific (`packages/core/src/connectors/<provider>/`).
+1. **Introduce a provider-agnostic connector interface** inside `neatd`: `ObservedConnector { provider, poll(ctx) }`, returning `ObservedSignal[]`: a `(targetKind, targetName, callCount, errorCount, lastObservedIso)` tuple. The pull/map/fuse pipeline that turns a signal into a graph mutation is written once (`packages/core/src/connectors/index.ts`) and is identical across every provider; only signal-fetching and target-to-node-id resolution are provider-specific (`packages/core/src/connectors/<provider>/`).
 
-2. **A connector runs in one of two credential profiles — local or hosted — that change credential source, deployment location, and poll cadence, never the pull/map/fuse logic.** Local: the developer's own credentials, on their own machine, on-demand poll. Hosted: credentials brokered by NEAT-operated infrastructure on the customer's behalf, continuous metered poll, held to the narrowest read grant the provider's auth model allows — never a broad, unscoped, account-level credential, because infrastructure NEAT operates holding such a credential on a customer's behalf is a different, disqualifying risk from a developer holding their own.
+2. **A connector runs in one of two credential profiles (local or hosted) that change credential source, deployment location, and poll cadence, never the pull/map/fuse logic.** Local: the developer's own credentials, on their own machine, on-demand poll. Hosted: credentials brokered by NEAT-operated infrastructure on the customer's behalf, continuous metered poll, held to the narrowest read grant the provider's auth model allows, never a broad, unscoped, account-level credential, because infrastructure NEAT operates holding such a credential on a customer's behalf is a different, disqualifying risk from a developer holding their own.
 
-3. **A connector-sourced OBSERVED edge mints through the exact same primitives a span-derived edge does** — `upsertObservedEdge`, the same `signal` block, the same graded confidence, the same file-grain reconciliation via `reconcileObservedRelPath` when a static call site resolves, the same honest service-level fallback when it doesn't. No parallel mutation path; a connector edge and a span edge are indistinguishable to traversal, divergence, and the staleness loop.
+3. **A connector-sourced OBSERVED edge mints through the exact same primitives a span-derived edge does**: `upsertObservedEdge`, the same `signal` block, the same graded confidence, the same file-grain reconciliation via `reconcileObservedRelPath` when a static call site resolves, the same honest service-level fallback when it doesn't. No parallel mutation path; a connector edge and a span edge are indistinguishable to traversal, divergence, and the staleness loop.
 
-4. **Supabase ships scoped to Supabase Cloud projects only, full stop, on two surfaces:** the Management API's log query over `edge_logs` (table/RPC grain from the request path — both profiles) and direct `pg_stat_statements`/`pg_stat_user_tables` reads (richer per-table signal — local profile from day one; hosted profile as a fast-follow once a customer-provisioned least-privilege role, granted `pg_read_all_stats` via a one-time SQL step the customer runs themselves, can be brokered). The hosted profile's first cut therefore runs on the log surface alone — genuinely least-privilege via a scoped OAuth-app grant — accepting a smaller surface than the local profile rather than defaulting to a broader credential to close the gap. Self-hosted Supabase is not a target for this connector — not a sequencing question, a scope one: NEAT's Supabase customers are Cloud customers, and self-hosted Supabase runs no Management API or OAuth apps for the primary surface to reach anyway.
+4. **Supabase ships scoped to Supabase Cloud projects only, full stop, on two surfaces:** the Management API's log query over `edge_logs` (table/RPC grain from the request path: both profiles) and direct `pg_stat_statements`/`pg_stat_user_tables` reads (richer per-table signal: local profile from day one; hosted profile as a fast-follow once a customer-provisioned least-privilege role, granted `pg_read_all_stats` via a one-time SQL step the customer runs themselves, can be brokered). The hosted profile's first cut therefore runs on the log surface alone (genuinely least-privilege via a scoped OAuth-app grant) accepting a smaller surface than the local profile rather than defaulting to a broader credential to close the gap. Self-hosted Supabase is not a target for this connector, not a sequencing question, a scope one: NEAT's Supabase customers are Cloud customers, and self-hosted Supabase runs no Management API or OAuth apps for the primary surface to reach anyway.
 
 5. **Node identity for Supabase sub-resources extends the existing `infraId` pattern** (the same one `kafka.ts` uses for topics): `infraId('supabase-table', '<projectRef>/<table>')`, `infraId('supabase-rpc', '<projectRef>/<fn>')`, scoped by the same project-ref/`env` resolution the client-construction extractor already performs. Edge type is `CALLS`, file-grained through the standard call-site path, service-level otherwise. No new `NodeType`.
 
-6. **The static `supabase-js` extractor gap this connector exposes is named, not silently worked around.** `extract/calls/supabase.ts` recognizes client construction only — not `.from()`, `.rpc()`, `.storage`, `.auth`, `.channel()`, or `.functions.invoke()`. Every table/RPC-grain OBSERVED edge this connector mints lands service-level until a follow-up extractor cut adds call-site parsing for at least `.from()`/`.rpc()`. That's an honest missing-extracted divergence, exactly the shape the graph should surface, and it becomes the extractor's own prioritized backlog rather than a connector workaround.
+6. **The static `supabase-js` extractor gap this connector exposes is named, not silently worked around.** `extract/calls/supabase.ts` recognizes client construction only, not `.from()`, `.rpc()`, `.storage`, `.auth`, `.channel()`, or `.functions.invoke()`. Every table/RPC-grain OBSERVED edge this connector mints lands service-level until a follow-up extractor cut adds call-site parsing for at least `.from()`/`.rpc()`. That's an honest missing-extracted divergence, exactly the shape the graph should surface, and it becomes the extractor's own prioritized backlog rather than a connector workaround.
+
+On main, the follow-up landed: `extract/calls/supabase.ts` recognizes `<client>.from('<table>')` and `<client>.rpc('<fn>')` (#803, `packages/core/src/extract/calls/supabase.ts:138`); `.storage`, `.auth`, `.channel()` and `.functions.invoke()` are not parsed.
 
 ### Consequences
 
-- The OBSERVED layer gains a second, equally first-class ingestion path. A project that never instruments a single span can still get production-truth OBSERVED edges the moment its Supabase project exists — the connector needs no app cooperation at all, per the ambient/passive rule `connectors.md` states.
+- The OBSERVED layer gains a second, equally first-class ingestion path. A project that never instruments a single span can still get production-truth OBSERVED edges the moment its Supabase project exists: the connector needs no app cooperation at all, per the ambient/passive rule `connectors.md` states.
 - Fusion quality is bounded by both sides, deliberately: the connector's edges are only as fine-grained as (a) the telemetry surface it reads and (b) the static extractor's call-site coverage. Both gaps are named in this ADR and in the connector spec rather than glossed over, so the missing-extracted divergences this cut produces are legible signal, not noise.
 - The hosted profile ships with a real capability gap versus the local profile (no `pg_stat_statements` signal until the least-privilege-role fast-follow lands) rather than reaching for a broader credential to close it. That's a deliberate trade against the mandate that a third party holding a broad database credential on a customer's behalf is a breach-equals-total-compromise liability a developer holding their own credentials isn't.
-- The connector interface (`ObservedConnector`, the profile split, the shared pull/map/fuse pipeline) is written to generalize — Vercel, or any other provider with its own server-side telemetry, implements `poll()` and a target-resolution mapping and gets the same fusion, credential-profile, and enforcement story for free.
-- `connectors.md` ships `enforcement: [review]` — no connector code has landed yet, so there's nothing for a lint assertion to check. It moves to `[lint, review]` once the Supabase implementation ships and `contracts.test.ts` can assert the provider-interface shape and the credential-never-in-snapshot rule mechanically.
+- The connector interface (`ObservedConnector`, the profile split, the shared pull/map/fuse pipeline) is written to generalize: Vercel, or any other provider with its own server-side telemetry, implements `poll()` and a target-resolution mapping and gets the same fusion, credential-profile, and enforcement story for free.
+- `connectors.md` ships `enforcement: [review]`, no connector code has landed yet, so there's nothing for a lint assertion to check. It moves to `[lint, review]` once the Supabase implementation ships and `contracts.test.ts` can assert the provider-interface shape and the credential-never-in-snapshot rule mechanically.
+
+On main, `connectors.md` carries `enforcement: [lint, review]`.
 
 ## ADR-125 — WebSocket channels get a channel-grain, OBSERVED-only topology on the existing CONNECTS_TO edge
 
-**Status:** Accepted. Refs #617. The final transport of #576's OBSERVED-coverage tier — the WebSocket boundary. Follows the node-type pattern of routes (ADR-119), GraphQL operations (ADR-122), and gRPC methods (ADR-123), but reuses the existing `CONNECTS_TO` edge rather than introducing a new one. Client-side attribution, per-message grain, and static WebSocket extraction stay deferred.
+**Status:** Accepted. Refs #617. The final transport of #576's OBSERVED-coverage tier: the WebSocket boundary. Follows the node-type pattern of routes (ADR-119), GraphQL operations (ADR-122), and gRPC methods (ADR-123), but reuses the existing `CONNECTS_TO` edge rather than introducing a new one. Client-side attribution, per-message grain, and static WebSocket extraction stay deferred.
 **Contracts:** [`otel-ingest.md`](contracts/otel-ingest.md), [`identity.md`](contracts/identity.md), [`divergence-query.md`](contracts/divergence-query.md).
 
 ### Context
 
-A WebSocket application presents almost nothing to the graph today. The extraction pipeline sees the server as a service, and the only runtime signal that survives is the occasional message-handler exception, which lands as an incident. The channels a client actually connects to — `/chat`, `/notifications`, `/socket.io` — never appear, so an agent asking "what real-time surfaces does this service expose, and are they live?" gets no answer. The reason is structural: a WebSocket connection opens with an HTTP upgrade handshake and then all further traffic rides the socket as frames, which most instrumentation does not turn into spans. The frames are dark; the handshake is not. That single upgrade span — a SERVER `GET` carrying `Upgrade: websocket` and the connection path — is the one reliable, per-channel observation available, exactly as the gRPC and GraphQL cuts (ADR-123, ADR-122) recovered method- and operation-grain topology from the one span that names them.
+A WebSocket application presents almost nothing to the graph today. The extraction pipeline sees the server as a service, and the only runtime signal that survives is the occasional message-handler exception, which lands as an incident. The channels a client actually connects to (`/chat`, `/notifications`, `/socket.io`) never appear, so an agent asking "what real-time surfaces does this service expose, and are they live?" gets no answer. The reason is structural: a WebSocket connection opens with an HTTP upgrade handshake and then all further traffic rides the socket as frames, which most instrumentation does not turn into spans. The frames are dark; the handshake is not. That single upgrade span (a SERVER `GET` carrying `Upgrade: websocket` and the connection path) is the one reliable, per-channel observation available, exactly as the gRPC and GraphQL cuts (ADR-123, ADR-122) recovered method- and operation-grain topology from the one span that names them.
 
-A channel differs from a route, a GraphQL operation, or a gRPC method in one way that drives the whole design: those are durably declared artifacts a static extractor can read, so their meaning survives silence. A channel's meaning *is* liveness — an observed channel that stops being observed has, for practical purposes, stopped existing. There is also no static WebSocket extractor in this cut, so the channel is known from observation or not at all.
+A channel differs from a route, a GraphQL operation, or a gRPC method in one way that drives the whole design: those are durably declared artifacts a static extractor can read, so their meaning survives silence. A channel's meaning *is* liveness: an observed channel that stops being observed has, for practical purposes, stopped existing. There is also no static WebSocket extractor in this cut, so the channel is known from observation or not at all.
 
 ### Decision
 
 1. Add one new node type, `WebSocketChannelNode` (the tenth `NodeType`), at `(service, channel)` grain, id `websocketChannelId(service, channel)` → `ws:<service>:<channel>`. `service` is the serving service's manifest name; the channel is scoped to it like a RouteNode, because a WS path carries no package qualifier and is not unique across a mesh (unlike a gRPC FQN). The node is minted OBSERVED-only from the HTTP upgrade span; it has no declared twin, and `path` / `line` stay optional and absent rather than fabricated (file-awareness §6).
 
-2. The edge is the **existing `EdgeType.CONNECTS_TO`** — `service ──CONNECTS_TO──▶ ws-channel` — **not a new edge type.** `CONNECTS_TO` is the connection verb a service already uses for a datastore, and it is the honest shape here precisely because a channel's meaning is liveness: the edge carries `lastObserved` and **decays `OBSERVED → STALE` on `CONNECTS_TO`'s own existing staleness threshold** via the daemon staleness loop (#532). No new edge type and no new threshold are introduced. The edge is file-grained through the standard `code.*` call-site path and falls back to service-level honestly when no call site is present.
+2. The edge is the **existing `EdgeType.CONNECTS_TO`** (`service ──CONNECTS_TO──▶ ws-channel`) **not a new edge type.** `CONNECTS_TO` is the connection verb a service already uses for a datastore, and it is the honest shape here precisely because a channel's meaning is liveness: the edge carries `lastObserved` and **decays `OBSERVED → STALE` on `CONNECTS_TO`'s own existing staleness threshold** via the daemon staleness loop (#532). No new edge type and no new threshold are introduced. The edge is file-grained through the standard `code.*` call-site path and falls back to service-level honestly when no call site is present.
 
 3. Because a `WebSocketChannelNode` is OBSERVED-only by design and `CONNECTS_TO` sits in the `OBSERVABLE_EDGE_TYPES` allowlist, an observed-only channel edge would otherwise flag a false `missing-extracted` divergence. **Exclude `WebSocketChannelNode` targets from `missing-extracted`,** mirroring the existing `CONTAINS` exclusion but keyed on the target node type. An observed-only node has no static twin to diverge against, so suppressing it is signal-preserving, not signal-hiding.
 
@@ -1397,34 +1468,37 @@ A channel differs from a route, a GraphQL operation, or a gRPC method in one way
 
 - WebSocket services gain a legible, per-channel OBSERVED surface that answers "which channels are live" and participates in traversal, blast-radius, and staleness like any other OBSERVED edge.
 - Reusing `CONNECTS_TO` keeps the edge-type set stable: consumers, divergence weighting, and the staleness loop treat a channel edge as an ordinary connection edge with no special-casing beyond the one target-typed divergence exclusion.
-- The channel decays to STALE when it goes quiet, so a torn-down or renamed channel stops reading as live without any teardown signal — liveness is expressed by provenance, which is the intended trust semantics.
+- The channel decays to STALE when it goes quiet, so a torn-down or renamed channel stops reading as live without any teardown signal: liveness is expressed by provenance, which is the intended trust semantics.
 - A future static WebSocket extractor can fuse onto the same `ws:<service>:<channel>` id, at which point channels would gain a two-sided divergence and the target-typed exclusion would be revisited; until then the observed-only exclusion keeps the divergence surface honest.
 - Deferred: client-side channel attribution, per-message / event-grain topology, and static WebSocket route extraction.
 
 ## ADR-126 — Vercel gains ambient edge-runtime tracing via an installer path, not a connector
 
-**Status:** Accepted. Refs #653 (connectors-plane tracking issue; this ADR opens a sibling installer-plane workstream under the same umbrella, not a connectors-plane provider). Amends [`framework-installers.md`](contracts/framework-installers.md) §6 and the Next.js path `sdk-install.md`/ADR-073 already established.
+**Status:** Accepted. Refs #653 (connectors-plane tracking issue; this ADR opens a sibling installer-plane workstream under the same umbrella, not a connectors-plane provider). Amends [`framework-installers.md`](contracts/framework-installers.md) §6 and the Next.js path `sdk-install.md`/ADR-073 already established. The edge endpoint was amended by ADR-183; the connector in decision 4 shipped as ADR-146.
 **Contracts:** [`framework-installers.md`](contracts/framework-installers.md), [`sdk-install.md`](contracts/sdk-install.md).
 
 ### Context
 
-NEAT's Next.js installer already writes an `instrumentation.ts` / `instrumentation.node.ts` pair, gating the Node OTel SDK on `process.env.NEXT_RUNTIME === 'nodejs'`. The generated file's own comment says plainly: "For Edge / browser runtimes the file is ignored." That's not an oversight — `@opentelemetry/sdk-node` cannot execute in a V8-isolate edge runtime at all, so the Node-only approach was correct as far as it reached. It just stops at a boundary Vercel's own platform introduces: every Next.js app deployed to Vercel splits into a Node-runtime half (API routes, most page rendering) and an Edge-runtime half (middleware, any handler declaring `export const runtime = 'edge'`). Today the Node half gets full span coverage and the Edge half gets none — cold starts, middleware, and edge-runtime routes are invisible to NEAT regardless of traffic volume.
+NEAT's Next.js installer already writes an `instrumentation.ts` / `instrumentation.node.ts` pair, gating the Node OTel SDK on `process.env.NEXT_RUNTIME === 'nodejs'`. The generated file's own comment says plainly: "For Edge / browser runtimes the file is ignored." That's not an oversight: `@opentelemetry/sdk-node` cannot execute in a V8-isolate edge runtime at all, so the Node-only approach was correct as far as it reached. It just stops at a boundary Vercel's own platform introduces: every Next.js app deployed to Vercel splits into a Node-runtime half (API routes, most page rendering) and an Edge-runtime half (middleware, any handler declaring `export const runtime = 'edge'`). Today the Node half gets full span coverage and the Edge half gets none: cold starts, middleware, and edge-runtime routes are invisible to NEAT regardless of traffic volume.
 
-Vercel ships `@vercel/otel`, a small package built for exactly this seam: it detects which runtime it's executing in and configures the OTel SDK using only web-standard APIs, so one registration call works in both Node and Edge. It is not a Vercel-proprietary telemetry backend — it's a standards-compliant OTel SDK wrapper exporting over the same OTLP protocol NEAT's receiver (`otel.ts`) already speaks, to whatever endpoint it's configured with. Because of that, this is an installer-plane fix, not a connectors-plane one (`connectors.md`, ADR-124): no app-external telemetry gets pulled, no new ingestion path is needed, spans just start flowing from code NEAT already writes into the app.
+Vercel ships `@vercel/otel`, a small package built for exactly this seam: it detects which runtime it's executing in and configures the OTel SDK using only web-standard APIs, so one registration call works in both Node and Edge. It is not a Vercel-proprietary telemetry backend: it's a standards-compliant OTel SDK wrapper exporting over the same OTLP protocol NEAT's receiver (`otel.ts`) already speaks, to whatever endpoint it's configured with. Because of that, this is an installer-plane fix, not a connectors-plane one (`connectors.md`, ADR-124): no app-external telemetry gets pulled, no new ingestion path is needed, spans just start flowing from code NEAT already writes into the app.
 
 ### Decision
 
 1. Extend `planNext`'s generated file set with `instrumentation.edge.{ts,js}`, alongside the existing `instrumentation.{ts,js}` / `instrumentation.node.{ts,js}` pair. The top-level `instrumentation.ts` gains a second branch mirroring the existing one exactly: `if (process.env.NEXT_RUNTIME === 'edge') { await import('./instrumentation.edge') }`.
-2. `instrumentation.edge.ts`'s content is `@vercel/otel`'s `registerOTel()`, configured with the same service name and OTLP endpoint every other generated init already resolves from `daemon.json` (ADR-096) — no new configuration surface, no new env var.
-3. This is the first documented exception to framework-installers.md §6 ("no framework branch swaps in a framework-specific OTel package"). The exception is scoped narrowly — the Next.js branch's edge-runtime file only — because the standard four-deps SDK cannot execute in that runtime at all, not a precedent for swapping OTel packages anywhere else. `@vercel/otel` is a fifth, edge-only dependency gated to this one generated file.
-4. A genuine Vercel *connector* — pulling Log/Trace Drains for platform-level signal an app-side tracer structurally can't produce (cold starts, edge routing/caching decisions) — remains separate, deferred work, gated on a future `connectors.md` push-receiver amendment and Vercel's Pro/Enterprise Drains paywall. Out of scope here.
+2. `instrumentation.edge.ts`'s content is `@vercel/otel`'s `registerOTel()`, configured with the same service name and OTLP endpoint every other generated init already resolves from `daemon.json` (ADR-096), no new configuration surface, no new env var.
+
+On main, the edge file can't walk `daemon.json` (the Edge runtime has no `node:fs`): it sets `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` with `||=`, baking the project name and the canonical port `4318` (ADR-183), then calls `registerOTel({ serviceName })` (`packages/core/src/installers/templates.ts:823`).
+
+3. This is the first documented exception to framework-installers.md §6 ("no framework branch swaps in a framework-specific OTel package"). The exception is scoped narrowly (the Next.js branch's edge-runtime file only) because the standard four-deps SDK cannot execute in that runtime at all, not a precedent for swapping OTel packages anywhere else. `@vercel/otel` is a fifth, edge-only dependency gated to this one generated file.
+4. A genuine Vercel *connector*: pulling Log/Trace Drains for platform-level signal an app-side tracer structurally can't produce (cold starts, edge routing/caching decisions): remains separate, deferred work, gated on a future `connectors.md` push-receiver amendment and Vercel's Pro/Enterprise Drains paywall. Out of scope here.
 
 ### Consequences
 
 - Next.js apps deployed to Vercel get real span coverage for their edge-runtime code for the first time, at zero cost (rides the existing free OTLP path, no Drains paywall) and zero new configuration surface.
-- `@vercel/otel` is inert off Vercel — a standards-compliant package, not Vercel-locked — so the installer needs no "is this actually deployed on Vercel" detection before adding it; the branch is a pure runtime check.
+- `@vercel/otel` is inert off Vercel (a standards-compliant package, not Vercel-locked) so the installer needs no "is this actually deployed on Vercel" detection before adding it; the branch is a pure runtime check.
 - `framework-installers.md`'s "no framework-specific OTel package" rule gets its first named exception rather than a silent bend. A future edge-incompatible runtime reaching for a similar SDK-injection strategy can point at this ADR as precedent, or explicitly argue why its case differs.
-- No `RouteNode`, `routes.ts`, or connectors-plane machinery changes — existing Next.js static route extraction is untouched; only runtime span coverage closes.
+- No `RouteNode`, `routes.ts`, or connectors-plane machinery changes: existing Next.js static route extraction is untouched; only runtime span coverage closes.
 
 ## ADR-127 — The Railway connector
 
