@@ -47,7 +47,7 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
 - **Concurrency:** builds are asynchronous and idempotent per key. Two requests for one key share one build.
 - **Retention:**
   - Memory only, never snapshotted.
-  - A fixed count per project, least recently read evicted first, and a TTL since last read. The numbers are set from measured layer size before release: ~3 MB per 4k-node layer *(one run)*.
+  - A fixed count per project, least recently read evicted first, and a TTL since last read. Defaults in `ref-registry.ts`: 4 layers per project (`DEFAULT_REF_LAYERS_PER_PROJECT`) and 30 minutes (`DEFAULT_REF_LAYER_TTL_MS`), sized from ~3 MB per 4k-node layer *(one run)*. The TTL also runs on a daemon nobody is reading from.
   - A pinned layer (a running Sniper attempt, an open follow session) is not evicted.
 
 ## 4a. Ownership
@@ -67,21 +67,25 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
    - **Every step of that request reads the same view object, across awaits. Nothing recomposes mid-request.**
    - A view is never built from runtime older than its request's start.
    - Only static layers are retained. A view lives while a request holds it or until it's replaced.
-3. **Hidden runtime count.** Every answer from a view carries `ref: { key, hiddenRuntimeEdges }`, where `hiddenRuntimeEdges` is the number of runtime edges left out by rule 1. The count travels in the body, so agents see it (paired `@neat.is/types` change).
+3. **Hidden runtime count.** Every answer from a view carries `ref: { key, hiddenRuntimeEdges }`, where `hiddenRuntimeEdges` is the number of runtime edges left out by rule 1. The count travels in the body, so agents see it (`RefBlockSchema` in `packages/types/src/ref-view.ts`, which also carries `extractionErrors` / `skippedFiles` for an incomplete layer).
 4. **Baseline.** A view's `sourceBaselines` entry for its repository is the layer's own: `{repository, status, sha, state: 'commit' | 'worktree', dirtyDigest?}`.
 
 ## 6. REST
 
-- **`POST /projects/:p/refs`** `{ repository, sha }` returns `{ ref, status: building | ready | incomplete | failed }`.
+Routes are dual-mounted, unprefixed and under `/projects/:p`.
+
+- **`POST /projects/:p/refs`** `{ repository, sha }` returns `{ project, ref, status: building | ready | incomplete | failed }`.
 - **`GET /projects/:p/refs`** lists the retained layers with key, status and age. No graph content.
-- **Read routes:** `/graph`, `/graph/node/:id`, blast radius, dependencies, root cause, divergences and the incident card accept `?ref=<key>`.
+- **Read routes:** `/graph`, `/graph/node/:id`, `/source-baselines`, blast radius, dependencies, root cause, divergences and the incident card accept `?ref=<key>`.
 - **`POST /policies/check`** accepts `?ref=<key>` too (ruled by Deniz 2026-11-16, #1745): the policies are evaluated on the view, so a pull-request-triggered run checks policy on the pull request's own code. The policy file is the project's own, never the ref's. The same refusals apply.
 - **The security reads** `GET /graph/security/reachable-cves`, `is-reachable` and `fix-plan` accept `?ref=<key>` too (ruled by Deniz 2026-11-21, #1751): the security cards are composed on the view, so a pull-request-triggered run reads its own head's package, importing files and call path. The advisory snapshot is the same either way. The same refusals apply. `scan-diff` already takes its own `base` and `head`.
   - With no `ref`, they read the live graph as today.
-  - An unknown, evicted, building or failed ref returns 404 or 409 with a fixed code, **never a silent fallback to the live graph**.
+  - An unknown, evicted, building or failed ref returns 404 or 409 with a fixed code, **never a silent fallback to the live graph**. The codes (`REF_ERRORS` in `api.ts`): `ref_not_found` and `ref_evicted` (404), `ref_building`, `ref_failed` and `ref_ambiguous` (409).
 - **Hosted:** the same routes, under the project's auth. A layer is a retained derivation of the customer's code, so it is memory-only (§4).
 
 ## 7. Tests (slice one)
+
+Held by `packages/core/test/ref-view.test.ts` and `ref-view-registry.test.ts`.
 
 - A view at the live graph's own commit answers every sampled query the same as the live graph, apart from the runtime edges it hides.
 - A runtime edge added to the live graph after a view was composed appears in the next request on that ref.
@@ -95,7 +99,7 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
 
 ## Not in this contract
 
-- **The overlay (read-through) view.** It's ~0 to build but 1.5–2.6x slower to read *(one run)*, and it needs `NeatGraph` as an interface across every reader.
+- **The overlay (read-through) view.** It's ~0 to build but 1.5 to 2.6x slower to read *(one run)*, and it needs `NeatGraph` as an interface across every reader.
 - **Incremental static layers** (re-extracting only changed files).
 - **Re-anchoring hidden runtime edges** to their service.
 - **The local working-tree label**, which ships separately.

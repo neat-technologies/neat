@@ -1,6 +1,6 @@
 ---
 name: project-registry
-description: Single file ~/.neat/registry.json, per-user, machine-local, keyed by projectId (ADR-273) and rebuildable from the .neat/project.json files at known paths. Atomic writes via tmp+rename. flock during writes. Path-normalized. Names may repeat; projectId is the key. The pre-273 ~/.neat/projects.json is read once to migrate and never written again.
+description: Single file ~/.neat/registry.json, per-user, machine-local, keyed by projectId (ADR-273) and rebuildable from the .neat/project.json files at known paths. Atomic writes via tmp+rename. An exclusive lock file during writes. Path-normalized. Names may repeat; projectId is the key. The pre-273 ~/.neat/projects.json is read once to migrate and never written again.
 governs:
   - "packages/core/src/registry.ts"
   - "packages/core/src/registry-index.ts"
@@ -12,13 +12,13 @@ enforcement: [lint, review]
 
 # Machine-level project registry contract
 
-The third of four v0.2.5 distribution-layer contracts. Sibling contracts: [`init.md`](./init.md), [`sdk-install.md`](./sdk-install.md), [`daemon.md`](./daemon.md).
+One of the distribution-layer contracts. Sibling contracts: [`init.md`](./init.md), [`sdk-install.md`](./sdk-install.md), [`daemon.md`](./daemon.md).
 
 The registry is what makes the daemon possible. Without a machine-level "what projects has the user registered," the daemon has nothing to watch.
 
 ## Single source of truth — an index, not the identity
 
-`~/.neat/registry.json` — per-user, machine-local. Not synced. Not version-controlled. Since [ADR-273](../decisions.md#adr-273--a-projects-identity-is-committed-in-the-repo-and-its-locality-is-a-per-project-binding) the registry is an **index**: a project's identity lives in its own committed `<repo>/.neat/project.json` ([`project-identity.md`](./project-identity.md)), and the registry records where this machine has seen each one. Losing the file costs nothing that can't be rebuilt: `neat list --rebuild` (and the daemon on boot) re-reads `.neat/project.json` at every known path.
+`~/.neat/registry.json`: per-user, machine-local. Not synced. Not version-controlled. Since [ADR-273](../decisions.md#adr-273--a-projects-identity-is-committed-in-the-repo-and-its-locality-is-a-per-project-binding) the registry is an **index**: a project's identity lives in its own committed `<repo>/.neat/project.json` ([`project-identity.md`](./project-identity.md)), and the registry records where this machine has seen each one. Losing the file costs nothing that can't be rebuilt: every index read (`neat list` / `neat ps`, through `readRegistryIndex`) rebuilds it, re-reading `.neat/project.json` and `.neat/binding.json` at every known path.
 
 ## Shape
 
@@ -26,7 +26,8 @@ The registry is what makes the daemon possible. Without a machine-level "what pr
 {
   version: 2,
   projects: Array<{
-    projectId: string,             // prj_<ULID>, from <path>/.neat/project.json — the key
+    projectId?: string,            // prj_<ULID>, from <path>/.neat/project.json; the key. Absent on a legacy row
+    legacy?: true,                 // a known path with no .neat/project.json yet
     name: string,                  // display; may repeat across rows
     path: string,                  // resolved absolute
     binding: 'local' | 'hosted',   // from <path>/.neat/binding.json, 'local' when absent
@@ -40,31 +41,31 @@ The registry is what makes the daemon possible. Without a machine-level "what pr
 }
 ```
 
-`version: z.literal(2)`. One row per `projectId` per path; two checkouts of the same repo on one machine are two rows with the same `projectId` and different paths, and `neat list` shows both.
+`RegistryIndexFileSchema` in `packages/types/src/registry.ts`, `version: z.literal(2)`. One row per `projectId` per path; two checkouts of the same repo on one machine are two rows with the same `projectId` and different paths, and `neat list` shows both.
 
 ## Migrating from `~/.neat/projects.json`
 
-The pre-273 file (`version: 1`, keyed by unique `name`) is read once, on the first registry read that finds no `registry.json`. Each row whose path still holds a `.neat/project.json` is imported under that file's `projectId`. A row whose path has none is imported as a **legacy** row (`projectId` absent, `legacy: true`): it still resolves by name, with a notice, until `neat init` gives it an identity (project-identity.md §3 level 4). `projects.json` is left untouched on disk and never written again, so a rollback (`NEAT_LEGACY_ROUTING=1`) still finds it.
+The pre-273 file (`version: 1`, keyed by unique `name`) is a read-only source of known paths: the first index read on a machine with no `registry.json` builds the index from it, and every later read folds it in again (see "Known paths" below). Each row whose path still holds a `.neat/project.json` is imported under that file's `projectId`. A row whose path has none is imported as a **legacy** row (`projectId` absent, `legacy: true`): it still resolves by name, with a notice, until `neat init` gives it an identity (project-identity.md §3 level 4). `projects.json` is left untouched on disk and never written again, so a rollback (`NEAT_LEGACY_ROUTING=1`) still finds it.
 
 ## Atomicity
 
-Writes go through `writeAtomically(path, contents)` — tmp + fsync + rename. No torn writes if daemon and `init` race.
+Writes go through `writeAtomically(path, contents)` in `registry.ts`: a uniquely named tmp file, fsync, then rename. No torn writes if the daemon and `init` race.
 
 ## Lock file
 
-Writes acquire exclusive flock on `~/.neat/projects.json.lock`. 5s timeout; failure is loud.
+Writes to either file hold an exclusive lock: the lock file `~/.neat/projects.json.lock`, created with `O_EXCL` and unlinked on release (`withRegistryLock`). 5s timeout; failure is loud.
 
 ## Status semantics
 
 | Status | Meaning |
 |--------|---------|
 | `active` | daemon watching; OTel ingest accepting spans |
-| `paused` | set by an operator with `neat pause <name>`, never as a side effect of another project's run (ADR-231). The legacy registry daemon routes no spans to it; a per-project daemon (ADR-096) does not read it |
+| `paused` | set by an operator with `neat pause <name>`, never as a side effect of another project's run (ADR-231). The legacy registry daemon routes no spans to it; a per-project daemon (ADR-096) does not read it. Against a project with a per-project daemon, `neat pause` stops that daemon instead of writing the status |
 | `broken` | last operation failed (e.g. path missing) |
 
 ## Removal
 
-`neat uninstall <name>` removes the entry. **Does not** delete `neat-out/`, `policy.json`, or user files. Reverses SDK-install patch via `neat-rollback.patch` if user opts in.
+`neat uninstall <name>` stops the project's daemon (when one is recorded), clears its discovery file, and removes the legacy registry entry (`removeProject`). **Does not** delete `neat-out/`, `policy.json`, or user files. SDK-install rollback is a separate opt-in flow through the `neat-rollback.patch` the installer writes.
 
 ## Pruning dead-path entries
 
@@ -72,12 +73,12 @@ Ephemeral tmp-dir projects leave entries whose `path` no longer exists on disk. 
 
 Pruning is removal of user-facing state, so it is conservative on two axes:
 
-- **Definite ENOENT only.** An entry is a prune candidate only when stat on its `path` returns `ENOENT` — the directory is genuinely gone. A transient stat failure (`EACCES`, `EBUSY`, an unmounted drive) leaves the entry untouched. An `active` project whose path still exists is never a candidate.
+- **Definite ENOENT only.** An entry is a prune candidate only when stat on its `path` returns `ENOENT`: the directory is genuinely gone. A transient stat failure (`EACCES`, `EBUSY`, an unmounted drive) leaves the entry untouched. An `active` project whose path still exists is never a candidate.
 - **Staleness gate on auto-prune.** The daemon prunes on boot and on `SIGHUP` reload. There it drops a gone-path entry only once its `lastSeenAt` (falling back to `registeredAt`) is older than `NEAT_REGISTRY_PRUNE_TTL_MS` (default 7 days). A recently-active project whose path is briefly unavailable survives; the TTL is the safety margin before removal. Below the TTL, a gone-path entry is still marked `broken` as before.
 
 `neat prune` is an explicit one-shot cleanup. As deliberate user intent it drops every gone-path entry immediately, regardless of TTL, and prints what it removed (`--json` emits the removed list). Entries whose paths still exist are kept.
 
-Both paths go through the same lock + atomic tmp+rename write as every other mutation — pruning is never a raw rewrite, so the atomicity invariant holds. Authority lives in `pruneRegistry()` in `registry.ts`.
+Both paths go through the same lock + atomic tmp+rename write as every other mutation: pruning is never a raw rewrite, so the atomicity invariant holds. Authority lives in `pruneRegistry()` in `registry.ts`.
 
 ## Path normalization
 
@@ -108,6 +109,6 @@ Per-machine for MVP.
 
 ## Enforcement
 
-`it.todo` for v0.2.5 #119. Regression test: registry path is `~/.neat/registry.json`, `projects.json` is only ever read (for migration), and no other module reads/writes either.
+`packages/core/test/registry-index.test.ts` covers the index: the read-only migration, the rebuild after deletion, discovery records as known paths, and the `neat list` inventory. Regression requirement: registry path is `~/.neat/registry.json`, `projects.json` is only ever read (for migration), and no other module reads/writes either.
 
 Full rationale: [ADR-048](../decisions.md#adr-048--machine-level-project-registry-contract).
