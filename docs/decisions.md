@@ -4276,40 +4276,40 @@ The pause kept running anyway. A bare run in a new directory marked the project 
 
 Run against `origin/main` at `3cff20c`, built CLI, a clean `NEAT_HOME`, two small Node repos `pa` and `pb`.
 
-**The per-project daemon does not read the status.** `enumerateProjects` (`daemon.ts`) builds a single-project daemon's one entry from its spawn arguments with `status: 'active'` and never consults the registry for it, and the registry watcher is skipped in that mode. Observed: after a bare run in `pa` and then one in `pb`, the registry read `{"pa":"paused","pb":"active"}` while `pa`'s daemon was still up on 8080 reporting `pa` as `active` on `/health`. A span posted to `pa`'s OTLP port returned 200 and appeared as `OBSERVED service:pa-svc -> frontier:payments.example.test`; `neat observed-dependencies` from `pa`'s directory returned it. `pb` came up on 8081/4319/6329. So the two were already running side by side — the pause only changed a label.
+**The per-project daemon does not read the status.** `enumerateProjects` (`daemon.ts`) builds a single-project daemon's one entry from its spawn arguments with `status: 'active'` and never consults the registry for it, and the registry watcher is skipped in that mode. Observed: after a bare run in `pa` and then one in `pb`, the registry read `{"pa":"paused","pb":"active"}` while `pa`'s daemon was still up on 8080 reporting `pa` as `active` on `/health`. A span posted to `pa`'s OTLP port returned 200 and appeared as `OBSERVED service:pa-svc -> frontier:payments.example.test`; `neat observed-dependencies` from `pa`'s directory returned it. `pb` came up on 8081/4319/6329. So the two were already running side by side; the pause only changed a label.
 
 **The cost #371 described is no longer on the bare-run path.** `spawnDaemonDetached` has one caller, and it always passes a project spec, so the orchestrator never starts a daemon that enumerates the registry.
 
-**In the legacy registry daemon the pause saves nothing and loses data.** Started by hand with no `NEAT_PROJECT` against the same registry, it logged both `pb` and the paused `pa` as bootstrapped and served `pa`'s graph — `loadAll` has no status filter, so the extraction cost #371 set out to avoid is paid regardless. The status is read in one place, `routeSpanToProject`, and there a span for `pa-svc` was dropped to the unrouted ledger. The automatic pause's only remaining effect, in the one daemon that still reads it, was to discard a sibling's runtime data.
+**In the legacy registry daemon the pause saves nothing and loses data.** Started by hand with no `NEAT_PROJECT` against the same registry, it logged both `pb` and the paused `pa` as bootstrapped and served `pa`'s graph: `loadAll` has no status filter, so the extraction cost #371 set out to avoid is paid regardless. The status is read in one place, `routeSpanToProject`, and there a span for `pa-svc` was dropped to the unrouted ledger. The automatic pause's only remaining effect, in the one daemon that still reads it, was to discard a sibling's runtime data.
 
 Nothing was found that depends on the automatic pause. Ports are separated by allocation (`allocatePorts`, ADR-112), request routing by each daemon serving its own project at the root (ADR-229), and registry writes by the registry lock.
 
 ## ADR-232 — NEAT instruments by runtime attachment, not by editing the user's source
 
-**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233.
+**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`.
 **Contract:** `docs/contracts/sdk-install.md`, `docs/contracts/one-command-cli.md`
 
 ### Context
 
-NEAT's differentiator is runtime↔static fusion at symbol grain: an OBSERVED span landing on the exact `SymbolNode` its call site declares. That needs the source location (`code.*`) on the span, and standard OTel auto-instrumentation does not emit it. So NEAT put the location there itself — a call-site span processor — and shipped it by **editing the user's repo**: a generated `otel-init`, a `require`/`import` injected as the first line of the entry point, dependency edits to the manifest, and (for Node) a driven `<pm> install`. That edit is the price a first-time user paid to get a graph, and with the front door (#1231) it landed on the run least likely to be read closely (#1233).
+NEAT's differentiator is runtime↔static fusion at symbol grain: an OBSERVED span landing on the exact `SymbolNode` its call site declares. That needs the source location (`code.*`) on the span, and standard OTel auto-instrumentation does not emit it. So NEAT put the location there itself, with a call-site span processor, and shipped it by **editing the user's repo**: a generated `otel-init`, a `require`/`import` injected as the first line of the entry point, dependency edits to the manifest, and (for Node) a driven `<pm> install`. That edit is the price a first-time user paid to get a graph, and with the front door (#1231) it landed on the run least likely to be read closely (#1233).
 
-The research this decision rests on: there is no way to recover a specific span's call site from *outside* the process reliably. eBPF tracing (Beyla/OBI) reads a curated set of protocol functions — service/wire grain, no `code.*`. eBPF profiling samples on-CPU stacks, so it is blind to the I/O-bound spans NEAT fuses (the thread is off-CPU during an HTTP/DB call) and is statistical, not per-call. So per-call symbol grain needs presence *in* the process. But "in the process" is not the same as "editing the source": a launch-flag/agent runs our stamper in the process with no repo diff. The Node spike proved it — the same processor delivered by `--require`/`--import` stamps `code.*` on an unmodified app (#1200 confirmed the ESM loader-hook requirement and that `NODE_OPTIONS` carries it into forked workers).
+The research this decision rests on: there is no way to recover a specific span's call site from *outside* the process reliably. eBPF tracing (Beyla/OBI) reads a curated set of protocol functions: service/wire grain, no `code.*`. eBPF profiling samples on-CPU stacks, so it is blind to the I/O-bound spans NEAT fuses (the thread is off-CPU during an HTTP/DB call) and is statistical, not per-call. So per-call symbol grain needs presence *in* the process. But "in the process" is not the same as "editing the source": a launch-flag/agent runs our stamper in the process with no repo diff. The Node spike proved it: the same processor delivered by `--require`/`--import` stamps `code.*` on an unmodified app (#1200 confirmed the ESM loader-hook requirement and that `NODE_OPTIONS` carries it into forked workers).
 
 ### Decision
 
-1. **Attachment is the default delivery.** `neat init` and the bare orchestrator instrument by runtime attachment, editing no source. Per language: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI) loaded by a bootstrap; **Go**, which has no launch-flag preload, gets a generated additive `neat_otel.go` (a `runtime.Callers` stamper registered via `init()`) — a file NEAT adds, not an edit to the user's functions, and the same OTel-init every Go app writes anyway.
-2. **Dependencies still install so the app boots.** Attachment adds a dependency (the register package + OTel), so it touches the manifest and, for Node, drives `<pm> install`; Python and Go add the manifest entry and name the follow-up install for the user. No source file is edited.
+1. **Attachment is the default delivery.** `neat init` and the bare orchestrator instrument by runtime attachment, editing no source. Per language: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI) loaded by a bootstrap; **Go**, which has no launch-flag preload, is attached by eBPF (ADR-290). This decision first gave Go a generated `neat_otel.go`; ADR-290 moved that file behind `--source-edit`, because it is an edit to the module and instruments nothing on its own.
+2. **Dependencies still install so the app boots.** Attachment adds a dependency (the register package and OTel), so it touches the manifest and, for Node, drives `<pm> install`. Python adds the manifest entry and names the follow-up install for the user. Go's eBPF attach adds no dependency (ADR-290). No source file is edited.
 3. **Source-edit injection becomes a strictly-gated fallback.** It runs only when the user passes an explicit `--source-edit`; it is never chosen automatically, and the bare / front-door run can never trigger it. This resolves the #1233 first-run intrusion: the front door instruments by attachment or not at all.
-4. **Rust and C++ stay symbol-static + service-runtime** (#1198) — no dynamic agent exists, and their manual per-span stack-walk is parked.
+4. **Rust and C++ stay symbol-static plus service-runtime** (#1198): no dynamic agent exists, and their manual per-span stack-walk is parked.
 5. **Grain per language is stated in the scan summary** (#1174), so a language that reaches only service-grain runtime reads as an honest ceiling, not a silent gap.
 
 ### Consequences
 
-- NEAT stops being a source editor. The adoption ask drops from "let us rewrite your entry point" to "point our agent at your app" — lower friction, identical grain.
+- NEAT stops being a source editor. The adoption ask drops from "let us rewrite your entry point" to "point our agent at your app": lower friction, identical grain.
 - Two artifacts now ship into the user's *running* app, published separately from the CLI: npm `@neat.is/otel-node` and PyPI `neat-otel`. This is the concrete "substrate without the installer" consumer that the full package split (#385) was deferred against.
 - The front-door first run no longer mutates a repo unprompted.
 - Source-edit stays available (behind `--source-edit`) for locked-down runtimes that cannot set a preload or a `NODE_OPTIONS`.
-- The fusion engine is unchanged: `ingest.ts` already reads both the stable and legacy `code.*` names and resolves compiled→source through `SourceMapConsumer`, so where the location comes from — injected or attached — makes no difference downstream.
+- The fusion engine is unchanged: `ingest.ts` already reads both the stable and legacy `code.*` names and resolves compiled→source through `SourceMapConsumer`, so where the location comes from (injected or attached) makes no difference downstream.
 
 ### Verification
 
@@ -4322,16 +4322,16 @@ The Node spike (2026-09-24 → 09-30), unmodified apps referencing NEAT/OTel now
 
 ## ADR-233 — A retire pass may only retire what its own source produced
 
-**Status:** Accepted. Ruled by Deniz on #1291 and #1294, 2026-09-30. Amends `lifecycle.md`. No snapshot schema bump — see Consequences.
+**Status:** Accepted. Ruled by Deniz on #1291 and #1294, 2026-09-30. Amends `lifecycle.md`. No snapshot schema bump (see Consequences).
 **Contract:** `docs/contracts/lifecycle.md` §Transition rules, `docs/contracts/static-extraction.md` §Ghost-edge cleanup
 
 ### Context
 
 `retireExtractedEdgesByMissingFile` runs at the end of every `extractFromDirectory` pass. It walks **every** EXTRACTED edge in the graph and drops the ones whose `evidence.file` doesn't resolve under **this pass's** scan root, then drops any FileNode the retirement left with no edges. Its reach is the whole graph; its evidence is one directory.
 
-That is sound when the graph has one source and the pass is scanning it — a local daemon, which is what it was written for (#140). A hosted daemon has neither property, and breaks it twice:
+That is sound when the graph has one source and the pass is scanning it: a local daemon, which is what it was written for (#140). A hosted daemon has neither property, and breaks it twice:
 
-- **The boot pass.** `bootstrapProject` loads the snapshot and then extracts `entry.path`. On a tenant that path holds no source — the code lives in bound repos that are re-synced *after* boot — so every restored EXTRACTED edge fails the existence check and is dropped (#1291).
+- **The boot pass.** `bootstrapProject` loads the snapshot and then extracts `entry.path`. On a tenant that path holds no source (the code lives in bound repos that are re-synced *after* boot), so every restored EXTRACTED edge fails the existence check and is dropped (#1291).
 - **Each repo pass.** `runRepoSyncPass` clones each bound repo into its own temp directory and extracts it into the same graph. Repo B's pass finds none of repo A's files and retires them (#1294).
 
 Both were observed on the live tenant `neat-default`: a sync pass took the graph from 4,337 nodes / 8,754 edges to 4,114 / 4,952.
@@ -4346,15 +4346,15 @@ The assumption is written down as a feature in `hosted-repos.ts`: *"Extraction m
 
 3. **A pass that names no source sweeps exactly as before.** This is every local daemon and every existing caller; the change is opt-in at the call site.
 
-4. **A file carrying no source is retired by nobody until a pass reads it and claims it.** A snapshot written before this field existed has no sources on it at all. Judging those by existence would have the first repo to sync after an upgrade retire every other repo's restored files — the bug surviving its own fix, once. `ensureFileNode` claims an unowned file for the pass that reads it, and it is retirable from then on.
+4. **A file carrying no source is retired by nobody until a pass reads it and claims it.** A snapshot written before this field existed has no sources on it at all. Judging those by existence would have the first repo to sync after an upgrade retire every other repo's restored files: the bug surviving its own fix, once. `ensureFileNode` claims an unowned file for the pass that reads it, and it is retirable from then on.
 
-5. **Node identity carries the repository** — ruled, and *not* decided here. See Open below.
+5. **Node identity carries the repository.** Ruled, and *not* designed here. See Open below.
 
 ### Consequences
 
 - Two repos bound to one project keep both graphs. That is the point of binding two.
 - A restored snapshot keeps its EXTRACTED layer through boot, and through the first repo sync after an upgrade.
-- **No schema bump, deliberately.** `source` is optional and additive, an older snapshot simply carries none, and there is nothing to backfill because a snapshot cannot say which repo any of its files came from — the migration would have been a version-only no-op. The reason not to write one anyway is that `POST /snapshot` requires the pushed `schemaVersion` to equal the daemon's **exactly** (`api.ts:949`); it does not migrate the way `loadGraphFromDisk` does. Bumping would have made every published CLI's `neat sync --to` answer `400 unsupported snapshot schemaVersion 7 (expected 8)` against an upgraded daemon — including the hosted push path. The ADR-031 schema snapshot records the new field, which is where an additive field belongs. A bump for the identity half, where ids genuinely change, will have to deal with that rigidity first (#1307).
+- **No schema bump, deliberately.** `source` is optional and additive, an older snapshot simply carries none, and there is nothing to backfill because a snapshot cannot say which repo any of its files came from; the migration would have been a version-only no-op. The reason not to write one anyway is that `POST /snapshot` in `api.ts` requires the pushed `schemaVersion` to equal the daemon's **exactly**; it does not migrate the way `loadGraphFromDisk` does. Bumping would have made every published CLI's `neat sync --to` answer `400 unsupported snapshot schemaVersion 7 (expected 8)` against an upgraded daemon, the hosted push path included. The ADR-031 schema snapshot records the new field, which is where an additive field belongs. A bump for the identity half, where ids genuinely change, will have to deal with that rigidity first (#1307).
 - **A file deleted from a repo while the daemon was down, and never read again, is never retired.** It stays unowned, so no pass claims it and no pass sweeps it. It lingers as a ghost instead of taking a live repo's graph down with it, which is the right way round, but it is a real and permanent wart for snapshots written before this field existed.
 - The sweep still does its job inside a source, including for files deleted between passes. A scope that retires nothing is not a fix; it is the sweep turned off.
 
@@ -4364,22 +4364,22 @@ Reproduced on `origin/main` at `bd6d5e9` with `packages/core/test/retire-scope.t
 
 | Case | Before (no source) | After (sourced) |
 |---|---|---|
-| #1291 — boot pass over a root holding no source | `{2,1,1,1}` → `{1,0,0,0}`, `ghostsRetired 1` | `{2,1,1,1}` → `{2,1,1,1}`, `ghostsRetired 0` |
-| #1294 — repo B extracted into repo A's graph | after A `{2,1,1,1}`; B's pass `ghostsRetired 1`, leaving `{3,1,1,1}` — only B's | after A `{2,1,1,1}`; B's pass `ghostsRetired 0`, leaving `{4,2,2,2}` — both |
-| Control — a file deleted from the repo that owns it | `{3,2,2,2}` → `{2,1,1,1}`, `ghostsRetired 1` | unchanged: `ghostsRetired 1`, exactly the deleted file |
-| Upgrade — unowned restored file, another repo syncs first | swept | `ghostsRetired 0`, kept |
+| #1291: boot pass over a root holding no source | `{2,1,1,1}` → `{1,0,0,0}`, `ghostsRetired 1` | `{2,1,1,1}` → `{2,1,1,1}`, `ghostsRetired 0` |
+| #1294: repo B extracted into repo A's graph | after A `{2,1,1,1}`; B's pass `ghostsRetired 1`, leaving `{3,1,1,1}`, only B's | after A `{2,1,1,1}`; B's pass `ghostsRetired 0`, leaving `{4,2,2,2}`, both |
+| Control: a file deleted from the repo that owns it | `{3,2,2,2}` → `{2,1,1,1}`, `ghostsRetired 1` | unchanged: `ghostsRetired 1`, exactly the deleted file |
+| Upgrade: unowned restored file, another repo syncs first | swept | `ghostsRetired 0`, kept |
 
-The first #1294 fixture written for this gave both repos the same relative path and reproduced nothing: the sweep's existence check is tolerant — it tries every base — so a path that happens to exist in the *other* repo counts as found. The retire half needs the repos to differ in path; the identity half needs them to agree. Two fixtures, not one.
+The first #1294 fixture written for this gave both repos the same relative path and reproduced nothing: the sweep's existence check is tolerant (it tries every base), so a path that happens to exist in the *other* repo counts as found. The retire half needs the repos to differ in path; the identity half needs them to agree. Two fixtures, not one.
 
 ### Open — the identity half (#1294), ruled but not yet designed
 
 Deniz ruled that node identity carries the repository. Three findings constrain the shape, and none of them has been measured yet, so the decision waits for its own ADR rather than being asserted here.
 
 - **Every derived id already leads with the service token.** `fileId(service, relPath)`, `symbolId`, `routeId` and `serverActionId` all carry it, so a repo namespace on the *service* would propagate for free, and `/` as a separator keeps `parseFileId`'s split-on-first-colon valid. `identity.md` §Deferred names exactly this fix (`service:<workspace>/<name>`) and defers it "until a real codebase trips it". `neat-default` is one.
-- **But two consumers reconstruct a service from a file id.** `divergences.ts:110` does `serviceId(parseFileId(edge.source).service)`, and `connectors/index.ts:124` compares `parsed.service` against a bare manifest name that is also fed to `ensureServiceNode`. Namespacing the service segment alone would make the first resolve to a node that doesn't exist and the second mint twin ServiceNodes.
-- **And the repo cannot ride on the path segment either, without reworking fusion.** `ingest.ts` mints FileNode ids from OTel call sites, and `reconcileObservedRelPath` fuses by matching the extractor's path as a trailing *suffix* of the runtime path — it strips leading segments. A repo-prefixed extracted path is longer than the observed one, so the suffix test fails and the OBSERVED layer forks off its own FileNode.
+- **But two consumers reconstruct a service from a file id.** `divergences.ts` rebuilt a service id from `parseFileId(edge.source).service`, and `connectors/index.ts` compares `parsed.service` against a bare manifest name that is also fed to `ensureServiceNode`. Namespacing the service segment alone would make the first resolve to a node that doesn't exist and the second mint twin ServiceNodes.
+- **And the repo cannot ride on the path segment either, without reworking fusion.** `ingest.ts` mints FileNode ids from OTel call sites, and `reconcileObservedRelPath` fuses by matching the extractor's path as a trailing *suffix* of the runtime path: it strips leading segments. A repo-prefixed extracted path is longer than the observed one, so the suffix test fails and the OBSERVED layer forks off its own FileNode.
 
-Underneath all three is one fact: **an OTel span cannot say which repo it came from.** `service.name` is set by the instrumented app, and NEAT reads `service.namespace` nowhere today. So repo-scoped identity makes OBSERVED→EXTRACTED attribution ambiguous in precisely the case it disambiguates EXTRACTED nodes — two repos with a service named `web` and a file at `server/main.js` are one node to a span. `resolveFusedServiceId` already resolves that class of ambiguity by taking the first match, which is a guess. What to do instead — attribute coarsely to the service, read `service.namespace` where it is set, or require it — is the decision that ADR needs to make, with measurements.
+Underneath all three is one fact: **an OTel span cannot say which repo it came from.** `service.name` is set by the instrumented app, and NEAT reads `service.namespace` nowhere today. So repo-scoped identity makes OBSERVED→EXTRACTED attribution ambiguous in precisely the case it disambiguates EXTRACTED nodes: two repos with a service named `web` and a file at `server/main.js` are one node to a span. `resolveFusedServiceId` already resolves that class of ambiguity by taking the first match, which is a guess. What to do instead (attribute coarsely to the service, read `service.namespace` where it is set, or require it) is the decision that ADR needs to make, with measurements.
 
 ## ADR-234 — Symbol edit coordinates are half-open UTF-8 byte ranges
 
@@ -4425,7 +4425,7 @@ verdict; detached assessment and independent tests remain separate gates.
 
 ### Context
 
-neat-action posts a verdict-first comment on a pull request (ADR-187): what the PR adds and removes in the graph, and — against a connected host — whether production runs what it removes or changes. The hosted GitHub App is meant to post the same comment with no workflow file at all. The control plane already routes a `pull_request` webhook to the projects its repo is bound to and keeps one comment per PR (neat-infra #118). What it lacked was the comment.
+neat-action posts a verdict-first comment on a pull request (ADR-187): what the PR adds and removes in the graph, and, against a connected host, whether production runs what it removes or changes. The hosted GitHub App is meant to post the same comment with no workflow file at all. The control plane already routes a `pull_request` webhook to the projects its repo is bound to and keeps one comment per PR (neat-infra #118). What it lacked was the comment.
 
 Producing it takes the engine. The Action's verdict is not a query: `main.mjs` extracts the PR's base and its head with NEAT, diffs the two graphs to find the nodes the PR adds, removes or changes, and only then asks a host about those nodes (`/graph/divergences`, `/graph/observed-dependencies/:nodeId`). The control plane has no engine and, under neat-infra's `tenant-agnostic-core` contract, may not import or copy engine logic. Cloning customer source into the shared control plane would also run against the hosted isolation model, which keeps a tenant's code inside its own instance.
 
@@ -4435,7 +4435,7 @@ Producing it takes the engine. The Action's verdict is not a query: `main.mjs` e
 2. **One implementation of the verdict.** The diffing, formatting and rendering live in the Action's module (`packages/action/src/graph.mjs`), and the daemon imports that module rather than reimplementing it; core's build bundles it. The Action's comment and the hosted comment cannot disagree.
 3. **The work is bounded.** One verdict at a time per daemon (a second gets `429`); one scratch graph per commit, never registered under a project; a wall-clock limit (`504`); temp checkouts removed in every case. The live graph is only read.
 4. **The request is a schema.** `PrVerdictBodySchema` in `@neat.is/types` validates the body like every other POST (rest-api.md §Schema validation); a bad body is `400` with the issues in `details`.
-5. **The clone is held to its request.** The clone URL must be `https://github.com/<owner>/<name>` matching the request, and the SHAs full 40-hex. The token travels through the clone's auth callback only — never into the checkout's config, a process argv, a log line or a response.
+5. **The clone is held to its request.** The clone URL must be `https://github.com/<owner>/<name>` matching the request, and the SHAs full 40-hex. The token travels through the clone's auth callback only: never into the checkout's config, a process argv, a log line or a response.
 
 ### Consequences
 
@@ -4443,7 +4443,7 @@ Producing it takes the engine. The Action's verdict is not a query: `main.mjs` e
 - A tenant pays for a verdict in CPU and memory: two shallow clones and two extractions of the repo, serially. A tenant sized for one graph holds three while a verdict runs. The one-at-a-time limit is what keeps that bounded.
 - The verdict reads the OBSERVED half from the live graph, so one computed while a woken tenant is still re-syncing can under-report. Waiting for the sync is the caller's job.
 - With depth-1 clones there is no merge base. The caller's changed-files list (GitHub's own for the PR) is preferred; without it the two trees are compared directly, which also counts files that moved on the base branch after the PR branched.
-- Extraction passes now run one at a time across the whole process. A pass's working state — the error, dropped-edge and skipped-file sinks, and the source it stamps on FileNodes (ADR-233) — is module-level, and a verdict's two passes would otherwise interleave with a repo-sync pass: the live project's FileNodes could be minted with no source, out of reach of every sourced retire sweep, and the scratch pass's errors could land in the project's log. `extractFromDirectory` queues; the cost is that a verdict's extraction waits behind a running repo-sync pass, and a legacy multi-project daemon bootstraps its projects in turn rather than together.
+- Extraction passes now run one at a time across the whole process. A pass's working state (the error, dropped-edge and skipped-file sinks, and the source it stamps on FileNodes, ADR-233) is module-level, and a verdict's two passes would otherwise interleave with a repo-sync pass: the live project's FileNodes could be minted with no source, out of reach of every sourced retire sweep, and the scratch pass's errors could land in the project's log. `extractFromDirectory` queues; the cost is that a verdict's extraction waits behind a running repo-sync pass, and a legacy multi-project daemon bootstraps its projects in turn rather than together.
 - Every stage runs against the request's deadline, and a single-commit clone has the same five-minute ceiling a branch clone has. A stalled fetch ends the verdict with `504` at the deadline, its checkouts are removed, and the runner is free for the next request.
 - The Action's module now has a second consumer. Its exported functions carry type declarations (`graph.d.mts`), and a change there ships to the Action and the daemon together.
 
@@ -4451,7 +4451,7 @@ Producing it takes the engine. The Action's verdict is not a query: `main.mjs` e
 
 Reproduced before this entry was written, on the built daemon, against two real commits of a public repository (`expressjs/cors`, `01477dc` → `f038e77`): `POST /projects/<p>/pr-verdict` returned `200` in about 2 s with base 36 nodes / 49 edges and head 39 / 52, and a rendered all-clear comment carrying the Action's marker. Without a bearer it returned `401`; a commit that does not exist returned `422` with `stage: "clone-base"`; no checkout was left in the temp directory and the project's graph was unchanged.
 
-The first real run failed — isomorphic-git's fetch needs a configured remote to map what it receives — which the fixture tests could not have caught, since they inject the clone. The fix configures the remote with the token-free URL.
+The first real run failed: isomorphic-git's fetch needs a configured remote to map what it receives. The fixture tests could not have caught that, since they inject the clone. The fix configures the remote with the token-free URL.
 
 The premise was checked in the Action's source: `packages/action/src/main.mjs` extracts base and head with the engine before calling `fetchDivergences` / `fetchObservedBreaks`; and in neat-infra's `docs/contracts/tenant-agnostic-core.md` rule 1, which forbids engine imports and copied engine logic in the control plane.
 
@@ -4462,26 +4462,26 @@ The premise was checked in the Action's source: `packages/action/src/main.mjs` e
 
 ### Context
 
-An OBSERVED edge's `signal` block records how many of its observations failed — `errorCount` — and ADR-190/ADR-208 give it the per-request latency it was missing. What it still drops is *what* failed. A failing CALLS edge reads `errors=84` and nothing more: a deadline exceeded, a connection refused, and a deadlock are one undifferentiated number at the edge surface. The span that recorded each failure carried its exception type and message, and that detail reached the incident ledger (otel-ingest.md §Error events), but never the edge.
+An OBSERVED edge's `signal` block records how many of its observations failed (`errorCount`), and ADR-190/ADR-208 give it the per-request latency it was missing. What it still drops is *what* failed. A failing CALLS edge reads `errors=84` and nothing more: a deadline exceeded, a connection refused, and a deadlock are one undifferentiated number at the edge surface. The span that recorded each failure carried its exception type and message, and that detail reached the incident ledger (otel-ingest.md §Error events), but never the edge.
 
-The gap showed up in the RCA bench forensics. A graph-only reading could see *that* a declared-and-observed dependency was failing — the `observed-failing` divergence (ADR-220) fires on the error rate — but could not name the *nature* of the failure from the edge, because the edge had thrown the span exception away. The agent had to go back to the incident store to recover what the span already knew. The error rate answers "how much is failing"; it cannot answer "what kind of failure," which is the first question a root-cause reading asks.
+The gap showed up in the RCA bench forensics. A graph-only reading could see *that* a declared-and-observed dependency was failing (the `observed-failing` divergence, ADR-220, fires on the error rate), but could not name the *nature* of the failure from the edge, because the edge had thrown the span exception away. The agent had to go back to the incident store to recover what the span already knew. The error rate answers "how much is failing"; it cannot answer "what kind of failure," which is the first question a root-cause reading asks.
 
 ### Decision
 
 The OBSERVED edge signal gains a bounded **last-error exemplar**. The ledger still records the full exception, unchanged; the edge *also* carries enough of the last failing observation to name the failure.
 
 1. **Schema growth, additive.** `EdgeSignal` gains an optional `lastError: { exceptionType?, message?, at?, httpStatusCode? }` (`EdgeErrorExemplarSchema` in `@neat.is/types`). A new optional field: the snapshot regenerates, no `SCHEMA_VERSION` bump and no `persist.ts` migration, mirroring how `latencyMs` and `anomalous` were added (ADR-031, ADR-190). A legacy edge carries none and reads honestly absent until its next failing observation.
-2. **One exemplar, last-write-wins.** `upsertObservedEdge` takes the failing span's exception detail as an optional parameter. When the observation is an error and detail is present, it writes/overwrites `signal.lastError` — O(1), no history, a single exemplar naming the most recent failure that carried detail. A clean observation, or a failure that carried no detail, leaves any prior exemplar untouched, the same "absent leaves prior untouched" rule the latency feed follows (ADR-208).
+2. **One exemplar, last-write-wins.** `upsertObservedEdge` takes the failing span's exception detail as an optional parameter. When the observation is an error and detail is present, it writes or overwrites `signal.lastError`: O(1), no history, a single exemplar naming the most recent failure that carried detail. A clean observation, or a failure that carried no detail, leaves any prior exemplar untouched, the same "absent leaves prior untouched" rule the latency feed follows (ADR-208).
 3. **Built from what the span already carries.** `handleSpan` resolves the detail once from the span's `exception` event (type + message) plus the HTTP response status when the failure is an HTTP one, and passes it into every OBSERVED edge minted on the span's error path. `message` is trimmed to a bounded ceiling (512 chars) so a pathological stack-dump message never bloats the edge; the full text stays in the ledger.
-4. **Rides the surfaces for free.** The exemplar is a field on the edge, so `get_observed_dependencies` (REST + MCP) returns it with the edge, and the `observed-failing` edge-locus divergence attaches it next to `spanCount`/`errorCount`/`errorRate` as evidence — the error rate says how much is failing, the exemplar says what. A span that mints no successful edge still records the full exception in the incident ledger; the exemplar is the edge-level complement, not a replacement for it.
+4. **Rides the surfaces for free.** The exemplar is a field on the edge, so `get_observed_dependencies` (REST + MCP) returns it with the edge, and the `observed-failing` edge-locus divergence attaches it next to `spanCount`/`errorCount`/`errorRate` as evidence. The error rate says how much is failing; the exemplar says what. A span that mints no successful edge still records the full exception in the incident ledger; the exemplar is the edge-level complement, not a replacement for it.
 5. **It does not feed confidence.** ADR-066 grading stays count + recency only. `confidenceForObservedSignal` is unchanged and never reads `lastError`. The exemplar is evidence a reader interprets, not a grade.
 
 ### Consequences
 
 - A failing edge now names its failure where it is read: a root-cause or divergence reading sees `lastError=DeadlineExceeded` beside the error rate without a second trip to the incident store.
-- A pure non-HTTP failure that carries no exception event — a bare gRPC status with no `exception` event and no HTTP status — resolves to no detail and rides as a plain error count, honestly. The exemplar never fabricates a reason; where the span said nothing, the edge says nothing. The incident ledger's gRPC-failure recording (ADR-210) is unaffected.
+- A pure non-HTTP failure that carries no exception event (a bare gRPC status with no `exception` event and no HTTP status) resolves to no detail and rides as a plain error count, honestly. The exemplar never fabricates a reason; where the span said nothing, the edge says nothing. The incident ledger's gRPC-failure recording (ADR-210) is unaffected.
 - `errorCount` semantics, the confidence/grading function (ADR-066), the `ErrorEvent`/incident-ledger shape, the edge id (`makeObservedEdgeId`), `SCHEMA_VERSION`, and the ADR-208 streaming-latency withholding are all untouched. The change is additive at every seam.
-- A connector-sourced edge (ADR-124) carries no per-span exception and so no exemplar, leaving `lastError` absent — the same honest-absence a connector edge already takes for latency.
+- A connector-sourced edge (ADR-124) carries no per-span exception and so no exemplar, leaving `lastError` absent: the same honest absence a connector edge already takes for latency.
 
 ### Verification
 
@@ -4491,40 +4491,40 @@ The motivating evidence is the RCA bench forensics already on record: a graph-on
 
 ## ADR-237 — The k8s observed leg reads a faulted workload's process log and (redacted) env/args: the OBSERVED "why" of a pre-span failure
 
-**Status:** Accepted. Refs #1335 (Feature A). Extends the k8s deployment substrate's observed leg (ADR-224). Amends [`connectors.md`](contracts/connectors.md) §6/§10 (the redaction carve-out) and [`logs.md`](contracts/logs.md) (this tail is not the unified logs surface); updates [`docs/connectors/kubernetes.md`](connectors/kubernetes.md) (§Reads gains `pods/log` + `pod.spec`, logs/env leave §Out-of-scope). Carves an explicit exception into [`contracts.md`](contracts.md) Rule 13 ("never write .env contents").
+**Status:** Accepted. Refs #1335 (Feature A). Amended by ADR-239 (the log read falls back to the current instance) and ADR-243 (the context is fused onto the workload node as a live-only attribute, not written to the incident). Extends the k8s deployment substrate's observed leg (ADR-224). Amends [`connectors.md`](contracts/connectors.md) §6/§10 (the redaction carve-out) and [`logs.md`](contracts/logs.md) (this tail is not the unified logs surface); updates [`docs/connectors/kubernetes.md`](connectors/kubernetes.md) (§Reads gains `pods/log` + `pod.spec`, logs/env leave §Out-of-scope). Carves an explicit exception into [`contracts.md`](contracts.md) Rule 13 ("never write .env contents").
 
 ### Context
 
-ADR-224's observed reader turns a down-for-a-deployment-reason workload into an OBSERVED incident on the service node — but it carries only *that* the workload is down, never *why*. When a service fails BEFORE it emits its first span — a crash-loop, a bootstrap hang, an OOM, a panic-on-boot, a wrong config value — NEAT today sees "crash-looping / unreachable" from deploy-state and has zero representation of the cause, because the cause lives in two places a dead pod's spans can't carry:
+ADR-224's observed reader turns a down-for-a-deployment-reason workload into an OBSERVED incident on the service node, but it carries only *that* the workload is down, never *why*. When a service fails BEFORE it emits its first span (a crash-loop, a bootstrap hang, an OOM, a panic-on-boot, a wrong config value), NEAT saw "crash-looping / unreachable" from deploy-state and has zero representation of the cause, because the cause lives in two places a dead pod's spans can't carry:
 
-1. **The pod's process stdout** — the traceback / panic / OOM line the dying process printed. For a crash-looped container this is in the *last terminated instance's* log, not the (empty) current one.
-2. **The container's env and args** — a wrong endpoint, a missing flag, a bad config value is visible in what the process was started with.
+1. **The pod's process stdout:** the traceback / panic / OOM line the dying process printed. For a crash-looped container this is in the *last terminated instance's* log, not the (empty) current one.
+2. **The container's env and args:** a wrong endpoint, a missing flag, a bad config value is visible in what the process was started with.
 
-The RCA bench made the gap concrete (reproduced for ADR-224): on `product-catalog` ImagePullBackOff, `ad` scaled-to-0, and `recommendation` crash-on-boot, graph-only NEAT scored 0–2/5 while an agent with `kubectl` scored 5/5 — and the margin was exactly this: the agent read `kubectl logs --previous` and `kubectl describe pod` (the env/args), the two things NEAT ingested neither of. The observed leg already reads Pods; it was reading `status.containerStatuses[]` and never `spec.containers[]`, and never the log sub-resource at all.
+The RCA bench made the gap concrete (reproduced for ADR-224): on `product-catalog` ImagePullBackOff, `ad` scaled-to-0, and `recommendation` crash-on-boot, graph-only NEAT scored 0–2/5 while an agent with `kubectl` scored 5/5, and the margin was exactly this: the agent read `kubectl logs --previous` and `kubectl describe pod` (the env/args), the two things NEAT ingested neither of. The observed leg already reads Pods; it was reading `status.containerStatuses[]` and never `spec.containers[]`, and never the log sub-resource at all.
 
 ### Decision
 
-The observed reader additionally reads, **for faulted workloads only**, the faulted pod's process log and its container's env/args, and fuses them — OBSERVED — onto the incident the fault already mints. Three attributes ride the existing `ConnectorIncident.attributes` bag (a verbatim passthrough onto the `ErrorEvent`, so they reach `get_incident_history` / `get_root_cause` with no pipeline change): `k8s.processLog` (the last-terminated stdout tail), `k8s.containerArgs` (string[]), `k8s.containerEnv` (string[]). A healthy workload still mints nothing; the four fault classifications, their messages, and the `(namespace, deployment, fault)` dedupe ids are untouched — this is purely additive to `attributes`.
+The observed reader additionally reads, **for faulted workloads only**, the faulted pod's process log and its container's env/args, and fuses them, OBSERVED, onto the fault. Three fields carry it: `processLog` (the last-terminated stdout tail), `containerArgs` (string[]) and `containerEnv` (string[]). This ADR put them on the incident as `k8s.*` attributes; ADR-243 moved them onto the workload node as `observedDeployContext`, which every read surface reads. A healthy workload still mints nothing. The four fault classifications, their messages, and the `(namespace, deployment, fault)` dedupe ids are untouched: the change is purely additive.
 
-- **The log read is `previous=true`, scoped to crash-loops.** `GET /api/v1/namespaces/<ns>/pods/<name>/log?previous=true&tailLines=N&container=<c>`. `previous=true` is the essential bit: a crash-looped container's current instance is empty (between restarts), while the previous instance's stdout holds the traceback. Only `crash-loop` faults fetch a log — an `image-pull` container never started, so there's no process log to read (its env/args still ride, from the pod spec, no extra call). This keeps the read scoped to a handful of pods and the `pods/log` RBAC minimal.
-- **Env/args come from the pod spec, already fetched.** Reading `spec.containers[]` off the Pods list the reader already pulls costs no extra call. An env var is captured literally when it has a `value`; a `valueFrom` reference is captured as a **descriptor only** (`<from configMap <name> key <key>>` / `<from secret <name>>`) and **never resolved** — NEAT reads no ConfigMap or Secret to expand it, so a `secretKeyRef`'s actual value never enters the graph at all.
+- **The log read is `previous=true`, scoped to crash-loops.** `GET /api/v1/namespaces/<ns>/pods/<name>/log?previous=true&tailLines=N&container=<c>`. `previous=true` is the essential bit: a crash-looped container's current instance is empty (between restarts), while the previous instance's stdout holds the traceback. Only `crash-loop` faults fetch a log. An `image-pull` container never started, so there's no process log to read (its env/args still ride, from the pod spec, no extra call). This keeps the read scoped to a handful of pods and the `pods/log` RBAC minimal.
+- **Env/args come from the pod spec, already fetched.** Reading `spec.containers[]` off the Pods list the reader already pulls costs no extra call. An env var is captured literally when it has a `value`; a `valueFrom` reference is captured as a **descriptor only** (`<from configMap <name> key <key>>` / `<from secret <name>>`) and **never resolved**: NEAT reads no ConfigMap or Secret to expand it, so a `secretKeyRef`'s actual value never enters the graph at all.
 - **A secret REDACTOR runs before anything leaves.** Two gates, in a pure `process-context.ts` module. By **key**: an env var or flag whose name carries a secret stem (`TOKEN`, `SECRET`, `KEY`, `PASSWORD`/`PASSWD`/`PWD`/`PASS`, `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN`, `COOKIE`, `SESSION`, `SALT`, `SIGNATURE`, `CERT`, `CONNECTION_STRING`; case-insensitive) has its value masked whole, including a `--password <value>` flag whose value is the next arg. By **value shape**, run over every other env value, every arg, and the whole process log before it's tailed: URL userinfo (`user:pass@` keeps the user; `:pass@` and a DSN's `<key>@` mask whole), a secret-named `key=value` / `key: value` pair (ADO.NET and libpq connection strings, query parameters, an env dump or JSON a traceback printed), an `Authorization` scheme credential, PEM private-key blocks (with or without their BEGIN line), and self-identifying token formats (JWT, AWS access key id, GitHub, Stripe, Slack, GitLab, Google API, `neat_pat_`). Over-masking a benign value costs context; under-masking costs a secret, so the gates lean broad.
-- **Everything is byte-bounded.** The process log keeps its TAIL (the cause sits at the end), capped to the last ~50 lines / ~2 KB; the env/args lists cap at 64 entries and each value at 512 chars — honoring `incident-serialization-cap.test.ts`'s discipline that an incident never grows unbounded.
-- **It degrades honestly.** A missing `pods/log` RBAC grant (403), a gone pod (404), or a container with no previous instance (400) drops *only* the `k8s.processLog` attribute and keeps the incident; a log read never fails the poll. The log is context for a fault, never the fault itself.
+- **Everything is byte-bounded.** The process log keeps its TAIL (the cause sits at the end), capped to the last ~50 lines / ~2 KB; the env/args lists cap at 64 entries and each value at 512 chars, honoring `incident-serialization-cap.test.ts`'s discipline that an incident never grows unbounded.
+- **It degrades honestly.** A missing `pods/log` RBAC grant (403), a gone pod (404), or a container with no previous instance (400) drops *only* the process log and keeps the incident; a log read never fails the poll. The log is context for a fault, never the fault itself.
 
 ### The Rule 13 carve-out
 
-`contracts.md` Rule 13 (ADR-016) says "never write .env contents into the snapshot — ConfigNode records file existence only." This feature records env values on the incident ledger, so it needs an explicit carve-out, and it is a narrow one:
+`contracts.md` Rule 13 (ADR-016) says "never write .env contents into the snapshot; ConfigNode records file existence only." This feature records env values on the live graph, so it needs an explicit carve-out, and it is a narrow one:
 
-- **It is not the snapshot.** The redacted block is written as a live OBSERVED runtime fact on the *incident ledger* (`errors.ndjson`), the same store OTLP-derived incidents use — not a ConfigNode, not a persisted node attribute, not the graph snapshot. It is live runtime state (what this process was actually running with, now), not declared config at rest.
-- **It is redacted.** The secret-at-rest concern Rule 13 protects is honored by the redactor, not by refusing to record: a secret-keyed value, a `valueFrom` secret reference, and an inline-credential password never leave the module. What remains is the non-secret config — the endpoints, ports, flags, and config-reference descriptors — which is exactly the "why" an agent needs and carries no secret.
+- **It is not the snapshot.** The redacted block is a live OBSERVED runtime fact. This ADR wrote it to the incident ledger (`errors.ndjson`); since ADR-243 it is a live-only attribute on the workload node, stripped from every snapshot write and read. It is never a ConfigNode and never in `graph.json`. It is live runtime state (what this process was actually running with, now), not declared config at rest.
+- **It is redacted.** The secret-at-rest concern Rule 13 protects is honored by the redactor, not by refusing to record: a secret-keyed value, a `valueFrom` secret reference, and an inline-credential password never leave the module. What remains is the non-secret config (the endpoints, ports, flags, and config-reference descriptors), which is exactly the "why" an agent needs and carries no secret.
 - **It is the OBSERVED layer's job.** Rule 13 governs the EXTRACTED/static picture (a `.env` file NEAT finds in the repo). This is the OBSERVED layer doing what it exists to do (CLAUDE.md "What success looks like"): fusing runtime with static so the agent sees what the system *actually does*. A crash-on-boot config value is invisible to static analysis and to a span-only reader; it is visible here, redacted.
 
 ### Consequences
 
 - The bench margin closes from the graph side: an agent root-causing a crash-on-boot reads the traceback and the (redacted) config straight off `get_root_cause` / `get_incident_history`, instead of reaching for `kubectl logs --previous` and `kubectl describe pod`. This is the observed leg earning its keep on the pre-span failure class, which is precisely the one static analysis and a span-only reader are both blind to.
-- The k8s client holds a roomier junction rate-limit bucket than the generic vendor default (`capacity 120, refillMs 1_000`), because a k8s API server is infrastructure the operator runs, not a quota-metered vendor API, and one poll legitimately bursts several reads (Deployments + Pods + a log per faulted pod). The ambient discipline (connectors.md §2) is unchanged — the reader still only reads telemetry the cluster already holds, still routes every call through the junction for timeout/retry.
-- `pods/log` is a new RBAC verb the read-only Role needs (`get` on `pods/log`). The honest-degrade path means a cluster that withholds it still gets every incident, just without the process-log attribute — so the grant is a sharpener, not a hard dependency.
+- The k8s client holds a roomier junction rate-limit bucket than the generic vendor default (`capacity: 120`, refilling one token per second here; ADR-266 raised the refill to four per second, `refillMs: 250`), because a k8s API server is infrastructure the operator runs, not a quota-metered vendor API, and one poll legitimately bursts several reads (Deployments + Pods + a log per faulted pod). The ambient discipline (connectors.md §2) is unchanged: the reader still only reads telemetry the cluster already holds, still routes every call through the junction for timeout/retry.
+- `pods/log` is a new RBAC verb the read-only Role needs (`get` on `pods/log`). The honest-degrade path means a cluster that withholds it still gets every incident, without the process log, so the grant is a sharpener, not a hard dependency.
 - The scope is deliberately held: only crash-loops fetch a log (image-pull and the deployment-level faults carry env/args only); `valueFrom` is never resolved; no ConfigMap/Secret is read. Widening any of those is a named follow-on, not this cut.
 
 ### Verification
@@ -4533,7 +4533,7 @@ The behavioral claims were reproduced in test before this entry was written (`np
 
 - **Redaction (unit, `kubernetes-process-context.test.ts`).** A `DB_PASSWORD` / `API_TOKEN` value masks whole; a `FEATURE_FLAG_ENDPOINT` value survives; a `postgres://app:hunter2@db/recs` value masks only the password (`postgres://app:***REDACTED***@db/recs`), keeping scheme/host/path; a `--api-token=…` arg masks its value while `--port=8080` survives; a `secretKeyRef` is captured as `<from secret <name>>` with the key dropped and the value never read; and a composed block carries no raw secret anywhere in its serialization. A marker-laden fixture (21 secrets across env, args and log, in every shape above) serializes with none of them.
 - **Caps (unit).** A 70-line log keeps the last 50 with the trailing line intact and the earliest dropped; a 10 KB single line clips to ≤2 KB from the tail; the env list caps at 64 entries.
-- **End-to-end (`connectors-kubernetes.test.ts`).** A crash-loop incident, read back off the ledger, carries `k8s.processLog` (the `previous=true` traceback), `k8s.containerArgs`, and a `k8s.containerEnv` with the secret values redacted and the non-secret endpoint present — and no raw secret anywhere on the record. A forced 403 on `pods/log` drops only `k8s.processLog` and leaves the incident (and its env/args) intact, with the poll's signal tally unchanged. A healthy workload still mints nothing.
+- **End-to-end (`connectors-kubernetes.test.ts`).** A crash-loop incident, read back off the ledger, carries `k8s.processLog` (the `previous=true` traceback), `k8s.containerArgs`, and a `k8s.containerEnv` with the secret values redacted and the non-secret endpoint present, and no raw secret anywhere on the record. A forced 403 on `pods/log` drops only `k8s.processLog` and leaves the incident (and its env/args) intact, with the poll's signal tally unchanged. A healthy workload still mints nothing.
 
 The motivating 0–2/5 vs 5/5 bench figure is carried from ADR-224, where it was reproduced on a kind cluster running the OpenTelemetry Demo; this ADR does not re-assert it beyond citing that provenance.
 
@@ -4592,63 +4592,63 @@ Each factor, gate, band boundary and null case is covered in `incident-grade.tes
 
 ## ADR-239 — The k8s process-log read falls back to the current instance when the previous one is unavailable
 
-**Status:** Accepted. Refs #1335 (Feature A). Amends ADR-237 (the `previous=true` log read). Updates [`docs/connectors/kubernetes.md`](connectors/kubernetes.md) (§Reads, the log sub-resource note). No contract change — the attribute (`k8s.processLog`), its redaction, and its bounds are ADR-237's and are untouched.
+**Status:** Accepted. Refs #1335 (Feature A). Amends ADR-237 (the `previous=true` log read). Updates [`docs/connectors/kubernetes.md`](connectors/kubernetes.md) (§Reads, the log sub-resource note). No contract change: the attribute (`k8s.processLog`), its redaction, and its bounds are ADR-237's and are untouched.
 
 ### Context
 
-ADR-237 reads a faulted pod's process log with `previous=true` — the last terminated instance's stdout — on the premise that a crash-looped container's current instance is empty between restarts, so the traceback lives only in the previous one. Two real shapes break that premise, both reproduced on the RCA bench's kind cluster:
+ADR-237 reads a faulted pod's process log with `previous=true` (the last terminated instance's stdout), on the premise that a crash-looped container's current instance is empty between restarts, so the traceback lives only in the previous one. Two real shapes break that premise, both reproduced on the RCA bench's kind cluster:
 
-1. **The runtime doesn't serve the previous instance.** containerd under kind answers `GET pods/<name>/log?previous=true` with `404 Not Found` ("unable to retrieve container logs"), not the last instance's stdout. The cause is one read away — in the current instance — but ADR-237's reader never looks there.
+1. **The runtime doesn't serve the previous instance.** containerd under kind answers `GET pods/<name>/log?previous=true` with `404 Not Found` ("unable to retrieve container logs"), not the last instance's stdout. The cause is one read away, in the current instance, but ADR-237's reader never looked there.
 2. **A bootstrap LIVELOCK never terminates.** A process that retries a bad dependency forever (connect, fail, log the traceback, sleep, retry) has no previous instance at all; its cause is in the *running* instance's stdout.
 
-In both, `k8s.processLog` dropped and the "why" — a `socket.gaierror` DNS failure, a wrong endpoint, a connect timeout — was invisible from the graph, which is exactly the pre-span failure class ADR-237 exists to cover. The bench made it concrete: the recommendation crash-on-boot faults carried env/args (correct) but a null process log, so the log-only causes stayed unreachable.
+In both, `k8s.processLog` dropped and the "why" (a `socket.gaierror` DNS failure, a wrong endpoint, a connect timeout) was invisible from the graph, which is exactly the pre-span failure class ADR-237 exists to cover. The bench made it concrete: the recommendation crash-on-boot faults carried env/args (correct) but a null process log, so the log-only causes stayed unreachable.
 
 ### Decision
 
-The process-log read tries `previous=true` first and uses it when it has content; when that read comes back empty — a 4xx (`fetchPodLog` returns undefined), or a 200 with a blank body — it reads the **current** instance and uses that instead. The previous read stays first and wins when present, so the clean crash-and-restart case still carries the terminated-instance traceback and makes a single call; only an empty previous read triggers the second. When neither has content, the same honest degrade holds: only `k8s.processLog` drops; the incident, its message, its dedupe id, and its env/args all keep.
+The process-log read tries `previous=true` first and uses it when it has content; when that read comes back empty (a 4xx, where `fetchPodLog` returns undefined, or a 200 with a blank body), it reads the **current** instance and uses that instead. The previous read stays first and wins when present, so the clean crash-and-restart case still carries the terminated-instance traceback and makes a single call; only an empty previous read triggers the second. When neither has content, the same honest degrade holds: only `k8s.processLog` drops; the incident, its message, its dedupe id, and its env/args all keep.
 
 - **It's one helper.** `fetchPodProcessLog` (client.ts) sequences the two `fetchPodLog` reads; `fetchPodLog` stays a pure single-GET primitive, and `index.ts` calls the helper in place of the bare `previous=true` read.
 - **Scope is unchanged from ADR-237.** Still crash-loops only, still tail- and byte-bounded and redacted by `process-context.ts`, still purely additive to `attributes`. No new attribute, no route/tool/SSE change.
 
 ### Consequences
 
-- The pre-span bootstrap-failure class now reaches `get_root_cause` / `get_incident_history` on runtimes where `previous=true` isn't served — which is every containerd-under-kind cluster, the RCA bench included. This is the fallback earning ADR-237's keep on the clusters most self-hosters actually run.
-- The one cost: on a cluster that denies `pods/log` outright (403 on the whole sub-resource), the previous read 403s and the fallback makes a second read that also 403s — one extra honest-miss call per faulted pod. Acceptable: such a cluster carries no process log either way, the second read returns the same honest `undefined`, and the k8s junction bucket (`capacity 120`) absorbs it. The grant stays a sharpener, not a hard dependency (ADR-237).
+- The pre-span bootstrap-failure class now reaches `get_root_cause` / `get_incident_history` on runtimes where `previous=true` isn't served, which is every containerd-under-kind cluster, the RCA bench included. This is the fallback earning ADR-237's keep on the clusters most self-hosters actually run.
+- The one cost: on a cluster that denies `pods/log` outright (403 on the whole sub-resource), the previous read 403s and the fallback makes a second read that also 403s: one extra honest-miss call per faulted pod. Acceptable: such a cluster carries no process log either way, the second read returns the same honest `undefined`, and the k8s junction bucket (`capacity 120`) absorbs it. The grant stays a sharpener, not a hard dependency (ADR-237).
 
 ### Verification
 
 Reproduced in test before this entry (`connectors-kubernetes.test.ts`, green):
 
 - A `previous=true` that 404s while the current instance holds the traceback fuses the **current** log's cause (`Temporary failure in name resolution`) onto the crash-loop incident.
-- A `previous=true` **with** content wins and makes exactly **one** log read (`previous=true`) — the current instance is never fetched, so the common crash-and-restart case keeps the sharpest source and the single call.
+- A `previous=true` **with** content wins and makes exactly **one** log read (`previous=true`); the current instance is never fetched, so the common crash-and-restart case keeps the sharpest source and the single call.
 - Both reads empty drops only `k8s.processLog` and keeps the incident with its env/args intact.
 
-Reproduced live on the bench box: on the recommendation crash-on-boot faults, the daemon's k8s connector now carries the current-instance traceback that the `previous=true`-only read returned empty for — closing the log leg env/args alone couldn't.
+Reproduced live on the bench box: on the recommendation crash-on-boot faults, the daemon's k8s connector now carries the current-instance traceback that the `previous=true`-only read returned empty for, closing the log leg env/args alone couldn't.
 
 ---
 
 ## ADR-240 — The k8s process/config context surfaces on the incident card and the incidents read path
 
-**Status:** Accepted. Refs #1335 (Feature A). Completes [ADR-237](#adr-237--the-k8s-observed-leg-reads-a-faulted-workloads-process-log-and-redacted-envargs-the-observed-why-of-a-pre-span-failure)/[ADR-239](#adr-239--the-k8s-process-log-read-falls-back-to-the-current-instance-when-the-previous-one-is-unavailable) (ingestion) on the READ side. Amends [`incident-card.md`](contracts/incident-card.md) (the card gains an optional `deployContext`). Additive schema growth ([schema.md](contracts/schema.md), ADR-031): a new exported schema (`IncidentDeployContextSchema`) + one optional field, no shape change to any existing one.
+**Status:** Accepted. Refs #1335 (Feature A). Completes [ADR-237](#adr-237--the-k8s-observed-leg-reads-a-faulted-workloads-process-log-and-redacted-envargs-the-observed-why-of-a-pre-span-failure)/[ADR-239](#adr-239--the-k8s-process-log-read-falls-back-to-the-current-instance-when-the-previous-one-is-unavailable) (ingestion) on the READ side. Amends [`incident-card.md`](contracts/incident-card.md) (the card gains an optional `deployContext`). Additive schema growth ([schema.md](contracts/schema.md), ADR-031): a new exported schema (`IncidentDeployContextSchema`) and one optional field, no shape change to any existing one. Amended by ADR-243: the card and `neat incidents` now read the context from the workload node, not from the incident's attributes.
 
 ### Context
 
-ADR-237 ingests a faulted workload's redacted env/args + process-log tail onto the incident's `attributes` bag, and ADR-239 makes the log read robust on containerd. But the agent-facing READ surfaces never exposed them: `buildIncidentCard` composes the card from a hand-picked field set (locus, rootCause, blast radius, policies, divergence) and never pulled the `k8s.*` attributes off the event, and `neat incidents` printed only `timestamp — service: message`. So the "why" was captured but invisible.
+ADR-237 ingested a faulted workload's redacted env/args and process-log tail onto the incident's `attributes` bag, and ADR-239 made the log read hold up on containerd. But the agent-facing READ surfaces never exposed them: `buildIncidentCard` composes the card from a hand-picked field set (locus, rootCause, blast radius, policies, divergence) and never pulled the `k8s.*` attributes off the event, and `neat incidents` printed only the timestamp, service and message. So the "why" was captured but invisible.
 
-The bench made it concrete. On scenario 414 (recommendation pointed at the wrong neo4j host), the daemon's incident carried `k8s.containerEnv` with `NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb` — the exact root cause — yet the neat arm scored RCI=YES / **RCR=NO**: it identified recommendation and the startup socket connect, but **could not name the wrong host**, because `neat-card.sh`, `neat incidents`, and `neat root-cause` all returned zero mention of `master-neo4j`. An agent with raw `kubectl` (the obscode arm) read the env directly and caught it. The data was in the graph; the read path dropped it.
+The bench made it concrete. On scenario 414 (recommendation pointed at the wrong neo4j host), the daemon's incident carried `k8s.containerEnv` with `NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb`, the exact root cause, yet the neat arm scored RCI=YES / **RCR=NO**: it identified recommendation and the startup socket connect, but **could not name the wrong host**, because `neat-card.sh`, `neat incidents`, and `neat root-cause` all returned zero mention of `master-neo4j`. An agent with raw `kubectl` (the obscode arm) read the env directly and caught it. The data was in the graph; the read path dropped it.
 
 ### Decision
 
 Surface the ingested deploy/process/config context on the read path, as a typed, optional card field and inline in the incidents output:
 
-- **`IncidentCard.deployContext`** (new optional field). `buildIncidentCard` lifts the `k8s.*` attributes off the incident — `fault`, `waitingReason`, `image`, `restartCount`, `terminatedReason`, `exitCode`, `containerEnv`, `containerArgs`, `processLog` — into a typed `IncidentDeployContext` when the incident carries any of them; a non-k8s incident grows nothing, so every existing card is byte-for-byte unchanged. The card already serializes verbatim onto `neat monitor --json` / the REST `incident-card` / the MCP card tool, so the context now rides to the agent with no pipeline change.
-- **`neat incidents` / the incidents block** gains a compact deploy hint per event — `deploy: <fault> <waitingReason> restarts=N exit=C`, the redacted `env:`/`args:` (length-capped), and the `log:` tail — plus the event's `exceptionType`. A non-k8s incident renders exactly as before.
-- **Redaction is unchanged.** What surfaces is what ADR-237 already redacted + bounded at ingest (`process-context.ts`): a secret-keyed value is masked whole, a `valueFrom` is a reference descriptor. The card and the CLI render those values as-is; no raw secret is read or shown. `root-cause` is unchanged — it returns a traversal result, not the incident's attributes, so it has no context to lift here.
+- **`IncidentCard.deployContext`** (new optional field). The card carries the context as a typed `IncidentDeployContext` (`fault`, `waitingReason`, `image`, `restartCount`, `terminatedReason`, `exitCode`, `containerEnv`, `containerArgs`, `processLog`). This ADR lifted it off the incident's `k8s.*` attributes; since ADR-243 `buildIncidentCard` reads it off the node (`deployContextOf` in `goodybag.ts`), for the incident it was observed with; a non-k8s incident grows nothing, so every existing card is byte-for-byte unchanged. The card already serializes verbatim onto `neat monitor --json` / the REST `incident-card` / the MCP card tool, so the context now rides to the agent with no pipeline change.
+- **`neat incidents` / the incidents block** gains a compact deploy hint per event (`deploy: <fault> <waitingReason> restarts=N exit=C`, the redacted `env:`/`args:` length-capped, and the `log:` tail), plus the event's `exceptionType`. A non-k8s incident renders exactly as before.
+- **Redaction is unchanged.** What surfaces is what ADR-237 already redacted + bounded at ingest (`process-context.ts`): a secret-keyed value is masked whole, a `valueFrom` is a reference descriptor. The card and the CLI render those values as-is; no raw secret is read or shown. `root-cause` is unchanged: it returns a traversal result, not the incident's attributes, so it has no context to lift here.
 
 ### Consequences
 
-- An agent reading the incident card (the "read this first" work order) or `neat incidents` now sees the wrong host / bad flag / boot traceback directly, instead of inferring it or reaching for `kubectl`. This is the surfacing half ADR-237's ingestion was missing — the env-leg of the pre-span bootstrap class (wrong-host, bad-config) and the config faults become answerable from the graph.
-- The card can grow by up to the ADR-237 caps (env ≤64 entries, each ≤512 chars; log tail ≤~2 KB) when an incident carries the context — already inside `incident-serialization-cap.test.ts`'s discipline, and gated to k8s deploy-fault incidents only.
+- An agent reading the incident card (the "read this first" work order) or `neat incidents` now sees the wrong host / bad flag / boot traceback directly, instead of inferring it or reaching for `kubectl`. This is the surfacing half ADR-237's ingestion was missing: the env leg of the pre-span bootstrap class (wrong-host, bad-config) and the config faults become answerable from the graph.
+- The card can grow by up to the ADR-237 caps (env ≤64 entries, each ≤512 chars; log tail ≤~2 KB) when an incident carries the context, already inside `incident-serialization-cap.test.ts`'s discipline, and gated to k8s deploy-fault incidents only.
 
 ### Verification
 
@@ -4656,21 +4656,21 @@ Reproduced in test before this entry (`incident-card.test.ts`, green): a k8s cra
 
 ## ADR-241 — A bare CLI verb resolves the sole running daemon before falling to loopback
 
-**Status:** Accepted. Refs #1381. Amends [`client-profiles.md`](contracts/client-profiles.md) §3 (a level 4b between local-project discovery and the loopback default, CLI-only). No schema change.
+**Status:** Accepted. Refs #1381. Superseded by ADR-273, which removed the "sole running daemon" guess: level 4b now runs only under `NEAT_LEGACY_ROUTING=1` (the pre-273 chain in `cli.ts`). Amends [`client-profiles.md`](contracts/client-profiles.md) §3 (a level 4b between local-project discovery and the loopback default, CLI-only). No schema change.
 
 ### Context
 
-`resolveClientTarget` reaches a project's per-project daemon (its own REST port) only at level 4, which fires when a project is known — from `--project` / `NEAT_PROJECT`, or, for a bare verb, from the project the cwd is registered as (#1157). A verb run from a directory that is not a registered project resolves no project, skips level 4, and lands on the loopback default `:8080`, even when the project's daemon is on another port.
+`resolveClientTarget` reaches a project's per-project daemon (its own REST port) only at level 4, which fires when a project is known: from `--project` / `NEAT_PROJECT`, or, for a bare verb, from the project the cwd is registered as (#1157). A verb run from a directory that is not a registered project resolves no project, skips level 4, and lands on the loopback default `:8080`, even when the project's daemon is on another port.
 
-The bench made it concrete (#1381). The competitive-RCA harness copies a service's source into a scratch dir (`~/praxis/divruns/<scen>/neat/src`) and runs `neat` there; that path is unregistered (the watched project is `~/opentelemetry-demo`, daemon on `:8098`), so every `neat incidents` / `neat ask` / `neat root-cause` resolved to `:8080` and failed. Each agent had to discover and set `NEAT_API_URL=http://localhost:8098` itself — turns spent on resolution, not the task. Auth was never the issue (the token was set); the target was.
+The bench made it concrete (#1381). The competitive-RCA harness copies a service's source into a scratch dir (`~/praxis/divruns/<scen>/neat/src`) and runs `neat` there; that path is unregistered (the watched project is `~/opentelemetry-demo`, daemon on `:8098`), so every `neat incidents` / `neat ask` / `neat root-cause` resolved to `:8080` and failed. Each agent had to discover and set `NEAT_API_URL=http://localhost:8098` itself: turns spent on resolution, not the task. Auth was never the issue (the token was set); the target was.
 
 ### Decision
 
-Add a CLI-only **level 4b**, between local-project discovery and loopback: when no project resolves and **exactly one** local daemon is running (`discoverDaemons()` filtered to live), resolve to it (`source: 'sole-daemon'`). Zero or several live daemons fall through to loopback, where a bare query verb now prints an actionable hint — "no daemon running; start one," or "several running" with their ports and the fixes (run from the project directory, pass `--project`, or set `NEAT_API_URL`). `neat sync` resolves through `resolveClientTarget` too, so it no longer carries its own bare `NEAT_API_URL → :8080` fallback. MCP does not take 4b: it has no user to hint, and its `daemon.json` walk already covers the directory case.
+Add a CLI-only **level 4b**, between local-project discovery and loopback: when no project resolves and **exactly one** local daemon is running (`discoverDaemons()` filtered to live), resolve to it (`source: 'sole-daemon'`). Zero or several live daemons fall through to loopback, where a bare query verb prints an actionable hint: "no daemon running; start one," or "several running" with their ports and the fixes (run from the project directory, pass `--project`, or set `NEAT_API_URL`). `neat sync` resolves through `resolveClientTarget` too, so it no longer carries its own bare `NEAT_API_URL → :8080` fallback. MCP does not take 4b: it has no user to hint, and its `daemon.json` walk already covers the directory case.
 
 ### Consequences
 
-- The common single-daemon case (one `npx neat.is` running) now works from any directory — the usual shape for an agent driving NEAT. The ambiguous zero/many case fails fast with a legible fix instead of a silent wrong-daemon query.
+- The common single-daemon case (one `npx neat.is` running) works from any directory, the usual shape for an agent driving NEAT. The ambiguous zero/many case fails fast with a legible fix instead of a silent wrong-daemon query.
 - Precedence above level 4 is unchanged: a profile, env pin, or active login still wins, so a logged-in or pinned client is unaffected. A non-live daemon record is ignored (liveness is `status: running` + pid alive), so a stale record cannot redirect a verb.
 
 ### Verification
@@ -4696,7 +4696,7 @@ Only the incident's own facts need one: id, time, kind, message, exception type,
 ### Decision
 
 - **One route, automatic.** With no `?errorId` and no recorded incident for the node, the route composes the card from the graph instead of returning 404. An unknown node and an unknown `?errorId` still 404. There is no mode parameter. The caller shouldn't have to know whether a node has an incident before asking; that's the investigation the card removes. `noIncident` tells it which card it got.
-- **One composer.** `buildIncidentCard(graph, event, …)` and `composeNodeCard(graph, nodeId, …)` both call one internal composer, so the two can't drift.
+- **One composer.** `buildIncidentCard(graph, event, …)` and `composeNodeCard(graph, nodeId, …)` both call one internal composer, so the two can't disagree.
 - **Null with a reason, never invented.** These follow the same rule as the grade:
   - `id`, `at`, `incidentKind` and `message` become nullable. They are null only on a node-composed card, which carries `noIncident: { reason }`. The reason reads as a composed answer: "composed from the graph; no recorded incident for this node, …".
   - `service` becomes nullable: the node's owning service, or null when the graph records none (an InfraNode, a database).
@@ -4707,7 +4707,7 @@ Only the incident's own facts need one: id, time, kind, message, exception type,
   - It prints `noIncident.reason` in place of the incident line, with no literal `null`.
   - It stamps the response with the root-cause chain's provenances instead of `OBSERVED`, since nothing was observed failing.
   - The tool description is neat-61's (#1384), and the field names were agreed with them.
-- **Deploy context.** On main the card reads it off the event, so a node-composed card has none. Once the node read lands (#1374, ADR-243), it comes from the node.
+- **Deploy context.** The card reads it off the node (ADR-243, #1374), so a node-composed card shows the node's context as it stands.
 
 ### Consequences
 
@@ -4901,24 +4901,24 @@ Reproduced before this entry:
 
 ### Context
 
-ADR-225 reads `declaredImage` (EXTRACTED, the manifest) against `observedImage` (OBSERVED, a running pod) on the `service:<name>` node and calls the disagreement the **stuck rollout** — the manifest declares a new image the cluster has not rolled to, the old ReplicaSet still serves, the service is up and no incident fires. It fires on a bare `declaredImage !== observedImage`, at confidence `0.9`, with a reason and recommendation that name that one reading ("the deploy has not taken, the old version is still serving, re-apply").
+ADR-225 reads `declaredImage` (EXTRACTED, the manifest) against `observedImage` (OBSERVED, a running pod) on the `service:<name>` node and calls the disagreement the **stuck rollout**: the manifest declares a new image the cluster has not rolled to, the old ReplicaSet still serves, the service is up and no incident fires. It fires on a bare `declaredImage !== observedImage`, at confidence `0.9`, with a reason and recommendation that name that one reading ("the deploy has not taken, the old version is still serving, re-apply").
 
-But a declared ≠ running image runs two ways, and only one is a stuck rollout. When the running image is **newer** than the manifest, the cluster is *ahead* of the manifest — the manifest, or the source checkout it was extracted from, is behind the deployed image (a stale checkout, or an out-of-band `kubectl set image`). That is a real drift but not a failed rollout and not an incident. The detector cannot tell the two apart from a bare inequality, so it narrates a stuck rollout for the ahead case too. Because the ahead case is a static property of the checkout-vs-cluster skew rather than of any incident, it recurs identically on every query, and at `0.9` it is a loud, standing signal that an agent reading root cause can anchor on — a confident but false premise at the top of the divergence list.
+But a declared ≠ running image runs two ways, and only one is a stuck rollout. When the running image is **newer** than the manifest, the cluster is *ahead* of the manifest: the manifest, or the source checkout it was extracted from, is behind the deployed image (a stale checkout, or an out-of-band `kubectl set image`). That is a real disagreement but not a failed rollout and not an incident. The detector cannot tell the two apart from a bare inequality, so it narrates a stuck rollout for the ahead case too. Because the ahead case is a static property of the checkout-vs-cluster skew rather than of any incident, it recurs identically on every query, and at `0.9` it is a loud, standing signal that an agent reading root cause can anchor on: a confident but false premise at the top of the divergence list.
 
 ### Decision
 
-The image compare reads **direction** from the two tags and branches, with no schema change — the three cases differ only by `confidence` and `reason`/`recommendation` on the same `deploy-mismatch` / `kind: 'image'` finding:
+The image compare reads **direction** from the two tags and branches, with no schema change. The three cases differ only by `confidence` and `reason`/`recommendation` on the same `deploy-mismatch` / `kind: 'image'` finding:
 
-- **Running older than declared → the stuck rollout.** Unchanged from ADR-225: confidence `0.9`, the same reason and recommendation (the old ReplicaSet still serving, re-apply). This is the headline the substrate exists to surface, and it is stable — a stuck rollout persists until fixed.
-- **Running newer than declared → the cluster is ahead of the manifest.** The reason and recommendation name that reading (the manifest/checkout is behind the deployed image; reconcile or confirm the newer image is intended; this is not a stuck rollout and not an incident), and the confidence is **dampened to `0.1`** — the §5e dead-code-probe convention. A real but benign drift sorts to the bottom and drops below any `minConfidence` filter, so it no longer anchors `get_root_cause` or the causal-divergence surface, while staying findable at low confidence for anyone reconciling a stale manifest. Dampen, don't delete.
+- **Running older than declared → the stuck rollout.** Unchanged from ADR-225: confidence `0.9`, the same reason and recommendation (the old ReplicaSet still serving, re-apply). This is the headline the substrate exists to surface, and it is stable: a stuck rollout persists until fixed.
+- **Running newer than declared → the cluster is ahead of the manifest.** The reason and recommendation name that reading (the manifest/checkout is behind the deployed image; reconcile or confirm the newer image is intended; this is not a stuck rollout and not an incident), and the confidence is **dampened to `0.1`**, the §5e dead-code-probe convention. A real but benign skew sorts to the bottom and drops below any `minConfidence` filter, so it no longer anchors `get_root_cause` or the causal-divergence surface, while staying findable at low confidence for anyone reconciling a stale manifest. Dampen, don't delete.
 - **Direction undetermined → a plain disagreement.** When either tag is not dotted-numeric (`latest`, a digest/sha), the detector cannot order them, so it neither claims a stuck rollout nor guesses: a neutral reason names the disagreement, at a mid confidence `0.6`.
 
-Direction comes from the image tag through a dotted-numeric compare — the same segment parse `version-skew`'s `isLocalBehind` uses, guarded so a tag with any non-numeric segment yields "undetermined" rather than a parsed-to-zero false direction. The detector stays pure (`divergences.ts` §4): the tags are already on the node, and the compare is string arithmetic.
+Direction comes from the image tag through a dotted-numeric compare, the same segment parse `version-skew`'s `isLocalBehind` uses, guarded so a tag with any non-numeric segment yields "undetermined" rather than a parsed-to-zero false direction. The detector stays pure (`divergences.ts` §4): the tags are already on the node, and the compare is string arithmetic.
 
 ### Consequences
 
 - `deploy-mismatch` stops asserting a stuck rollout it cannot establish. The direction now rides in the agent-facing `reason`, so an RCA reader is told "the cluster is ahead of the manifest" rather than "re-apply a failed deploy" when the running image is the newer one.
-- The ahead case at `0.1` sits below the surfaces that drive root cause, so a checkout-vs-cluster image skew — a standing property of the extraction state, not an incident — no longer leads the divergence list or anchors an investigation. This is the same dampen-don't-delete discipline §5e applies to a dead-code datastore probe.
+- The ahead case at `0.1` sits below the surfaces that drive root cause, so a checkout-vs-cluster image skew (a standing property of the extraction state, not an incident) no longer leads the divergence list or anchors an investigation. This is the same dampen-don't-delete discipline §5e applies to a dead-code datastore probe.
 - The stuck-rollout case is byte-identical to ADR-225 (same `0.9`, same reason/recommendation), so that headline and its enforcement hold; existing `deploy-mismatch` assertions that use the older-running fixture are unchanged.
 - No schema growth, no migration. `kind: 'replicas'` stays reserved as ADR-225 left it. A non-semver tag (`latest`, a sha) is handled as undetermined, so a deployment that tags that way never gets a guessed direction.
 
@@ -5052,20 +5052,20 @@ Core suite: 3216 passed before the new file.
 
 ### Context
 
-C# service discovery (`extract/csharp.ts`, ADR-196) named the service from its `.csproj` basename — the assembly-name convention. Assembly names are PascalCase (`Accounting.csproj`), while the deployed runtime `service.name` an OTel span carries is lowercase, following the OTEL_SERVICE_NAME / k8s convention (`accounting`). The otel-demo `accounting` service minted `service:Accounting`, which never fused with the observed `service:accounting` — 166 spans, zero edges (#1412). `cart` escaped the mismatch only because its root carries a `.sln` with the project under `src/`, so the reader already fell back to the directory basename.
+C# service discovery (`extract/csharp.ts`, ADR-196) named the service from its `.csproj` basename, the assembly-name convention. Assembly names are PascalCase (`Accounting.csproj`), while the deployed runtime `service.name` an OTel span carries is lowercase, following the OTEL_SERVICE_NAME / k8s convention (`accounting`). The otel-demo `accounting` service minted `service:Accounting`, which never fused with the observed `service:accounting`: 166 spans, zero edges (#1412). `cart` escaped the mismatch only because its root carries a `.sln` with the project under `src/`, so the reader already fell back to the directory basename.
 
-Every other manifest reader (Go module basename, Ruby / PHP / Rust / C++ / Gradle-Java directory basename) names a service from its directory — the stable identity a deployment and its `service.name` share.
+Every other manifest reader (Go module basename, Ruby / PHP / Rust / C++ / Gradle-Java directory basename) names a service from its directory, the stable identity a deployment and its `service.name` share.
 
 ### Decision
 
-A C# service is named from its **directory** — the service-root basename, the same `dir` the other readers key on. The `.csproj` is still read for its `PackageReference` dependencies; it no longer names the service.
+A C# service is named from its **directory**: the service-root basename, the same `dir` the other readers key on. The `.csproj` is still read for its `PackageReference` dependencies; it no longer names the service.
 
-A candidate directory whose own basename is a conventional subdirectory — `src` (the nested-project convention) or `tests` / `test` (a test project) — takes its **parent's** name. A nested layout surfaces both the service root and its `src/` / `tests/` child as candidates with distinct project directories; naming the subdir from its parent folds the pair onto one service through the duplicate-name dedup, so no bogus `src` / `tests` service is minted.
+A candidate directory whose own basename is a conventional subdirectory (`src`, the nested-project convention, or `tests` / `test`, a test project) takes its **parent's** name. A nested layout surfaces both the service root and its `src/` / `tests/` child as candidates with distinct project directories; naming the subdir from its parent folds the pair onto one service through the duplicate-name dedup, so no bogus `src` / `tests` service is minted.
 
 ### Consequences
 
 - The otel-demo `accounting` service mints `service:accounting`, fusing with its observed spans.
-- A C# service deployed under a name differing from its directory still needs its `service.name` to match the directory — the same assumption every other language reader makes, and the convention k8s and the OTel SDKs follow.
+- A C# service deployed under a name differing from its directory still needs its `service.name` to match the directory: the same assumption every other language reader makes, and the convention k8s and the OTel SDKs follow.
 - A nested `.sln`-at-root + `src/` project + `tests/` project folds onto one service named for the root directory.
 
 ## ADR-253 — A SERVER span with no route template joins its one matching declared route by request path
@@ -5284,35 +5284,35 @@ Hand-checked against the source:
 
 ### Context
 
-An overnight SREGym smoke (problem `update_incompatible_correlated` on hotel-reservation, Claude Code 2.1.302, NEAT 0.10.7-dev.20261017) ran a capable agent with NEAT connected as an MCP server, `mcp__neat__*` allowed, and an instruction to lead with NEAT. The agent still ran `kubectl get pods` first and never called a NEAT tool, even after its one `ToolSearch` loaded `get_incident_card` and `get_divergences`. It solved the problem — the fault was ops-grain, so one kubectl showed it — and judged NEAT not worth a call.
+An overnight SREGym smoke (problem `update_incompatible_correlated` on hotel-reservation, Claude Code 2.1.302, NEAT 0.10.7-dev.20261017) ran a capable agent with NEAT connected as an MCP server, `mcp__neat__*` allowed, and an instruction to lead with NEAT. The agent still ran `kubectl get pods` first and never called a NEAT tool, even after its one `ToolSearch` loaded `get_incident_card` and `get_divergences`. It solved the problem (the fault was ops-grain, so one kubectl showed it) and judged NEAT not worth a call.
 
 Two things made NEAT lose that first-call comparison:
 
-- **Claude Code 2.1 defers MCP tools behind `ToolSearch`.** The agent's first impression of NEAT is the server `instructions` string and the tool names and descriptions its search hits — not the full tool list. Those surfaces, and the agent's own expectation of value, decide whether it calls NEAT at all.
+- **Claude Code 2.1 defers MCP tools behind `ToolSearch`.** The agent's first impression of NEAT is the server `instructions` string and the tool names and descriptions its search hits, not the full tool list. Those surfaces, and the agent's own expectation of value, decide whether it calls NEAT at all.
 - **No obvious entry point.** The incident card is NEAT's one-call work order, but it was named `get_incident_card` and required a node id. An agent holding a symptom, not a node id, had no tool whose name and description said "start here for a failing system."
 
 ### Decision
 
-- **`investigate` is the entry tool.** A new MCP tool (added to `MCP_TOOL_NAMES`, ADR-091) takes a `target` — a service name, a symptom, or a node id — and returns the composed incident card for the node it resolves. Its description leads with "First call for a failing, slow, or crashing system." It shares one renderer with `get_incident_card` (`composeCardResponse` in `tools.ts`), which stays the exact-node-id / `?errorId=` form.
-- **Resolution stays on the MCP surface — no new core route.** The card route already composes for any node (ADR-244), so `investigate` only adds name→node resolution: a node id composes directly; a bare name is tried as `service:<name>`, the common operations case; on a miss, the `/search` that backs `semantic_search` picks the best node, and the card names what it resolved to and the next matches, so a wrong top match costs one re-aim rather than a dead end to the shell.
+- **`investigate` is the entry tool.** A new MCP tool (added to `MCP_TOOL_NAMES`, ADR-091) takes a `target` (a service name, a symptom, or a node id) and returns the composed incident card for the node it resolves. Its description leads with "First call for a failing, slow, or crashing system." It shares one renderer with `get_incident_card` (`composeCardResponse` in `packages/mcp/src/tools/investigation.ts`), which stays the exact-node-id / `?errorId=` form.
+- **Resolution stays on the MCP surface, with no new core route.** The card route already composes for any node (ADR-244), so `investigate` only adds name→node resolution: a node id composes directly; a bare name is tried as `service:<name>`, the common operations case; on a miss, the `/search` that backs `semantic_search` picks the best node, and the card names what it resolved to and the next matches, so a wrong top match costs one re-aim rather than a dead end to the shell.
 - **The server `instructions` are a start-here protocol.** Rewritten as an imperative that names the exact tool ids in order (`investigate` → `get_incident_history` / `get_root_cause` → `get_divergences` / `get_graph_diff` → `get_blast_radius` / `get_dependencies` → `expand` / `relate`, shell last) so a `select:` `ToolSearch` lands, and states NEAT as the cheaper path: one call returns the failure, the provenance-stamped evidence, the blast radius and the fix locus, where a cluster read shows the current state and has no source for the declared-versus-observed divergence, the blast radius over observed edges, or the code locus.
 - **Tool descriptions tuned for deferred-tool search.** The debugging tools now lead with the question they answer ("Why is a node failing?", "What depends on this node?", "What changed since a known-good point?", "What failed here, and when?"), so the search an SRE agent types ("incident", "root cause", "why is X failing", "what depends on", "what changed", "crash") lands on NEAT's tools.
 - **The skill copies follow.** `sync-agent-skill.mjs` regenerates SKILL.md's tool table and the graph-first directive from the manifest and the registered descriptions, so the Claude skill, the plugin, and the embedded directive carry the same protocol; the "ask NEAT before searching files" rule is unchanged.
 
 ### Acceptance
 
-Measured on the bench, on SREGym `update_incompatible_correlated`: the neat arm's first tool call is a NEAT call, and at least one NEAT result appears in its submitted diagnosis — NEAT earning the first call without the bench-side instruction forcing the order. The fix ships in v0.10.7; the bench pins that tag and re-runs the smoke. This ADR records the surface decision and the reproduced problem (#1452); the first-call number is the bench's to confirm.
+Measured on the bench, on SREGym `update_incompatible_correlated`: the neat arm's first tool call is a NEAT call, and at least one NEAT result appears in its submitted diagnosis: NEAT earning the first call without the bench-side instruction forcing the order. The fix ships in v0.10.7; the bench pins that tag and re-runs the smoke. This ADR records the surface decision and the reproduced problem (#1452); the first-call number is the bench's to confirm.
 
 ### Consequences
 
 - The incident card is reachable in one call from a symptom or a bare service name, not only an exact node id, so the entry point no longer presumes the investigation the card exists to replace.
-- `get_incident_card` is unchanged in behaviour; `investigate` is additive to the tool inventory (the count is not locked, mcp-tools.md). Both are read-only — the no-graph-mutation invariant holds.
+- `get_incident_card` is unchanged in behaviour; `investigate` is additive to the tool inventory (the count is not locked, mcp-tools.md). Both are read-only, so the no-graph-mutation invariant holds.
 - The server `instructions` and descriptions now assume Claude Code's deferred-tool model. Other MCP clients that load every tool up front read the same text; it costs them nothing.
-- If the bench shows the first-call number still misses, the lever is these same surfaces — the protocol's wording and the descriptions' keywords — not a core change.
+- If the bench shows the first-call number still misses, the lever is these same surfaces (the protocol's wording and the descriptions' keywords), not a core change.
 
 ## ADR-259 — The MCP server resolves the sole running daemon too, and the installers write the address they resolve
 
-**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
+**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. The first decision (MCP takes level 4b) is superseded by ADR-273, which removed the "sole running daemon" guess: in `packages/mcp/src/base-url.ts` it runs only under `NEAT_LEGACY_ROUTING=1`. The installer and error decisions stand. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
 
 ### Context
 
@@ -5368,7 +5368,7 @@ There was a second gap: the hook's matcher was `Grep|Glob|Bash`. An `mcp__neat__
 - **Ops probes.** The hook also covers a Bash command whose first word, after `VAR=value` assignments and `sudo`, is `kubectl`, `docker`, `docker-compose`, `curl`, `journalctl`, `gcloud`, `aws` or `az`. It steers an ops probe only until the graph has been consulted this session, and never gates one.
 - **Incident-loud, the default.**
   - **When:** the graph hasn't been consulted yet.
-  - **How it asks:** once per session, `GET /incidents?since=<30 minutes ago>`, with a 1.5 s timeout, cached under `~/.neat/hooks/live/`.
+  - **How it asks:** once per session, with a 1.5 s timeout, cached under `~/.neat/hooks/live/`. Since ADR-264 it reads `GET /incidents/lead` and keeps lead rows from the last 30 minutes, falling back to `GET /incidents?since=<30 minutes ago>` on a daemon without that route.
   - **Where the daemon comes from:** `NEAT_CORE_URL`, else the `mcpServers.neat.env` that ADR-259's installers write, else the running daemon whose project holds the session cwd, else the only one running.
   - **What it says:** with a live incident, the note leads with `NEAT sees <what> on <service>; call investigate first.` and names `mcp__neat__investigate`.
   - **Switches:** `NEAT_SEARCH_DEBUG_LOUD=block` denies the first such call of the session with that message and then only speaks. `=0` turns it off.
@@ -5391,7 +5391,7 @@ There was a second gap: the hook's matcher was `Grep|Glob|Bash`. An `mcp__neat__
 
 `incidents-since.test.ts` covers `since` on a 300-event ledger: it returns the last 10, while the limit alone returns the oldest 200, and `since=yesterday` is a 400. The existing hook suite passes with its runs isolated from any real daemon.
 
-The acceptance on the real-install bench arm — a kubectl before any NEAT call produces the loud message in the transcript — runs on the bench after release.
+The acceptance on the real-install bench arm (a kubectl before any NEAT call produces the loud message in the transcript) runs on the bench after release.
 
 ### Consequences
 
@@ -5401,26 +5401,26 @@ The acceptance on the real-install bench arm — a kubectl before any NEAT call 
 
 ## ADR-260 — NEAT pushes the live incident to the agent at session start
 
-**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1452. The push side of the composed incident card — direction.md rule 2 (pull and push return the same composed incident) and rule 8 (a daemon read the agent did not ask for must cost it nothing). Builds on ADR-258 (the `investigate` pull-side entry tool) and composes the card of ADR-221 / ADR-244. **Evidence:** the 0.10.9 real-install bench run is the pull-side baseline; the push surfaces here are measured on 0.10.10.
+**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1452. The push side of the composed incident card: direction.md rule 2 (pull and push return the same composed incident) and rule 8 (a daemon read the agent did not ask for must cost it nothing). Builds on ADR-258 (the `investigate` pull-side entry tool) and composes the card of ADR-221 / ADR-244. **Evidence:** the 0.10.9 real-install bench run is the pull-side baseline; the push surfaces here are measured on 0.10.10.
 
 ### Context
 
-0.10.7 made `investigate` the obvious first call (ADR-258) and 0.10.9 made `ask "what is failing?"` answer graph-wide. Both still wait for the agent to ASK. The goal Deniz set — "make the model use NEAT naturally, not forced, like it's npx neat.is'ed" — needs NEAT to put the live incident in front of the agent before it reaches for a shell, through NEAT's own surfaces, not a bench prompt. The agent's first impression of NEAT at session start is the MCP server instructions it reads at `initialize`, the `## neat` CLAUDE.md directive, and — for a plugin install — whatever a SessionStart hook injects. When a daemon holds a live incident, those are where the culprit belongs.
+0.10.7 made `investigate` the obvious first call (ADR-258) and 0.10.9 made `ask "what is failing?"` answer graph-wide. Both still wait for the agent to ASK. The goal Deniz set, "make the model use NEAT naturally, not forced, like it's npx neat.is'ed", needs NEAT to put the live incident in front of the agent before it reaches for a shell, through NEAT's own surfaces, not a bench prompt. The agent's first impression of NEAT at session start is the MCP server instructions it reads at `initialize`, the `## neat` CLAUDE.md directive, and, for a plugin install, whatever a SessionStart hook injects. When a daemon holds a live incident, those are where the culprit belongs.
 
 ### Decision
 
-Three surfaces push the composed incident at session start; every daemon read is guarded so a slow or unreachable daemon costs the agent nothing (rule 8).
+Three surfaces push the composed incident at session start (lettered (a), (b) and (d)); every daemon read is guarded so a slow or unreachable daemon costs the agent nothing (rule 8).
 
-- **(a) Dynamic MCP server instructions.** The stdio MCP server is a fresh process per Claude Code session, so composing its `instructions` once at startup is per-connection in practice. A `buildServer(instructions)` factory (called from `main()` after the endpoint guard) replaces module-top construction so the string can be composed first; one bounded `GET /incidents` (~1.5s, any failure swallowed) reads the store, and when a node has live incidents the instructions open with the top culprit ("NEAT has a live incident on `<node>` — call investigate(...) for the composed card"), otherwise the static start-here protocol stands. No SDK-internal field is touched — the factory composes the value before construction, so the SDK reads a normal `instructions` at `initialize`. HTTP/hosted transports multiplex connections and would compute this per-request instead; out of scope here (the server is stdio-only).
+- **(a) Dynamic MCP server instructions.** The stdio MCP server is a fresh process per Claude Code session, so composing its `instructions` once at startup is per-connection in practice. A `buildServer(instructions)` factory in `packages/mcp/src/index.ts` replaces module-top construction so the string can be composed first. One bounded read of the store (1.5 s, any failure swallowed; since ADR-264 it is `GET /incidents/lead`) runs at start, and when a node has live incidents the instructions open with the top culprit and tell the agent to call `investigate` on it for the composed card. Otherwise the static start-here protocol stands, and `NEAT_SESSION_LEAD=0` keeps it static. No SDK-internal field is touched: the factory composes the value before construction, so the SDK reads a normal `instructions` at `initialize`. HTTP/hosted transports multiplex connections and would compute this per-request instead; out of scope here (the server is stdio-only).
 - **(b) The directive leads with the imperative.** `neat claude install`'s `## neat` section (`NEAT_DIRECTIVE_BODY`) and the GRAPH_FIRST directive now open with "Anything failing, slow, or crashing: call `investigate` first," and name `investigate` as the one-call incident path (they led with `ask` / `get_incident_card` before). The always-on directive and the MCP instructions now say the same thing.
-- **(d) A plugin SessionStart hook injects the card.** The claude-skill plugin gains a SessionStart hook that, when the daemon holds live incidents, injects the composed card once per session as `additionalContext` — the alert-plus-context a pager tool gives, built into NEAT rather than the bench prompt. **Reuse, not duplication (the modularity rule, #1373):** the hook does not re-implement daemon resolution. A CLI verb — `neat incidents --lead` — resolves the daemon through `resolveClientTarget` (the same path the CLI already uses) and prints the session line plus the composed card for the top culprit; the hook shells out to it and injects stdout. MCP tools and hooks are a directory over the CLI, so the resolution lives in one place. The hook writes a "lead delivered" marker to the per-session state file it already shares with the search-nudge hook, so ADR-261's shell-reach line can read "NEAT already flagged `<culprit>` at session start — call investigate" instead of re-describing the incident. **(d) and [ADR-261](#adr-261--the-search-hook-covers-ops-probes-and-speaks-first-when-the-daemon-holds-a-live-incident) both fire by design:** (d) is the pager — the card at session start, before any tool call — and ADR-261 is the alarm — one line when the agent reaches for the shell anyway. Hearing it twice when the first was ignored is the intended behaviour (rule 8: loud when not consulted). (d)'s implementation follows this PR; (a) and (b) ship here.
+- **(d) A plugin SessionStart hook injects the card.** The claude-skill plugin gains a SessionStart hook that, when the daemon holds live incidents, injects the composed card once per session as `additionalContext`: the alert-plus-context a pager tool gives, built into NEAT rather than the bench prompt. **Reuse, not duplication (the modularity rule, #1373):** the hook does not re-implement daemon resolution. A CLI verb, `neat incidents --lead`, resolves the daemon through `resolveClientTarget` (the same path the CLI already uses) and prints the session line plus the composed card for the top culprit; the hook shells out to it and injects stdout. MCP tools and hooks are a directory over the CLI, so the resolution lives in one place. The hook writes a "lead delivered" marker to the per-session state file it already shares with the search-nudge hook, so ADR-261's shell-reach line can say NEAT already flagged `<culprit>` at session start and to call investigate, instead of re-describing the incident. **(d) and [ADR-261](#adr-261--the-search-hook-covers-ops-probes-and-speaks-first-when-the-daemon-holds-a-live-incident) both fire by design:** (d) is the pager (the card at session start, before any tool call) and ADR-261 is the alarm (one line when the agent reaches for the shell anyway). Hearing it twice when the first was ignored is the intended behaviour (rule 8: loud when not consulted). (a) and (b) are built. (d) is not built yet: there is no `neat incidents --lead` verb and no SessionStart hook in the plugin (`plugin/hooks/hooks.json`).
 
 ### Verification
 
-- (a): `sessionIncidentLead` (packages/mcp) is unit-tested — it names the most-affected node and routes to investigate, returns nothing when the store is empty, swallows a daemon error, and scopes the read to the project. The `buildServer` factory is covered by the full MCP tool suite (the registration regression net). The composed instructions carry the dynamic line when an incident exists and the static protocol otherwise.
+- (a): `sessionIncidentLead` (packages/mcp) is unit-tested: it names the most-affected node and routes to investigate, returns nothing when the store is empty, swallows a daemon error, and scopes the read to the project. The `buildServer` factory is covered by the full MCP tool suite (the registration regression net). The composed instructions carry the dynamic line when an incident exists and the static protocol otherwise.
 - (b): the directive and GRAPH_FIRST changes regenerate the shipped skill / plugin / directive copies through `sync-agent-skill`; `sync --check` is green.
-- (d): the `neat incidents --lead` verb and the SessionStart hook land in a follow-up PR on this ADR; its production proof is the 0.10.10 real-install bench run.
-- The number — NEAT pushing an incident so the first NEAT call lands before the first kubectl on a real-install arm with no NEAT mention — is measured on the bench, not asserted here.
+- (d): the `neat incidents --lead` verb and the SessionStart hook are for a follow-up PR on this ADR; its production proof is a real-install bench run.
+- The number (NEAT pushing an incident so the first NEAT call lands before the first kubectl on a real-install arm with no NEAT mention) is measured on the bench, not asserted here.
 
 ### Consequences
 
@@ -5636,7 +5636,7 @@ On the k8s faults from the 2026-10-17 SREGym run (#1481, #1482), the decisive fa
 
 ### Verification
 
-`config-drift.test.ts` builds fixture graphs with the `observedSpec` fields from #1481 part 3 and checks each kind, the silent cases, node scoping from both ends, that one variable read from declared and live sources is one finding listing both, and that `composeNodeCard` carries the finding for a node with no incident. Not yet run against a live cluster: #1481 part 3 is not merged, and a workload's full container env (`observedSpec.containerEnv`), code-declared listen ports and manifest-declared env are minted by nothing yet. Until they are, `address-port` reads only a faulted workload's env (`observedDeployContext.containerEnv`). The SREGym fault descriptions come from #1482 and were not re-run for this entry.
+`config-drift.test.ts` builds fixture graphs with the `observedSpec` fields from #1481 part 3 and checks each kind, the silent cases, node scoping from both ends, that one variable read from declared and live sources is one finding listing both, and that `composeNodeCard` carries the finding for a node with no incident. Not run against a live cluster for this entry. #1481 part 3 has since landed the `observedSpec` fields, but a workload's full container env (`observedSpec.containerEnv`), code-declared listen ports (`listenPorts`) and manifest-declared env (`declaredEnv`) are still minted by nothing (`config-drift.ts` reads them where present). Until they are, `address-port` reads only a faulted workload's env (`observedDeployContext.containerEnv`). The SREGym fault descriptions come from #1482 and were not re-run for this entry.
 
 ### Consequences
 
@@ -5701,26 +5701,27 @@ Verified in `connectors-kubernetes-pod-template.test.ts`: a fixture carrying a s
 
 ## ADR-268 — The incident card leads with ranked candidates-and-mechanism when the verdict is weak
 
-**Status:** Proposed. Written under Deniz's think-tank go (2026-10-18) to reshape the card — the design here is the seat's, not his ruling. Refs #1495. Amends ADR-221 (the card shape) and ADR-244 (the node-composed card); reads ADR-238 (the grade bands) and ADR-264 (onset ranking). **Contract:** amends [`incident-card.md`](contracts/incident-card.md), shared with ADR-270 (#1494, `changedSinceHealthy`) which defines the card order. Proposed until the fix-set rerun moves recall@3 and the judge; Accepted with those numbers.
+**Status:** Proposed. Written under Deniz's think-tank go (2026-10-18) to reshape the card; the design here is the seat's, not his ruling. Refs #1495. Amends ADR-221 (the card shape) and ADR-244 (the node-composed card); reads ADR-238 (the grade bands) and ADR-264 (onset ranking). **Contract:** amends [`incident-card.md`](contracts/incident-card.md), shared with ADR-270 (#1494, `changedSinceHealthy`) which defines the card order. Proposed until the fix-set rerun moves recall@3 and the judge; Accepted with those numbers.
 
 ### Context — the measured premise
 
 Reproduced from the bench's pass-0 card fields (0.10.9, 20 scored SREGym problems; `card-fields.py` over the neat-card records):
 
-- `get_root_cause`'s navigation (ADR-189) returns **one** candidate on **20/20** — the verdict itself. The "ranked candidate set" is, on these faults, a single element.
-- Recall of the true fault node: **verdict 5/20 = candidates (top-3) 5/20 = lead 5/20**. The true node appears in the card's **prose** (incident list + root-cause chain hops) **10/20** — twice as often as it is ranked or named.
+- `get_root_cause`'s navigation (ADR-189) returns **one** candidate on **20/20**: the verdict itself. The "ranked candidate set" is, on these faults, a single element.
+- Recall of the true fault node: **verdict 5/20 = candidates (top-3) 5/20 = lead 5/20**. The true node appears in the card's **prose** (incident list and root-cause chain hops) **10/20**, twice as often as it is ranked or named.
 - Five problems carry the true node in the card text but not in the candidate set (missing_env_variable, init_container_dependency_hang, missing_stale_cache_fallback_long_delay, wrong_dns_policy, astronomy_shop_failed_readiness_probe): the node is retrieved, not selected.
-- **All 20 verdicts grade band `out`** (ADR-238). On this fault set the band does not discriminate — every verdict is low-trust — so the gate below leads with candidates on all 20, which is correct given 5/20. The strong-band (`full`) path is untested on this set.
+- **All 20 verdicts grade band `out`** (ADR-238). On this fault set the band does not discriminate (every verdict is low-trust), so the gate below leads with candidates on all 20, which is correct given 5/20. The strong-band (`full`) path is untested on this set.
 - The judge passes **3/20**, below the 5/20 that even name the right node: naming the node is not enough, the mechanism has to come with it (readiness_probe_misconfiguration, latent_sector_error name the right component and fail on mechanism).
 
-The headroom is the **ranking** (the true node is reachable at 10/20, ranked at 5/20); the ceiling is the **mechanism** (the judge needs the why). The single-verdict card commits to one node and, when the verdict is wrong (15/20 here), buries the true node in prose. Agents are weak at investigation and strong at selection given complete evidence — so the card should hand the model the evidence to select, not force the pick when its own confidence (the grade) says it cannot.
+The headroom is the **ranking** (the true node is reachable at 10/20, ranked at 5/20); the ceiling is the **mechanism** (the judge needs the why). The single-verdict card commits to one node and, when the verdict is wrong (15/20 here), buries the true node in prose. Agents are weak at investigation and strong at selection given complete evidence, so the card should hand the model the evidence to select, not force the pick when its own confidence (the grade) says it cannot.
 
 ### Decision
 
-- **The card produces a ranked candidate set — it does not today.** `rankedCandidates` is a new **card-level** field, named distinctly from `rootCause.candidates` (the ADR-189 navigation set) so readers never conflate the two: the nodes on the failing path — the root-cause chain hops, the onset-ranked incident nodes (ADR-264), and the blast-radius neighbours — deduped, ranked by **onset + change**, never by count or traffic volume.
-- **Every candidate carries mechanism evidence, never a bare node name.** The deploy-context fault (ADR-243/247), the config/version divergence (ADR-265), STALE/saturation, errors-emitted-here vs errors-from-callers, and the fused process-log line (#1477) where one exists. A candidate with no mechanism evidence is dropped rather than listed bare — the judge fails right-node answers that lack a why (3/20 < 5/20).
+- **The card produces a ranked candidate set.** `rankedCandidates` is a new **card-level** field, named distinctly from `rootCause.candidates` (the ADR-189 navigation set) so readers never conflate the two: the nodes on the failing path (the root-cause chain hops, the onset-ranked incident nodes (ADR-264), and the blast-radius neighbours), deduped, ranked by **onset + change**, never by count or traffic volume.
+  On main, `buildRankedCandidates` (`goodybag.ts:300-352`) orders onset-lead, then chain, then nearest, with no change signal.
+- **Every candidate carries mechanism evidence, never a bare node name.** The deploy-context fault (ADR-243/247), the config/version divergence (ADR-265), STALE/saturation, errors-emitted-here vs errors-from-callers, and the fused process-log line (#1477) where one exists. A candidate with no mechanism evidence is dropped rather than listed bare: the judge fails right-node answers that lack a why (3/20 < 5/20).
 - **The ADR-238 band gates which leads.** Band `full` → the single verdict leads, as today. Band `diagnose-only` or `out` → the card **leads with `rankedCandidates`** and demotes the verdict to the top candidate. No second scale: the band is ADR-238's, the ranking is ADR-264's onset.
-- **One composer, one shape (rule 2).** `rankedCandidates` is computed pure in `goodybag.ts` (`buildIncidentCard` / `composeNodeCard`) from the graph, and the same composed card is returned on pull (`investigate` / `get_incident_card`) and push (the session lead / monitor). The order is the shared one (ADR-270): `changedSinceHealthy` → [band-gated: `rankedCandidates` | verdict] → the rest of the card.
+- **One composer, one shape (rule 2).** `rankedCandidates` is computed pure in `goodybag.ts` (`buildIncidentCard` / `composeNodeCard`) from the graph, only when the band is not `full`, and the same composed card is returned on pull (`investigate` / `get_incident_card`) and push (the session lead / monitor). The order is the shared one (ADR-270): `changedSinceHealthy` → [band-gated: `rankedCandidates` | verdict] → the rest of the card.
 
 ### Verification
 
@@ -5729,9 +5730,9 @@ The headroom is the **ranking** (the true node is reachable at 10/20, ranked at 
 
 ### Consequences
 
-- The card can be wrong in its single verdict and still put the true node in front of the model — ranked, with mechanism — so the model's selection has complete evidence to work from. NEAT does the retrieval; the model that already calls NEAT does the selection; no LLM enters the engine.
+- The card can be wrong in its single verdict and still put the true node in front of the model, ranked, with mechanism, so the model's selection has complete evidence to work from. NEAT does the retrieval; the model that already calls NEAT does the selection; no LLM enters the engine.
 - `rankedCandidates` costs more tokens than one verdict: it is bounded (top-N, N≈5) and each entry carries only its mechanism lines.
-- The push side (ADR-260) pushes the same card, so the session-start lead becomes "top candidate + N below" when the band is weak — consistent, one composer.
+- The push side (ADR-260) pushes the same card, so the session-start lead becomes "top candidate + N below" when the band is weak: consistent, one composer.
 - On the current SREGym fault set the band is uniformly `out`, so the card always leads with candidates there; the strong-band path needs a trustworthy-verdict fault to exercise, which this set lacks.
 
 ## ADR-270 — The card leads with what changed since the system was healthy
@@ -5803,7 +5804,7 @@ The measure is the card-dev split (22 problems, `neat-bench ops/card-dev.txt`): 
 
 ### What this does not cover
 
-About a quarter of SREGym's faults change no declared object: credentials revoked inside a database, a Valkey password or memory limit set over its own protocol, a sysctl, a conntrack table, a Chaos Mesh delay. For those this section is empty by design. They are left to the runtime side of the card: absence of traffic, the process log (ADR-262), latency. Faults on kinds the connector doesn't read yet (Nodes, CustomResources, StatefulSets) wait for #1496's watch. And because an env var's literal value is never stored (#1503), a value that changes while the name stays the same doesn't show; recording a hash of the value, which isn't the value, would close that and is the connectors lane's call.
+About a quarter of SREGym's faults change no declared object: credentials revoked inside a database, a Valkey password or memory limit set over its own protocol, a sysctl, a conntrack table, a Chaos Mesh delay. For those this section is empty by design. They are left to the runtime side of the card: absence of traffic, the process log (ADR-262), latency. Faults on kinds the connector doesn't read yet (Nodes, CustomResources, StatefulSets) wait for #1496's watch. An env var's literal value is never stored (#1503). The ADR-266 amendment (#1487) records a keyed hash of it (`valueHash`), so a value that changes while the name stays the same now shows as changed.
 
 ### Consequences
 
@@ -5819,41 +5820,41 @@ ConfigMap data is hashed under the same per-project salt as env values (ADR-266 
 
 ## ADR-271 — A silent declared node on the failing path is a cause candidate: absence, keyed on the declared graph and gated on declared reachability
 
-**Status:** Proposed. The four options #1497 left open are ruled below; the decision shape is settled, but per the repo rule that an ADR records a decision whose evidence already holds, the move to **Accepted** is gated on the fix-set number in **Verification** — reproduced before Accept, not asserted here. Refs #1497. **Amends** [`divergence-query.md`](contracts/divergence-query.md) (§5j, a STALE-at-onset locus on `missing-observed`) and [`rest-api.md`](contracts/rest-api.md) (the `GET /incidents/lead` row gains the silent-cause candidate). Builds on [ADR-264](#adr-264) (the one onset-ranked lead), [ADR-220](#adr-220) (the divergence model) and ADR-033 (the day-scale staleness sweep).
+**Status:** Proposed. The four options #1497 left open are ruled below; the decision shape is settled, but per the repo rule that an ADR records a decision whose evidence already holds, the move to **Accepted** is gated on the fix-set number in **Verification**, reproduced before Accept, not asserted here. Refs #1497. **Amends** [`divergence-query.md`](contracts/divergence-query.md) (§5j, a STALE-at-onset locus on `missing-observed`) and [`rest-api.md`](contracts/rest-api.md) (the `GET /incidents/lead` row gains the silent-cause candidate). Builds on [ADR-264](#adr-264) (the one onset-ranked lead), [ADR-220](#adr-220) (the divergence model) and ADR-033 (the day-scale staleness sweep).
 
 ### Context
 
-ADR-264 gave us one incident lead, ranked by onset — but it ranks only nodes that **emit** incidents. A cause that emits nothing *at itself* — blocked traffic, a dependency that went down, a severed path — produces no error node, so it is never in the candidate set, and the card leads with a downstream victim that *did* record errors. ADR-264 fixed selection among the loud; this is the other half: **presence**. On the failing-path subset where the cause is silent, it is not mis-ranked — it is absent from the active set entirely.
+ADR-264 gave us one incident lead, ranked by onset, but it ranks only nodes that **emit** incidents. A cause that emits nothing *at itself* (blocked traffic, a dependency that went down, a severed path) produces no error node, so it is never in the candidate set, and the card leads with a downstream victim that *did* record errors. ADR-264 fixed selection among the loud; this is the other half: **presence**. On the failing-path subset where the cause is silent, it is not mis-ranked: it is absent from the active set entirely.
 
-NEAT alone holds the **declared** graph (EXTRACTED: the services and edges that *should* exist), so it can read a silence the runtime can't speak: a declared dependency that was serving and went quiet while the services that depend on it fail. The risk is symmetric — a system is full of declared nodes that are *legitimately* quiet (a scaled-to-zero job, a healthy idle service) — so absence is a signal only when it sits on the failing path.
+NEAT alone holds the **declared** graph (EXTRACTED: the services and edges that *should* exist), so it can read a silence the runtime can't speak: a declared dependency that was serving and went quiet while the services that depend on it fail. The risk is symmetric: a system is full of declared nodes that are *legitimately* quiet (a scaled-to-zero job, a healthy idle service), so absence is a signal only when it sits on the failing path.
 
 ### Decision
 
-1. **Which silence signals ship — the *went-quiet* signal; never-observed and replica-shortfall deferred.** The signal that ships is a declared dependency whose observed traffic **stopped**, at two grains:
-   - the divergence surface's **STALE-at-onset edge locus** (§5j): a declared edge whose only twin has gone STALE, reported as `missing-observed` carrying the `stale` twin. Windowless — it keys on the daemon's own day-scale STALE marking (ADR-033).
+1. **Which silence signals ship: the *went-quiet* signal; never-observed and replica-shortfall deferred.** The signal that ships is a declared dependency whose observed traffic **stopped**, at two grains:
+   - the divergence surface's **STALE-at-onset edge locus** (§5j): a declared edge whose only twin has gone STALE, reported as `missing-observed` carrying the `stale` twin. Windowless: it keys on the daemon's own day-scale STALE marking (ADR-033).
    - the lead's **silent-cause candidate**: a declared node with no live traffic in the incident window on which the failing victims depend.
 
-   Deferred to a successor: the **never-observed** absence (a declared node with zero spans *ever*) — on a partly-instrumented system that is as likely "uninstrumented" as "down", with no corroboration either way, so it is noise the went-quiet signal does not carry; and the **k8s replica/pod shortfall** (a new ReplicaSet stuck while the old pod serves — `init_container_dependency_hang`), which needs substrate replica counts and per-ReplicaSet liveness the graph does not yet carry. The went-quiet signal is the unambiguous one: it *was* observed, and it *stopped*.
+   Deferred to a successor: the **never-observed** absence (a declared node with zero spans *ever*): on a partly-instrumented system that is as likely "uninstrumented" as "down", with no corroboration either way, so it is noise the went-quiet signal does not carry; and the **k8s replica/pod shortfall** (a new ReplicaSet stuck while the old pod serves, as in `init_container_dependency_hang`), which needs substrate replica counts and per-ReplicaSet liveness the graph does not yet carry. The went-quiet signal is the unambiguous one: it *was* observed, and it *stopped*.
 
-2. **Ranking weight — the volume it explains, no override.** A silent candidate carries no incidents of its own (`count`/`windowCount` 0), so it ranks within ADR-264's onset classes by the **summed in-window incident volume of the ranked victims that declare a path to it** — the failure volume its silence explains. Because that sum is at least any single dependent victim's volume, the cause leads the symptoms it explains, by magnitude, with no special precedence rule; and because the sum is only over victims that actually depend on it, it never leapfrogs an unrelated fault that has more volume of its own. It interleaves by onset exactly as ADR-264 ranks a failure by when it started — it does not override the ranking.
+2. **Ranking weight: the volume it explains, no override.** A silent candidate carries no incidents of its own (`count`/`windowCount` 0), so it ranks within ADR-264's onset classes by the **summed in-window incident volume of the ranked victims that declare a path to it**: the failure volume its silence explains. Because that sum is at least any single dependent victim's volume, the cause leads the symptoms it explains, by magnitude, with no special precedence rule; and because the sum is only over victims that actually depend on it, it never leapfrogs an unrelated fault that has more volume of its own. It interleaves by onset exactly as ADR-264 ranks a failure by when it started; it does not override the ranking.
 
-3. **Reachability source — declared topology only.** A silent node is a candidate only when a ranked victim declares a path to it through EXTRACTED `CALLS` / `CONNECTS_TO` edges — "expected X, saw nothing, and everything failing depends on X." The gate is the declared graph alone for v1; coupling to #1489's unreachable-change signal is deferred, keeping the precision rule on one auditable source.
+3. **Reachability source: declared topology only.** A silent node is a candidate only when a ranked victim declares a path to it through EXTRACTED `CALLS` / `CONNECTS_TO` edges: "expected X, saw nothing, and everything failing depends on X." The gate is the declared graph alone for now; coupling to #1489's unreachable-change signal is deferred, keeping the precision rule on one auditable source.
 
-4. **ADR identity — its own ADR.** This is ADR-271, not an amendment folded into either parent, because it spans both: a new **candidate source** for incident-lead (ADR-264) and a new **locus** on the divergence model (ADR-220). It cross-references both and changes neither's existing behaviour.
+4. **ADR identity: its own ADR.** This is ADR-271, not an amendment folded into either parent, because it spans both: a new **candidate source** for incident-lead (ADR-264) and a new **locus** on the divergence model (ADR-220). It cross-references both and changes neither's existing behaviour.
 
 ### Mechanism
 
-- **`divergences.ts` — the STALE-at-onset locus.** A STALE twin keeps its OBSERVED-format id, so it lands in the edge bucket's observed slot: the never-observed `missing-observed` branch does not fire (the twin exists) and `observed-failing` ignores it (not live OBSERVED), so "declared, was running, stopped" was falling through. `detectMissingDivergences` now also emits `missing-observed` for a declared edge whose observed twin is STALE, carrying the `stale` twin beside `extracted`; its presence tells "went quiet" (the `stale.lastObserved`) from "never ran". Confidence is the EXTRACTED edge's graded confidence, not dampened. Windowless.
+- **`divergences.ts`: the STALE-at-onset locus.** A STALE twin keeps its OBSERVED-format id, so it lands in the edge bucket's observed slot: the never-observed `missing-observed` branch does not fire (the twin exists) and `observed-failing` ignores it (not live OBSERVED), so "declared, was running, stopped" was falling through. `detectMissingDivergences` now also emits `missing-observed` for a declared edge whose observed twin is STALE, carrying the `stale` twin beside `extracted`; its presence tells "went quiet" (the `stale.lastObserved`) from "never ran". Confidence is the EXTRACTED edge's graded confidence, not dampened. Windowless.
 
-- **`incident-lead.ts` — the silent-cause candidate, on the incident-window clock.** The lead has a window, so "went quiet at onset" is read from the edge's `lastObserved` against that window, **not** the day-scale STALE marking — a dependency blocked minutes ago during an incident is still OBSERVED with an old `lastObserved`, far short of the staleness threshold, and that is exactly a cause that went quiet at onset. `incidentLead` walks declared `CALLS`/`CONNECTS_TO` from the ranked victims (multi-source BFS, a method/route target rolled up to its owning service), and for each reachable declared service that has no live OBSERVED traffic in the window, was observed before it, and last served within one window before onset (not chronically dead), emits a candidate row with `silent: true`, `dependents`, and `onset: 'new'`. It stays pure and reads the one ranking every surface already consumes (`ask`, the MCP session lead, the search hook, `investigate`).
+- **`incident-lead.ts`: the silent-cause candidate, on the incident-window clock.** The lead has a window, so "went quiet at onset" is read from the edge's `lastObserved` against that window, **not** the day-scale STALE marking. A dependency blocked minutes ago during an incident is still OBSERVED with an old `lastObserved`, far short of the staleness threshold, and that is exactly a cause that went quiet at onset. `incidentLead` walks declared `CALLS`/`CONNECTS_TO` from the ranked victims (multi-source BFS, a method/route target rolled up to its owning service), and for each reachable declared service that has no live OBSERVED traffic in the window, was observed before it, and last served within one window before onset (not chronically dead), emits a candidate row with `silent: true`, `dependents`, and `onset: 'new'`. It stays pure and reads the one ranking every surface already consumes (`ask`, the MCP session lead, the search hook, `investigate`).
 
 ### Verification (the Accept gate — reproduced before this ADR moves to Accepted)
 
-On the fix-set's ABSENCE subset — the SREGym blocked-traffic faults where the cause is silent (`network_policy_block`, `calico_route_reflector_label_drift`, `node_conntrack_exhaustion`, `wrong_dns_policy`): **recall@3** (the silent declared node in the card's top-3 or named in the RCR chain) against today's victim-led baseline of ~0 on that subset, **fix-set pass rate**, and **precision** (no new noise-led cards — zero false silent-flags on healthy-quiet nodes across the full fix-set). `init_container_dependency_hang` bounds the scope (it needs the deferred replica-shortfall) and `workload_imbalance` is a precision negative. Unit tests encode the fault shapes and every precision negative — the quiet-but-unreached node, the live dependency, the chronically-dead one, the never-observed one, the healthy-only depender (`incident-lead-silent-cause.test.ts`, `stale-at-onset-divergence.test.ts`). The bench recall@3 / precision lift is reproduced on the fix-set before Accept — the number is the gate, not the hypothesis (cf. the ADR-210 miscount).
+On the fix-set's ABSENCE subset, the SREGym blocked-traffic faults where the cause is silent (`network_policy_block`, `calico_route_reflector_label_drift`, `node_conntrack_exhaustion`, `wrong_dns_policy`): **recall@3** (the silent declared node in the card's top-3 or named in the RCR chain) against today's victim-led baseline of ~0 on that subset, **fix-set pass rate**, and **precision** (no new noise-led cards: zero false silent-flags on healthy-quiet nodes across the full fix-set). `init_container_dependency_hang` bounds the scope (it needs the deferred replica-shortfall) and `workload_imbalance` is a precision negative. Unit tests encode the fault shapes and every precision negative: the quiet-but-unreached node, the live dependency, the chronically-dead one, the never-observed one, the healthy-only depender (`incident-lead-silent-cause.test.ts`, `stale-at-onset-divergence.test.ts`). The bench recall@3 / precision lift is reproduced on the fix-set before Accept. The number is the gate, not the hypothesis (cf. the ADR-210 miscount).
 
 ### Consequences
 
-- On the failing-path cases where the cause is silent — a severed dependency, a path blocked at onset — the card leads with the declared node the whole failing subgraph depends on, instead of a downstream victim. The card starts at the absence, which is where the fix is.
+- On the failing-path cases where the cause is silent (a severed dependency, a path blocked at onset), the card leads with the declared node the whole failing subgraph depends on, instead of a downstream victim. The card starts at the absence, which is where the fix is.
 - The divergence surface gains one deliberate, gated locus (STALE-at-onset), not a catalogue: the finding carries the `stale` twin so a reader never confuses went-quiet with never-ran, and the lead's reachability gate is structural, not a name list.
 - The honest limit is the declared graph's reach, plus the two absences held back: a never-observed node and a replica-shortfall produce nothing here yet. It is a recall bound, made explicit, not a false claim.
 
@@ -5981,7 +5982,7 @@ The rules that follow:
 
 ### Context
 
-#1550 asks which known-vulnerable code is reachable and running in a service. Answering it needs three things the graph doesn't have yet: the resolved third-party packages a service runs, the known vulnerabilities in them, and a path from first-party code to the vulnerable code.
+#1550 asks which advisory-matched code is reachable and running in a service. Answering it needed three things the graph didn't have: the resolved third-party packages a service runs, the known vulnerabilities in them, and a path from first-party code to code the fix changed.
 
 What the graph has:
 - **Declared dependencies only.** `ServiceNode.dependencies` holds the declared ranges from each manifest. No lockfile is parsed, so no resolved version exists.
@@ -6003,7 +6004,7 @@ What the advisory data carries, from runs on 2026-11-05:
    - There is one `DependencyNode` per resolved package version, `dep:<ecosystem>:<name>@<version>`, EXTRACTED from the lockfile. Declared ranges never become nodes.
    - Per-service facts ride on a `service → dep` `DEPENDS_ON` edge: direct or transitive, dev, manifest locus, and the direct dependencies that introduce it.
    - A first-party import of a package is a `file → dep` `IMPORTS` edge carrying the specifier and bindings.
-2. **NEAT derives the vulnerable symbols itself** (advisory-cache.md §4).
+2. **NEAT derives the fix's changed symbols itself** (advisory-cache.md §4).
    - The fix-diff is NEAT's symbol extraction over the last affected and first fixed releases. The changed set is computed once per advisory and shared.
    - Go's curated symbols are used where they exist, with the fix-diff as a cross-check.
    - No external source is used for symbol data.
@@ -6013,7 +6014,7 @@ What the advisory data carries, from runs on 2026-11-05:
    - The engine doesn't wait on the hosted mirror: it runs on the local fallbacks.
    - Matching is a pure function of the inventory and a cache snapshot.
 5. **A finding is a security card** (security-card.md). It is parallel to the incident card, composed purely, and ranked by exposure:
-   - first by reachability level: present < imported < reachable-static < reachable-observed;
+   - first by reachability level: present < imported < reachable-static < reachable-observed (#1799 and ADR-292 later added `reachable-release-change` and `precondition-unmet` between `imported` and `reachable-static`);
    - then by severity;
    - then direct before transitive.
 
@@ -6061,7 +6062,7 @@ A. When a serving span names a route template and no declared route of its servi
 
 - Every served route of an instrumented service that sets `http.route` has an OBSERVED node, whether or not NEAT reads its router.
 - A route first seen under `GET` that an extractor later declares as `ALL` gets a second node. So does one whose instrumentation and extractor spell a parameter differently (`{id}` against `:id`). Fusion still matches both when the declared route exists first.
-- `CONTAINS` stays out of the divergence query, so an observed-only route is not reported as drift.
+- `CONTAINS` stays out of the divergence query, so an observed-only route is not reported as a divergence.
 - Gitea needs the chi rule as well. Without it its spans carry only `url.path`, which never mints. How that rule ships is the instrumentation lane's decision, separate from this one.
 
 ## ADR-276 — A networked DatabaseNode is keyed on engine and host
@@ -6096,7 +6097,7 @@ Two shapes were weighed:
 
 ## ADR-277 — The pre-merge no-regression gate
 
-**Status:** Accepted (ruled by Deniz 2026-11-15, relayed by the orchestrator). #1666 records it; the implementation follows in later PRs. **Contracts:** amends [`policy-actions.md`](contracts/policy-actions.md) and [`policies-soft-guardrail.md`](contracts/policies-soft-guardrail.md).
+**Status:** Accepted (ruled by Deniz 2026-11-15, relayed by the orchestrator). #1666 records it. Built: `buildGateVerdict` in `pr-verdict.ts` and neat-action's `no-regression-gate` input (default ceilings 50 files and 10 services). Amended by ADR-282 (condition providers, the public verb, merge on pass) and ADR-286 (NEAT can run the tests itself under `--sandbox`). **Contracts:** amends [`policy-actions.md`](contracts/policy-actions.md) and [`policies-soft-guardrail.md`](contracts/policies-soft-guardrail.md).
 
 ### Context
 
@@ -6126,7 +6127,7 @@ This is a new sanctioned block point at pre-merge, alongside the FRONTIER-gradua
 
 - A repo that turns the gate on cannot merge a pull request that widens blast radius past its ceiling, reds the suite, introduces a divergence, or introduces a known vulnerability.
 - A condition NEAT cannot evaluate (no test outcome passed in, or a baseline graph that failed to build) fails the gate rather than passing silently. A repo that wants a condition ignored leaves the gate off.
-- "No new divergence" needs a base-versus-head divergence delta, which NEAT does not compute yet; it is built next.
+- "No new divergence" needs a base-versus-head divergence delta. `newDivergences` in `divergences.ts` computes it.
 - The gate reads the test outcome rather than running the suite, so core keeps no test-runner on the verdict path.
 
 ## ADR-278 — A project keeps one live runtime layer and a static layer per git state, and a ref view fuses them at read time
@@ -6192,7 +6193,7 @@ Its runtime layer comes from that trial (security-pilot `verify-gitea-2026-11-10
 4. **Runtime in a ref view is always current, but only where its anchors exist at that ref.** The runtime layer is keyed to static node ids, so a runtime edge whose file or symbol endpoint is absent at the ref is hidden.
    - On the demo, that was about 20 of 95 edges at 100 commits back and about 67 at 300, over the 11 already hidden at A.
    - On gitea, the ref gap added 0–2, because gitea's runtime evidence sits on stable migration and database code.
-5. **Id drift between core versions loses more than ref drift.** 22 of gitea's 69 runtime edges (32%) are unanchored at the trial's own commit, because main's core mints different static ids than the core that recorded them. That holds with or without ref views (filed separately).
+5. **Id changes between core versions lose more than ref distance.** 22 of gitea's 69 runtime edges (32%) are unanchored at the trial's own commit, because main's core mints different static ids than the core that recorded them. That holds with or without ref views (filed separately).
 6. **Gitea extracts as incomplete at every ref:** 3–4 parser errors and 2 skipped files each. That's what decision 4a is about.
 
 ### Decision
@@ -6316,7 +6317,7 @@ Points 1 and 6 are the control plane's (neat-infra #293). Points 2 to 5 are deci
 
 **Contracts:** rewrites [`env-dimension.md`](contracts/env-dimension.md) §1 and adds to it. Touches [`otel-ingest.md`](contracts/otel-ingest.md), [`rest-api.md`](contracts/rest-api.md) (an `env` parameter on the runtime reads), [`persistence.md`](contracts/persistence.md) (a snapshot migration) and the incident schema. The contract text is rewritten with the code, once this record is accepted.
 
-**Built (#1748):** decision 1; decision 2 for edges and incidents (runtime attributes on a static node are not yet per environment); decision 3 for observed dependencies and the stitcher (the runtime-edge accessor); decision 4 and ruling (c) (the default environment and the project's `productionEnv` setting); decision 5; decision 7 (policies per environment); decision 9; decision 10. Decision 3 for the other runtime reads, decisions 6 and 8, rulings (a) and (d), and the ADR-279 finding id are not built. [`env-dimension.md`](contracts/env-dimension.md) §7 lists what remains.
+**Built (#1748):** decision 1; decision 2 for edges and incidents (runtime attributes on a static node are not yet per environment); decision 3 for observed dependencies and the stitcher (the runtime-edge accessor); decision 4 and ruling (c) (the default environment and the project's `productionEnv` setting); decision 5; decision 7 (policies per environment); decision 9; decision 10. Decision 3 for the other runtime reads, decisions 6 and 8, rulings (a) and (d), and the ADR-279 finding id are not built. [`env-dimension.md`](contracts/env-dimension.md) §8 lists what remains.
 
 ### Context
 
@@ -6364,7 +6365,7 @@ Read from code, not run: the call-site counts and the list of queries below.
 7. **Policies are one set; violations are per environment (ruling 5).** A policy that reads runtime evidence is evaluated once per environment present, and a violation names its environment. A policy that reads only static structure is evaluated once.
 8. **The healthy baseline is per environment (ruling 5).**
 9. **The environment value is normalised once, at ingest:** trimmed and lower-cased, with nothing else rewritten. `Prod` and `prod` are one environment; `prod` and `production` are two ((b) below). A value that is empty after trimming, or that contains a character an edge id cannot hold, is `unknown`.
-10. **Snapshots migrate.** Existing OBSERVED, INFERRED and STALE edges are re-keyed with env `unknown`, the way `migrateV8ToV9` re-keyed nodes. An env-tagged service twin that an older daemon minted beside an extracted service is folded into the extracted node, its edges re-keyed to that twin's environment. Past incidents with no `env` read as `unknown`.
+10. **Snapshots migrate (v10 to v11, `migrateV10ToV11`).** Existing OBSERVED, INFERRED and STALE edges become env `unknown`; an `unknown` edge keeps the env-less id form, so their ids need no rewrite. An env-tagged service twin that an older daemon minted beside an extracted service is folded into the extracted node, its edges re-keyed to that twin's environment. Past incidents with no `env` read as `unknown`.
 
 ### Consequences
 
@@ -6444,12 +6445,12 @@ The checks that come next need more than the two graphs: running the repo's test
 
 1. **`neat gate` is a public verb: one verdict, one exit code.** `neat gate [--base <ref>] [--head <ref>]` compares the fork point with the default branch against the working tree by default. It exits 0 on a pass, 1 otherwise (including when the verdict cannot be built), and 2 on misuse. The checkout form neat-action already called is unchanged.
 2. **The gate runs three ways:** as that local command, as a GitHub check (a `NEAT gate` check run from neat-action), and as an agent hook (installed by `neat skill --apply`).
-3. **Fail-closed means a check that did not run fails the gate.** A check that errored, could not run, or had nothing to run against is not passed. That includes a repo with no tests, an app that will not boot, and no runtime data. A check that ran but could not fully evaluate is not a fail: it is reported as a coverage note. The note has no field yet. Until it does, such a check passes with the gap stated in its detail. The proposal is an optional `coverage` note on a condition, shown and never counted. That is open.
+3. **Fail-closed means a check that did not run fails the gate.** A check that errored, could not run, or had nothing to run against is not passed. That includes a repo with no tests, an app that will not boot, and no runtime data. A check that ran but could not fully evaluate is not a fail: it is reported as a coverage note. The note is the verdict's `coverage` field (amendment below), shown and never counted.
 4. **Conditions beyond ADR-277's four come from condition providers.** A provider has a name, says whether it is required, and runs against both checkouts, both graphs and the changed paths. The four built-ins are always present, and providers add conditions after them. A required provider must pass. One that throws or comes back unknown fails the verdict. A non-required one is reported and never decides. A provider named after a built-in replaces it in place and always counts; this is how a test run feeds the tests condition. One name, one provider.
 5. **A test outcome handed in is an attestation, not a run.** `--tests pass|fail` is the CI path, where neat-action passes the outcome of the workflow's own test job. The verdict says such an outcome was attested by the caller, not run by NEAT, and `--json` says `testsSource: 'attested'`. A `tests` provider that runs the suite replaces the condition, so the flag cannot override it.
 6. **A pass may merge, by three routes: GitHub auto-merge, neat-action, or the agent.** A gate that failed or did not run never merges. neat-action's `merge-on-pass: auto` turns on GitHub auto-merge for a passing PR, and turns it off for any other verdict. When GitHub refuses auto-merge because the PR can already be merged, the action merges directly, pinned to the head commit the gate checked. This replaces direction.md item 5's "Locally, NEAT never merges a pull request it authored".
 7. **The agent hook nudges by default, and the nudge is strong. Blocking is opt-in.** Deniz: "for hook default YES and REALLY STRONG". Before `git push` or `gh pr merge`, the hook runs `neat gate`. On anything but a pass, its note leads with the fail, lists each condition not passing, tells the agent not to push or merge until the gate passes, and names the opt-in. `neat skill --apply --block-ship` makes it deny instead. This is ruled, not open.
-8. **The last gate run is kept by the daemon.** `neat gate` posts its run (`GateRunRecord`: the verdict, the base and head shas, when it ran, and the providers' evidence) to the daemon this directory resolves to. Posting is best-effort: an unreachable daemon changes neither the verdict nor the exit code. The daemon appends each run to a `gate-runs.ndjson` sidecar beside the project's `graph.json`, the persistence contract's append-only sidecar shape. It is bounded like `findings.ndjson`. `GET /gate/verdict` serves the latest run, and answers 404 when no gate has run. **Not built yet.** This decision lands with #1815, which also adds the read-only `gate_verdict` MCP tool. Until it merges, `neat gate` stores nothing and there is no `GET /gate/verdict`.
+8. **The last gate run is kept by the daemon.** `neat gate` posts its run (`GateRunRecord`: the verdict, the base and head shas, when it ran, and the providers' evidence) to the daemon this directory resolves to. Posting is best-effort: an unreachable daemon changes neither the verdict nor the exit code. The daemon appends each run to a `gate-runs.ndjson` sidecar beside the project's `graph.json`, the persistence contract's append-only sidecar shape. It is bounded (`GATE_RUNS_MAX_ROWS` 1,000 rows or 32 MiB, oldest dropped first; `gate-runs.ts`). The run is posted to `POST /gate/runs`; `GET /gate/verdict` serves the latest run, and answers 404 when no gate has run. The read-only `gate_verdict` MCP tool reads it (#1815).
 
 ### Evidence
 
@@ -6464,9 +6465,9 @@ Reproduced on 2026-11-29 and 2026-11-30, from the branches above, on a small Typ
 
 - An agent can gate its own change before it ships, and is told plainly not to ship one that fails. A team that wants a hard stop opts in to blocking.
 - A repo that turns on merge on pass merges a passing PR without review. That is the point. Every route merges only on a pass, and the direct route is pinned to the checked commit.
-- Until a `tests` provider lands, a local `neat gate` with no `--tests` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
+- Without `--sandbox` (ADR-286, which runs the suite) or `--tests`, a local `neat gate` fails closed on tests. That is deliberate: a gate that cannot see a test run does not pass.
 - ADR-277's "four conditions" now means four built-ins plus any providers. Tools that render the verdict show a condition name they do not know as it is.
-- Open: the coverage-note field (decision 3).
+- The coverage-note field (decision 3) is settled by the amendment below.
 
 ### Amendment (2026-11-30): the coverage note is a `coverage` field
 
@@ -6503,7 +6504,7 @@ Python reaches `reachable-static` at function grain, by the two steps the JS/TS 
 
 ### Open precision issue (#1796)
 
-The changed set a reach path aims at is every symbol changed in the fix **release**, which can include changes unrelated to the advisory. So a path can grade `reachable` through an unrelated change in the same release, and the evidence is worded "a path to code changed in the fix release", not "to the vulnerable code". Narrowing the set to the fix commit's symbols where known, with a weaker grade otherwise, is in progress (#1796) and amends security-card.md §2; ADR-285 leaves §2 to it.
+The changed set a reach path aims at is every symbol changed in the fix **release**, which can include changes unrelated to the advisory. So a path can grade `reachable` through an unrelated change in the same release, and the evidence is worded "a path to code changed in the fix release", not "to the vulnerable code". Narrowing the set to the fix commit's symbols where known, with a weaker grade otherwise, is #1796/#1799's work and amends security-card.md §2: a path scoped only to the release now grades `reachable-release-change`. ADR-285 leaves §2 to it.
 
 ### Evidence (reproduced)
 
@@ -6513,7 +6514,7 @@ The changed set a reach path aims at is every symbol changed in the fix **releas
 
 ### Consequences
 
-- A Python app that calls a vulnerable function in an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
+- A Python app that calls a function changed in a fix release of an installed package, directly or through the package's own function-level call graph, grades `reachable-static` with the chain, matching JS/TS.
 - A fix that changed a helper reached only through method dispatch stays `imported` until method resolution is ruled in; this is the same boundary JS/TS holds, and the limits line keeps it from reading as proof of absence.
 - `dependency-symbols/python-calls-into.ts` and `dependency-symbols/python-internal-edges.ts` are the two new producers; `symbol-edges.ts` (first-party) stays JS/TS, so first-party Python symbol→symbol edges remain a follow-on rung.
 
@@ -6578,7 +6579,7 @@ Reproduced on 2026-11-30 on Docker 29.1.3 (macOS), from `1777-sandbox-tests`, by
 - **A traffic recorder.** Nothing writes `.neat/traffic.json`. Recording real requests means credentials and personal data, so it needs its own ruling on scrubbing and consent.
 - **QA steps over MCP** are planned and not built.
 - **Several services in one repo.** Only the checkout's root is booted.
-- **The coverage-note field** (ADR-282's open item) would turn decision 7's pass into a note.
+- **The coverage note** (now ADR-282's `coverage` field) could carry decision 7's gap instead of a pass.
 
 
 ## ADR-287 - Agent sessions as a graph source
@@ -6624,7 +6625,7 @@ The transcripts already exist locally, in two shapes reproduced before this reco
 - The graph answers which agent sessions touched a file and what they did, with no change to any existing first-party answer.
 - Adding `AgentSessionNode` and the `TOUCHED` edge type is schema growth (schema.md): a new node-union member and a new edge-type value, carried by a version-only migration to v12 (the SymbolNode / ServerActionNode / DependencyNode precedent).
 - Known limit: the scrub matches credential-shaped values and known names; it misses a positional secret with no name and no recognisable shape.
-- Build order: the model, the Claude Code ingest and the read query land with this record and its contract; the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
+- Build order: the model, the Claude Code ingest and the read query land with this record and its contract (`packages/core/src/sessions/`; nothing in the daemon calls the ingest yet); the full scrubbed transcript store, and the MCP submit and read surface, follow in PR 2; the Codex adapter follows in PR 3.
 - Session data is local only; excluding it from any hosted snapshot push is a precondition the daemon-wiring PR must meet before that path carries it.
 
 ## ADR-289: The local web UI is removed; NEAT is terminal, GitHub and agent only
@@ -6665,11 +6666,11 @@ What is built where: decisions 1 to 3 in #1831, 4 and 5 in #1832, 6 in the stdli
 
 ### Context
 
-On main, Go is real on the static side and thin at runtime and at code grain:
+Before this ADR, Go was real on the static side and thin at runtime and at code grain:
 
-- **Attach.** `installers/go.ts` edits `go.mod` and writes `neat_otel.go` by default. Its `plan` takes no `PlanOptions`, so it never sees `sourceEdit` or `project`, and it sets no `OTEL_SERVICE_NAME`. The generated file sets a TracerProvider and wraps nothing, so an app that doesn't already use OpenTelemetry instrumentation libraries emits no spans. Only the first `cmd/*/main.go` is covered.
-- **Code grain.** `go-symbol-edges.ts` mints CALLS only for a bare call to a top-level function in the same file. `calls-into.ts` has no Go branch, so a Go module's advisory never gets past `imported`. OSV's `ecosystem_specific.imports[].symbols` are parsed (`advisories/normalize.ts`) and never used.
-- **Stdlib.** `go-mod.ts` leaves the standard library out of the inventory on purpose, because the toolchain that builds the binary isn't in the source.
+- **Attach.** `installers/go.ts` edited `go.mod` and wrote `neat_otel.go` by default. Its `plan` took no `PlanOptions`, so it never saw `sourceEdit` or `project`, and it set no `OTEL_SERVICE_NAME`. The generated file set a TracerProvider and wrapped nothing, so an app that didn't already use OpenTelemetry instrumentation libraries emitted no spans. Only the first `cmd/*/main.go` was covered.
+- **Code grain.** `go-symbol-edges.ts` minted CALLS only for a bare call to a top-level function in the same file. `calls-into.ts` had no Go branch, so a Go module's advisory never got past `imported`. OSV's `ecosystem_specific.imports[].symbols` were parsed (`advisories/normalize.ts`) and never used.
+- **Stdlib.** `go-mod.ts` left the standard library out of the inventory on purpose, because the toolchain that builds the binary isn't in the source.
 
 ### Decision
 
@@ -6695,7 +6696,7 @@ Measured on 2026-11-30:
 - `go.opentelemetry.io/auto` v0.25.0 (published 2026-11-20) ships no release binaries. The image `ghcr.io/open-telemetry/opentelemetry-go-instrumentation/autoinstrumentation-go:v0.25.0` has index digest `sha256:f0dc11d3…`. Its last layer holds a statically linked `otel-go-instrumentation` (`CGO_ENABLED=0`). That layer is 35.8 MB for linux/amd64 (`sha256:d7fc39d1…`) and 32.7 MB for linux/arm64 (`sha256:a8dd9462…`), and it unpacks to 85.0 MB and 79.8 MB. Fetched anonymously from the registry with no Docker, the digests matched.
 - Upstream's documented requirements: Linux kernel 4.19 or later, root (or a privileged container with the host PID namespace), and `OTEL_GO_AUTO_TARGET_EXE` naming the binary.
 - OSV: `stdlib` at Go 1.22.0 returns 83 advisories. `GO-2024-2598` names `crypto/x509` with symbols `Certificate.Verify` and `Certificate.buildChains`.
-- On main, `installers/go.ts`'s `plan(serviceDir)` has no options parameter, and `go-mod.ts` skips the stdlib with a comment saying it won't guess the toolchain.
+- Before this ADR, `installers/go.ts`'s `plan(serviceDir)` had no options parameter, and `go-mod.ts` skipped the stdlib with a comment saying it won't guess the toolchain.
 
 - Attach, measured three times in a privileged Linux container (kernel 6.12, arm64) against a running `net/http` server: the instrumenter found the process and loaded its probes 2.2 to 2.5 s after launch, most of it the instrumenter's 2 s process poll. The first span batch reached a stub OTLP receiver 7.1 to 7.4 s after launch, behind the exporter's 5 s batch delay, and a batch followed every 5 s after that.
 - A target binary on a host directory shared into a Docker Desktop VM can't take uprobes: probe creation fails with an I/O error. The same binary copied into the container's own filesystem attaches. `neat attach go` passes the instrumenter's own error through, so this case is visible.
@@ -6720,7 +6721,7 @@ Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched,
 
 ### Context
 
-`reachable-static` says a call path from first-party code reaches code the advisory's fix commit changed. Many advisories only apply when the caller turns an option on. qs GHSA-w7fw needs `comma: true`. The csv-parse GHSA-8cw4 advisory needs `group_columns_by_name: true` alongside `columns`; the guard NEAT reads from its fix commit is weaker than that: its two hunks give `group_columns_by_name === true and columns !== false`, or `columns !== false`, which reduces to `columns !== false`. On main a call reaches the grade whatever options it passes, so a caller that never turns the option on reads as exposed.
+`reachable-static` says a call path from first-party code reaches code the advisory's fix commit changed. Many advisories only apply when the caller turns an option on. qs GHSA-w7fw needs `comma: true`. The csv-parse GHSA-8cw4 advisory needs `group_columns_by_name: true` alongside `columns`; the guard NEAT reads from its fix commit is weaker than that: its two hunks give `group_columns_by_name === true and columns !== false`, or `columns !== false`, which reduces to `columns !== false`. Before this ADR a call reached the grade whatever options it passed, so a caller that never turns the option on reads as exposed.
 
 ### Decision
 
