@@ -22,9 +22,11 @@ NEAT's core is six layers. A file may import from its own layer or any layer bel
 | 2 | substrate | The graph, persistence, identity and registries, and the small shared primitives they rest on (credential scrub, ledger writes, OTLP wire shapes, spec diff, keychain, profiles) |
 | 3 | producers | What writes facts into the graph: `extract`, `ingest`, `connectors`, `advisories`, `flag-stores`, the OTLP receivers, and the loops that derive graph facts (dependency code, healthy baseline, hang sensor) |
 | 4 | queries | What reads the graph and answers: `traverse`, divergences, policy, security, search, ask, the incident card and its renderers, the PR verdict |
-| 4 | tooling | `installers/`, `extend/`, `deploy/`, `sandbox/`: what acts on a user's project rather than on the graph. Same rank as queries; imports types and substrate |
+| 4 | tooling | `installers/`, `extend/`, `deploy/`: what acts on a user's project rather than on the graph. Same rank as queries; imports types and substrate |
 | 5 | surfaces | The REST API, the SSE stream, every CLI verb and its presentation (`style`, `banner`, `welcome`), and `packages/mcp` |
 | 6 | entry points | `cli.ts`, `daemon.ts` and its two planes, `neatd.ts`, `watch.ts`, `orchestrator.ts`, `server.ts`, and `index.ts` (the package's public barrel) |
+
+On main, the tooling layer in `layers.json` also holds `sandbox/` (docs/contracts/layers.json, `tooling`).
 
 Type-only imports count. A type that a lower layer needs belongs in that layer or in `packages/types`; moving it down is cheap, and an exemption would be a hole.
 
@@ -64,7 +66,8 @@ It runs as a step in the CI job (`node scripts/check-layers.mjs`) and as one ass
 
 Today's violations are listed in `layers.json` under `allowlist`, each with a reason and an issue:
 
-- `upward`: 6 upward imports (#1681 orchestrator and daemon helpers used by surfaces, #1682 producers reading traverse and policy, #1685 the dependency-code loop importing the security card);
+- `upward`: 8 upward imports as of 2026-11-15 (#1681 orchestrator and daemon helpers used by surfaces, #1682 producers reading traverse and policy, #1683 installers importing banner, #1684 projects importing a search type, #1685 the dependency-code loop importing the security card);
+  On main, `upward` holds 6 entries: three for #1681, two for #1682 and one for #1685; the #1683 and #1684 entries are gone (docs/contracts/layers.json, `allowlist.upward`).
 - `producerBarrel`: 7 producers importing the `ingest.ts` barrel;
 - `crossPackage`: `pr-verdict.ts` importing `@neat.is/action` (#1688).
 
