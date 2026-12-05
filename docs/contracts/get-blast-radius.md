@@ -10,29 +10,29 @@ enforcement: [lint, review]
 
 # `getBlastRadius` contract
 
-`getBlastRadius` answers "what breaks if this node changes, fails, or is removed?" That is the set of nodes that **depend on** the origin — its dependents — so the walk follows **inbound** edges. An edge `A ──depends-on──▶ B` means A breaks when B changes; the blast radius of B therefore reaches back along inbound edges to A and everything that transitively depends on A. `getBlastRadius` returns every such dependent with the shortest distance, the path, and the cascaded confidence of that path. Sibling contracts: [`traversal.md`](./traversal.md) (shared mechanics), [`get-root-cause.md`](./get-root-cause.md).
+`getBlastRadius` answers "what breaks if this node changes, fails, or is removed?" That is the set of nodes that **depend on** the origin (its dependents), so the walk follows **inbound** edges. An edge `A ──depends-on──▶ B` means A breaks when B changes; the blast radius of B therefore reaches back along inbound edges to A and everything that transitively depends on A. `getBlastRadius` returns every such dependent with the shortest distance, the path, and the cascaded confidence of that path. Sibling contracts: [`traversal.md`](./traversal.md) (shared mechanics), [`get-root-cause.md`](./get-root-cause.md).
 
-A database, a shared library, or a leaf utility is a pure sink — it has no outbound edges of its own, but plenty of things point at it. Walking inbound is what makes those nodes — exactly the ones you ask "what depends on this?" about — return their real dependents instead of an empty list.
+A database, a shared library, or a leaf utility is a pure sink: it has no outbound edges of its own, but plenty of things point at it. Walking inbound is what makes those nodes (exactly the ones you ask "what depends on this?" about) return their real dependents instead of an empty list.
 
 ## Direction (ADR-110)
 
-Blast radius is the **inbound-dependents** traversal ([ADR-110](../decisions.md#adr-110--blast-radius-is-the-inbound-dependents-traversal-supersedes-adr-038s-direction)). "What breaks if X changes?" is a question about the nodes that depend on X, so the walk runs inbound — a sink (a database, a shared lib, a config) has dependents pointing at it even when it has no outbound edges of its own, and those are exactly the nodes an agent asks "what depends on this?" about. Outbound-dependency enumeration — "what does X rely on?" — has its own home in `getTransitiveDependencies` / `get_dependencies`; blast radius is its mirror image. ADR-110 sets the direction; ADR-038's depth (10), positive-distance, per-path + cascaded-confidence, and schema validation all carry forward.
+Blast radius is the **inbound-dependents** traversal ([ADR-110](../decisions.md#adr-110--blast-radius-is-the-inbound-dependents-traversal-supersedes-adr-038s-direction)). "What breaks if X changes?" is a question about the nodes that depend on X, so the walk runs inbound. A sink (a database, a shared lib, a config) has dependents pointing at it even when it has no outbound edges of its own, and those are exactly the nodes an agent asks "what depends on this?" about. Outbound-dependency enumeration ("what does X rely on?") has its own home in `getTransitiveDependencies` / `get_dependencies`; blast radius is its mirror image. ADR-110 sets the direction; ADR-038's depth (10), positive-distance, per-path + cascaded-confidence, and schema validation all carry forward.
 
 ## Walk
 
-BFS from origin via `bestEdgeBySource` over each node's **inbound** edges per ADR-036 — for an inbound edge the neighbour is the edge's `source` (the dependent). Visits each reachable dependent once, recording the shortest distance from the origin. FRONTIER edges excluded. This is the same edge-selection and FRONTIER-termination machinery `getRootCause` already walks inbound with; blast radius differs only in that it enumerates every dependent rather than stopping at the first incompatibility.
+BFS from origin via `bestEdgeBySource` over each node's **inbound** edges per ADR-036: for an inbound edge the neighbour is the edge's `source` (the dependent). Visits each reachable dependent once, recording the shortest distance from the origin. FRONTIER edges excluded. This is the same edge-selection and FRONTIER-termination machinery `getRootCause` already walks inbound with; blast radius differs only in that it enumerates every dependent rather than stopping at the first incompatibility.
 
 ## Symbol dependents (ADR-158)
 
-The BFS is generic over ids, so `SymbolNode` dependents ride it with no traversal-code change — the same way file dependents already do (`file-awareness.md §3`). Walking inbound from a symbol enumerates its dependents across the symbol edges: `symbol ◀─CALLS─ caller` (a function that calls it), `symbol ◀─INHERITS─ subclass` / `symbol ◀─IMPLEMENTS─ implementor` (heritage), and `symbol ◀─CONTAINS─ file` — the file that owns an affected symbol is genuinely a dependent, so `CONTAINS` is kept inbound exactly as `file ◀─CONTAINS─ service` keeps the owning service in the radius. The runtime-reachable blast surface of a change falls out of this: among a symbol's dependents, the ones carrying an OBSERVED edge to an external-effect node (a database, an infra node, a frontier) are the symbols the change actually reaches at runtime. Every hop is provenance-tagged and confidence-cascaded; a symbol dependent reached across an OBSERVED edge reports `edgeProvenance: OBSERVED`, and `path` is a chain of `symbol:` ids. No symbol edge is rolled up into its owning file's — the dependent is reported at the grain it lives at.
+The BFS is generic over ids, so `SymbolNode` dependents ride it with no traversal-code change, the same way file dependents already do (`file-awareness.md §3`). Walking inbound from a symbol enumerates its dependents across the symbol edges: `symbol ◀─CALLS─ caller` (a function that calls it), `symbol ◀─INHERITS─ subclass` / `symbol ◀─IMPLEMENTS─ implementor` (heritage), and `symbol ◀─CONTAINS─ file`. The file that owns an affected symbol is genuinely a dependent, so `CONTAINS` is kept inbound exactly as `file ◀─CONTAINS─ service` keeps the owning service in the radius. The runtime-reachable blast surface of a change falls out of this: among a symbol's dependents, the ones carrying an OBSERVED edge to an external-effect node (a database, an infra node, a frontier) are the symbols the change actually reaches at runtime. Every hop is provenance-tagged and confidence-cascaded; a symbol dependent reached across an OBSERVED edge reports `edgeProvenance: OBSERVED`, and `path` is a chain of `symbol:` ids. No symbol edge is rolled up into its owning file's; the dependent is reported at the grain it lives at.
 
 ## Table foreign-key dependents (ADR-161)
 
-The same genericity puts the data axis in the radius. Walking inbound from a `infra:sql-table:<parent>` node crosses `parent ◀─REFERENCES─ child` (ADR-161) to enumerate the child tables whose foreign keys point at it — so "what breaks if I change the `users` table" now includes the tables that reference it, alongside the files that query it (`file ◀─CALLS─` at file grain). The FK edge is EXTRACTED, so a child reached that way reports `edgeProvenance: EXTRACTED`; nothing about admitting it changed the BFS, exactly as symbol dependents needed no change.
+The same genericity puts the data axis in the radius. Walking inbound from a `infra:sql-table:<parent>` node crosses `parent ◀─REFERENCES─ child` (ADR-161) to enumerate the child tables whose foreign keys point at it, so "what breaks if I change the `users` table" includes the tables that reference it, alongside the files that query it (`file ◀─CALLS─` at file grain). The FK edge is EXTRACTED, so a child reached that way reports `edgeProvenance: EXTRACTED`; nothing about admitting it changed the BFS, exactly as symbol dependents needed no change.
 
 ## Served interface (ADR-263)
 
-A caller's edge often lands on the interface a service serves rather than on the service. A gRPC client mints `caller ──CALLS──▶ grpc:<svc>/<method>`, and the owner holds that method through `owner ──CONTAINS──▶ method` ([`otel-ingest.md`](./otel-ingest.md) §gRPC). So from every node it visits, the walk also steps along that node's outbound `CONTAINS` to `GrpcMethodNode`, `RouteNode`, `GraphQLOperationNode`, `WebSocketChannelNode` and `ServerActionNode` targets. It picks the best edge per target, as the inbound step does, and goes on inbound from there. This is the one outbound step the walk takes. It reaches files and symbols no more than before.
+A caller's edge often lands on the interface a service serves rather than on the service. A gRPC client mints `caller ──CALLS──▶ grpc:<svc>/<method>`, and the owner holds that method through `owner ──CONTAINS──▶ method` ([`otel-ingest.md`](./otel-ingest.md) §gRPC). So from every node it visits, the walk also steps along that node's outbound `CONTAINS` to `GrpcMethodNode`, `RouteNode`, `GraphQLOperationNode`, `WebSocketChannelNode` and `ServerActionNode` targets (`servedSurface` in `traverse.ts`). It picks the best edge per target, as the inbound step does, and goes on inbound from there. This is the one outbound step the walk takes. It reaches files and symbols no more than before.
 
 The origin's own interface nodes are listed, since they break with it. A dependent's interface node is listed only when it lies on the path to a further dependent. The rest of a dependent's interface is not shown as breaking: geo failing does not list frontend's `/cinema`.
 
@@ -54,13 +54,13 @@ Each entry of `affectedNodes` carries:
 }
 ```
 
-Today only the first three fields exist. `path` and `confidence` are schema growth (issue #137); the BFS already tracks parents internally, so surfacing the path is wiring not new computation.
+`path` and `confidence` were schema growth (issue #137), surfaced from the BFS predecessor chain. `path` has at least two entries. The result also carries an optional `ref` block when the answer is read from a ref view (ADR-278, [`ref-views.md`](./ref-views.md) §5.3).
 
 ## Distance is positive (issue #138)
 
-`BlastRadiusAffectedNodeSchema.distance` is `z.number().int().positive()` — minimum 1. The origin itself is never in `affectedNodes`. Distance 0 has no meaning.
+`BlastRadiusAffectedNodeSchema.distance` is `z.number().int().positive()`: minimum 1. The origin itself is never in `affectedNodes`. Distance 0 has no meaning.
 
-This is technically a schema **shape** change (previously `nonnegative` allowed 0), but no production data emits `distance: 0` (the BFS at `traverse.ts:266` explicitly skips frame-0). So the migration is no-op. Persist.ts may not need a migration function; the v2→v3 bump shows up in the schema-snapshot diff.
+This is technically a schema **shape** change (previously `nonnegative` allowed 0), but no production data emits `distance: 0` (the BFS in `getBlastRadius` skips frame 0). So the migration is no-op. Persist.ts may not need a migration function; the v2→v3 bump shows up in the schema-snapshot diff.
 
 ## `totalAffected`
 
@@ -86,8 +86,8 @@ Never throws.
 
 ## What's not in scope
 
-- **Outbound (dependency) expansion.** Blast radius is dependent impact by definition. If you want the origin's own dependencies — what it relies on — that's `getTransitiveDependencies` / `get_dependencies`.
-- **Confidence-weighted shortest path.** Shortest by edge count is the v0.2.3 contract. Weighted-shortest is a v1.0 NeatScript concern.
+- **Outbound (dependency) expansion.** Blast radius is dependent impact by definition. If you want the origin's own dependencies (what it relies on), that's `getTransitiveDependencies` / `get_dependencies`.
+- **Confidence-weighted shortest path.** Shortest by edge count is the v0.2.3 contract. Weighted-shortest is a NeatScript concern.
 - **Pagination.** Today's MVP graphs are small enough to return the full list. Revisit if real codebase queries return >100 affected nodes.
 
 ## Schema-snapshot impact
@@ -98,18 +98,18 @@ Adding `path` and `confidence` to `BlastRadiusAffectedNodeSchema` is growth. The
 
 `contracts.test.ts` adds:
 
-- The existing `it.todo` for `BlastRadiusAffectedNode carries path and confidence` (#137) flips to a live assertion.
-- The existing `it.todo` for `BlastRadius distance schema rejects 0` (#138) flips to a live assertion.
-- The existing `it.todo` for schema validation (#139) flips to a live assertion.
-- A new live test asserting `path[0] === origin` and `path[path.length - 1] === affectedNode.nodeId` for every entry.
+- A live assertion that `BlastRadiusAffectedNode` carries path and confidence (#137).
+- A live assertion that the distance schema rejects 0 (#138).
+- A live assertion for schema validation (#139).
+- A live test asserting `path[0] === origin` and `path[path.length - 1] === affectedNode.nodeId` for every entry.
 - A live test that `totalAffected === affectedNodes.length`.
 - A live test that the origin itself is not in `affectedNodes`.
 - A live test that the blast radius of a sink (a database / shared leaf with inbound edges only) returns its dependents, not an empty list.
 - A live test (`blast-radius-served-surface.test.ts`) that a service's blast radius reaches a caller whose OBSERVED CALLS lands on the service's gRPC method, through that method, and leaves a dependent's unrelated routes out (ADR-263).
-- A live test that a SymbolNode blast radius returns its symbol dependents across CALLS / INHERITS edges (paths of `symbol:` ids), and that a blast radius from an external node crosses an OBSERVED edge onto the symbol that reaches it — the runtime-reachable blast surface, `edgeProvenance: OBSERVED` (ADR-158 §7).
+- A live test that a SymbolNode blast radius returns its symbol dependents across CALLS / INHERITS edges (paths of `symbol:` ids), and that a blast radius from an external node crosses an OBSERVED edge onto the symbol that reaches it: the runtime-reachable blast surface, `edgeProvenance: OBSERVED` (ADR-158 §7).
 
 ## Rationale
 
-Blast radius is the most-asked traversal query at the agent layer — "what breaks if I redeploy / refactor / drop this?" That question is about the origin's dependents, so the walk has to run inbound; an outbound walk answers a different question (what the origin depends on) and returns nothing for the sinks agents care about most. Surfacing `path` and `confidence` per affected node turns a list-of-nodes into a real explainability surface.
+Blast radius is the most-asked traversal query at the agent layer: "what breaks if I redeploy / refactor / drop this?" That question is about the origin's dependents, so the walk has to run inbound; an outbound walk answers a different question (what the origin depends on) and returns nothing for the sinks agents care about most. Surfacing `path` and `confidence` per affected node turns a list-of-nodes into a real explainability surface.
 
 Full rationale: [ADR-038](../decisions.md#adr-038--getblastradius-contract); the inbound-dependents direction is [ADR-110](../decisions.md#adr-110--blast-radius-is-the-inbound-dependents-traversal-supersedes-adr-038s-direction).
