@@ -2,7 +2,7 @@
 name: policy-tools
 description: Single MCP tool check_policies (covers state-read and dry-run). REST under /policies. MCP resource at neat://policies/violations.
 governs:
-  - "packages/mcp/src/tools/policy.ts"
+  - "packages/mcp/src/index.ts"
   - "packages/mcp/src/tools.ts"
   - "packages/mcp/src/resources.ts"
   - "packages/core/src/api.ts"
@@ -20,31 +20,30 @@ The fourth of four policy contracts. Sibling contracts: [`policy-schema.md`](./p
 check_policies({
   project?: string,
   scope?: 'all' | 'unresolved' | { policyId: string },
-  hypotheticalAction?:
-    | { kind: 'promote-frontier', frontierId: string }
-    | { kind: 'add-edge', source: string, target: string, edgeType: EdgeType, provenance: Provenance },
-  applicableTo?: string
+  hypotheticalAction?: { kind: 'promote-frontier' | 'add-edge', ... }
 })
 ```
 
-- **No `hypotheticalAction`** → returns current violations, read from the ledger through `GET /policies/violations`. `{ policyId }` narrows to one policy; `'unresolved'` is reserved and behaves like `'all'`.
-- **`hypotheticalAction` provided** → dry-run through `POST /policies/check`, returns violations that would result. Today the route evaluates the graph the request reads; it does not yet apply the action shape before evaluating.
-- **`applicableTo` provided** → the soft guardrail read ([`policies-soft-guardrail.md`](./policies-soft-guardrail.md)): the policies that govern that node, through `GET /policies/applicable`. It takes precedence over the other two modes and carries no verdict.
+- **No `hypotheticalAction`** → returns current violations.
+- **`hypotheticalAction` provided** → dry-run evaluation, returns violations that would result.
 
-The handler lives in `packages/mcp/src/tools/policy.ts`. The same module holds `policy_read` (#1694), which returns the authored `policy.json` through `GET /policies` and evaluates nothing.
+  On main, `POST /policies/check` evaluates the graph the request reads and does not apply the action (packages/core/src/api.ts:1689).
 
 The audit's two-tool split (`evaluate_policy` + `get_policy_violations`) is rejected per CLAUDE.md framing.
+
+On main, `check_policies` also takes `applicableTo` (the soft guardrail read), and a second tool, `policy_read`, returns the authored `policy.json` through `GET /policies` (packages/mcp/src/tools/policy.ts:214, packages/mcp/src/tools/policy.ts:221).
 
 ## REST endpoints under `/policies`
 
 | Path | Returns |
 |------|---------|
 | `GET /policies` | parsed `policy.json` |
-| `GET /policies/violations` | `{ violations }` from the ledger, `?severity=` and `?policyId=` filterable |
-| `GET /policies/applicable?node=` | `{ node, applicable }`, the policies that govern the node (soft guardrail) |
-| `POST /policies/check` | body `{ hypotheticalAction? }` → `{ allowed, violations }` (plus `hypotheticalAction` when given). Evaluates for one environment, the project's default (`env` on the response). Accepts `?ref=` ([`ref-views.md`](./ref-views.md) §6) |
+| `GET /policies/violations` | current violations, `?severity=` and `?policyId=` filterable |
+| `POST /policies/check` | dry-run; body `{ hypotheticalAction }` → `{ allowed, violations }` |
 
 The audit's `/policy/violations` (singular) is rejected. `/policies` is the resource root with `/violations` as a sub-resource.
+
+On main, `GET /policies/applicable?node=` also exists (packages/core/src/api.ts:1618), and `POST /policies/check` accepts `?ref=` and evaluates one environment, the project's default (packages/core/src/api.ts:1645).
 
 ## MCP resource
 
@@ -52,10 +51,10 @@ The audit's `/policy/violations` (singular) is rejected. `/policies` is the reso
 
 ## Three-part response format
 
-`check_policies` returns the format from [mcp-tools.md](./mcp-tools.md). Confidence `1.00` for confirmed violations; `0.7` for hypothetical-action results.
+`check_policies` returns the format from [mcp-tools.md](./mcp-tools.md). Confidence `1.00` for confirmed violations; lower for hypothetical-action results.
 
 ## Project scoping
 
-Routes dual-mount at `/policies` and `/projects/:project/policies` per ADR-026. The MCP tool calls the prefixed form when it has a project.
+Routes dual-mount at `/policies` and `/projects/:project/policies` per ADR-026.
 
 Full rationale: [ADR-045](../decisions.md#adr-045--policy-tool-surface-contract).

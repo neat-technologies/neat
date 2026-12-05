@@ -1,6 +1,6 @@
 ---
 name: policy-overlay
-description: The policy overlay (L1) is a graph of constraints over the NEAT graph (L2); a policy is a stored graph query in L2's own vocabulary, typed by a schema, with a vector index for fuzzy reach. The graph gates (deterministic subgraph match); vectors only resolve bindings upstream and never enforce. Retrieval is two-mode (fuzzy recall + graph worst-case), graph-only at the gate; policies reach agents via blast-radius injection. Local = graphology; hosted = pgvector + recursive CTEs.
+description: The policy overlay (L1) is a graph of constraints over the NEAT graph (L2) — a policy is a stored graph query in L2's own vocabulary, typed by a schema, with a vector index for fuzzy reach. The graph gates (deterministic subgraph match); vectors only resolve bindings upstream and never enforce. Retrieval is two-mode (fuzzy recall + graph worst-case), graph-only at the gate; policies reach agents via blast-radius injection. Local = graphology; hosted = pgvector + recursive CTEs.
 governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/divergences.ts"
@@ -16,11 +16,15 @@ The overlay is **L1**: a layer of constraints *over* the NEAT graph (**L2**). L1
 
 ## 1. Graph is the gate — a policy is a stored graph query
 
-A policy is a pattern in L2's own node/edge vocabulary: a forbidden or required subgraph (e.g. "no `CONNECTS_TO` from `region:frontend` to `type:database` except through `region:api`"). Evaluation is a **subgraph match** against L2: against current state (the flag path) or against the proposed `real ∪ delta` state (the gate path, ADR-093). The match is **deterministic**, composable (multi-hop is free), and the matched subgraph **is** the explanation. `divergences.ts` already evaluates the divergence types (`DivergenceTypeSchema`) as deterministic matches over the graph; ADR-095 makes user-authored policies the same kind of object.
+A policy is a pattern in L2's own node/edge vocabulary: a forbidden or required subgraph (e.g. "no `CONNECTS_TO` from `region:frontend` to `type:database` except through `region:api`"). Evaluation is a **subgraph match** against L2: against current state (the flag path) or against the proposed `real ∪ delta` state (the gate path, ADR-093). The match is **deterministic**, composable (multi-hop is free), and the matched subgraph **is** the explanation. `divergences.ts` already evaluates the five divergence types this way; ADR-095 makes user-authored policies the same kind of object.
+
+On main, `DivergenceTypeSchema` has ten divergence types (packages/types/src/divergence.ts:347).
 
 ## 2. Schema is the grammar
 
-A policy's well-formedness is typed: `action` (`log` / `alert` / `block`), severity, scope, provenance. This generalizes the flat six-type `policy.json` (ADR-042), which is the rigid per-type-dispatch special case; the constraint now lives *in* the policy as a pattern, and one matcher evaluates all of them.
+A policy's well-formedness, meaning `action` (`log` / `alert` / `block`), severity, scope and provenance, is typed. This generalizes the flat five-type `policy.json` (ADR-042), which is the rigid per-type-dispatch special case; the constraint now lives *in* the policy as a pattern, and one matcher evaluates all of them.
+
+On main, `PolicyRuleSchema` has six rule types (packages/types/src/policy.ts:122).
 
 ## 3. Vectors are reach — never the gate
 
@@ -50,6 +54,6 @@ Pure subgraph-existence covers relational / architectural constraints. Constrain
 
 ## Enforcement
 
-`enforcement: [review]` while contract-only; the kernel is unbuilt, so the active check is review. As the build lands it gains: **breaker** (the gate's propose→evaluate→allow/refuse behavior, driven end to end), **lint** (a `contracts.test.ts` assertion that no vector/similarity op appears in the evaluation path: the wall), and ultimately **policy** (NEAT enforcing this overlay over its own graph). Tagged per ADR-104.
+`enforcement: [review]` while contract-only: the kernel is unbuilt, so the active check is review. As the build lands it gains: **breaker** (the gate's propose→evaluate→allow/refuse behavior, driven end to end), **lint** (a `contracts.test.ts` assertion that no vector/similarity op appears in the evaluation path: the wall), and ultimately **policy** (NEAT enforcing this overlay over its own graph). Tagged per ADR-104.
 
 Full rationale: [ADR-105](../decisions.md#adr-105--the-policy-overlay-l1-graph-constraints-over-the-graph-vectors-for-reach-a-deterministic-gate).
