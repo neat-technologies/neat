@@ -13,24 +13,25 @@ Known vulnerabilities are public facts about packages. NEAT stores them once and
 
 ## 1. What a cached advisory holds
 
-A normalized OSV record (`Advisory` in `normalize.ts`, `FixDiff` in `fixdiff.ts`):
+A normalized OSV record:
 
 ```
 {
   id, aliases[], summary, details,
-  severity: { cvss?: string, label: 'critical'|'high'|'moderate'|'low'|'unknown' },
-  cwe[], published?, modified,
-  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[], importPaths?: string[] }],
+  severity: { cvss?: string, score?: number, label: 'critical'|'high'|'moderate'|'low'|'unknown' },
+  cwe[], published, modified,
+  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[] }],
   fixRefs[],
   fixCommits?: string[],   // GitHub commit URLs from any reference
-  fixDiff?: { from, to, changed: [{ symbol, file, kind, status, namedInAdvisory, inFixCommit? }], fixScope?: 'fix-commit' | 'release', fixCommits?: string[], preconditions?: { hunks: OptionGuard[][], defaults } }
+  fixDiff?: { from, to, changed: [{ symbol, file, kind, namedInAdvisory, inFixCommit? }], fixScope?: 'fix-commit' | 'release', fixCommits?: string[], preconditions?: { hunks: OptionGuard[][], defaults } }
 }
 ```
 
-- **Alias folding.** Records that alias each other (a GHSA and a PYSEC for the same issue) fold into one entry (`foldAliases`). The canonical id is the GHSA id when one exists, and the rest go to `aliases`. A surface never shows the same vulnerability twice.
-- `affected[].symbols` carries curated symbols where the source publishes them (vuln.go.dev's `ecosystem_specific.imports[].symbols` for Go). `affected[].importPaths` carries the import paths an entry names, symbols or not; for the Go standard library these are the packages a service must import for the advisory to concern it.
-- `changed[].status` is `modified`, `new` or `removed`.
+- **Alias folding.** Records that alias each other (a GHSA and a PYSEC for the same issue) fold into one entry. The canonical id is the GHSA id when one exists, and the rest go to `aliases`. A surface never shows the same vulnerability twice.
+- `affected[].symbols` carries curated symbols where the source publishes them (vuln.go.dev's `ecosystem_specific.imports[].symbols` for Go).
 - `fixDiff` is NEAT's own derived data (§4).
+
+On main, `severity` carries no `score`, `published` is optional, each `affected` entry may also carry `importPaths`, and each changed symbol carries a `status` (`modified` | `new` | `removed`) (packages/core/src/advisories/normalize.ts:25, packages/core/src/advisories/fixdiff.ts:24).
 
 ## 2. Where it comes from
 
@@ -40,23 +41,27 @@ NEAT checks three sources in order. The engine must work with only the local fal
 2. **OSV `querybatch`** (`https://api.osv.dev/v1/querybatch`), then `/v1/vulns/{id}` for full records. This sends the inventory's package names and versions to osv.dev. `neat doctor` says so in one line whenever this path is active.
 3. **The OSV bulk export** (`<ecosystem>/all.zip`), for offline or bench use.
 
-On main, one source is selected per environment rather than tried in order: the mirror when `NEAT_ADVISORIES_URL` is set, OSV otherwise, with no fallback from one to the other (`packages/core/src/advisories/source.ts:88`). The bulk export is not built (`source.ts:41`). The OSV disclosure line is printed by `neat doctor` (its `advisories` row) and by every `neat security` run (`advisoryDisclosure`).
+On main, one source is selected per environment rather than tried in order: the mirror when `NEAT_ADVISORIES_URL` is set, OSV otherwise, with no fallback between them (packages/core/src/advisories/source.ts:88). The bulk export is not built (source.ts:41). The OSV disclosure line is printed by `neat doctor` and by every `neat security` run (source.ts:55).
 
 `NEAT_ADVISORIES=off` disables all three. Surfaces then report "advisories disabled" rather than "no vulnerabilities".
 
-The local cache lives under `~/.neat/advisories/` (`<NEAT_HOME>/advisories/` when `NEAT_HOME` is set), one file per ecosystem, package and version, each stamped with when it was fetched (`fetchedAt`). The default refresh is 24 hours. A failed refresh keeps serving the last good snapshot, and says how old it is.
+The local cache lives under `~/.neat/advisories/`, keyed by ecosystem and package, with each entry stamped with when it was fetched. The default refresh is 24 hours. A failed refresh keeps serving the last good snapshot, and says how old it is.
+
+On main, the cache is under `<NEAT_HOME>/advisories/` when `NEAT_HOME` is set, with one file per ecosystem, package and version (packages/core/src/advisories/source.ts:95).
 
 ## 3. Matching is pure
 
-`matchAdvisories(inventory, snapshot) → AdvisoryMatch[]` (`match.ts`) is a pure function: no I/O, no clock, no mutation. The same inventory and the same snapshot always give the same matches.
+`matchAdvisories(inventory, snapshot) → Match[]` is a pure function: no I/O, no clock, no mutation. The same inventory and the same snapshot always give the same matches.
 
-- npm and Go: an explicit `affected[].versions` entry matches; otherwise `semver` over `SEMVER`- and `ECOSYSTEM`-type ranges.
-- PyPI: exact membership in `affected[].versions` when the record lists them, since PyPI records normally enumerate the affected versions. OSV PyPI ranges are `ECOSYSTEM`-type (PEP 440), which `semver` doesn't order correctly, so a record that gives only a range is evaluated with PEP 440 ordering (`pep440.ts`). Package names compare PEP 503-normalized.
+- npm and Go: `semver` over `SEMVER`-type ranges.
+- PyPI: exact membership in `affected[].versions`. OSV PyPI ranges are `ECOSYSTEM`-type (PEP 440), which `semver` doesn't order correctly, and PyPI records enumerate the affected versions.
+
+  On main, a PyPI record that lists no versions is matched against its range with PEP 440 ordering, and npm and Go also match an explicit `versions` entry (packages/core/src/advisories/match.ts:69).
 - Every match carries the snapshot's `asOf`, which reaches the security card.
 
 ## 4. The fix-diff
 
-For each (advisory, package) with a known fixed version, where some service's own (non-test) code imports the package, NEAT works out what the fix changed (`fixdiff.ts`, `release-fetch.ts`):
+For each (advisory, package) with a known fixed version, where some service's own (non-test) code imports the package, NEAT works out what the fix changed:
 
 1. `to` is the first fixed version. `from` is the release immediately before it in the registry's version list, inside the affected range.
 2. Fetch both releases from the registry (npm tarball, PyPI wheel with an sdist fallback, Go module zip) and read their package source into import-rooted paths: a wheel is already import-rooted, an sdist's `<name>-<version>/` wrapper and a `src/` layout are stripped, and the npm `package/` and Go `<module>@<version>/` prefixes are stripped, so a changed symbol's file lines up with the dependency's SymbolNode. Archives are read in memory, size- and time-bounded, and never executed.
@@ -67,15 +72,17 @@ For each (advisory, package) with a known fixed version, where some service's ow
 
    The patch fetch is the one allowance beyond the package registries: host `github.com`, path exactly `/<owner>/<repo>/commit/<hex sha>.patch`, no query, no credentials, no port, https only, redirects refused, the body capped at 4 MiB and time-bounded like every other fetch. The commit URL comes from the advisory, which the user already fetched, and names a public commit, so it discloses nothing about the project. A failed fetch falls open to `'release'`, and nothing in this step can remove the release fix-diff it narrows.
 
-7. **Read the option guards (ADR-292).** For an npm fix-diff scoped to a fix commit, each hunk of the commit's patch is placed in the vulnerable release (the fixed release for a pure addition), and the option conditions dominating its changed rows are read (`option-guards.ts`): one conjunction per hunk, `{ key, test: truthy | falsy | equals | notEquals }`, plus the library's defaults for those keys (`'?'` where a default isn't a literal). The result is `preconditions`. When no hunk can be placed and parsed, it is absent and the fix-diff unchanged. A hunk that adds code but can't be placed in either release counts as ungated, as does every hunk past the first 40. A pure deletion of code neither release carries is skipped, since the installed version doesn't run it.
+7. **Read the option guards (ADR-292).** For an npm fix-diff scoped to a fix commit, each hunk of the commit's patch is placed in the vulnerable release (the fixed release for a pure addition) and the option conditions dominating its changed rows are read: one conjunction per hunk, `{ key, test: truthy | falsy | equals | notEquals }`, plus the library's defaults for those keys (`'?'` where a default isn't a literal). The result is `preconditions`. When no hunk can be placed and parsed, it is absent and the fix-diff unchanged. A hunk that adds code but can't be placed in either release counts as ungated, as does every hunk past the first 40; a pure deletion of code neither release carries is skipped, since the installed version doesn't run it.
 
-- **Transient misses aren't cached.** When the release fetch itself fails in a way the next attempt may not (a network error, a timeout, HTTP 429 or a 5xx), the cache entry is written as `fixDiffsSkipped`, so the next read builds the fix-diff again rather than serving package grain for the rest of the refresh interval. A final miss (no fixed version, no release pair, a 404, an archive that can't be read) is cached as before.
+- **Transient misses aren't cached.** When the release fetch itself fails in a way the next attempt may not (a network error, a timeout, HTTP 429 or a 5xx), the cache entry is written as `fixDiffsSkipped`, so the next read builds the fix-diff again rather than serving package grain for the rest of the TTL. A final miss (no fixed version, no release pair, a 404, an archive that can't be read) is cached as before.
 
-The fix-diff is computed once per advisory and package and shared through the cache like the advisory itself. It is deterministic: the same two releases always give the same set.
+The fix-diff is computed once per (advisory, package, from, to) and shared through the cache like the advisory itself. It is deterministic: the same two releases always give the same set.
 
-- **Only for imported packages.** A fix-diff only serves a finding that's `imported` or above. One that stops at the lockfile (`present`) never walks into the package, whatever the fix changed. So a refresh builds fix-diffs for imported packages only, and a cache entry written without them says so (`fixDiffsSkipped`). When the package is imported later, the next read builds them from the cached advisories without asking the source again. An entry that doesn't say so had its fix-diffs built.
+- **Only for imported packages.** A fix-diff only serves a finding that's `imported` or above: one that stops at the lockfile (`present`) never walks into the package, whatever the fix changed. So a refresh builds fix-diffs for imported packages only, and a cache entry written without them says so (`fixDiffsSkipped`). When the package is imported later, the next read builds them from the cached advisories, without asking the source again. An entry that doesn't say so had its fix-diffs built.
 - **Several advisories in one release.** When one release fixes several advisories, they share a changed set. Each advisory's card then says "changed in the fix release", never "the vulnerable function".
-- **No fix-diff.** With no fixed version, or a release that can't be extracted, the advisory has no fixDiff, and findings fall back to package grain (security-card.md §3). The Go standard library has no module release to fetch, so its advisories never get one.
+- **No fix-diff.** With no fixed version, or a release that can't be extracted, the advisory has no fixDiff, and findings fall back to package grain (security-card.md §3).
+
+  On main, the Go standard library never gets a fix-diff, since it has no module release to fetch (packages/core/src/advisories/release-fetch.ts:420).
 - **Curated symbols.** Where they exist (Go), they are used as-is. The fix-diff is computed alongside them as a cross-check.
 
 ## 5. Never in a tenant graph
