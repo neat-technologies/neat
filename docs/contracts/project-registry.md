@@ -16,7 +16,7 @@ One of the distribution-layer contracts. Sibling contracts: [`init.md`](./init.m
 
 The registry is what makes the daemon possible. Without a machine-level "what projects has the user registered," the daemon has nothing to watch.
 
-## Single source of truth: an index, not the identity
+## Single source of truth — an index, not the identity
 
 `~/.neat/registry.json`: per-user, machine-local. Not synced. Not version-controlled. Since [ADR-273](../decisions.md#adr-273--a-projects-identity-is-committed-in-the-repo-and-its-locality-is-a-per-project-binding) the registry is an **index**: a project's identity lives in its own committed `<repo>/.neat/project.json` ([`project-identity.md`](./project-identity.md)), and the registry records where this machine has seen each one. Losing the file costs nothing that can't be rebuilt: every index read (`neat list` / `neat ps`, through `readRegistryIndex`) rebuilds it, re-reading `.neat/project.json` and `.neat/binding.json` at every known path.
 

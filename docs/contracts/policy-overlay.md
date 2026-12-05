@@ -14,7 +14,7 @@ enforcement: [review]
 
 The overlay is **L1**: a layer of constraints *over* the NEAT graph (**L2**). L1 is built with L2's own recipe (graph + schema + vectors) but its content is constraints over L2, not facts about the world.
 
-## 1. Graph is the gate: a policy is a stored graph query
+## 1. Graph is the gate — a policy is a stored graph query
 
 A policy is a pattern in L2's own node/edge vocabulary: a forbidden or required subgraph (e.g. "no `CONNECTS_TO` from `region:frontend` to `type:database` except through `region:api`"). Evaluation is a **subgraph match** against L2: against current state (the flag path) or against the proposed `real ∪ delta` state (the gate path, ADR-093). The match is **deterministic**, composable (multi-hop is free), and the matched subgraph **is** the explanation. `divergences.ts` already evaluates the divergence types (`DivergenceTypeSchema`) as deterministic matches over the graph; ADR-095 makes user-authored policies the same kind of object.
 
@@ -22,7 +22,7 @@ A policy is a pattern in L2's own node/edge vocabulary: a forbidden or required 
 
 A policy's well-formedness is typed: `action` (`log` / `alert` / `block`), severity, scope, provenance. This generalizes the flat six-type `policy.json` (ADR-042), which is the rigid per-type-dispatch special case; the constraint now lives *in* the policy as a pattern, and one matcher evaluates all of them.
 
-## 3. Vectors are reach, never the gate
+## 3. Vectors are reach — never the gate
 
 The vector index resolves **fuzzy** predicates → concrete L2 ids ("billing data" → node ids), classifies novel / FRONTIER nodes (ADR-094), and powers policy discovery. It runs **strictly upstream** of the gate and its output is **frozen into the policy before evaluation**. A constraint never fires on a similarity threshold. This is the wall: **graph gates, vectors reach**; determinism end to end (NEAT's load-bearing word).
 

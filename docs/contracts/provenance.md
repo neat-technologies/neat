@@ -24,7 +24,7 @@ The provenance value determines:
 3. The set of required fields on the edge (`lastObserved`, `callCount`, `confidence`, `evidence`).
 4. The lifecycle rules: when the edge can transition or be retired.
 
-A fifth value, `FRONTIER`, is the **staged tense** (ADR-094 / ADR-226): not *how an edge was learned* but a relationship NEAT reached toward and cannot see yet, or one a change *intends* and has not enacted. The hang sensor stages the first kind through `stageFrontierEdge` (`ingest/frontier.ts`); the second is the kernel proposal path's alone. A span or a parsed call is never staged as FRONTIER. Detailed in [FRONTIER provenance](#frontier-provenance-adr-094--adr-226) below.
+A fifth value, `FRONTIER`, is the **staged tense** (ADR-094 / ADR-226): not *how an edge was learned* but a relationship NEAT reached toward and cannot see yet, or one a change *intends* and has not enacted. The hang sensor stages the first kind through `stageFrontierEdge` (`ingest/frontier.ts`); the second is the kernel proposal path's alone. A span or a parsed call is never staged as FRONTIER. Detailed in [FRONTIER provenance](#frontier-provenance--the-surface-tense-what-sits-outside-the-settled-graph-adr-094--adr-226) below.
 
 ## Edge id helpers
 
@@ -67,7 +67,7 @@ Hand-rolled template literals like `` `${type}:OBSERVED:${source}->${target}` ``
 
 STALE never appears in an edge id. STALE is a transition of an existing OBSERVED edge (ADR-024), not a creation pattern. The id stays at the OBSERVED id (environment segment included) after the transition; only the `provenance` attribute changes.
 
-A `frontierEdgeId` helper exists for staged surfaces (ADR-094 / ADR-226, see [FRONTIER provenance](#frontier-provenance-adr-094--adr-226)). It is distinct from edges *to* a FrontierNode, which use the provenance-appropriate helper (`observedEdgeId` for span-derived edges, etc.) with the FrontierNode id as the target. A FrontierNode endpoint does not make an edge FRONTIER-provenance.
+A `frontierEdgeId` helper exists for staged surfaces (ADR-094 / ADR-226, see [FRONTIER provenance](#frontier-provenance--the-surface-tense-what-sits-outside-the-settled-graph-adr-094--adr-226)). It is distinct from edges *to* a FrontierNode, which use the provenance-appropriate helper (`observedEdgeId` for span-derived edges, etc.) with the FrontierNode id as the target. A FrontierNode endpoint does not make an edge FRONTIER-provenance.
 
 ## Wire format (locked)
 
@@ -87,7 +87,7 @@ OBSERVED and EXTRACTED edges between the same node pair coexist as **separate ed
 
 This is intentional. The gap between declared intent (EXTRACTED) and observed reality (OBSERVED) is the load-bearing fact NEAT exists to surface (ADR-027). Stomping one with the other erases the gap.
 
-## Provenance ranking: `PROV_RANK`
+## Provenance ranking — `PROV_RANK`
 
 The canonical priority used by traversal and any consumer that needs to pick a single edge between two nodes when multiple provenance variants exist:
 
@@ -104,11 +104,11 @@ Frozen object with four entries. Consumers import it; nobody re-defines it local
 
 Per ADR-068, the rank covers exactly the four **settled** provenance values. FRONTIER is not ranked: a staged surface is not part of the settled graph (see below). Where traversal compares a FRONTIER edge it ranks it `-1`, below STALE (`traverse.ts`). Node-type gating (e.g. "stop at FrontierNodes" per [contracts.md Rule 3](../contracts.md#3-frontier-edges-are-not-traversed)) is enforced at the node level by traversal, independent of edge rank.
 
-## Provenance at attribute grain: columns (ADR-157)
+## Provenance at attribute grain — columns (ADR-157)
 
 Provenance is not only an edge property. A column NEAT knows about is a provenanced **attribute** on the table node it belongs to, never its own node: `columns: { name, provenances, confidence }[]` on the `sql-table` / `supabase-table` InfraNode (ADR-157 §1, [schema.md](./schema.md)). `provenances` is a deduped set of the same four settled values read one grain finer: a column carries `OBSERVED` once a production `db.statement` touches it, `EXTRACTED` once a schema/ORM declares it. A column records **both sides independently** (a declared column production also touches carries `[EXTRACTED, OBSERVED]`, not one clobbering the other) because column drift (ADR-157 §4) is exactly the question of which columns are declared-only, observed-only, or both, and a single scalar could not answer it. `PROV_RANK` (OBSERVED > EXTRACTED) still ranks the set where a surface needs one headline provenance; `confidence` is the strongest evidence's grade, in `[0, 1]`, on the same tiers ADR-066 locks. A column recovered from a real statement is a direct, unambiguous observation (the name is literally in the text, and the parser degrades rather than guess), so it lands high but not at the `1.0` an edge earns only from strong recent traffic (per-column volume grading is a future refinement). Both reads fold through the shared `foldColumns` primitive in `columns.ts`, so a name is never duplicated. The OBSERVED read is `mergeObservedColumns` (`ingest/table-column.ts`, re-exported from `ingest.ts`), called by OTel ingest (`ingest/database.ts`) and the connector mint path. The EXTRACTED read folds in the extractors that recover columns (`extract/calls/index.ts`, `extract/zod-shapes.ts`); `mergeDeclaredColumns` in `ingest/table-column.ts` is the ingest-side twin. Each side writes its own provenance, per the lifecycle authority (ADR-030).
 
-## FRONTIER provenance (ADR-094 / ADR-226)
+## FRONTIER provenance — the surface tense: what sits outside the settled graph (ADR-094 / ADR-226)
 
 The fifth provenance value, `FRONTIER`, is the label for **what sits outside the settled graph**: a real, persisted edge (a *surface*) that is not part of the settled four. It faces two ways (ADR-226):
 - the **unobservable present**: a relationship NEAT reached toward but cannot yet see, such as a hop whose far end **hung** and exported no span ("OTel into the universe"), or an external API beyond its instrumentation;

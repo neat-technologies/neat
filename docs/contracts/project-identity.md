@@ -17,7 +17,7 @@ enforcement: [lint, review]
 
 Sibling contracts: [`project-registry.md`](./project-registry.md) (the machine index), [`init.md`](./init.md) (where identity is minted), [`client-profiles.md`](./client-profiles.md) (credentials and the address book), [`connector-config.md`](./connector-config.md) (project-scoped connectors), [`daemon.md`](./daemon.md).
 
-## 1. `<repo>/.neat/project.json`: committed identity
+## 1. `<repo>/.neat/project.json` — committed identity
 
 ```json
 { "schemaVersion": 1, "projectId": "prj_01JB6K3Z8Q9W2N4R5T7V8X0Y1A", "name": "newdryve" }
@@ -28,7 +28,7 @@ Sibling contracts: [`project-registry.md`](./project-registry.md) (the machine i
 - The file is meant to be committed. It carries no secret and no machine-specific value.
 - A `schemaVersion` NEAT doesn't know is an error naming the file, never a guess.
 
-## 2. `<repo>/.neat/binding.json`: gitignored, per machine
+## 2. `<repo>/.neat/binding.json` — gitignored, per machine
 
 ```json
 { "schemaVersion": 1, "binding": "local" }
@@ -46,7 +46,7 @@ Sibling contracts: [`project-registry.md`](./project-registry.md) (the machine i
 
 `.neat/` holds a project's NEAT files. The ones this contract defines are `project.json` (committed), `binding.json` (gitignored) and, per [`connector-config.md`](./connector-config.md), `connectors.json`. The set is **not closed**: other per-project files may sit beside them, committed or not, under their own contracts, and a reader ignores files it doesn't know. `recon.yml` is reserved for NEAT Recon's committed gate policy (proposed, R-R.4). A new file's commit status is decided by its own contract and, when gitignored, added to `.neat/.gitignore`.
 
-## 3. Resolution: one algorithm for every surface
+## 3. Resolution — one algorithm for every surface
 
 Every CLI command, the MCP server, and any other client resolve their target project in this order, stopping at the first that answers:
 
@@ -62,12 +62,12 @@ Every CLI command, the MCP server, and any other client resolve their target pro
 
 **The global active profile is not a routing input.** `neat login` / `logout` manage credentials (client-profiles.md §4); being logged in changes nothing about where a local-bound project's commands go. The level-4b "sole running daemon" shortcut (ADR-259) is retired with it: a command run outside any project errors at level 5 and names the running daemons, rather than quietly picking one.
 
-## 4. Routing: by the resolved project's binding
+## 4. Routing — by the resolved project's binding
 
 - **`local`** → this machine's daemon for the `projectId`: its discovery record `~/.neat/daemons/<projectId>.json` (daemon.md). A live record is matched by `projectId`, then by project path, then (for a legacy project) by name. No running daemon is an error naming how to start it (`neat up`), never a silent loopback.
 - **`hosted`** → the endpoint and bearer for `(org, projectId)` from the account's credentials (client-profiles.md §4). Until the control plane registers hosted projects (Phase 1, `neat project promote`), a hosted binding resolves through the profile store entry for that `org`; with none, it is an error naming `neat login`.
 
-## 5. Honest routing: local-only commands on a hosted binding fail
+## 5. Honest routing — local-only commands on a hosted binding fail
 
 Commands that act on this machine (`neat up`, `neat watch`, the bare-`<path>` orchestrator, the SDK installers' daemon wiring) are local-only (client-profiles.md §5). On a project whose binding is `hosted` they **exit non-zero** with:
 
@@ -75,7 +75,7 @@ Commands that act on this machine (`neat up`, `neat watch`, the bare-`<path>` or
 
 They never print a ready line, never start a local daemon for a hosted project, and never fall through to a remote endpoint.
 
-## 6. The binding header: every answer says what it talked to
+## 6. The binding header — every answer says what it talked to
 
 Every daemon response, every MCP tool result and tool error, the MCP `neat://status` resource, and every CLI read verb's output carry one line:
 

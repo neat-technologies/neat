@@ -20,7 +20,7 @@ What the code does today: `selectApplicablePolicies(graph, policies, nodeId)` in
 
 `matchPolicyToNode` (the per-policy match inside `selectApplicablePolicies`) has one case per rule type, and its `switch` is exhaustive: a new rule type forces a new case at compile time. The `field-guard` rule (ADR-169) matches as a **subject** on the one node it governs: a node whose `type` (and, when the rule narrows it, whose `kind`) is the rule's declared subject. Because the rule reads two attribute sets on that single node, it has no region hop to surface: subject-only.
 
-## 2. Delivery: the MCP read surface + a memory hook
+## 2. Delivery — the MCP read surface + a memory hook
 
 - **MCP read surface.** `check_policies` with `applicableTo: <nodeId>` ([`policy-tools.md`](./policy-tools.md), ADR-045) returns the **applicable** policies for the agent's context, through REST `GET /policies/applicable?node=`. This is the soft guardrail's read path. Same tool, used to inform. The incident card carries the same selection as its governing policies.
 - **Memory/context hook.** The applicable set is delivered as a hook at the top of the agent's working context ("a hook to the top of agent memory"), so the rules ride along as the agent works.
