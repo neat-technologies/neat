@@ -202,7 +202,7 @@ export function buildSecurityCard(
     const only = goos.join(', ')
     if (!target) {
       platform = { goos }
-      limits.push(`The advisory applies only on ${only}. NEAT could not tell which OS ${serviceName} builds for (no Dockerfile in its directory), so the finding counts.`)
+      limits.push(`The advisory applies only on ${only}. NEAT could not tell which OS ${serviceName} builds for (no Dockerfile in its directory, or an image it can't read, such as a build arg), so the finding counts.`)
     } else {
       const applies = goos.includes(target.os)
       platform = { goos, target, applies }
@@ -315,16 +315,29 @@ const WINDOWS_IMAGE = /windows|nanoserver|servercore/i
 function serviceTargetOs(graph: NeatGraph, serviceName: string): { os: string; image: string } | null {
   const dockerfile = fileId(serviceName, 'Dockerfile')
   if (!graph.hasNode(dockerfile)) return null
-  const found: Array<{ os: string; image: string }> = []
+  const found: Array<{ os: string | null; image: string }> = []
   graph.forEachOutEdge(dockerfile, (_id, attrs, _source, target) => {
     const e = attrs as GraphEdge
     if (e.type !== EdgeType.RUNS_ON) return
     const image = parseInfraId(target)
     if (image?.kind !== 'container-image') return
-    found.push({ os: WINDOWS_IMAGE.test(image.name) ? 'windows' : 'linux', image: image.name })
+    found.push({ os: imageOs(image.name), image: image.name })
   })
-  if (found.length === 0 || found.some((f) => f.os !== found[0]!.os)) return null
-  return found[0]!
+  if (found.length === 0 || found.some((f) => f.os === null || f.os !== found[0]!.os)) return null
+  return found[0] as { os: string; image: string }
+}
+
+// The OS an image name says, or null when the name can't be read. A build arg
+// (`FROM ${BASE}`) could be any image. The Dockerfile reader records the first word
+// after FROM, so `FROM --platform=... img` arrives as the flag: a literal platform
+// names its OS, and an arg (`$BUILDPLATFORM`) can't be read. When in doubt the card
+// counts.
+function imageOs(name: string): string | null {
+  if (name.includes('$')) return null
+  const platform = /^--platform=([a-z0-9]+)\//i.exec(name)
+  if (platform) return platform[1]!.toLowerCase() === 'windows' ? 'windows' : platform[1]!.toLowerCase() === 'linux' ? 'linux' : null
+  if (name.startsWith('-')) return null
+  return WINDOWS_IMAGE.test(name) ? 'windows' : 'linux'
 }
 
 // A first-party symbol of this service calling a stdlib function the advisory names:

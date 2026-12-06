@@ -15,6 +15,7 @@ import { getBlastRadius, getRootCause, getTransitiveDependencies } from '../src/
 import { buildFixDiffOutcome } from '../src/advisories/release-fetch.js'
 import { goStdlibPackageName } from '../src/extract/dependency-symbols/go-calls-into.js'
 import { normalizeOsv } from '../src/advisories/normalize.js'
+import { vulnerabilityCandidates } from '../src/findings-ledger.js'
 import { resolveHangHop } from '../src/traverse.js'
 
 // ADR-290 decision 6: the Go standard library is inventoried as OSV's `stdlib`, at the
@@ -318,6 +319,25 @@ describe('an advisory limited to some operating systems (security-card.md §2e)'
     expect(card.reachability.platform).toEqual({ goos: ['windows'] })
     expect(card.headline).toContain('the advisory applies only on windows')
     expect(card.reachability.limits.join(' ')).toContain('could not tell which OS shop builds for')
+  })
+
+  it("counts when the Dockerfile's image is a build arg NEAT can't read", async () => {
+    const g = await shop({ Dockerfile: 'ARG BASE=mcr.microsoft.com/windows/nanoserver:ltsc2022\nFROM ${BASE}\n' })
+    const card = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    expect(card.reachability.platform).toEqual({ goos: ['windows'] })
+    expect(card.reachability.limits.join(' ')).toContain('could not tell which OS shop builds for')
+    const flag = await shop({ Dockerfile: 'FROM --platform=$BUILDPLATFORM golang:1.22\n' })
+    expect(buildSecurityCard(flag, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!.reachability.platform).toEqual({ goos: ['windows'] })
+  })
+
+  it('is never a finding when the advisory does not apply to the OS the service builds for', async () => {
+    const g = await shop({ Dockerfile: 'FROM gcr.io/distroless/base\n' })
+    const off = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    const on = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['linux']), serviceId('shop'))!
+    expect(off.reachability.platform?.applies).toBe(false)
+    expect(on.reachability.platform?.applies).toBe(true)
+    expect(vulnerabilityCandidates({ findings: [off] })).toEqual([])
+    expect(vulnerabilityCandidates({ findings: [on] })).toHaveLength(1)
   })
 
   it('names the stdlib function a call reaches in the headline', async () => {
