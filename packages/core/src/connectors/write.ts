@@ -22,7 +22,7 @@
 // The poll path (connectors/index.ts, every provider's client) stays read-only.
 // A write from the poll path would skip the gate.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { NoRegressionGateVerdict } from '@neat.is/types'
 import { redactSecretValues } from '../credential-scrub.js'
 import { appendLedgerRecords } from '../ledger-write.js'
@@ -44,6 +44,10 @@ export interface ConnectorWriteRequest {
   summary: string
   // The body the writer sends. Never recorded.
   payload: unknown
+  // The graph node ids the write changes, as the provider's staging resolved them. They
+  // go in the write record, and the graph marks each one with the write's id (ADR-295
+  // decision 8, connectors.md section 11).
+  nodes?: string[]
 }
 
 /**
@@ -79,12 +83,16 @@ export type ConnectorWriteOutcome = 'written' | 'refused' | 'failed'
 
 /** One line of the write log. No payload, no credential. */
 export interface ConnectorWriteRecord {
+  // A fresh id per attempt. A written write's id is what the graph marks its nodes with.
+  id: string
   at: string
   provider: string
   connectorId: string
   operation: string
   target: string
   summary: string
+  // The graph node ids the write changes (empty when the request named none).
+  nodes: string[]
   outcome: ConnectorWriteOutcome
   // Why a write was refused or failed. Secret-free.
   reason?: string
@@ -136,12 +144,14 @@ function makeRecord(
   reason?: string,
 ): ConnectorWriteRecord {
   return {
+    id: randomUUID(),
     at: new Date().toISOString(),
     provider: request.provider,
     connectorId: request.connectorId,
     operation: request.operation,
     target: redactSecretValues(request.target),
     summary: redactSecretValues(request.summary),
+    nodes: [...(request.nodes ?? [])],
     outcome,
     ...(reason ? { reason: sanitizePollError(redactSecretValues(reason)) } : {}),
     verdict: verdictSummary(verdict),

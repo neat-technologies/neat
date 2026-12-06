@@ -72,6 +72,7 @@ function request(payload: unknown = { properties: { lifecyclestage: 'payload-mar
     target: 'hubspot:contacts:123:lifecyclestage',
     summary: 'Set lifecyclestage to customer',
     payload,
+    nodes: ['infra:hubspot-object:contacts'],
   }
 }
 
@@ -204,6 +205,16 @@ describe('gated connector writes (ADR-295)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('a write record carries its own id and the nodes the write changes, for the graph mark', async () => {
+    const rec = recorder()
+    await runGatedConnectorWrite({ ...base, request: request(), gate: async () => verdict(true), recorder: rec.fn })
+    await runGatedConnectorWrite({ ...base, request: request(), gate: async () => verdict(true), recorder: rec.fn })
+    expect(rec.records.map((r) => r.outcome)).toEqual(['written', 'written'])
+    expect(rec.records[0]?.nodes).toEqual(['infra:hubspot-object:contacts'])
+    expect(rec.records[0]?.id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(rec.records[0]?.id).not.toBe(rec.records[1]?.id)
   })
 
   it('a provider failure is recorded as failed and not retried', async () => {
