@@ -1,4 +1,4 @@
-# e2e/phase0 — the Phase 0 acceptance gate
+# e2e/phase0, the Phase 0 acceptance gate
 
 The project-model rebuild (ADR-273, [docs/contracts/project-identity.md](../../docs/contracts/project-identity.md)) is done when the Newdryve install roadbumps are gone. This harness states each one as an assertion against a local build: what a user types, and what NEAT must and must not say back.
 

@@ -40,6 +40,9 @@ and an exact commit match before model spend. A missing entry, an empty list,
 or an older daemon without the field is unverified. One repository's status
 never stands in for another's.
 
+On main, a `ready` entry on a ref view's own entry may also carry `state`
+(`commit` or `worktree`) and `dirtyDigest` (packages/types/src/responses.ts:201).
+
 Evidence lives in memory per graph, outside node/edge attributes and snapshots.
 Restarted or loaded graphs begin with an empty list. Clone URLs, credentials,
 source, paths, prompts, test output and error messages never enter this field.

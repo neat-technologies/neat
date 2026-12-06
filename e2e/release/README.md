@@ -1,4 +1,4 @@
-# e2e/release — is main releasable?
+# e2e/release, is main releasable?
 
 Proves the **artifact**, not the source tree: packs every publishable package from the current build, installs the tarballs together into an empty directory the way a user's `npm i` would (install scripts on, so tree-sitter and other native modules build for that Node), and runs [`e2e/phase0`](../phase0/README.md) against the installed `neat` / `neat-mcp`. Nothing is published.
 

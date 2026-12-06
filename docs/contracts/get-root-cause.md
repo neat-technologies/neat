@@ -29,6 +29,8 @@ enforcement: [lint, review]
 
 The dispatch lives in a `rootCauseShapes` table keyed by `NodeType`. Adding a new shape is one entry, not a code restructure.
 
+On main, the dispatch is `rootCauseShapeFor(type)`, a switch (`packages/core/src/traverse.ts:495`).
+
 The `SymbolNode` shape (ADR-158 §7) is the file shape one grain finer: a failure can surface on a symbol (the function that holds the failing edge), but the incompatibility, if any, is still a property of the service that owns the symbol's declared dependencies. The shape resolves the origin up the inbound CONTAINS chain — `symbol ◀─CONTAINS─ file ◀─CONTAINS─ service` (`file-awareness.md §3`) — and runs the service shape against the resolved carrier. The symbol stays the origin on `traversalPath`; the service is only the named carrier, exactly as a `FileNode` origin resolves through one CONTAINS hop.
 
 Issue #123.
@@ -65,6 +67,8 @@ The single verdict above is the **seed**, not the last word. `getRootCause` clas
 
 **Classification.** `primary-failure` — the node emits errors of its own and is not merely drowning in load. `symptom-only` — errors arrive from callers but none originate here, or the node is stale/saturated and absorbs at least as much failure as it emits. `unrelated` — no failure signal touches it.
 
+On main, `NodeClassificationSchema` also has `unreachable` (`packages/types/src/results.ts:57`).
+
 **The victim → load-origin move.** When the seed is a **saturated/stale victim** — errors arrive, it emits no more than it receives, and it has gone STALE or crossed the absolute saturation p95 (`SATURATION_P95_MS`, a hardcoded contract constant like `ROOT_CAUSE_MAX_DEPTH`) — navigation does **not** name it. It classifies the seed `symptom-only` and walks **up** (the `get_blast_radius` inbound direction, ADR-110) to the **load origin**: the pure source (nothing observed drives it) that itself drives the most outbound volume, selected by graph shape and never by a provider/service name (traversal.md agnosticity). That origin becomes `candidates[0]` and `rootCauseNode`, and `traversalPath` retraces up to it so the invariant (path ends at `rootCauseNode`) holds. A live-throwing culprit — an incident of its own, not stale, not saturated — is **not** a victim and stays the named cause, so the cross-service (#589) and in-process (#584) verdicts are unchanged.
 
 **A traffic source is never the load origin (ADR-264).** The candidate set for the origin excludes a traffic source: a service no runtime edge calls, that consumes from no queue, and whose errors are all on its own outbound calls (at least as many outbound errors as incidents of its own). That is a load generator, a synthetic client, or an entry point whose callers are not instrumented. The predicate is `traffic-source.ts`, the same one the incident lead reads, so the two never disagree on what a client is. A pure source that is a service still wins as before. When no such service exists but a client drives the subgraph, the services between the client and the victim are relaying its traffic, so none of them is the origin either. The verdict then says the load comes from a client and points at what its failing calls hit: the seed when the client calls it, else the callee it fails against most. That node is `candidates[0]`, `primary-failure`, OBSERVED, with confidence at most 0.4. Its reason names the client, its outbound volume, the error count on that edge and the edge's last error. Its fix asks why that node fails the client's calls, and never says to throttle the client. With no source of either kind, the highest-volume feeder stands as before.
@@ -88,9 +92,13 @@ When the log names none of them, the seed stays `primary-failure` and its reason
 
 **`Expand(node, up | down)`** — one bidirectional neighbourhood step. `up` walks inbound (callers/dependents, `bestEdgeBySource`), `down` walks outbound (callees/dependencies, `bestEdgeByTarget`), over the depth-bounded PROV_RANK-best primitives `traversal.md` governs. Returns the stepped node's own classification + context and its immediate runtime neighbours' (CONTAINS ownership excluded).
 
+On main, the functions are `expandNode` and `relate` (`packages/core/src/traverse.ts:1730`, `packages/core/src/traverse.ts:1777`).
+
 **`Relate(a, b)`** — pairwise directed link-confirmation. Searches both ways, labels the direction found (`a->b` / `b->a`, preferring cause→symptom), and returns each path with per-hop `provenance` + `grain` and a first-class **`carriesSignal`** — whether `errorCount` / `latencyMs` / `anomalous` runs end to end, i.e. whether the path carries the failure it is hypothesised to explain. It returns the finest path the real edges give and **flags `grainGap`** when only a coarser link is in evidence rather than synthesising a finer one (file-awareness.md §6). No path within `maxDepth` → `related: false` labelled **"no path within N hops,"** never "unrelated" — a depth-bounded absence is not proven independence.
 
 **Non-breaking rollout.** The navigation shape is additive schema growth (ADR-031): the legacy verdict fields stay populated for one deprecation cycle, so every audited consumer (the MCP `get_root_cause` tool, the REST route, the web Inspector, the CLI) keeps working unchanged. `NEAT_RCA_NAVIGATION=0` (or `opts.navigation === false`) returns the pre-navigation single verdict verbatim — the escape hatch for the cycle. The verdict fields are removed only in a later change once consumers have moved.
+
+Superseded by ADR-289 for the web Inspector: there is no local dashboard.
 
 ## Stale-only causal chains — navigate, don't dead-end (ADR-209)
 
@@ -120,6 +128,8 @@ So a node with **predominantly-erroring inbound over a real call volume** and **
 ## Reason
 
 `reason` is human-readable, built from the compat result's `reason` field. Example: `pg 7.4.0 cannot reach PostgreSQL 15 — driver does not support SCRAM-SHA-256 auth`.
+
+On main, the `compat.json` reasons read like `PostgreSQL 14+ requires scram-sha-256 auth by default; pg < 8.0.0 only speaks md5.` (`packages/core/compat.json:9`).
 
 When an `errorEvent` is provided, the observed error message is appended in parentheses:
 
@@ -164,6 +174,8 @@ Each compat shape produces its own fix-recommendation string. The shape-specific
   }>
 }
 ```
+
+On main, `classification` also allows `unreachable`, and the result carries an optional `ref` (`packages/types/src/results.ts:57`, `packages/types/src/results.ts:90`).
 
 `traversalPath[0]` is the origin. The last entry is `rootCauseNode`. `edgeProvenances` is one entry per edge along the path, in order. When navigation promotes a load origin over a starved victim, `rootCauseNode` is that origin and `traversalPath` retraces up to it, so the invariant holds either way.
 
