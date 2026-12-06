@@ -71,6 +71,8 @@ GET /projects
 
 Returns `Array<{ name, path, status, registeredAt, lastSeenAt?, languages }>` — direct passthrough of `listProjects()` from `registry.ts` (ADR-048). Distinct from the dual-mount routing in ADR-026 (which exposes per-project endpoints); this exposes the registry itself for a project picker.
 
+On main, each entry also carries `hostedHere`, and a single-project daemon returns only its own project (`packages/core/src/api.ts:2126`, `packages/core/src/api.ts:2150`).
+
 ## Backpressure
 
 SSE writes are non-blocking. If a client's socket is slow, events queue up to a per-connection cap (default 1000 messages) before the connection is dropped with `event: error` payload `{ reason: 'backpressure' }`. Independent of OTel span dropping at the ingest layer (ADR-033).
@@ -89,6 +91,8 @@ A single `EventEmitter` singleton in `packages/core/src/events.ts` is the bus. P
 - `policy.ts` → `policy-violation`
 - `findings-ledger.ts` → `finding`
 
+On main, node and edge events come from `attachGraphToEventBus`, which re-emits every graph mutation whichever module makes it; `ingest.ts` emits `stale-transition` itself and `ingest/error-events.ts` emits `incident` (`packages/core/src/events.ts:145`).
+
 Consumers subscribe inside the SSE handler in `api.ts` / `streaming.ts`. No direct producer-to-handler coupling.
 
 ## WebSocket transport (deferred)
@@ -106,5 +110,7 @@ The default-project mount streams every event for the default graph; the `/proje
 ## Enforcement
 
 `it.todo` for v0.2.8 #24. Regression tests cover: `/events` endpoint with `text/event-stream` content-type, dual-mount per ADR-026, event-type taxonomy locked (ten types), `/projects` endpoint shape, heartbeat interval, backpressure cap.
+
+On main, these are live tests in the `Frontend-facing API contract (ADR-051)` block (`packages/core/test/audits/contracts.test.ts:7045`).
 
 Full rationale: [ADR-051](../decisions.md#adr-051--frontend-facing-api-contract).

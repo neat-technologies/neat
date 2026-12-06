@@ -1,11 +1,11 @@
 # NEAT for VS Code
 
 Wire [NEAT](https://neat.is)'s MCP server into your editor, and keep an eye on the
-local NEAT daemon from the status bar. That's it — this extension does two small
+local NEAT daemon from the status bar. That's it, this extension does two small
 things and leaves the graph itself to the NEAT dashboard.
 
-NEAT keeps a live semantic graph of your system — static code fused with runtime
-behavior — and serves it to your AI agent over MCP. This extension is the wire
+NEAT keeps a live semantic graph of your system, static code fused with runtime
+behavior, and serves it to your AI agent over MCP. This extension is the wire
 into the editor.
 
 ## What it does
@@ -17,11 +17,11 @@ Run **NEAT: Configure MCP server for this editor** from the command palette.
 - On **VS Code 1.101+**, NEAT registers itself through the built-in MCP provider
   API. The server (`npx -y @neat.is/mcp`) shows up under the MCP servers view;
   VS Code manages its lifecycle. This is the one-click path.
-- On a **fork** — Cursor, Windsurf/Cascade, Kiro — that API isn't available, so
+- On a **fork** (Cursor, Windsurf/Cascade, Kiro) that API isn't available, so
   the command writes the fork's own MCP config file instead. It reuses the
   `neat` CLI (`neat cursor --apply` / `neat devin --apply`) when it's on your
   PATH, and otherwise merges the server into the fork's config directly. Either
-  way it **never clobbers** your other MCP servers — it only sets the `neat`
+  way it **never clobbers** your other MCP servers, it only sets the `neat`
   entry.
 
 "One-click" is literal only on VS Code proper; on the forks it's a config-file
@@ -49,7 +49,7 @@ web app owns the graph surface. This extension is thin on purpose.
 
 ## Requirements
 
-You'll want NEAT running locally — `npx neat.is` in your project starts the
+You'll want NEAT running locally, `npx neat.is` in your project starts the
 daemon. See [neat.is](https://neat.is).
 
 ## License
