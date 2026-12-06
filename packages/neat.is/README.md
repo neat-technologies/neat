@@ -1,6 +1,6 @@
 # neat.is
 
-NEAT keeps a live semantic graph of a software system — code, infrastructure, runtime — and exposes it to AI agents over MCP.
+NEAT keeps a live semantic graph of a software system (code, infrastructure, runtime) and exposes it to AI agents over MCP.
 
 ## Prerequisites
 
@@ -21,9 +21,9 @@ npm install -g neat.is
 
 That puts three binaries on your PATH:
 
-- `neat` — CLI (init, watch, list, skill, plus the nine query verbs that mirror the MCP tool surface)
-- `neatd` — daemon (start, stop, status, reload)
-- `neat-mcp` — MCP stdio server for Claude Code and other agents
+- `neat`: CLI (init, watch, list, skill, plus the nine query verbs that mirror the MCP tool surface)
+- `neatd`: daemon (start, stop, status, reload)
+- `neat-mcp`: MCP stdio server for Claude Code and other agents
 
 ## Quick start
 
@@ -38,10 +38,10 @@ Snapshot lands at `<repo>/neat-out/myrepo.json`. The daemon watches for file cha
 
 `neat.is` is an umbrella that pulls in:
 
-- [`@neat.is/core`](https://www.npmjs.com/package/@neat.is/core) — graph engine, extractors, REST + OTel ingest
-- [`@neat.is/mcp`](https://www.npmjs.com/package/@neat.is/mcp) — MCP server exposing graph queries to agents
-- [`@neat.is/claude-skill`](https://www.npmjs.com/package/@neat.is/claude-skill) — drop-in Claude Code skill
+- [`@neat.is/core`](https://www.npmjs.com/package/@neat.is/core), graph engine, extractors, REST + OTel ingest
+- [`@neat.is/mcp`](https://www.npmjs.com/package/@neat.is/mcp), MCP server exposing graph queries to agents
+- [`@neat.is/claude-skill`](https://www.npmjs.com/package/@neat.is/claude-skill), drop-in Claude Code skill
 
 ## License
 
-Apache License 2.0 — see [LICENSE](https://github.com/neat-technologies/neat/blob/main/LICENSE) in the repository.
+Apache License 2.0, see [LICENSE](https://github.com/neat-technologies/neat/blob/main/LICENSE) in the repository.

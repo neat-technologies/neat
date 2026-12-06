@@ -1,6 +1,6 @@
 # Using NEAT with an AI agent
 
-Agents are weak at investigation and reasoning and strong at writing code once they have the right context; NEAT does the investigation so the agent can spend its effort on the code (the [README](../../README.md) is the canonical statement of what NEAT is). This is where that earns its keep. The CLI is for you; the graph is also for the agent sitting next to you. Wire NEAT into Claude Code (or any MCP client) and the agent can walk the graph the same way you would — except it does the walking, and it answers in plain language with the provenance attached.
+Agents are weak at investigation and reasoning and strong at writing code once they have the right context; NEAT does the investigation so the agent can spend its effort on the code (the [README](../../README.md) is the canonical statement of what NEAT is). This is where that earns its keep. The CLI is for you; the graph is also for the agent sitting next to you. Wire NEAT into Claude Code (or any MCP client) and the agent can walk the graph the same way you would, except it does the walking, and it answers in plain language with the provenance attached.
 
 ## MCP in one line
 
@@ -27,34 +27,41 @@ Or edit `~/.claude/settings.json` by hand:
 }
 ```
 
-`NEAT_CORE_URL` points the MCP server at your running daemon — the same daemon `npx neat.is` started. The MCP server is a thin bridge: it doesn't hold the graph, it forwards the agent's tool calls to the daemon's REST API. So the daemon has to be up (see [Querying the graph](./querying.md#before-you-start-the-daemon-has-to-be-up)), and the agent sees whatever your live graph currently knows.
+`NEAT_CORE_URL` points the MCP server at your running daemon, the same daemon `npx neat.is` started. The MCP server is a thin bridge: it doesn't hold the graph, it forwards the agent's tool calls to the daemon's REST API. So the daemon has to be up (see [Querying the graph](./querying.md#before-you-start-the-daemon-has-to-be-up)), and the agent sees whatever your live graph currently knows.
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The twenty-four tools
+## The thirty-one tools
 
-NEAT exposes twenty-four tools, in three groups.
+NEAT exposes thirty-one tools by default, in three groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
 
-### Fourteen read tools — query the graph
+### Twenty-one read tools, query the graph
 
 These are the same questions the [CLI query verbs](./querying.md) answer, handed to the agent as callable tools:
 
 | Tool | What it answers |
 |------|-----------------|
-| `ask` | Anything, in plain language. The front door — it resolves the entities in your question to nodes and routes to the right traversal, so you don't have to know which tool or which node id. |
-| `get_divergences` | Where does code disagree with production? The most NEAT-shaped query — start here on an unfamiliar codebase. |
-| `get_root_cause` | A node is failing — which upstream component is the actual culprit? |
+| `ask` | Anything, in plain language. The front door, it resolves the entities in your question to nodes and routes to the right traversal, so you don't have to know which tool or which node id. |
+| `get_divergences` | Where does code disagree with production? The most NEAT-shaped query, start here on an unfamiliar codebase. |
+| `get_root_cause` | A node is failing, which upstream component is the actual culprit? |
 | `get_blast_radius` | What breaks downstream if this node fails or is redeployed? |
 | `get_dependencies` | What does this node depend on, transitively, static and runtime? |
 | `get_observed_dependencies` | What did this node actually call in production (OBSERVED only)? |
 | `get_incident_history` | Recent error events recorded against a node. |
-| `get_incident_card` | One self-sufficient work order for an incident — the incident fused with its root-cause chain, blast radius, governing policies and node divergence, each claim provenance-stamped. |
+| `get_incident_card` | One self-sufficient work order for an incident, the incident fused with its root-cause chain, blast radius, governing policies and node divergence, each claim provenance-stamped. |
 | `semantic_search` | Find a node by natural-language description. |
 | `get_graph_diff` | What changed in the architecture between a saved snapshot and now? |
 | `get_recent_stale_edges` | Which integrations have gone quiet? |
-| `check_policies` | What architectural assertions are currently violated — or would be, for a hypothetical change? |
+| `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? |
 | `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. |
 | `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? |
+| `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a symptom, or a node id. |
+| `policy_read` | The architectural policies this project declares (`policy.json`): each with its id, severity, on-violation action, and rule type. Distinct from `check_policies`, which reports current violations. |
+| `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
+| `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |
+| `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
+| `security_fix_plan` | The upgrade plan to clear your reachable vulnerabilities: per dependency, the bump that fixes the most. |
+| `gate_verdict` | Did the last `neat gate` run pass? The stored verdict, each condition with its evidence, and the base and head it compared. |
 
 For `ask`, phrases such as “talks to,” “connects to,” “uses,” “hits,” “calls,”
 “reads from,” and “writes to” request dependencies. Add “actually,” “in
@@ -70,30 +77,30 @@ or “the route.” It resolves that wording only when exactly one matching node
 exists. When several nodes have that kind, it lists their IDs and asks you to
 name one; it never selects one arbitrarily.
 
-### Six `neat extend` tools — close instrumentation gaps
+### Six `neat extend` tools, close instrumentation gaps
 
-NEAT instruments the common runtimes out of the box (see [installer scope](../installer-scope.md)). But the long tail — a less common client library, a niche ORM — sometimes needs its own OpenTelemetry instrumentation package before it emits spans. Rather than make you hand-wire that, NEAT hands the job to the agent. Backed by a versioned instrumentation registry, the agent can find the gap, look up the right package, and splice it in:
+NEAT instruments the common runtimes out of the box (see [installer scope](../installer-scope.md)). But the long tail (a less common client library, a niche ORM) sometimes needs its own OpenTelemetry instrumentation package before it emits spans. Rather than make you hand-wire that, NEAT hands the job to the agent. Backed by a versioned instrumentation registry, the agent can find the gap, look up the right package, and splice it in:
 
 | Tool | What it does |
 |------|--------------|
 | `neat_list_uninstrumented` | List libraries in the project that need instrumentation beyond the bundled set. |
-| `neat_lookup_instrumentation` | Look up the registry entry for a library — the canonical package, version, and registration snippet. |
+| `neat_lookup_instrumentation` | Look up the registry entry for a library, the canonical package, version, and registration snippet. |
 | `neat_describe_project_instrumentation` | Report the current OTel state: which hook files exist, whether `.env.neat` is present, which deps are installed. |
-| `neat_dry_run_extension` | Preview an install — the exact file diff, deps to add, install command — without changing anything. |
+| `neat_dry_run_extension` | Preview an install (the exact file diff, deps to add, install command) without changing anything. |
 | `neat_apply_extension` | Install the instrumentation package and splice its registration into the existing OTel hook file. Idempotent. |
 | `neat_rollback_extension` | Undo the last `apply` for a library. |
 
-These only touch instrumentation files, `package.json`, and the lockfile — never your application logic. The pattern an agent follows is `list → lookup → dry-run → apply`: find the gap, confirm the fix, preview the diff, then apply. After an `apply` or `rollback`, run your package manager's install to sync the lockfile.
+These only touch instrumentation files, `package.json`, and the lockfile, never your application logic. The pattern an agent follows is `list → lookup → dry-run → apply`: find the gap, confirm the fix, preview the diff, then apply. After an `apply` or `rollback`, run your package manager's install to sync the lockfile.
 
-### Four connector tools — attach a provider to a hosted project
+### Four connector tools, attach a provider to a hosted project
 
-These are the headless half of `neat connect`: an agent pastes a provider API token instead of walking a human through a browser consent screen. They're the only tools that talk to the control plane rather than your daemon, so they need `NEAT_CP_URL` and a `neat_pat_` API key — without those they return a "not configured" note rather than failing. Hosted projects only.
+These are the headless half of `neat connect`: an agent pastes a provider API token instead of walking a human through a browser consent screen. They're the only tools that talk to the control plane rather than your daemon, so they need `NEAT_CP_URL` and a `neat_pat_` API key, without those they return a "not configured" note rather than failing. Hosted projects only.
 
 | Tool | What it does |
 |------|--------------|
 | `neat_list_connectable` | List the providers you can connect to this project (Supabase, Railway, …). |
 | `neat_connect` | Connect a provider by pasting its API token. NEAT verifies it against the provider, seals it, and pulls the provider into the graph as OBSERVED. |
-| `neat_connection_status` | List connected providers and each connection's status — connecting, healthy, error, needs reconnect. |
+| `neat_connection_status` | List connected providers and each connection's status, connecting, healthy, error, needs reconnect. |
 | `neat_disconnect` | Disconnect a provider and drop its stored connections. |
 
 ## A worked example
@@ -104,17 +111,17 @@ You're staring at a flaky checkout. You ask:
 
 The agent doesn't guess. It calls the tools:
 
-1. **`semantic_search("checkout")`** to resolve the node — `service:checkout`.
+1. **`semantic_search("checkout")`** to resolve the node, `service:checkout`.
 2. **`get_root_cause("service:checkout")`** to walk upstream. It comes back with a path, the provenance of each edge crossed, and a confidence number.
 3. If the answer is thin, **`get_divergences(node: "service:checkout")`** to check whether checkout is doing something its code never declared.
 
-Then it answers you in plain language — and because every edge carried its provenance, so does the answer:
+Then it answers you in plain language, and because every edge carried its provenance, so does the answer:
 
-> Checkout fails because `src/checkout/tax.ts` calls `tax-api.example.com`, and that call is the slowest hop in the path. I watched it happen — the `CALLS` edge is `OBSERVED`, confidence 1.0, last seen 4 seconds ago. Notably, your code never declares this call (it shows up as a `missing-extracted` divergence), so it's likely dynamic dispatch or a client library the static extractor doesn't recognize. Fix: pin a timeout on the tax client, and consider declaring the dependency so it's legible in source.
+> Checkout fails because `src/checkout/tax.ts` calls `tax-api.example.com`, and that call is the slowest hop in the path. I watched it happen, the `CALLS` edge is `OBSERVED`, confidence 1.0, last seen 4 seconds ago. Notably, your code never declares this call (it shows up as a `missing-extracted` divergence), so it's likely dynamic dispatch or a client library the static extractor doesn't recognize. Fix: pin a timeout on the tax client, and consider declaring the dependency so it's legible in source.
 
-That's the part worth dwelling on. The agent's answer distinguishes **"your code says so"** from **"I watched it happen."** A claim built on `OBSERVED` edges is reproducible from real traffic. A claim built on `EXTRACTED`-only edges is a hypothesis from the source. The agent reads provenance the way you'd read a citation, and it tells you which kind of claim it's making — so you know whether you're looking at a fact or a guess. The full ranking and how confidence travels along a path is in [PROVENANCE.md](../../PROVENANCE.md).
+That's the part worth dwelling on. The agent's answer distinguishes **"your code says so"** from **"I watched it happen."** A claim built on `OBSERVED` edges is reproducible from real traffic. A claim built on `EXTRACTED`-only edges is a hypothesis from the source. The agent reads provenance the way you'd read a citation, and it tells you which kind of claim it's making, so you know whether you're looking at a fact or a guess. The full ranking and how confidence travels along a path is in [PROVENANCE.md](../../PROVENANCE.md).
 
 ## Next
 
-- **[Querying the graph](./querying.md)** — the same questions from the command line, so you can sanity-check what the agent reports.
-- **[Troubleshooting](./troubleshooting.md)** — if the agent's answers are all `EXTRACTED` and never `OBSERVED`, your spans aren't landing; start here.
+- **[Querying the graph](./querying.md)**: the same questions from the command line, so you can sanity-check what the agent reports.
+- **[Troubleshooting](./troubleshooting.md)**: if the agent's answers are all `EXTRACTED` and never `OBSERVED`, your spans aren't landing; start here.

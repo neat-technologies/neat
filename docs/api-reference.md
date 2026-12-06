@@ -6,10 +6,10 @@ This doc reflects the current v0.4.16 surface.
 
 **Status legend.** Each endpoint is marked:
 
-- ✅ **live** — on `main` today, in the published packages
-- 🚧 **deferred** — contract locked (ADR-051 / `docs/contracts/frontend-api.md`), shape is stable, implementation waits for a successor ADR
+- ✅ **live**, on `main` today, in the published packages
+- 🚧 **deferred**, contract locked (ADR-051 / `docs/contracts/frontend-api.md`), shape is stable, implementation waits for a successor ADR
 
-Build against shape, not implementation. Deferred endpoints have locked contracts — their request/response shapes are stable; they just aren't wired yet.
+Build against shape, not implementation. Deferred endpoints have locked contracts, their request/response shapes are stable; they just aren't wired yet.
 
 ---
 
@@ -21,7 +21,7 @@ Build against shape, not implementation. Deferred endpoints have locked contract
 - **Host:** `0.0.0.0` (override via `HOST`)
 - **Base URL:** `http://localhost:8080`
 
-OTel ingest runs on its own ports (`:4318` HTTP, `:4317` gRPC if `NEAT_OTLP_GRPC=true`) — not part of the consumer-facing API.
+OTel ingest runs on its own ports (`:4318` HTTP, `:4317` gRPC if `NEAT_OTLP_GRPC=true`), not part of the consumer-facing API.
 
 ## Authentication
 
@@ -31,7 +31,7 @@ OTel exporters send the same bearer; rotate the OTLP token independently with `N
 
 ## Client resolution: profiles (ADR-101 / ADR-102)
 
-Every NEAT client — the GUI, the `neat` CLI, the `neat-mcp` server — reaches a daemon through a **profile**: `{ endpoint, authToken? }`. A daemon serves its one project at the REST root (`GET /graph`, not `/projects/:name/graph`) per ADR-096; a profile's `endpoint` is that root, and the project name is only the profile's label.
+Every NEAT client (the GUI, the `neat` CLI, the `neat-mcp` server) reaches a daemon through a **profile**: `{ endpoint, authToken? }`. A daemon serves its one project at the REST root (`GET /graph`, not `/projects/:name/graph`) per ADR-096; a profile's `endpoint` is that root, and the project name is only the profile's label.
 
 The hosted GUI (a separate hosted-web repo, app.neat.is) handles its own profile resolution per ADR-101. Full resolution chain, precedence, and the CLI/MCP equivalents live in [`docs/contracts/client-profiles.md`](./contracts/client-profiles.md).
 
@@ -59,9 +59,9 @@ All errors return JSON:
 ```
 
 Status codes:
-- `400` — bad input (missing arg, malformed body, Zod validation failure)
-- `404` — node id / project / resource not found
-- `500` — schema violation or internal error
+- `400`: bad input (missing arg, malformed body, Zod validation failure)
+- `404`: node id / project / resource not found
+- `500`: schema violation or internal error
 
 No HTML error pages. JSON-only.
 
@@ -105,7 +105,7 @@ Health check + project name.
 
 ### `GET /graph` ✅
 
-Full snapshot — every node, every edge, with provenance.
+Full snapshot, every node, every edge, with provenance.
 
 **Response:**
 ```ts
@@ -121,7 +121,7 @@ Full snapshot — every node, every edge, with provenance.
 
 One node by id.
 
-**Path param:** `:id` — node id like `service:checkout` or `database:db.example.com`. Use the helpers from `@neat.is/types/identity` to construct: `serviceId('checkout')`, `databaseId('db.example.com')`, `configId('apps/web/.env')`, `infraId('redis', 'cache.internal')`, `frontierId('payments-api:8080')`.
+**Path param:** `:id`, node id like `service:checkout` or `database:db.example.com`. Use the helpers from `@neat.is/types/identity` to construct: `serviceId('checkout')`, `databaseId('db.example.com')`, `configId('apps/web/.env')`, `infraId('redis', 'cache.internal')`, `frontierId('payments-api:8080')`.
 
 **Response:**
 ```ts
@@ -168,7 +168,7 @@ TransitiveDependency = {
 
 ### `GET /graph/blast-radius/:nodeId?depth=N` ✅
 
-BFS outbound — every node that would feel a change at the origin. Default depth `10`, max `20`.
+BFS outbound, every node that would feel a change at the origin. Default depth `10`, max `20`.
 
 **Query:** `depth` (optional, integer 1-20).
 
@@ -190,7 +190,7 @@ BlastRadiusAffectedNode = {
 
 ### `GET /graph/root-cause/:nodeId` ✅
 
-Walks incoming edges from a failing node up to depth 5, returns the first divergence — typically a version mismatch or config gap.
+Walks incoming edges from a failing node up to depth 5, returns the first divergence, typically a version mismatch or config gap.
 
 **Response:**
 ```ts
@@ -205,13 +205,13 @@ RootCauseResult = {
 }
 ```
 
-`rootCauseNode: null` means no upstream divergence found — that's a clean answer, not an error.
+`rootCauseNode: null` means no upstream divergence found, that's a clean answer, not an error.
 
 ### `GET /graph/diff?against=<path>` ✅
 
 Snapshot diff between current live graph and a saved snapshot.
 
-**Query:** `against` (required) — path to a graph.json file.
+**Query:** `against` (required), path to a graph.json file.
 
 **Response:**
 ```ts
@@ -300,8 +300,8 @@ Parsed `policy.json` for the project.
 Active policy violations.
 
 **Query:**
-- `severity` (optional) — filter by `info | warning | error | critical`
-- `policyId` (optional) — filter by specific policy
+- `severity` (optional), filter by `info | warning | error | critical`
+- `policyId` (optional), filter by specific policy
 
 **Response:**
 ```ts
@@ -323,7 +323,7 @@ PolicyViolation = {
 
 List of projects registered on this daemon under the pre-ADR-101 registry model. Single-mount, not dual-mounted.
 
-**Response (per ADR-051 #4 — shape locked):**
+**Response (per ADR-051 #4, shape locked):**
 ```ts
 Array<{
   name: string,
@@ -335,7 +335,7 @@ Array<{
 }>
 ```
 
-The GUI's project picker resolves per-daemon profiles instead of calling this (`/api/profiles`, ADR-101 — see "Client resolution: profiles" above). This endpoint stays useful for a caller working directly against a single multi-project core daemon.
+The GUI's project picker resolves per-daemon profiles instead of calling this (`/api/profiles`, ADR-101, see "Client resolution: profiles" above). This endpoint stays useful for a caller working directly against a single multi-project core daemon.
 
 ---
 
@@ -398,7 +398,7 @@ The GUI's `/api/events` proxy targets the selected profile's endpoint root direc
 
 **Stream format:** one event per SSE message. `event: <type>\ndata: <JSON>\n\n` per the SSE spec.
 
-The stream carries nine live event types. **Locked taxonomy — no quiet additions per ADR-051 #2; extended once by ADR-221 to add `incident`:**
+The stream carries nine live event types. **Locked taxonomy, no quiet additions per ADR-051 #2; extended once by ADR-221 to add `incident`:**
 
 | Event type | Payload |
 |---|---|
@@ -412,7 +412,7 @@ The stream carries nine live event types. **Locked taxonomy — no quiet additio
 | `stale-transition` | `{ edgeId: string, from: 'OBSERVED', to: 'STALE' }` |
 | `incident` | `{ incidentId: string, affectedNode: string, service: string, incidentKind: string, at: string }` |
 
-**Heartbeat:** `:heartbeat\n\n` comment line every 30 seconds. EventSource ignores comments per spec — your client gets nothing visible, but proxies / load balancers don't idle-timeout the connection.
+**Heartbeat:** `:heartbeat\n\n` comment line every 30 seconds. EventSource ignores comments per spec, your client gets nothing visible, but proxies / load balancers don't idle-timeout the connection.
 
 **Backpressure:** if a client's socket falls behind, events queue up to 1000 messages per connection. Past that, the connection drops with a final `event: error\ndata: { reason: 'backpressure' }`.
 
@@ -457,13 +457,13 @@ NEAT's response shapes carry `provenance` everywhere. Treat each value different
 
 | Provenance | Meaning | Trust |
 |---|---|---|
-| `OBSERVED` | Direct OTel span. Carries `lastObserved` + `callCount`. | Highest — `confidence: 1.0` |
-| `INFERRED` | Trace-stitcher output filling gaps in instrumentation. | Medium — `confidence ≤ 0.7`, default 0.6 |
-| `EXTRACTED` | Tree-sitter / config parsing. | Lowest — always available, doesn't decay |
-| `STALE` | Was OBSERVED, hasn't been seen recently. | Suspicious — `confidence ≤ 0.3` |
-| `FRONTIER` | Unresolved span peer (host:port not yet matched). | Skip in traversal — not part of the typed graph yet |
+| `OBSERVED` | Direct OTel span. Carries `lastObserved` + `callCount`. | Highest, `confidence: 1.0` |
+| `INFERRED` | Trace-stitcher output filling gaps in instrumentation. | Medium, `confidence ≤ 0.7`, default 0.6 |
+| `EXTRACTED` | Tree-sitter / config parsing. | Lowest, always available, doesn't decay |
+| `STALE` | Was OBSERVED, hasn't been seen recently. | Suspicious, `confidence ≤ 0.3` |
+| `FRONTIER` | Unresolved span peer (host:port not yet matched). | Skip in traversal, not part of the typed graph yet |
 
-**OBSERVED and EXTRACTED edges coexist** for the same node pair — they live as separate edges with distinct ids. The gap between declared intent (EXTRACTED) and observed reality (OBSERVED) is the load-bearing semantic NEAT exists to surface. Don't merge them in the UI; show both.
+**OBSERVED and EXTRACTED edges coexist** for the same node pair, they live as separate edges with distinct ids. The gap between declared intent (EXTRACTED) and observed reality (OBSERVED) is the load-bearing semantic NEAT exists to surface. Don't merge them in the UI; show both.
 
 **Per-edge confidence** is multiplicative across paths. A blast-radius result with `confidence: 0.42` four hops out means `0.84 × 0.5` (or similar) cascading. Show the number; don't round or hide.
 
@@ -506,8 +506,8 @@ For the SSE stream, point a browser EventSource at `http://localhost:8080/events
 - A response shape changed → contract violation. Don't update this doc; fix the regression instead. Shapes are locked once a contract lands.
 
 Sources of truth (in case this doc drifts):
-- `packages/core/src/api.ts` — actual route registrations
-- `docs/contracts/rest-api.md` — REST contract (ADR-040)
-- `docs/contracts/frontend-api.md` — SSE + multi-project contract (ADR-051)
-- `docs/contracts/client-profiles.md` — profile resolution for every client (ADR-101 / ADR-102)
-- `packages/types/src/` — every response shape, exported as both TypeScript types and Zod schemas
+- `packages/core/src/api.ts`: actual route registrations
+- `docs/contracts/rest-api.md`: REST contract (ADR-040)
+- `docs/contracts/frontend-api.md`: SSE + multi-project contract (ADR-051)
+- `docs/contracts/client-profiles.md`: profile resolution for every client (ADR-101 / ADR-102)
+- `packages/types/src/`: every response shape, exported as both TypeScript types and Zod schemas

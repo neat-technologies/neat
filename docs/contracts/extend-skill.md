@@ -17,6 +17,8 @@ enforcement: [lint, review]
 
 **Diagnostic (read-only):** `neat_list_uninstrumented(project)`, `neat_lookup_instrumentation(library, installed_version?)`, `neat_describe_project_instrumentation(project)`.
 
+On main, the lookup tool's parameter is `installedVersion`, and every tool also takes an optional `project` (`packages/mcp/src/tools/instrumentation.ts:280`).
+
 **Operative (mutate the instrumentation surface):** `neat_apply_extension(library, instrumentation_package, version, registration_snippet)`, `neat_dry_run_extension(...)`, `neat_rollback_extension(library)`.
 
 Each operative tool does exactly one thing. No macro tool applies multiple extensions in one call.
@@ -28,6 +30,8 @@ There is no `NEAT_LLM_API_KEY` and no LLM call originating from NEAT during the 
 ## 3. No standalone CLI variant
 
 Users without an MCP agent get the deterministic `npx neat.is` install. Extension requires an MCP-capable agent. There is no `npx @neat.is/instrument` fallback.
+
+On main, the orchestrator's init-time warning tells the user to "Run `neat list-uninstrumented` to review them, then `neat extend` to capture them", and neither verb exists in the CLI (`packages/core/src/orchestrator.ts:400`).
 
 ## 4. File-scope restricted
 
@@ -46,7 +50,11 @@ Every operative call is an explicit MCP invocation. The daemon's background proc
 The user never has to guess that extension is needed. After computing the install plan, the orchestrator classifies every detected dependency against the registry and surfaces the libraries that need more than the bundle or the HTTP fallback. Three surfaces, same source:
 
 - **Init/sync-time hint (CLI).** The orchestrator emits a closing block naming each library whose coverage is `first-party`, `third-party`, or `gap`, and distinguishes two cases: a **registry hit** ("`@prisma/client` → registered; run `/neat extend` and it's deterministic") from a **registry miss** ("`some-orm` → no registry entry; `/neat extend` can reason about it"). It points the user's agent at the skill. Libraries that are `bundled` or `http-only` are **not** surfaced — they already work, and noise there would erode the signal.
+
+  On main, the hint names only libraries whose coverage is `gap`, as one warning per service, without the registry hit/miss split or a pointer to the skill (`packages/core/src/orchestrator.ts:391`, `packages/core/src/installers/javascript.ts:428`).
 - **Dashboard coverage view.** A row per detected library with its coverage glyph and a "click to extend" affordance (lands with the frontend work).
+
+  Superseded by ADR-289: there is no local dashboard.
 - **MCP self-description.** `neat_list_uninstrumented(project)` returns the same set on demand for the agent.
 
 This is distinct from out-of-scope **runtime** detection ([`installer-scope.md`](./installer-scope.md) §3), which fires on Bun / Deno / Workers and points at the BYO-OTel path. §7 fires on libraries *within* an in-scope runtime that need instrumentation beyond the bundle. Together they cover everything NEAT detects it cannot deterministically instrument on contact.
@@ -54,5 +62,7 @@ This is distinct from out-of-scope **runtime** detection ([`installer-scope.md`]
 ## 8. One classifier, every surface
 
 The init-time hint, the dashboard coverage view, and `neat_list_uninstrumented` all derive from a single coverage-classification function over the registry (`resolve(library, version).coverage`). No surface computes coverage independently, so the CLI, the dashboard, and the agent never disagree about what needs extending.
+
+On main, the two surfaces filter `resolve(...).coverage` differently: the init-time hint keeps `gap` only (`uninstrumentedLibraries`, `packages/core/src/installers/javascript.ts:423`), while `neat_list_uninstrumented` keeps `first-party`, `third-party` and `gap` (`listUninstrumented`, `packages/core/src/extend/index.ts:191`). The dashboard coverage view is superseded by ADR-289.
 
 Boundary (stated so it isn't a silent omission): **runtime** coverage-gap detection — a `bundled` library that produces no OBSERVED spans despite live traffic — is a separate, future surface. It needs runtime observation rather than static dependency classification and is out of scope for this contract.
