@@ -94,3 +94,125 @@ describe('fix commits on the normalized advisory', () => {
     expect(githubCommitUrl('https://gitlab.com/a/b/commit/abc1234')).toBeNull()
   })
 })
+
+// #1852: with both releases' files, a commit's changed lines are placed in the
+// symbols they change. Modelled on qs GHSA-4mjr (a change inside isBuffer, with
+// combine as trailing context) and GHSA-6pq8 (new module-level helpers after decode,
+// and a trailing comma added to the export table's `merge: merge`).
+describe('scopeToFixCommits with the releases', () => {
+  const utilsV = [
+    "'use strict';",
+    'var decode = function (str) {',
+    '    return str;',
+    '};',
+    '',
+    'var limit = 1024;',
+    '',
+    'var encode = function encode(str) {',
+    '    var string = String(str);',
+    '    return string;',
+    '};',
+    '',
+    'var isBuffer = function isBuffer(obj) {',
+    '    if (!obj) {',
+    '        return false;',
+    '    }',
+    '',
+    '    return !!(obj.constructor && obj.constructor.isBuffer && obj.constructor.isBuffer(obj));',
+    '};',
+    '',
+    'var combine = function combine(a, b) {',
+    '    return [].concat(a, b);',
+    '};',
+    '',
+    'var merge = function merge(a, b) {',
+    '    return Object.assign(a, b);',
+    '};',
+    '',
+    'module.exports = {',
+    '    combine: combine,',
+    '    decode: decode,',
+    '    encode: encode,',
+    '    isBuffer: isBuffer,',
+    '    merge: merge',
+    '};',
+    '',
+  ].join('\n')
+  const changedIn = (names: string[]): FixDiff => ({
+    from: '6.15.4',
+    to: '6.16.0',
+    changed: names.map((symbol) => ({ symbol, file: 'lib/utils.js', kind: 'function', status: 'modified' as const, namedInAdvisory: false })),
+  })
+  const marked = (d: FixDiff) => d.changed.filter((c) => c.inFixCommit).map((c) => c.symbol).sort()
+  const filePatch = (hunks: string[]) => patch(['diff --git a/lib/utils.js b/lib/utils.js', '--- a/lib/utils.js', '+++ b/lib/utils.js', ...hunks])
+  const url = 'https://github.com/ljharb/qs/commit/e83d321'
+
+  it('credits the function a changed line is in, not a neighbour in the context', () => {
+    const fixed = utilsV.replace('obj.constructor.isBuffer && obj', "typeof obj.constructor.isBuffer === 'function' && obj")
+    const p = filePatch([
+      '@@ -15,7 +15,7 @@ var isBuffer = function isBuffer(obj) {',
+      '         return false;',
+      '     }',
+      ' ',
+      '-    return !!(obj.constructor && obj.constructor.isBuffer && obj.constructor.isBuffer(obj));',
+      "+    return !!(obj.constructor && typeof obj.constructor.isBuffer === 'function' && obj.constructor.isBuffer(obj));",
+      ' };',
+      ' ',
+      ' var combine = function combine(a, b) {',
+    ])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', fixed]]) }
+    expect(marked(scopeToFixCommits(changedIn(['isBuffer', 'combine', 'merge']), [{ url, patch: p }], releases))).toEqual(['isBuffer'])
+    // Without the releases, the name rule still credits combine from the context line.
+    expect(marked(scopeToFixCommits(changedIn(['isBuffer', 'combine', 'merge']), [{ url, patch: p }]))).toEqual(['combine', 'isBuffer'])
+  })
+
+  it('credits nothing for a hunk header, an export trailing comma or a new module-level declaration', () => {
+    const fixed = utilsV
+      .replace("'use strict';\nvar decode", "'use strict';\nvar decode")
+      .replace('};\n\nvar limit = 1024;', "};\n\nvar arrayJoin = Array.prototype.join;\nvar toCoercible = function toCoercible(value) {\n    return arrayJoin.call([value], '');\n};\nvar limit = 1024;")
+      .replace('    var string = String(str);', '    var string = toCoercible(str);')
+      .replace('    merge: merge\n};', '    merge: merge,\n    toCoercible: toCoercible\n};')
+    const p = filePatch([
+      '@@ -2,6 +2,10 @@ var decode = function (str) {',
+      '     return str;',
+      ' };',
+      ' ',
+      '+var arrayJoin = Array.prototype.join;',
+      '+var toCoercible = function toCoercible(value) {',
+      "+    return arrayJoin.call([value], '');",
+      '+};',
+      ' var limit = 1024;',
+      ' ',
+      ' var encode = function encode(str) {',
+      '@@ -9,3 +13,3 @@ var encode = function encode(str) {',
+      '-    var string = String(str);',
+      '+    var string = toCoercible(str);',
+      '     return string;',
+      '@@ -33,3 +37,4 @@ module.exports = {',
+      '     isBuffer: isBuffer,',
+      '-    merge: merge',
+      '+    merge: merge,',
+      '+    toCoercible: toCoercible',
+      ' };',
+    ])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', fixed]]) }
+    const d: FixDiff = {
+      ...changedIn(['decode', 'encode', 'merge']),
+      changed: [...changedIn(['decode', 'encode', 'merge']).changed, { symbol: 'toCoercible', file: 'lib/utils.js', kind: 'function', status: 'new', namedInAdvisory: false }],
+    }
+    expect(marked(scopeToFixCommits(d, [{ url, patch: p }], releases))).toEqual(['encode', 'toCoercible'])
+  })
+
+  it('credits every changed symbol of the file for a behavioural module-level line that names none', () => {
+    const fixed = utilsV.replace('var limit = 1024;', 'var limit = 2048;')
+    const p = filePatch(['@@ -5,3 +5,3 @@', ' ', '-var limit = 1024;', '+var limit = 2048;', ' '])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', fixed]]) }
+    expect(marked(scopeToFixCommits(changedIn(['encode', 'merge']), [{ url, patch: p }], releases))).toEqual(['encode', 'merge'])
+  })
+
+  it('falls back to the name rule for a hunk that cannot be placed in the releases', () => {
+    const p = filePatch(['@@ -90,3 +90,3 @@ var combine = function combine(a, b) {', ' not in either release', '-    old();', '+    fresh();'])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', utilsV]]) }
+    expect(marked(scopeToFixCommits(changedIn(['combine', 'merge']), [{ url, patch: p }], releases))).toEqual(['combine'])
+  })
+})
