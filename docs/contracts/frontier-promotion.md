@@ -30,8 +30,12 @@ FrontierNodes (ADR-023) are placeholders for OTel peers that don't match any kno
 The function builds a `Map<string, string>` from every ServiceNode's `attrs.name → id` and `attrs.aliases[i] → id`. Then it walks every FrontierNode and looks up `attrs.host` in the map:
 
 - First match wins.
+
+  On main, the map is filled with `Map.set` in node order, so when two services claim the same name or alias the last one written wins (`packages/core/src/ingest.ts:477`).
 - If no match, the FrontierNode persists; the next extract pass tries again.
 - A FrontierNode whose host happens to equal a service name is promoted on the spot.
+
+  On main, a FrontierNode minted for a ClusterIP also promotes to the service that address names (`packages/core/src/ingest.ts:487`), and when policies are passed in, a block-action policy can leave a FrontierNode in place (`packages/core/src/ingest.ts:504`).
 
 Aliases come from `extract/aliases.ts`, which scans docker-compose, k8s manifests, and Dockerfile labels.
 
@@ -71,6 +75,8 @@ const newId =
   extractedEdgeId(newSource, newTarget, edge.type)
 ```
 
+On main, the OBSERVED and INFERRED arms also pass `edge.env` (`packages/core/src/ingest.ts:549`).
+
 Hand-rolled template literals like `` `${edge.type}:${edge.provenance}:${newSource}->${newTarget}` `` are a contract violation — caught by the variable-interpolation scan in `contracts.test.ts` (provenance contract, ADR-029). The three-arm dispatch is the only allowed shape.
 
 ## Edge merge on collision
@@ -98,6 +104,8 @@ Node and edge promotion run in **different loops, by design** — each keys on t
 ## Authority
 
 `promoteFrontierNodes` and `promoteFrontierEdges` are owned by `ingest.ts` per ADR-030. Triggered by `extract/index.ts` and `watch.ts`. No other module calls them.
+
+On main, `promoteFrontierEdges` lives in `ingest/frontier.ts` and is called by `reconcileFrontierSurfaces` in `hang-sensor.ts` (`packages/core/src/ingest/frontier.ts:47`, `packages/core/src/hang-sensor.ts:59`).
 
 ## Enforcement
 

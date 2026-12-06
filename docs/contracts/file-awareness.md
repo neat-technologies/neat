@@ -37,6 +37,8 @@ A service is a repo root dir / monorepo package, recovered by static analysis (t
 
 The graph, the queries, and the dashboard are file-first, symbol-deep where the query asks. File edges are never collapsed into service edges, and — the same rule one grain finer — symbol edges are never collapsed into file edges (ADR-158): a symbol relationship is reported at symbol grain, never rolled up into the file's. The default grain stays the file; symbols are the layer a query descends into. Service-level nodes and edges exist **only** as the honest fallback (§4), never as a summary of file edges. Consumers — traversal, divergence, the REST reads — walk the graph generically and return answers at whichever grain the nodes on the path carry.
 
+Superseded by ADR-289 for the dashboard: there is no local dashboard.
+
 Traversal walks file and symbol nodes as first-class members of the path: `getRootCause`, `getBlastRadius`, and `getTransitiveDependencies` neither filter to service nodes nor roll file edges up. A `SymbolNode` rides the same generic machinery a `FileNode` does — an OBSERVED edge that lands on a symbol (§4) puts that symbol on the path with no traversal-code change, exactly as the file was already first-class — and the no-rollup rule holds at symbol grain (a symbol edge is never collapsed into its owning file's edge). Where a root-cause shape needs the service that carries a compatibility property (declared dependencies, node engine), it resolves a `FileNode` on the path to its owning service through the inbound `CONTAINS` edge (§2) — the file stays on the traversal path, and the service is named as the carrier. A `FileNode` origin resolves the same way before the service shape runs. A `SymbolNode` resolves one containment level deeper, up the inbound chain `symbol ◀─CONTAINS─ file ◀─CONTAINS─ service` (ADR-158 §7) — the symbol stays on the path, the service is named as the carrier; the root-cause dispatch gains a `SymbolNode` shape that is the file shape one grain finer, and the cross-service failing-CALLS chain counts a file's owned symbols as call sources alongside the file so an observed symbol-grained call is found the same way. `getBlastRadius` keeps `CONTAINS` inbound at symbol grain too: `symbol ◀─CONTAINS─ file` means the file owns an affected symbol and is genuinely a dependent, so the owning file (and its service) stay in the radius — the same rule `file ◀─CONTAINS─ service` already follows. The result schemas accept file node ids, and MCP surfaces them verbatim, so an agent asking root-cause or blast-radius over a file-first graph gets file-grained answers. FrontierNode-skip and the `PROV_RANK` best-edge selection (provenance contract) are unchanged.
 
 `CONTAINS` is walked to reach file-grained targets but is treated asymmetrically in the *reported* output (ADR-140). `getTransitiveDependencies` walks *through* an outbound `CONTAINS` edge — so the file that `CONNECTS_TO` a called service's database still surfaces downstream — but does **not** report the `CONTAINS` edge itself: a service does not depend on the files it owns, so its structural children (Dockerfile, otel-init, routes) never appear as dependencies. `getBlastRadius` keeps `CONTAINS`: walked inbound, `file ◀─CONTAINS─ service` means the service owns an affected file and is genuinely a dependent, so the owning service stays in the blast radius. `getRootCause` uses `CONTAINS` only for the compat-carrier resolution above, never as a reported result. The file-first promise — never filter to service nodes, never roll file edges up — is unchanged for every edge that carries a real relationship.
@@ -57,7 +59,11 @@ Ingest reads the call site through both OpenTelemetry attribute generations — 
 
 Ingest joins the runtime path against the service root, resolving `dist/...js` through the file's source map to the original `src/...ts` where applicable, to land the edge on a `FileNode`. The raw dist path is preserved as `code.original_filepath` for diagnostic. The injected template is version-stamped so a re-run upgrades an existing install onto the current layered mechanism.
 
+On main, the raw dist path is kept on the FileNode as `originalPath`, not as a `code.original_filepath` attribute (`packages/core/src/ingest/call-site.ts:341`, `packages/types/src/nodes.ts:346`).
+
 A NEAT-emitted span without `code.*` is a capture-mechanism bug; ingest surfaces it via a loud audit for diagnostic.
+
+On main, ingest has no audit for a span missing `code.*`; the only call-site warning is the once-per-service missing-source-map line (`warnNoSourceMaps`, `packages/core/src/ingest/call-site.ts:40`).
 
 ## 5. The mechanism is span-time capture across the three layers, not profiler correlation
 
@@ -84,6 +90,8 @@ Browser/client-tier file attribution — capturing the `.tsx` that issued a requ
 ## 10. The service `CONTAINS`-grouping renders as a collapsible compound container (ADR-100)
 
 This clause is **additive**. It blesses one canvas-rendering shape and reaffirms — does not rewrite — §3's hard lines. §3 stands exactly as written; nothing below loosens it.
+
+Superseded by ADR-289 for the local canvas: there is no local dashboard. The stored `grain` field below is on main (`packages/core/src/ingest/edges.ts:170`).
 
 A service renders on the canvas as a **collapsible compound container** that nests its files via the existing `service ──CONTAINS──▶ file` hierarchy (§2). This is grouping chrome over the hierarchy the graph already carries, not a rollup: files stay the primary visible nodes, and the service is a box drawn around them. Collapsed by default so the hairball stays dead; the selected service (and its one-hop neighbors) auto-expands so selection always reveals file-level context; tiny services (a handful of files) may render expanded.
 
