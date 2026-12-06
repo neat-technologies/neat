@@ -24,6 +24,9 @@ export { highestLevel, rankSecurityCards } from './security/presentation.js'
 // `reachable-observed` (instrumentation scope, stack frames) need producers that
 // haven't landed, so no card claims them yet.
 
+export const PRECONDITIONS_UNCHECKED =
+  "The advisory's preconditions (the options it needs, the input that triggers it) are not checked, so reaching this code does not show the vulnerability can be triggered."
+
 type PathHop = NonNullable<SecurityCard['reachability']['path']>[number]
 
 /**
@@ -187,6 +190,10 @@ export function buildSecurityCard(
       )
     }
   }
+  // Last, after the specific reasons. A reachable card is a call path, not a triggered vulnerability: the advisory's own
+  // preconditions are not checked yet (#1840). Every reachable level says so, until a
+  // check for the precondition replaces this line on the cards it covers.
+  if (level.startsWith('reachable')) limits.push(PRECONDITIONS_UNCHECKED)
   const path: PathHop[] | null = hops
     ? hops.map((e) => ({ from: e.source, to: e.target, provenance: Provenance.EXTRACTED }))
     : null
