@@ -1,9 +1,9 @@
-# e2e/capture — layered file-first capture smoke
+# e2e/capture, layered file-first capture smoke
 
 The make-or-break gate for trusting file-first OBSERVED on a published artifact.
 Where `e2e/brief` proves OBSERVED edges land at all, this proves the **layered
 capture mechanism** (file-awareness.md §4, ADR-090) attributes a file to *every*
-emitted CLIENT/PRODUCER/SERVER span under **real** auto-instrumentations — not
+emitted CLIENT/PRODUCER/SERVER span under **real** auto-instrumentations, not
 just the synchronous-wrapper majority.
 
 Self-contained: the sample service lives under [`app/`](./app), so the harness
@@ -11,30 +11,30 @@ needs no external repo. Its routes each exercise one capture tier:
 
 | Route       | Tier                          | Mechanism layer                         |
 |-------------|-------------------------------|-----------------------------------------|
-| `/sync-pg`  | pg query                      | 1 — synchronous stack walk              |
-| `/http`     | http client call              | 1 — synchronous stack walk              |
-| `/floor`    | handler, no facade call       | 2 — handler-entry stamps the SERVER span|
-| `/fetch`    | undici / built-in `fetch`     | 3 — off-stack facade (channel-based)    |
-| `/prisma`   | `@prisma/instrumentation`     | 3 — off-stack facade (backdated)        |
-| `/aws`      | aws-sdk v3 SQS (placeholder)  | 1 — sync-wrapper, live datapoint        |
+| `/sync-pg`  | pg query                      | 1, synchronous stack walk              |
+| `/http`     | http client call              | 1, synchronous stack walk              |
+| `/floor`    | handler, no facade call       | 2, handler-entry stamps the SERVER span|
+| `/fetch`    | undici / built-in `fetch`     | 3, off-stack facade (channel-based)    |
+| `/prisma`   | `@prisma/instrumentation`     | 3, off-stack facade (backdated)        |
+| `/aws`      | aws-sdk v3 SQS (placeholder)  | 1, sync-wrapper, live datapoint        |
 
 The Postgres the `/sync-pg` and `/prisma` routes reach is throwaway (trust auth,
-no schema pushed) — the queries fail and the spans still emit, which is all the
+no schema pushed), the queries fail and the spans still emit, which is all the
 assertion needs. The `/aws` call fails at auth; its CLIENT span still emits.
 
 ## What it asserts
 
 Every OBSERVED `CALLS` / `CONNECTS_TO` edge from `service:neat-capture-app` must
 originate from a **file** node (`file:neat-capture-app:…`), never the service
-node. One service-level edge is a failure — it means a tier's span reached
+node. One service-level edge is a failure, it means a tier's span reached
 ingest without `code.*`. Both a DB-tier (`CONNECTS_TO`) and a call-tier
 (`CALLS`) file-grained edge must be present, so the gate spans tiers.
 
 ## Gate behaviour
 
-- **Fails on `neat.is@0.4.10`** — there the off-stack tiers (`/fetch`, `/prisma`)
+- **Fails on `neat.is@0.4.10`**: there the off-stack tiers (`/fetch`, `/prisma`)
   produce only service-level edges, so the service-level count is non-zero.
-- **Passes after the layered mechanism (#425) lands** — every tier is
+- **Passes after the layered mechanism (#425) lands**: every tier is
   file-grained.
 
 This is the new make-or-break smoke; it runs in CI alongside `brief-observed`.
