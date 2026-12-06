@@ -86,6 +86,42 @@ describe('readFixPreconditions', () => {
     const p = parseCommitPatch(patch('@@ -1,1 +1,1 @@\n-a\n+b').replace(/lib\/parse\.js/g, 'README.md'))
     expect(readFixPreconditions(new Map([['lib/parse.js', vulnerable]]), new Map(), p, isSource)).toBeUndefined()
   })
+  // #1912: tier 1 shapes that would call a site unmet that runs the changed code.
+  describe('when in doubt, not gated (#1912)', () => {
+    const readBody = (fn: string[], line: number, body: string) =>
+      readFixPreconditions(new Map([['lib/x.js', fn.join('\n') + '\n']]), new Map(), [{ path: 'lib/x.js', hunks: `@@ -${line},1 +${line},1 @@\n-${body}\n+${body.replace('run()', 'runSafely()')}\n` }], isSource)?.hunks
+    const under = (decl: string[], cond: string) => {
+      const fn = ['function f(str, options) {', ...decl, `  if (${cond}) {`, '    run()', '  }', '}']
+      return readBody(fn, decl.length + 3, '    run()')
+    }
+
+    it('does not read a local destructured with a default', () => {
+      expect(under(['  const { comma = true } = options'], 'comma')).toEqual([[]])
+      expect(under(['  const { comma: c = true } = options'], 'c')).toEqual([[]])
+      expect(under(['  const { comma } = options'], 'comma')).toEqual([[{ key: 'comma', test: { kind: 'truthy' } }]])
+    })
+
+    it('does not read a local that is assigned again', () => {
+      expect(under(['  let comma = options.comma', '  if (str) comma = true'], 'comma')).toEqual([[]])
+    })
+
+    it('does not read a string literal with an escape sequence', () => {
+      expect(under([], "options.mode === 'c\\x6fmma'")).toEqual([[]])
+      expect(under([], "options.mode === 'comma'")).toEqual([[{ key: 'mode', test: { kind: 'equals', value: 'comma' } }]])
+    })
+
+    it('reads loose equality only against null, and strict equality never against null or undefined', () => {
+      expect(under([], 'options.depth == 1')).toEqual([[]])
+      expect(under([], 'options.strict != true')).toEqual([[]])
+      expect(under([], 'options.depth != null')).toEqual([[{ key: 'depth', test: { kind: 'notEquals', value: null } }]])
+      expect(under([], 'options.depth !== null')).toEqual([[]])
+      expect(under([], 'options.depth === undefined')).toEqual([[]])
+    })
+
+    it('does not read a number Number() cannot spell', () => {
+      expect(under([], 'options.depth === 1_000')).toEqual([[]])
+    })
+  })
 })
 
 const g = (key: string, kind: string, value?: unknown) => ({ key, test: value === undefined ? { kind } : { kind, value } })
@@ -157,6 +193,62 @@ describe('readFixPreconditions, tier 2', () => {
       const hunks = readAt(v, 4, '    out(tag)')
       expect(hunks).toContainEqual([g('allowedTags', 'includes', 'textarea')])
       expect(hunks).toContainEqual([g('allowedTags', 'includes', 'xmp')])
+    })
+  })
+
+  // #1912: when in doubt, not gated. Each shape below could run the changed code with
+  // options the reader would otherwise call unmet.
+  describe('when in doubt, not gated (#1912)', () => {
+    const helper = '  const tagAllowed = function (n) { return options.allowedTags === false || (options.allowedTags || []).indexOf(n) > -1 }'
+    const readAt = (v: string, line: number, body: string) =>
+      readFixPreconditions(new Map([['index.js', v]]), new Map(), [{ path: 'index.js', hunks: `@@ -${line},1 +${line},1 @@\n-${body}\n+${body.replace('out(tag)', 'out(esc(tag))')}\n` }], () => true)?.hunks
+    const pinned = (lines: string[], line = 4) => readAt(lines.join('\n') + '\n', line, '    out(tag)')
+    const hasIncludes = (h: ReturnType<typeof readAt>) => !!h?.some((c) => c.some((x) => x.test.kind === 'includes'))
+    const hasKey = (h: ReturnType<typeof readAt>, key: string) => !!h?.some((c) => c.some((x) => x.key === key))
+    const base = (cond: string, extra: string[] = []) => ['function f(options, tag) {', helper, ...extra, `  if (${cond}) {`, '    out(tag)', '  }', '}']
+    const at = (extra: string[]) => 4 + extra.length
+
+    it('pins on === only, never on a loose ==', () => {
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === 'textarea'")))).toBe(true)
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && tag == 'textarea'")))).toBe(false)
+    })
+
+    it('does not pin through a string literal with an escape sequence', () => {
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === 'te\\x78tarea'")))).toBe(false)
+    })
+
+    const unstable: Record<string, string[]> = {
+      'a closure that names the local': ['  const reset = () => { tag = "b" }'],
+      'a use of arguments': ['  const all = arguments'],
+      'a use of eval': ['  eval(code)'],
+      'a with block': ['  with (scope) { noop() }'],
+    }
+    for (const [name, extra] of Object.entries(unstable)) {
+      it(`does not pin a local in a function with ${name}`, () => {
+        expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === 'textarea'", extra), at(extra)))).toBe(false)
+      })
+    }
+
+    it('does not pin a local declared outside the function, which any call could change', () => {
+      const v = ["let tag = 'p'", 'function f(options) {', helper, "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}']
+      expect(hasIncludes(pinned(v, 5))).toBe(false)
+    })
+
+    it('reads a helper only when the file declares its name once', () => {
+      const twice = ['function f(options, tag) {', helper, "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}', 'function g(tagAllowed) { return tagAllowed }']
+      expect(hasKey(pinned(twice), 'allowedTags')).toBe(false)
+      const declaredAgain = ['function tagAllowed(n) { return (options.allowedTags || []).indexOf(n) > -1 }', 'function tagAllowed(n) { return true }', 'function f(options, tag) {', "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}']
+      expect(hasKey(pinned(declaredAgain, 5), 'allowedTags')).toBe(false)
+    })
+
+    it('does not read an async or generator helper', () => {
+      const asyncArrow = helper.replace('function (n) { return', 'async (n) =>').replace(' }', '')
+      const v = ['function f(options, tag) {', asyncArrow, "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}']
+      expect(hasKey(pinned(v), 'allowedTags')).toBe(false)
+      const asyncDecl = ['async function tagAllowed(n) { return (options.allowedTags || []).indexOf(n) > -1 }', 'function f(options, tag) {', "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}']
+      expect(hasKey(pinned(asyncDecl, 4), 'allowedTags')).toBe(false)
+      const gen = ['function* tagAllowed(n) { return (options.allowedTags || []).indexOf(n) > -1 }', 'function f(options, tag) {', "  if (tagAllowed(tag) && tag === 'textarea') {", '    out(tag)', '  }', '}']
+      expect(hasKey(pinned(gen, 4), 'allowedTags')).toBe(false)
     })
   })
 

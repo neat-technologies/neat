@@ -96,11 +96,18 @@ function literalOf(node: Parser.SyntaxNode | null): OptionLiteral | '?' {
       return null
     case 'undefined':
       return null
-    case 'number':
-      return Number(node.text)
+    case 'number': {
+      // A spelling Number() can't read (`1_000`, `10n`) is not a literal we can compare.
+      const n = Number(node.text)
+      return Number.isFinite(n) ? n : '?'
+    }
     case 'string': {
-      const frag = node.namedChildren.find((c) => c.type === 'string_fragment')
-      return frag ? frag.text : ''
+      // Only a plain string is a literal here. One with an escape sequence
+      // (`'te\x78tarea'`) has a value its fragments don't spell, so it isn't read:
+      // a guard or pin on it would compare against the wrong text.
+      const parts = node.namedChildren.filter((c) => c.type !== 'comment')
+      if (parts.some((c) => c.type !== 'string_fragment') || parts.length > 1) return '?'
+      return parts[0]?.text ?? ''
     }
     default:
       return node.type === 'identifier' && node.text === 'undefined' ? null : '?'
@@ -144,10 +151,10 @@ function optionLocals(fn: Parser.SyntaxNode): Map<string, string> {
               const k = p.childForFieldName('key')
               const v = p.childForFieldName('value')
               if (k && v?.type === 'identifier') out.set(v.text, k.text)
-            } else if (p.type === 'object_assignment_pattern') {
-              const left = p.childForFieldName('left')
-              if (left?.type === 'shorthand_property_identifier_pattern') out.set(left.text, left.text)
             }
+            // A destructuring default (`const { k = true } = options`, or `{ k: local = d }`)
+            // is not mapped: the local holds the default when the caller leaves the option
+            // out, so a test on the local is not a test on the option.
           }
         } else if (name.type === 'identifier') {
           const key = optionKeyOf(value)
@@ -158,6 +165,10 @@ function optionLocals(fn: Parser.SyntaxNode): Map<string, string> {
     for (const c of n.namedChildren) visit(c)
   }
   visit(fn)
+  // A local stands for its option only while its declaration is its one binding in the
+  // function: one that is reassigned (`let comma = options.comma; if (x) comma = true`)
+  // or declared twice can hold something else where it is tested, so it isn't read.
+  for (const local of [...out.keys()]) if (bindingCount(fn, local) !== 1) out.delete(local)
   return out
 }
 
@@ -186,6 +197,16 @@ function guardOf(cond: Parser.SyntaxNode, locals: Map<string, string>): OptionGu
         lit = literalOf(l)
       }
       if (!key || lit === '?') return null
+      // Loose equality is read only against null, where `== null` means exactly "null or
+      // undefined" and the call-site check reads an absent option as null. Against any
+      // other literal it coerces (`1 == true`, `'1' == 1`), and a strict comparison at the
+      // call site would call a site unmet that runs the code, so it isn't read.
+      if ((op === '==' || op === '!=') && lit !== null) return null
+      // The other way round for null and undefined: both read as null here, and the
+      // call-site check reads an absent option as null too, so a strict `!== null` or
+      // `=== undefined` can't be told from its twin. Only the loose form, which treats
+      // them alike, is read.
+      if ((op === '===' || op === '!==') && lit === null) return null
       return { key, test: op.startsWith('!') ? { kind: 'notEquals', value: lit } : { kind: 'equals', value: lit } }
     }
     return null
@@ -345,6 +366,9 @@ function membershipOf(n: Parser.SyntaxNode, ctx: ReadContext): { key: string; ar
 function helperAt(at: Parser.SyntaxNode, name: string): { params: string[]; body: Parser.SyntaxNode } | null {
   const shape = (fn: Parser.SyntaxNode | null) => {
     if (!fn || !FUNCTION_TYPES.test(fn.type)) return null
+    // An async helper returns a promise and a generator an iterator, both truthy
+    // whatever the body says, so neither is read through its body.
+    if (/generator/.test(fn.type) || fn.children.some((c) => c.type === 'async' || c.type === '*')) return null
     const ps = fn.childForFieldName('parameters') ?? fn.childForFieldName('parameter')
     if (!ps) return null
     const params = ps.type === 'identifier' ? [ps.text] : ps.namedChildren.filter((c) => c.type !== 'comment').map((c) => (c.type === 'identifier' ? c.text : ''))
@@ -371,6 +395,13 @@ function helperAt(at: Parser.SyntaxNode, name: string): { params: string[]; body
     }
     return false
   }
+  // A helper is read only when the file declares its name exactly once. A second
+  // declaration anywhere (a redeclared function, a parameter or local of the same name
+  // in another function, an assignment to it) means a reader could pick the wrong one,
+  // so none is read.
+  let root: Parser.SyntaxNode = at
+  while (root.parent) root = root.parent
+  if (bindingCount(root, name) !== 1) return null
   // The nearest binding of the name, whatever its kind, decides: only a const
   // one-expression function or a function declaration is read; anything else
   // (`let`, `var`, a parameter, a class, an import, a loop or catch variable) is not.
@@ -427,8 +458,10 @@ function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
     }
     return ctx.pinnable(member.arg.local) ? one({ key: member.key, test: { kind, local: member.arg.local } }) : TRUE()
   }
-  // A pin: a local (or a helper parameter standing for one) compared to a literal.
-  if (n.type === 'binary_expression' && (n.childForFieldName('operator')?.text === '===' || n.childForFieldName('operator')?.text === '==')) {
+  // A pin: a local (or a helper parameter standing for one) compared to a literal with
+  // `===`. A loose `==` coerces (`tag == 0` holds for '' and '0'), so it pins nothing and
+  // reads as true below.
+  if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '===') {
     const l = n.childForFieldName('left')
     const r = n.childForFieldName('right')
     for (const [a, b] of [[l, r], [r, l]] as const) {
@@ -512,6 +545,56 @@ function rebound(fn: Parser.SyntaxNode | null, local: string, from: number): boo
   return false
 }
 
+// How many places under `scope` bind or write `name`: declarations, parameters,
+// assignment targets, imports, function and class names.
+function bindingCount(scope: Parser.SyntaxNode, name: string): number {
+  let count = 0
+  const stack = [scope]
+  while (stack.length) {
+    const n = stack.pop()!
+    if ((n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') && n.text === name) {
+      const p = n.parent?.type ?? ''
+      if (writesOrBinds(n) || p === 'import_specifier' || p === 'namespace_import' || p === 'import_clause') count++
+    }
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return count
+}
+
+// The function a node sits in, or null at the top level.
+function enclosingFunction(n: Parser.SyntaxNode): Parser.SyntaxNode | null {
+  for (let p = n.parent; p; p = p.parent) if (FUNCTION_TYPES.test(p.type)) return p
+  return null
+}
+
+// Whether a pin on `local` can be trusted at the changed row (ADR-292 decision 5, as
+// tightened for #1912: when in doubt, not gated). The local must be declared in the
+// row's own function, so no call can reach it except through a closure, and:
+// - nothing writes or rebinds it from the outermost guarding condition onwards;
+// - no function nested in the row's function names it (a closure could write it
+//   whenever it is called, including from a call inside the condition);
+// - the function uses neither `arguments` (which aliases parameters in sloppy code),
+//   nor `eval` (which can write any local), nor a `with` block (which can redirect the
+//   name to an object's property).
+function stableLocal(own: Parser.SyntaxNode | null, local: string, from: number): boolean {
+  if (!own) return false
+  let declared = false
+  const stack = [own]
+  while (stack.length) {
+    const n = stack.pop()!
+    if (n.type === 'with_statement') return false
+    if (n.type === 'identifier' && (n.text === 'arguments' || n.text === 'eval')) return false
+    if ((n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') && n.text === local) {
+      const fn = enclosingFunction(n)
+      const isOwnName = n.parent === own && own.childForFieldName('name')?.id === n.id
+      if (fn !== own && !isOwnName) return false
+      if (fn === own && writesOrBinds(n)) declared = true
+    }
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return declared && !rebound(own, local, from)
+}
+
 // Every option guard the code at `row` sits under, walking out to the top, as
 // alternatives: the code runs only when one of them holds. `[[]]` when it's ungated.
 function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
@@ -531,7 +614,7 @@ function guardsAt(root: Parser.SyntaxNode, row: number): OptionGuard[][] {
   }
   const stable = new Map<string, boolean>()
   const isStable = (local: string) => {
-    if (!stable.has(local)) stable.set(local, !rebound(own, local, earliest))
+    if (!stable.has(local)) stable.set(local, stableLocal(own, local, earliest))
     return stable.get(local)!
   }
   let acc = TRUE()
