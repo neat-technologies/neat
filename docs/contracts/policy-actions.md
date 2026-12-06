@@ -21,6 +21,8 @@ No others in MVP.
 
 Append to `policy-violations.ndjson`. No surface effect.
 
+On main, a `log` violation also has a surface effect: the MCP server sends `notifications/resources/updated` for any new violation, whatever its action (packages/mcp/src/resources.ts:347), and `PolicyViolationsLog.append` emits a `policy-violation` event for each one (packages/core/src/policy.ts:819).
+
 ### `alert`
 
 `log` + emit MCP `notifications/resources/updated` for `neat://policies/violations`.
@@ -30,6 +32,8 @@ Append to `policy-violations.ndjson`. No surface effect.
 `log` + `alert` + **prevent** the action that would cause the violation.
 
 **MVP scope: FrontierNode promotion gating only.** A `block`-action policy with a `provenance` or `compatibility` rule can return `{ allowed: false, violations: [...] }` from `canPromoteFrontier(nodeId)`, preventing the rewire.
+
+On main, the signature is `canPromoteFrontier(graph, frontierId, policies, ctx)` (packages/core/src/policy.ts:445). Neither production caller passes policies to `promoteFrontierNodes` (packages/core/src/watch.ts:313, packages/core/src/extract/index.ts:319), so this gate does not run.
 
 Other gating points (deploy, codemod, OTel auto-create) need their own ADRs.
 
@@ -50,11 +54,15 @@ Override per-policy.
 
 `packages/core/src/policy.ts`. Calls `appendPolicyViolation` (persist.ts) and `emitMcpNotification`. `block` returns `false` from gating checks; never reverts state.
 
+On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:347).
+
 ## `block` widens to the FRONTIER-graduation gate (ADR-093)
 
-The kernel widens `block` from FrontierNode-promotion-only to the **FRONTIER-graduation gate**: a `block`-action policy evaluated against the proposed state `real ∪ delta` ([`policy-evaluation.md`](./policy-evaluation.md) gate path, ADR-094 / ADR-105) **refuses graduation** of a FRONTIER edge — the proposal never lands. Foreign-key-constraint semantics on the proposal channel.
+The kernel widens `block` from FrontierNode-promotion-only to the **FRONTIER-graduation gate**: a `block`-action policy evaluated against the proposed state `real ∪ delta` ([`policy-evaluation.md`](./policy-evaluation.md) gate path, ADR-094 / ADR-105) **refuses graduation** of a FRONTIER edge: the proposal never lands. Foreign-key-constraint semantics on the proposal channel.
 
-This stays a **prevention primitive, not a revert.** `block` returns `{ allowed: false, violations }` from the graduation gate; it never mutates settled state. Positive OTel evidence cannot override a `block` at graduation; only a human can (ADR-094). The settled flag path is untouched — `block` on a settled fact still only flags, because a fact cannot be un-happened. The MVP FrontierNode-promotion gate above is the first instance; the kernel generalizes it to every proposed FRONTIER edge.
+On main, the FRONTIER-graduation gate is not built: `promoteFrontierEdges` graduates FRONTIER edges without evaluating policies (packages/core/src/ingest/frontier.ts:47).
+
+This stays a **prevention primitive, not a revert.** `block` returns `{ allowed: false, violations }` from the graduation gate; it never mutates settled state. Positive OTel evidence cannot override a `block` at graduation; only a human can (ADR-094). The settled flag path is untouched: `block` on a settled fact still only flags, because a fact cannot be un-happened. The MVP FrontierNode-promotion gate above is the first instance; the kernel generalizes it to every proposed FRONTIER edge.
 
 ## Block scope tightly bounded
 

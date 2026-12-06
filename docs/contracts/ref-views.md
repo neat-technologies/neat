@@ -50,6 +50,8 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
   - A fixed count per project, least recently read evicted first, and a TTL since last read. The numbers are set from measured layer size before release: ~3 MB per 4k-node layer *(one run)*.
   - A pinned layer (a running Sniper attempt, an open follow session) is not evicted.
 
+On main, the defaults are 4 layers per project and a 30-minute TTL (packages/core/src/ref-registry.ts:21, packages/core/src/ref-registry.ts:23).
+
 ## 4a. Ownership
 
 - A view reads ownership from `declaredBy` ([`static-extraction.md`](./static-extraction.md), #1730). It removes a static element only when the ref's repository is its sole recorded declarer.
@@ -75,6 +77,9 @@ Ruled by Deniz on #1698: the layered model, live runtime, memory-only retention,
 - **`POST /projects/:p/refs`** `{ repository, sha }` returns `{ ref, status: building | ready | incomplete | failed }`.
 - **`GET /projects/:p/refs`** lists the retained layers with key, status and age. No graph content.
 - **Read routes:** `/graph`, `/graph/node/:id`, blast radius, dependencies, root cause, divergences and the incident card accept `?ref=<key>`.
+
+  On main, `/source-baselines` accepts `?ref=` too (packages/core/src/api.ts:587).
+
 - **`POST /policies/check`** accepts `?ref=<key>` too (ruled by Deniz 2026-11-16, #1745): the policies are evaluated on the view, so a pull-request-triggered run checks policy on the pull request's own code. The policy file is the project's own, never the ref's. The same refusals apply.
 - **The security reads** `GET /graph/security/reachable-cves`, `is-reachable` and `fix-plan` accept `?ref=<key>` too (ruled by Deniz 2026-11-21, #1751): the security cards are composed on the view, so a pull-request-triggered run reads its own head's package, importing files and call path. The advisory snapshot is the same either way. The same refusals apply. `scan-diff` already takes its own `base` and `head`.
   - With no `ref`, they read the live graph as today.
