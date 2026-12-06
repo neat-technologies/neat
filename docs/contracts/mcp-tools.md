@@ -3,7 +3,7 @@ name: mcp-tools
 description: MCP tool surface — manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
 governs:
   - "packages/mcp/src/**"
-adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287]
+adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -32,7 +32,7 @@ The audit's `evaluate_policy` + `get_policy_violations` two-tool split remains r
 Seven read-only tools surface what the daemon already serves over REST but no tool reached. All are read-only (REST GET, no graph mutation) and answer compactly with a hard cap, so a busy project never returns a wall of text:
 
 - `get_logs` (`GET /logs`), `get_changes` (`GET /graph/changes`), `graph_trust` (per-project `GET /health` coverage), `get_incident_lead` (`GET /incidents/lead`), `get_edges` (`GET /graph/edges/:id`), and `connector_health` (`GET /connectors`) form the opt-in `ops` family, kept off the default surface.
-- `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`.
+- `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`. Whether it folds into `check_policies` is open in ADR-297, for the orchestrator to decide; under ADR-297 `check_policies` with no argument returns the current violations and a status line per policy ([`policy-tools.md`](./policy-tools.md)).
 
 Each answer is capped (lines and characters for logs, a page or bucket for the rest) and names the exact follow-up call for more, the same compact-first rule the security tools follow ([`security-card.md`](./security-card.md)).
 
@@ -47,7 +47,7 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 - **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to` and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
 - **Resolution.** It goes through `POST /gate/conditions/check` on the daemon. An id resolves to itself. A name resolves only when exactly one node has it. A name that matches none, or several, is an error for that condition, listing up to five candidates with id, type and file. It never guesses.
 - **Preview.** This is a check over the daemon's current graph, without Lean, so it answers in one round trip.
-  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show.
+  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show. `no-path-avoiding` (ADR-297, [`formal-proofs.md`](./formal-proofs.md) section 7) previews the same way once it lands.
   - `no-new-edge` and `no-new-node-of-type` compare against the change's base, which only `neat gate` reads, so they say "checked by `neat gate` against the base", with how many matching edges or nodes the graph has now.
   - The answer says the preview is over the daemon's graph, which can lag the working tree, and that `neat gate` decides.
 - **The file.** With `dir`, the tool writes the resolved conditions, nodes as ids, to `.neat/conditions.json` at the root of the git working tree that holds `dir`, where every gate path reads it. It replaces what was there. The rules:

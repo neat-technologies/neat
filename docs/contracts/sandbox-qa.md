@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
   - "packages/types/src/sandbox.ts"
-adr: [ADR-286, ADR-282, ADR-277]
+adr: [ADR-286, ADR-282, ADR-277, ADR-297]
 enforcement: [review]
 ---
 
@@ -79,6 +79,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - **`routes` with no route to call** passes with the detail `none extracted, not applicable` and boots nothing. This is the coverage-note case of [`no-regression-gate.md`](./no-regression-gate.md) section 5, and becomes a note when that field exists.
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
 - **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
+- **`openapi`** (ADR-297, lands with the #1920 code PRs) is added to a run when the head's `policy.json` has an `openapi` rule whose checks include `violated`. For each operation of a covered service it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does, for GET and HEAD unless `routes.methods` in the base checkout names more, and validates the response's status and body against the operation's declared response. It passes when no operation violates its spec on head that didn't on base, fails when one does, and is `unknown` under the same conditions as `routes`. Its evidence names the operation, the status and the schema path that failed, never body content (section 2). It is the only place body shapes are checked: runtime judges method, path and status code only ([`divergence-query.md`](./divergence-query.md) §5k).
 
 ## 6. Not built
 

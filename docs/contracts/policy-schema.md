@@ -1,11 +1,11 @@
 ---
 name: policy-schema
-description: policy.json at project root, version 1, discriminated union of six rule types (structural, compatibility, provenance, ownership, blast-radius, field-guard), Zod-validated at load and on file change.
+description: policy.json at project root, version 1, discriminated union of rule types (structural, compatibility, provenance, ownership, blast-radius, field-guard, and from ADR-297 openapi and condition), Zod-validated at load and on file change. OpenAPI 3.0 and 3.1 files are policy sources the extractor reads, never graph nodes (ADR-297).
 governs:
   - "packages/types/src/policy.ts"
   - "packages/core/src/policy.ts"
   - "packages/core/src/watch.ts"
-adr: [ADR-042, ADR-110]
+adr: [ADR-042, ADR-110, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -58,20 +58,39 @@ Discriminated by `rule.type`:
 | `blast-radius` | "no ServiceNode may have more than N transitively-affected dependents." Computed via `getBlastRadius`, which walks inbound to the nodes that break if the subject changes (see [`get-blast-radius.md`](./get-blast-radius.md), [ADR-110](../decisions.md#adr-110--blast-radius-is-the-inbound-dependents-traversal-supersedes-adr-038s-direction)). |
 | `field-guard` | "on one node, every member of declared set A must appear in declared set B" ([ADR-169](../decisions.md#adr-169--the-field-guard-policy-a-generic-declared-set-subset-rule-firestorerules-its-first-instance)). Generic and data-configured: `nodeType` (+ optional `nodeKind`), `subjectSet` (the named selector for set A), `guardSet` (the string[] node attribute holding set B). First instance: a Firestore collection: A = client-written columns (`ColumnAttr` whose `sdkWrites` includes `'client'`), B = `guardedFields` folded from `firestore.rules`. A node whose `guardSet` attribute is absent is indeterminate: the check stays silent. |
 
-Each type has its own `PolicyRule<type>` Zod sub-schema. Adding a new type requires an ADR amendment.
+ADR-297 adds two types. They land with the #1920 code PRs; until then the union on main has the six above.
+
+| Type | Asserts |
+|------|---------|
+| `openapi` | "this service implements its OpenAPI spec, and serves nothing the spec doesn't declare." Shape `{ type: 'openapi', spec?: string, service?: string, checks?: ('unimplemented' \| 'undeclared' \| 'violated')[] }`. `spec` is a repo-relative path and defaults to every spec the service owns; `service` defaults to the spec's owner; `checks` defaults to all three. Each check is the matching divergence type in [`divergence-query.md`](./divergence-query.md) §5k, turned into a violation. |
+| `condition` | a standing condition in the `check_conditions` language: `{ type: 'condition', condition: StatedCondition }`, the same schema as a `.neat/conditions.json` element (`no-path`, `no-new-edge`, `keeps-edge`, `no-new-node-of-type`, and `no-path-avoiding`), with nodes named by id. The condition means what [`formal-proofs.md`](./formal-proofs.md) section 7 says it means. |
+
+Each type has its own `PolicyRule<type>` Zod sub-schema. Adding a new type requires an ADR amendment. `ApplicablePolicySchema.ruleType` follows the union rather than repeating the list.
 
 On main, the sub-schemas are `StructuralRuleSchema`, `CompatibilityRuleSchema`, `ProvenanceRuleSchema`, `OwnershipRuleSchema`, `BlastRadiusRuleSchema` and `FieldGuardRuleSchema`, joined in `PolicyRuleSchema` (packages/types/src/policy.ts:122).
 
+## Policy sources: OpenAPI files (ADR-297)
+
+An OpenAPI spec is a policy format, not a graph node. Deniz (ADR-297, Q2): "itll be a policy format not a node".
+
+- **Read by the extractor.** Files named `openapi.yaml`, `openapi.yml` or `openapi.json`, and any `.yaml`, `.yml` or `.json` file whose top-level `openapi` key starts `3.0` or `3.1`, are parsed as data during extraction. A file with `swagger: "2.0"` is an extraction error naming the file. Local and relative-file `$ref`s inside the scan root resolve; a remote ref, or one that leaves the scan root, is an extraction error and its part is skipped. Nothing is fetched.
+- **Owned by a service.** The nearest discovered service containing the file (ADR-200), unless an `openapi` rule names one.
+- **Kept beside `policy.json`.** The parsed operations are held in the project slot's state with the loaded policies, and rebuilt on each extraction pass and on change. No ApiOperationNode, no spec attribute on any node, nothing in the snapshot.
+- **An operation** is `(service, METHOD, template)` for each path item and HTTP method. The template is the path of the `servers[].url` in force (operation over path item over top level, variables at their `default`) joined to the path key. It keeps its `operationId`, file and line, declared response codes (exact codes, `1XX` to `5XX`, `default`) and references to its parameter and schema objects.
+- **A spec alone gates nothing.** Its divergences show in `get_divergences`; an `openapi` rule opts a service into violations, status and the gate.
+
+On main, nothing reads OpenAPI files.
+
 ## Loading
 
-Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger.
+Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger. Under ADR-297 the same holds in `neatd` and for every discovered spec file, and the hosted repo sync reads `policy.json` and the specs from each clone before it removes the clone (see [`policy-evaluation.md`](./policy-evaluation.md)).
 
 On main, `startWatch` loads `policy.json` once at startup and does not reload it, and `classifyChange` has no `policy.json` case (packages/core/src/watch.ts:470, packages/core/src/watch.ts:138). The REST routes re-read the file on every request (packages/core/src/api.ts:1566).
 
 ## Validation
 
-`PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error.
+`PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse.
 
 On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies (packages/core/src/policy.ts:785).
 
-Full rationale: [ADR-042](../decisions.md#adr-042--policy-schema-contract).
+Full rationale: [ADR-042](../decisions.md#adr-042--policy-schema-contract). OpenAPI sources and the two new rule types: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).

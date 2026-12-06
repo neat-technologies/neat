@@ -3,7 +3,7 @@ name: rest-api
 description: Routes serve at /X, the daemon's own project (ADR-096); the /projects/:project/X mount still ships but is legacy per ADR-229. JSON errors. Live graphology only — no graph.json reads at request time. Inbound bodies are Zod-validated. Outbound responses are always JSON objects (never bare arrays) per ADR-061's envelope rule.
 governs:
   - "packages/core/src/api.ts"
-adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261]
+adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -63,7 +63,8 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /stale-events?limit=N&edgeType=X` | recent STALE transitions | `{ count, total, events: StaleEvent[] }` |
 | `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store: `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
 | `GET /policies` | parsed `policy.json` | `{ version, policies: Policy[] }` |
-| `GET /policies/violations?severity=X&policyId=X` | current violations, filterable | `{ violations: PolicyViolation[] }` |
+| `GET /policies/violations?severity=X&policyId=X` | current violations, filterable. Under ADR-297 they are computed on the live graph, and `?history=1` returns the `policy-violations.ndjson` ledger instead; on main the route returns the ledger ([`policy-tools.md`](./policy-tools.md)) | `{ violations: PolicyViolation[] }` |
+| `GET /policies/status` | ADR-297, not on main: one row per policy with its pass or fail status, violation count, when it was evaluated, and the proof status from the latest stored gate run ([`policy-tools.md`](./policy-tools.md)) | `{ policies: PolicyStatus[] }` |
 | `GET /policies/applicable?node=X` | soft guardrail (ADR-108): policies that govern a node, matched by direct subject/region. Informs, never blocks | `{ node, applicable: ApplicablePolicy[] }` |
 | `GET /connectors` | the project's configured connectors from `~/.neat/connectors.json` (ADR-130), credentials redacted to the env-ref pointer (never resolved), each with its live poll health from the in-process status tracker (ADR-136, `connectors.md` §8) | `ConnectorsStatusResponse`: `{ connectors: ConnectorStatusEntry[] }` |
 | `POST /connectors/:id/poll` | run one poll of the named connector on demand and return the outcome (#871, `connectors.md` §8.1); reuses the background loop's `buildRegistration` + `runConnectorPoll` and records the tick in the same status tracker | `{ id, outcome: 'ok', signalsLastPoll, status }`; `404` unknown id, `409` push provider, `400` broken entry, `502 { id, outcome: 'error', error, status }` |

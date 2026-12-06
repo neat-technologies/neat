@@ -1,11 +1,11 @@
 ---
 name: policy-actions
-description: Three onViolation actions — log, alert, block. Defaults derive from severity. Block applies to FrontierNode promotion gating and, opt-in, the pre-merge no-regression gate (ADR-277).
+description: Three onViolation actions: log, alert and block. Defaults derive from severity. Block applies to FrontierNode promotion gating. The pre-merge no-regression gate (ADR-277) holds every policy whatever its action, and a block policy Lean can't encode fails it closed (ADR-297).
 governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/ingest.ts"
   - "packages/mcp/src/resources.ts"
-adr: [ADR-044, ADR-093, ADR-094, ADR-277]
+adr: [ADR-044, ADR-093, ADR-094, ADR-277, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -70,4 +70,14 @@ Adding new block points requires an ADR amendment. The FRONTIER-graduation gate 
 
 The pre-merge no-regression gate (ADR-277) is the second sanctioned block point: an opt-in, fail-closed gate that refuses a pull request's merge when its blast radius, test suite, divergence delta or security scan does not pass. Like the graduation gate it is a prevention primitive, not a revert, and it gates a pull request in CI or at the host rather than a developer's live edits. It is off unless a repo turns it on, and when on a condition it cannot evaluate counts as not passed.
 
-Full rationale: [ADR-044](../decisions.md#adr-044--policy-onviolation-actions-contract).
+## What the gate holds (ADR-297)
+
+The no-regression gate is not limited to `block`. Deniz (ADR-297, Q5): "Every policy required".
+
+- **Every policy.** The gate's `proven-policies` condition is required, and holds every policy in the head's `policy.json` whatever its `onViolation`: `log`, `alert` and `block` alike. A policy fails it when head has a violation base didn't. `onViolation` still decides what the flag path does (the ledger, the notification, the promotion gate above); it does not decide whether the gate counts a policy.
+- **Fail closed on a `block` policy Lean can't encode.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't encoded ([`formal-proofs.md`](./formal-proofs.md) section 3) makes `proven-policies` `unknown`, so the gate fails. An `openapi` rule's `violated` check is held by the sandbox `openapi` check ([`sandbox-qa.md`](./sandbox-qa.md)) when the run has `--sandbox`, and is unencoded without it.
+- **Other policies Lean can't encode** (`log` or `alert`) are listed as outside the proof and don't change the result.
+
+On main, `proven-policies` already holds every encodable policy whatever its action, and lists every policy it can't encode as outside while still passing, `block` ones included (packages/core/src/formal/proofs.ts:224, packages/core/src/formal/proofs.ts:253).
+
+Full rationale: [ADR-044](../decisions.md#adr-044--policy-onviolation-actions-contract). What the gate holds: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).
