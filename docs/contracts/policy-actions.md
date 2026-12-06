@@ -1,6 +1,6 @@
 ---
 name: policy-actions
-description: Three onViolation actions: log, alert and block. Defaults derive from severity. Block applies to FrontierNode promotion gating. The pre-merge no-regression gate (ADR-277) holds every policy whatever its action, and a block policy Lean can't encode fails it closed (ADR-297).
+description: Three onViolation actions: log, alert and block. Defaults derive from severity. Block applies to FrontierNode promotion gating. The pre-merge no-regression gate (ADR-277) holds every policy whatever its action, and a block policy Lean can't encode fails it closed, after a heuristic grace period for compatibility, blast-radius and field-guard rules (ADR-297).
 governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/ingest.ts"
@@ -75,7 +75,8 @@ The pre-merge no-regression gate (ADR-277) is the second sanctioned block point:
 The no-regression gate is not limited to `block`. Deniz (ADR-297, Q5): "Every policy required".
 
 - **Every policy.** The gate's `proven-policies` condition is required, and holds every policy in the head's `policy.json` whatever its `onViolation`: `log`, `alert` and `block` alike. A policy fails it when head has a violation base didn't. `onViolation` still decides what the flag path does (the ledger, the notification, the promotion gate above); it does not decide whether the gate counts a policy.
-- **Fail closed on a `block` policy Lean can't encode.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't encoded ([`formal-proofs.md`](./formal-proofs.md) section 3) makes `proven-policies` `unknown`, so the gate fails. An `openapi` rule's `violated` check is held by the sandbox `openapi` check ([`sandbox-qa.md`](./sandbox-qa.md)) when the run has `--sandbox`, and is unencoded without it.
+- **Fail closed on a `block` policy Lean can't encode.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't encoded ([`formal-proofs.md`](./formal-proofs.md) section 3) makes `proven-policies` `unknown`, so the gate fails. An `openapi` rule's `violated` check is held by the sandbox `openapi` check ([`sandbox-qa.md`](./sandbox-qa.md)) when the run has `--sandbox`, and is unencoded without it, so a `block` rule covering `violated` fails the gate without `--sandbox` (Deniz, ADR-297: "Yes, fail closed").
+- **Grace period for `compatibility`, `blast-radius` and `field-guard`.** Deniz (ADR-297, open question 3): "Grace period". This softens the rule above for those three rule types only. Until a type's Lean encoding lands, a `block` policy of that type is held by the TypeScript evaluator: `evaluateAllPolicies` on base and head, failing when head has a violation base didn't and passing otherwise, with the detail and evidence marking it as held heuristically, not proven. Once the type's encoding lands, an unproven result fails closed like any other. Every other unencodable `block` policy or check, including `violated` and any rule type added later, fails closed from the start.
 - **Other policies Lean can't encode** (`log` or `alert`) are listed as outside the proof and don't change the result.
 
 On main, `proven-policies` already holds every encodable policy whatever its action, and lists every policy it can't encode as outside while still passing, `block` ones included (packages/core/src/formal/proofs.ts:224, packages/core/src/formal/proofs.ts:253).

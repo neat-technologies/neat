@@ -35,7 +35,7 @@ The audit's two-tool split (`evaluate_policy` + `get_policy_violations`) is reje
 
 On main, `check_policies` also takes `applicableTo` (the soft guardrail read), and a second tool, `policy_read`, returns the authored `policy.json` through `GET /policies` (packages/mcp/src/tools/policy.ts:214, packages/mcp/src/tools/policy.ts:221).
 
-Whether `policy_read` folds into `check_policies` is an agent-experience call for the orchestrator, recorded as open in ADR-297. Both tools stay until it is made.
+`policy_read` stays a separate tool. The orchestrator's call, recorded in ADR-297, is to keep both tools for now; folding `policy_read` into `check_policies` is an agent-experience change for its own PR.
 
 OpenAPI divergences reach the agent through `get_divergences` ([`divergence-query.md`](./divergence-query.md) §5k), and as violations through `check_policies` when an `openapi` rule covers the service (ADR-297).
 

@@ -41,7 +41,7 @@ On main, only `startWatch` (`neat watch`) wires the three `onPolicyTrigger` call
 
 - **Policy-source change (ADR-297)**: after `policy.json` or a discovered OpenAPI file changes and is reloaded.
 
-**Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. This lands with the #1920 code PRs.
+**Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. When a hosted project binds several repos, each repo's policy ids are qualified by its repo label (`api/no-direct-db`) and every repo's policies apply; violation ids, status rows and the ledger use the qualified id (Deniz, ADR-297: "Qualify by repo label"). This lands with the #1920 code PRs.
 
 Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the same function; not separate triggers.
 

@@ -77,7 +77,7 @@ An OpenAPI spec is a policy format, not a graph node. Deniz (ADR-297, Q2): "itll
 - **Owned by a service.** The nearest discovered service containing the file (ADR-200), unless an `openapi` rule names one.
 - **Kept beside `policy.json`.** The parsed operations are held in the project slot's state with the loaded policies, and rebuilt on each extraction pass and on change. No ApiOperationNode, no spec attribute on any node, nothing in the snapshot.
 - **An operation** is `(service, METHOD, template)` for each path item and HTTP method. The template is the path of the `servers[].url` in force (operation over path item over top level, variables at their `default`) joined to the path key. It keeps its `operationId`, file and line, declared response codes (exact codes, `1XX` to `5XX`, `default`) and references to its parameter and schema objects.
-- **A spec alone gates nothing.** Its divergences show in `get_divergences`; an `openapi` rule opts a service into violations, status and the gate.
+- **Only opted-in specs count.** Deniz (ADR-297): "Only opted-in specs". A spec no `openapi` rule covers is read but produces nothing: no divergence, no violation, no gate condition. An `openapi` rule opts a service in: its spec divergences, violations, status and the gate.
 
 On main, nothing reads OpenAPI files.
 

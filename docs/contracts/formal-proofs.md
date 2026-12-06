@@ -50,7 +50,7 @@ enforcement: [lint, review]
 
 - Every proven claim starts "proven over NEAT's graph" (or "over NEAT's model of the gate verdict"). No output, doc or comment says a change is "proven safe".
 - The graph is what extraction saw. Dynamic dispatch, reflection, `eval` and unmodelled framework conventions are outside every proof.
-- A policy result lists the policies whose rule type isn't encoded (`outside`). Under ADR-297 a `block` policy that isn't encoded makes the result `unproven` instead, so `proven-policies` is `unknown` and the gate fails (section 7). On main, every unencoded policy is listed as outside and the result can still be `proven` (`packages/core/src/formal/proofs.ts:253`).
+- A policy result lists the policies whose rule type isn't encoded (`outside`). Under ADR-297 a `block` policy that isn't encoded makes the result `unproven` instead, so `proven-policies` is `unknown` and the gate fails, except that `compatibility`, `blast-radius` and `field-guard` are held heuristically until their encodings land (section 7). On main, every unencoded policy is listed as outside and the result can still be `proven` (`packages/core/src/formal/proofs.ts:253`).
 - No proof here is about advisory reachability. The no-path proof is about NEAT's call graph only. Until the changed-symbol set is narrowed to the fix commit (#1796), any output that pairs a proof with an advisory says "a path to code changed in the fix release", never "a path to the vulnerable function".
 
 ## 5. The `neat prove` verb
@@ -140,7 +140,9 @@ This section lands with the #1920 code PRs. Until then `proven-policies` encodes
 
 The encoding stays TypeScript and trusted (ADR-281 decision 5), including the matching that builds the key sets.
 
-**Fail closed on a `block` policy that isn't encoded.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't in the table (today `compatibility`, `blast-radius`, `field-guard`, and an `openapi` rule's `violated` check) makes the result `unproven`, and the detail names each such policy. An `openapi` rule's `violated` check counts as held when the run has `--sandbox`, because the sandbox `openapi` check holds it ([`sandbox-qa.md`](./sandbox-qa.md)). A policy that isn't encoded and isn't `block` is listed as outside and doesn't change the result.
+**Fail closed on a `block` policy that isn't encoded.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't in the table makes the result `unproven`, and the detail names each such policy. An `openapi` rule's `violated` check counts as held when the run has `--sandbox`, because the sandbox `openapi` check holds it ([`sandbox-qa.md`](./sandbox-qa.md)); without `--sandbox` it is unencoded, so a `block` rule covering `violated` fails the gate (Deniz, ADR-297: "Yes, fail closed"). A policy that isn't encoded and isn't `block` is listed as outside and doesn't change the result.
+
+**Grace period for `compatibility`, `blast-radius` and `field-guard`.** Deniz (ADR-297, open question 3): "Grace period". This softens the rule above for those three rule types only. Until a type's Lean encoding lands, a `block` policy of that type is held by the TypeScript evaluator: `evaluateAllPolicies` on base and head, failing when head has a violation base didn't and passing otherwise, with the detail and evidence marking it as held heuristically, not proven. Once the type's encoding lands, an unproven result fails closed like any other. Every other unencodable `block` policy or check, including `violated` and any rule type added later, fails closed from the start.
 
 **Standing conditions.** A `condition` rule in `policy.json` ([`policy-schema.md`](./policy-schema.md)) uses the language of section 6, with nodes named by id, and shares its decider, `holds_sound` and witness builder. Its witness is the one section 6 gives the condition. Deniz (ADR-297, Q7): "check_conditions language".
 

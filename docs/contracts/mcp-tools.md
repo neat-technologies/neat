@@ -32,7 +32,7 @@ The audit's `evaluate_policy` + `get_policy_violations` two-tool split remains r
 Seven read-only tools surface what the daemon already serves over REST but no tool reached. All are read-only (REST GET, no graph mutation) and answer compactly with a hard cap, so a busy project never returns a wall of text:
 
 - `get_logs` (`GET /logs`), `get_changes` (`GET /graph/changes`), `graph_trust` (per-project `GET /health` coverage), `get_incident_lead` (`GET /incidents/lead`), `get_edges` (`GET /graph/edges/:id`), and `connector_health` (`GET /connectors`) form the opt-in `ops` family, kept off the default surface.
-- `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`. Whether it folds into `check_policies` is open in ADR-297, for the orchestrator to decide; under ADR-297 `check_policies` with no argument returns the current violations and a status line per policy ([`policy-tools.md`](./policy-tools.md)).
+- `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`. Both tools stay: the orchestrator's call, recorded in ADR-297, is that merging them is an agent-experience change for its own PR. Under ADR-297 `check_policies` with no argument returns the current violations and a status line per policy ([`policy-tools.md`](./policy-tools.md)).
 
 Each answer is capped (lines and characters for logs, a page or bucket for the rest) and names the exact follow-up call for more, the same compact-first rule the security tools follow ([`security-card.md`](./security-card.md)).
 
