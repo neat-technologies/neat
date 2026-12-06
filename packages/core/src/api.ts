@@ -26,7 +26,7 @@ import {
 } from '@neat.is/types'
 import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
-import { GateRunRecordSchema } from '@neat.is/types'
+import { EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import {
   applyExtension,
   describeProjectInstrumentation,
@@ -37,7 +37,7 @@ import {
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
-import { SubmittedSessionSchema, ingestSubmittedSession } from './sessions/submit.js'
+import { ingestSubmittedSession } from './sessions/submit.js'
 import { servicesForRecorder } from './sessions/recorder-loop.js'
 import { sessionRecordingEnabled } from './sessions/config.js'
 import {
@@ -211,6 +211,27 @@ interface SerializedGraph {
   nodes: GraphNode[]
   edges: GraphEdge[]
   sourceBaselines: SourceBaseline[]
+}
+
+// Whether the agent-session layer is served at all (agent-sessions.md §4, §6):
+// only with recording on, and never by a public-read daemon. Read per request so
+// it follows the same env the recorder and the submit route read.
+function sessionLayerServed(ctx: { publicRead: boolean }): boolean {
+  return !ctx.publicRead && sessionRecordingEnabled()
+}
+
+function isSessionLayerEdge(e: GraphEdge): boolean {
+  return e.type === EdgeType.TOUCHED || isAgentSessionNodeId(e.source) || isAgentSessionNodeId(e.target)
+}
+
+// A serialized graph with the agent-session layer taken out, for a read that
+// must not serve it.
+function withoutSessionLayer(serialized: SerializedGraph): SerializedGraph {
+  return {
+    ...serialized,
+    nodes: serialized.nodes.filter((n) => !isAgentSessionNodeId(n.id)),
+    edges: serialized.edges.filter((e) => !isSessionLayerEdge(e)),
+  }
 }
 
 function serializeGraph(
@@ -399,6 +420,9 @@ interface RouteContext {
   incidentStreamToken?: string
   incidentReplayDurable: boolean
   generalAuthToken?: string
+  // Whether GETs pass anonymously (NEAT_PUBLIC_READ or the buildApi option). The
+  // agent-session layer is never served when it is on (agent-sessions.md §6).
+  publicRead: boolean
   // Where the routes are getting mounted. `'root'` is the legacy unprefixed
   // mount that historically resolved every request to the `default` project;
   // `'project'` is the `/projects/:project` plugin scope where the project
@@ -585,7 +609,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!proj) return
     const read = resolveRead(ctx.refs, proj, req, reply)
     if (!read) return
-    return withRef(read, serializeGraph(read.graph, read.view?.sourceBaselines))
+    const serialized = serializeGraph(read.graph, read.view?.sourceBaselines)
+    return withRef(read, sessionLayerServed(ctx) ? serialized : withoutSessionLayer(serialized))
   })
 
   // The source evidence alone (source-baseline.md): which commit each bound
@@ -607,7 +632,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const read = resolveRead(ctx.refs, proj, req, reply)
       if (!read) return
       const { id } = req.params
-      if (!read.graph.hasNode(id)) {
+      if (!read.graph.hasNode(id) || (isAgentSessionNodeId(id) && !sessionLayerServed(ctx))) {
         return reply.code(404).send(withRef(read, { error: 'node not found', id }))
       }
       return withRef(read, { node: read.graph.getNodeAttributes(id) as GraphNode })
@@ -620,15 +645,19 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
       const { id } = req.params
-      if (!proj.graph.hasNode(id)) {
+      const served = sessionLayerServed(ctx)
+      if (!proj.graph.hasNode(id) || (isAgentSessionNodeId(id) && !served)) {
         return reply.code(404).send({ error: 'node not found', id })
       }
+      const keep = (e: GraphEdge): boolean => served || !isSessionLayerEdge(e)
       const inbound = proj.graph
         .inboundEdges(id)
         .map((e) => proj.graph.getEdgeAttributes(e) as GraphEdge)
+        .filter(keep)
       const outbound = proj.graph
         .outboundEdges(id)
         .map((e) => proj.graph.getEdgeAttributes(e) as GraphEdge)
+        .filter(keep)
       return { inbound, outbound }
     },
   )
@@ -645,11 +674,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       if (!proj) return
       const read = resolveRead(ctx.refs, proj, req, reply)
       if (!read) return
+      // Recording off, or a public-read daemon: the layer is not served, and the
+      // answer is the empty list whatever the node (agent-sessions.md §4, §6).
+      if (!sessionLayerServed(ctx)) return withRef(read, { count: 0, sessions: [] })
       const { nodeId } = req.params
       if (!read.graph.hasNode(nodeId)) {
         return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
       }
-      return withRef(read, { sessions: sessionsTouchingFile(read.graph, nodeId) })
+      const sessions = sessionsTouchingFile(read.graph, nodeId)
+      return withRef(read, { count: sessions.length, sessions })
     },
   )
 
@@ -660,11 +693,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       if (!proj) return
       const read = resolveRead(ctx.refs, proj, req, reply)
       if (!read) return
+      if (!sessionLayerServed(ctx)) return withRef(read, { count: 0, files: [] })
       const { nodeId } = req.params
       if (!read.graph.hasNode(nodeId)) {
         return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
       }
-      return withRef(read, { files: filesTouchedBySession(read.graph, nodeId) })
+      const files = filesTouchedBySession(read.graph, nodeId)
+      return withRef(read, { count: files.length, files })
     },
   )
 
@@ -1466,7 +1501,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     async (req, reply) => {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
-      if (!sessionRecordingEnabled()) {
+      if (!sessionLayerServed(ctx)) {
         return reply.code(403).send({
           error: 'session recording is disabled',
           hint: 'set NEAT_RECORD_SESSIONS on the daemon to accept session submissions (agent-sessions.md §4)',
@@ -2137,6 +2172,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     incidentStreamToken,
     incidentReplayDurable,
     generalAuthToken: authToken,
+    publicRead: publicRead === true,
     scope: 'root',
     errorsPathFor,
     staleEventsPathFor,
