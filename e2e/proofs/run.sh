@@ -35,7 +35,7 @@ outcomes() { node -e '
   let run
   try { run = JSON.parse(require("fs").readFileSync(0, "utf8")) } catch { process.exit(0) }
   const ev = run.proofs?.["stated-conditions"] ?? run.proofs?.statedConditions
-  for (const o of ev?.conditions ?? []) console.log(JSON.stringify({ status: o.status, detail: o.detail, witness: o.witness, change: o.change }))'; }
+  for (const o of ev?.conditions ?? []) console.log(JSON.stringify({ status: o.status, detail: o.detail, witness: o.witness, fix: o.fix }))'; }
 # A path as node sees it (a Windows path under Git Bash, unchanged elsewhere).
 native() { (cd "$(dirname "$1")" && echo "$(pwd -W 2>/dev/null || pwd)/$(basename "$1")"); }
 commit() { git -c user.email=e2e@neat.is -c user.name=e2e commit -qm "$1"; }
