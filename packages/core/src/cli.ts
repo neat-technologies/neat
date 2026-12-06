@@ -74,6 +74,7 @@ import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
 import { runMonitor } from './monitor.js'
+import { runDebugCommand, type DebugDaemonTarget } from './debug-cli.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
 import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
@@ -175,6 +176,10 @@ export function usage(): void {
   console.log('                 Flags:')
   console.log('                   --project <name>   watch a registered project by name')
   console.log('                   --json             emit one JSON object per line')
+  console.log('  debug          Pilot-testing switch: `debug on|off|status` records each graph')
+  console.log('                 query and steered search to ~/.neat/debug/; `debug watch` shows')
+  console.log('                 graph size, spans, query rates and blast-radius severity live;')
+  console.log('                 `debug report` says how the agent used NEAT and where it fell short.')
   console.log('  list           The projects on this machine by binding, with orphans, stale rows and')
   console.log('                 MCP servers with no client (alias: ps). --reap stops those servers.')
   console.log('  ps             Alias of list.')
@@ -1051,6 +1056,7 @@ const OWN_HELP: ReadonlySet<string> = new Set([
   'login',
   'logout',
   'hooks',
+  'debug',
   'claude',
   'codex',
   'cursor',
@@ -1242,6 +1248,15 @@ export async function main(): Promise<void> {
   // alongside `neat skill`, not a query verb, so it parses its own argv.
   if (cmd0 === 'hooks') {
     const code = await runHooksCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // `neat debug <on|off|status|watch|report>` — the pilot-testing switch (#878).
+  // A config command family off the locked query allowlist; it parses its own
+  // argv. `watch` reads the daemon resolved the way `monitor` resolves it.
+  if (cmd0 === 'debug') {
+    const code = await runDebugCommand(argv.slice(1), { resolveDaemon: resolveDebugDaemon })
     if (code !== 0) process.exit(code)
     return
   }
@@ -2418,6 +2433,44 @@ export async function runMonitorVerb(parsed: ParsedArgs): Promise<number> {
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
+  }
+}
+
+// `neat debug watch` reads the daemon the monitor would: the same profile, cwd
+// project and registry resolution. A daemon it cannot reach is reported in the
+// view rather than ending it, since the log half of the view still works.
+async function resolveDebugDaemon(opts: { project?: string; profile?: string }): Promise<DebugDaemonTarget | { error: string }> {
+  const parsed = parseArgs([
+    ...(opts.project ? ['--project', opts.project] : []),
+    ...(opts.profile ? ['--profile', opts.profile] : []),
+  ])
+  const requestedProject = resolveProjectFlag(parsed)
+  const cwdProject = requestedProject ? undefined : await projectForCwd()
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({
+      ...(requestedProject ? { project: requestedProject } : {}),
+      ...(cwdProject ? { cwdProject } : {}),
+      profile: parsed.profile ?? undefined,
+    })
+  } catch (err) {
+    if (err instanceof UnknownProfileError || err instanceof TargetResolutionError) return { error: err.message }
+    throw err
+  }
+  const client = createHttpClient(target.endpoint, target.authToken)
+  try {
+    const project = await resolveProjectForVerb(
+      client,
+      parsed,
+      target.daemonProject ?? (cwdProjectApplies(target.source) ? cwdProject : undefined),
+    )
+    return {
+      endpoint: target.endpoint,
+      ...(target.authToken ? { authToken: target.authToken } : {}),
+      ...(project ? { project } : {}),
+    }
+  } catch (err) {
+    return { error: (err as Error).message }
   }
 }
 

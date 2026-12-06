@@ -69,6 +69,7 @@ import {
 } from './traverse.js'
 import { buildIncidentCard, composeNodeCard } from './goodybag.js'
 import { askGraph } from './ask.js'
+import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
@@ -1972,6 +1973,11 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
       return payload
     })
   }
+
+  // Debug mode (#878, debug-recorder.ts): while `neat debug on` holds, each
+  // query this daemon answers becomes one row in ~/.neat/debug/events.ndjson.
+  // Off, it is one cached flag check per response and the payload passes through.
+  mountDebugRecorder(app, { ...(opts.singleProject ? { singleProject: opts.singleProject.name } : {}) })
 
   // ADR-073 §3/§4 — `buildApi` owns auth enforcement so every listener that
   // serves the REST surface gets the same gate, whoever builds it. When a

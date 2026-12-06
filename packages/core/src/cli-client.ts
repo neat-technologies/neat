@@ -80,9 +80,11 @@ export function createHttpClient(
   fetchImpl: typeof fetch = fetch,
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
-  const authHeader: Record<string, string> = bearerToken && bearerToken.length > 0
-    ? { authorization: `Bearer ${bearerToken}` }
-    : {}
+  // `x-neat-client` names this caller to the daemon's debug recorder (#878).
+  const authHeader: Record<string, string> = {
+    'x-neat-client': 'cli',
+    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+  }
   return {
     async get<T>(path: string): Promise<T> {
       let res: Response

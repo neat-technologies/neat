@@ -118,10 +118,12 @@ export function createHttpClient(
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
   const deadline = resolveTimeoutMs(timeoutMs)
-  const authHeader: Record<string, string> =
-    bearerToken && bearerToken.length > 0
-      ? { authorization: `Bearer ${bearerToken}` }
-      : {}
+  // `x-neat-client` names this caller to the daemon's debug recorder (#878), so
+  // `neat debug report` can tell the agent's queries from a person's.
+  const authHeader: Record<string, string> = {
+    'x-neat-client': 'mcp',
+    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+  }
   return {
     async get<T>(path: string): Promise<T> {
       const res = await fetchWithTimeout(
