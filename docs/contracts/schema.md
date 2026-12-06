@@ -3,7 +3,7 @@ name: schema
 description: Schema additions in @neat.is/types are growth (commit-and-go). Renames, removals, and type changes are shape changes (require ADR + persist.ts migration).
 governs:
   - "packages/types/src/**"
-adr: [ADR-031, ADR-019, ADR-158, ADR-157]
+adr: [ADR-031, ADR-019, ADR-158, ADR-157, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -60,6 +60,8 @@ Existing precedent: [ADR-019](../decisions.md#adr-019--remove-pgdriverversion-fr
 On main, that migration is `migrateV1ToV2` at packages/core/src/persist.ts:31.
 
 A node-union growth is recorded as a shape event when the ADR chooses to stamp the version, even where the migration is a no-op backfill. [ADR-158](../decisions.md#adr-158) adds `SymbolNode` to `GraphNodeSchema` and steps the snapshot to **v5**: the v5 wire format is a strict superset of v4, so `migrateV4ToV5` is a version-only bump, an older snapshot carries no symbols and re-extraction mints them on the next pass, and the version records the node-union change so a loader knows which node types a snapshot may contain. The `symbolId` helper and its `symbol:<service>:<relPath>#<qualname>` wire format are governed by [identity.md](./identity.md), not the snapshot.
+
+[ADR-293](../decisions.md#adr-293) adds `WorkflowNode` to `GraphNodeSchema` the same way, with a version-only migration, and adds `workflow-step` to `SymbolKindSchema` as plain growth.
 
 A new edge type is plain growth: a new `EdgeTypeSchema` enum value, no version step. [ADR-161](../decisions.md#adr-161) adds `REFERENCES` (foreign-key `infra:sql-table:<child> ──▶ infra:sql-table:<parent>`) to `EdgeTypeSchema`, exactly as ADR-158 §3 added `INHERITS`/`IMPLEMENTS`: an older snapshot simply carries no FK edges and re-extraction mints them on the next pass, so `SCHEMA_VERSION` is unchanged and only the schema-snapshot (the enum-value diff) records the addition. Adding a new edge type never migrates a snapshot; adding a node union (ADR-158) or a node attribute grain (ADR-157) does.
 
