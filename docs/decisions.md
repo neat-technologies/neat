@@ -6958,3 +6958,31 @@ Reproduced on 2026-12-06 against the public template collection the scope reads 
 - An outbound call built by an expression is recorded as an unknown target with its reason. Coverage is honest, not complete: in the corpus, 161 of 528 HTTP Request nodes have no literal host (see Evidence).
 - `WorkflowNode` joins `GraphNodeSchema` and `workflow-step` joins `SymbolKindSchema`. Following ADR-158, the node-union addition steps `SCHEMA_VERSION` with a version-only migration: an older snapshot carries no workflows, and re-extraction mints them on the next pass.
 - FrontierNodes are no longer minted only by OTel ingest. Promotion, traversal (Rule 3) and provenance ranking are unchanged, but a FrontierNode can now exist before any traffic reaches it.
+
+## ADR-295: Proofs are a library called inside features, not a verb
+
+### Status
+
+Proposed. The ruling is Deniz's, given on #1919 on 2026-12-06: "forget neat prove. it doesnt need its own command. it needs to just slot into the codebase in features manually like the sniper flow, gate, and recon's sniper usage." Amends ADR-281.
+
+**Contracts:** amends [`formal-proofs.md`](contracts/formal-proofs.md) section 5.
+
+### Context
+
+ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. The verb printed one proof result as JSON (`gate`, `no-path`, `policies`, `conditions`). Nobody calls it: the gate reaches the same proofs through its condition providers, neat-action shells to `neat gate`, and an agent states conditions through `check_conditions` and meets the proofs in the gate's verdict. A verb of its own is one more surface to keep honest for no caller.
+
+### Decision
+
+1. **`neat prove` is removed.** `prove-cli.ts`, its dispatch in `cli.ts` and its contract section are deleted. `neat prove` is now an unknown verb.
+2. **The proofs stay a library.** Everything in `packages/core/src/formal/` stays: the toolchain install, the four properties, the Lean sources and the gate providers. ADR-281's properties, axioms rule, fail-closed rule and honesty rule are unchanged.
+3. **Features call the library.** The gate already does. The Sniper flow (prove a fix PR's conditions before it merges) and Recon's Sniper usage are the next callers, each built in its own change.
+
+### Evidence
+
+- No code calls `runProveCommand` except the `cli.ts` dispatch, and no workflow, test, skill or doc runs `neat prove` (searched on main at the time of this ADR). CI's Lean job builds the library and runs the formal tests, which call `formal/` directly.
+- The gate proves without the verb: `e2e/proofs/run.sh` (#1919) states conditions through `check_conditions`, has `neat gate` prove them with Lean, refuses a change that breaks one, and reads "Lean toolchain unavailable" with no toolchain.
+
+### Consequences
+
+- `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
+- ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
