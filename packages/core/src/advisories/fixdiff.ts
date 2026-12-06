@@ -373,6 +373,7 @@ function symbolBaseName(qualname: string): string {
 // diff keys it: the qualname with its disambiguator.
 interface SymbolSpan {
   qualname: string
+  kind: SymbolDef['kind']
   startRow: number
   endRow: number
 }
@@ -384,6 +385,7 @@ function symbolSpans(file: string, source: string): SymbolSpan[] {
   const defs = disambiguate(collect(ext, parseSource(parser, source).rootNode))
   return defs.map(({ def, disambiguator }) => ({
     qualname: disambiguator !== undefined ? `${def.qualname}~${disambiguator}` : def.qualname,
+    kind: def.kind,
     startRow: def.startLine - 1,
     endRow: def.endLine - 1,
   }))
@@ -422,16 +424,52 @@ function hunksOfText(text: string): string[][] {
   return out
 }
 
-// A line that carries no behaviour on its own: blank, a comment, or only closers.
-// `#` starts a comment only in Python; in JS it's a private name.
-const INERT_LINE = /^\s*(?:$|\/\/|\/\*|\*|[})\];,]+\s*$)/
+// A line that carries no behaviour on its own: blank, a `//` comment, or only closers.
+// `#` starts a comment only in Python; in JS it's a private name. A line that starts
+// with `*` or `/*` isn't decided by its text: in Go it can be a pointer write (`*p = v`),
+// in Python an unpacking (`*args,`), in JS a multiplication carried over a line break.
+// Placement asks the parsed release whether such a line sits in a comment (commentRow).
+const INERT_LINE = /^\s*(?:$|\/\/|[})\];,]+\s*$)/
 const inert = (line: string, python: boolean) => INERT_LINE.test(line) || (python && /^\s*#/.test(line))
 
+// A changed line as compared for a formatting-only change: whitespace outside string
+// literals dropped, and a trailing comma or semicolon. Whitespace inside a string is
+// part of its value. Python keeps its leading indentation, which decides the block a
+// line runs in, and its trailing comma, which turns `x = 1` into a tuple.
+function formattingKey(line: string, python: boolean): string {
+  const body = line.slice(1)
+  const indent = python ? (/^\s*/.exec(body)?.[0] ?? '') : ''
+  let out = ''
+  let quote: string | null = null
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (quote) {
+      out += ch
+      if (ch === '\\' && i + 1 < body.length) out += body[++i]!
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') quote = ch
+    if (!/\s/.test(ch)) out += ch
+  }
+  return indent + out.replace(python ? /;+$/ : /[,;]+$/, '')
+}
+
+// Whether `row` of a parsed file starts inside a comment: its first non-blank column
+// lies in a comment node. Used for lines whose text alone can't say (`*`, `/*`).
+function commentRow(root: Parser.SyntaxNode | null, lines: string[], row: number): boolean {
+  if (!root) return false
+  const column = (lines[row] ?? '').search(/\S/)
+  if (column < 0) return true
+  const n = root.descendantForPosition({ row, column })
+  return /comment/.test(n.type) && n.startPosition.row <= row
+}
+
 // The changed lines of one hunk that carry behaviour: each `-`/`+` line, minus the
-// inert ones and a removed/added pair that differs only in whitespace or a trailing
-// comma or semicolon (`merge: merge` to `merge: merge,`).
+// inert ones and a removed/added pair that differs only in formatting (formattingKey:
+// `merge: merge` to `merge: merge,` in JS).
 function behaviouralChanges(hunk: string[], python: boolean): { removed: Set<number>; added: Set<number> } {
-  const norm = (l: string) => l.slice(1).replace(/\s+/g, '').replace(/[,;]+$/, '')
+  const norm = (l: string) => formattingKey(l, python)
   const removed = new Set<number>()
   const added = new Set<number>()
   let i = 0
@@ -518,8 +556,14 @@ function placedSymbols(
       const rowOf = new Map(image.map((i, k) => [i, start + k]))
       const changedRows = new Set([...changed].map((i) => rowOf.get(i)!))
       for (const row of changedRows) {
+        const text = s.lines[row] ?? ''
+        if (/^\s*(?:\/\*|\*)/.test(text) && commentRow(rootOf(side), s.lines, row)) continue
         const owner = ownerOf(s.spans, row)
-        if (owner) {
+        // A line in a class body but outside its methods (a class attribute, a field
+        // initializer) is read by the methods, not owned by one: class symbols are
+        // never in the release diff, so it's treated like module-level code below
+        // instead of crediting nothing.
+        if (owner && owner.kind !== 'class') {
           const idx = byName.get(owner.qualname)
           if (idx !== undefined) out.add(idx)
           // The same symbol under another disambiguator in the release diff: credit by
@@ -528,11 +572,10 @@ function placedSymbols(
           continue
         }
         const root = rootOf(side)
-        if (side === 'f' && root && newStatement(root, row, changedRows)) continue
+        if (!owner && side === 'f' && root && newStatement(root, row, changedRows)) continue
         // Behavioural module-level code: an export entry or a wrapper names the
         // changed symbols it touches (`toCoercible: toCoercible`); a line naming none
         // (`var limit = 2048`) may be read by any of them, so the whole file counts.
-        const text = s.lines[row] ?? ''
         const named = changedHere.filter((c) => nameInText(symbolBaseName(c.qualname), text))
         for (const c of named.length > 0 ? named : changedHere) out.add(c.index)
       }

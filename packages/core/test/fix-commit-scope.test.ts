@@ -216,3 +216,69 @@ describe('scopeToFixCommits with the releases', () => {
     expect(marked(scopeToFixCommits(changedIn(['combine', 'merge']), [{ url, patch: p }], releases))).toEqual(['combine'])
   })
 })
+
+// #1912: placement narrows only where the evidence is exact. Shapes from Go and
+// Python where a reading by text alone would credit nothing and drop a real target.
+describe('scopeToFixCommits with the releases, Go and Python lines', () => {
+  const url = 'https://github.com/acme/lib/commit/abc1234'
+  const marked = (d: FixDiff) => d.changed.filter((c) => c.inFixCommit).map((c) => c.symbol).sort()
+  const diffOf = (file: string, names: Array<[string, 'function' | 'method']>): FixDiff => ({
+    from: '1.0.0',
+    to: '1.0.1',
+    changed: names.map(([symbol, kind]) => ({ symbol, file, kind, status: 'modified' as const, namedInAdvisory: false })),
+  })
+  const scope = (file: string, v: string, f: string, hunk: string[], names: Array<[string, 'function' | 'method']>) =>
+    marked(
+      scopeToFixCommits(diffOf(file, names), [{ url, patch: [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, ...hunk, ''].join('\n') }], {
+        vulnerable: new Map([[file, v]]),
+        fixed: new Map([[file, f]]),
+      }),
+    )
+
+  it('credits the Go function a pointer write is in', () => {
+    const v = ['package yaml', '', 'func parse(p *int) {', '\t*p = 1', '}', '', 'func other() {}', ''].join('\n')
+    const f = v.replace('\t*p = 1', '\t*p = 2')
+    expect(scope('parser.go', v, f, ['@@ -3,3 +3,3 @@', ' func parse(p *int) {', '-\t*p = 1', '+\t*p = 2', ' }'], [['parse', 'function'], ['other', 'function']])).toEqual(['parse'])
+  })
+
+  it('credits the Python function an unpacking line is in', () => {
+    const v = ['def render(*args):', '    return call(', '        *args,', '    )', '', 'def other():', '    pass', ''].join('\n')
+    const f = v.replace('        *args,', '        *escape(args),')
+    expect(scope('pkg/r.py', v, f, ['@@ -2,3 +2,3 @@', '     return call(', '-        *args,', '+        *escape(args),', '     )'], [['render', 'function'], ['other', 'function']])).toEqual(['render'])
+  })
+
+  it('reads a Python indentation change as behaviour, not formatting', () => {
+    const v = ['def check(x):', '    if x:', '        guard()', '    run()', '', 'def other():', '    pass', ''].join('\n')
+    const f = v.replace('    run()', '        run()')
+    expect(scope('pkg/c.py', v, f, ['@@ -3,2 +3,2 @@', '         guard()', '-    run()', '+        run()'], [['check', 'function'], ['other', 'function']])).toEqual(['check'])
+  })
+
+  it('reads whitespace inside a string as behaviour', () => {
+    const v = ['def strip(s):', "    return s.replace('<script', '')", '', 'def other():', '    pass', ''].join('\n')
+    const f = v.replace("'<script'", "'< script'")
+    expect(scope('pkg/s.py', v, f, ['@@ -1,2 +1,2 @@', ' def strip(s):', "-    return s.replace('<script', '')", "+    return s.replace('< script', '')"], [['strip', 'function'], ['other', 'function']])).toEqual(['strip'])
+  })
+
+  it('reads a Python trailing comma as behaviour', () => {
+    const v = ['def pair(a):', '    x = a', '    return x', '', 'def other():', '    pass', ''].join('\n')
+    const f = v.replace('    x = a\n', '    x = a,\n')
+    expect(scope('pkg/p.py', v, f, ['@@ -1,3 +1,3 @@', ' def pair(a):', '-    x = a', '+    x = a,', '     return x'], [['pair', 'function'], ['other', 'function']])).toEqual(['pair'])
+  })
+
+  it('treats a class attribute line like module-level code instead of crediting nothing', () => {
+    const v = ['class Sandbox:', "    unsafe = {'format'}", '', '    def call(self, name):', '        return name in self.unsafe', '', 'def other():', '    pass', ''].join('\n')
+    const f = v.replace("{'format'}", "{'format', 'format_map'}")
+    const marks = scope('pkg/sb.py', v, f, ['@@ -1,3 +1,3 @@', ' class Sandbox:', "-    unsafe = {'format'}", "+    unsafe = {'format', 'format_map'}", ' '], [['Sandbox.call', 'method'], ['other', 'function']])
+    expect(marks).toEqual(['Sandbox.call', 'other'])
+  })
+
+  it('still credits nothing for a changed JSDoc line', () => {
+    const v = ['/**', ' * Old words.', ' */', 'function enc(s) {', '  return s', '}', 'function other() {}', ''].join('\n')
+    const f = v.replace(' * Old words.', ' * New words.')
+    const d = scopeToFixCommits(diffOf('lib/e.js', [['enc', 'function'], ['other', 'function']]), [{ url, patch: ['diff --git a/lib/e.js b/lib/e.js', '@@ -1,3 +1,3 @@', ' /**', '- * Old words.', '+ * New words.', '  */', ''].join('\n') }], {
+      vulnerable: new Map([['lib/e.js', v]]),
+      fixed: new Map([['lib/e.js', f]]),
+    })
+    expect(d.fixScope).toBe('release')
+  })
+})
