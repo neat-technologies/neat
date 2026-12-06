@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/formal/**"
   - "packages/core/test/formal-*.test.ts"
   - "scripts/sync-lean-sources.mjs"
-adr: [ADR-281, ADR-277, ADR-295]
+adr: [ADR-281, ADR-277, ADR-298]
 enforcement: [lint, review]
 ---
 
@@ -52,7 +52,7 @@ enforcement: [lint, review]
 
 ## 5. Where proofs run
 
-Proofs are a library (`packages/core/src/formal/`), called inside the features that need them (ADR-295). There is no verb of their own: `neat prove` is gone.
+Proofs are a library (`packages/core/src/formal/`), called inside the features that need them (ADR-298). There is no verb of their own: `neat prove` is gone.
 
 - **The gate** registers `proven-policies` and `stated-conditions` as condition providers (section 1, section 6).
 - **The Sniper flow** and **Recon's Sniper usage** are where proofs go next: a fix PR's conditions proven before it merges. Until that lands, the gate is the only caller.

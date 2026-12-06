@@ -6959,7 +6959,7 @@ Reproduced on 2026-12-06 against the public template collection the scope reads 
 - `WorkflowNode` joins `GraphNodeSchema` and `workflow-step` joins `SymbolKindSchema`. Following ADR-158, the node-union addition steps `SCHEMA_VERSION` with a version-only migration: an older snapshot carries no workflows, and re-extraction mints them on the next pass.
 - FrontierNodes are no longer minted only by OTel ingest. Promotion, traversal (Rule 3) and provenance ranking are unchanged, but a FrontierNode can now exist before any traffic reaches it.
 
-## ADR-295: Proofs are a library called inside features, not a verb
+## ADR-298: Proofs are a library called inside features, not a verb
 
 ### Status
 
