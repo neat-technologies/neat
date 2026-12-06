@@ -17,7 +17,7 @@ import { canonicalEngine } from './compat.js'
 import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export interface PersistedGraph {
   schemaVersion: number
@@ -526,6 +526,14 @@ function migrateV11ToV12(payload: PersistedGraph): PersistedGraph {
   return { ...payload, schemaVersion: 12 }
 }
 
+// v12 → v13: the node union gains `WorkflowNode`, an automation workflow
+// (ADR-293), and `SymbolKind` gains `workflow-step`. A v12 snapshot carries
+// neither and re-extraction mints them on the next pass, so this is a
+// version-only bump, the same shape as ADR-158's v4 → v5. Idempotent.
+function migrateV12ToV13(payload: PersistedGraph): PersistedGraph {
+  return { ...payload, schemaVersion: 13 }
+}
+
 export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
   return migrateAndScrub(input).payload
 }
@@ -564,6 +572,9 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   }
   if (payload.schemaVersion === 11) {
     payload = migrateV11ToV12(payload)
+  }
+  if (payload.schemaVersion === 12) {
+    payload = migrateV12ToV13(payload)
   }
   if (payload.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(

@@ -247,5 +247,12 @@ export const GraphEdgeSchema = z.object({
   // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
   // passed, one entry per call site, capped (#1840, ADR-292).
   callOptions: z.array(CallOptionsSchema).optional(),
+  // On a workflow step ──CALLS──▶ step edge (ADR-293): the source step's output
+  // index for a `main` connection (an `if` node's true branch is 0, false is 1;
+  // the meaning is not modelled), the connection type for an `ai_*` connection,
+  // and `disabled` when either end is a disabled step.
+  outputIndex: z.number().int().nonnegative().optional(),
+  connectionType: z.string().optional(),
+  disabled: z.boolean().optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>

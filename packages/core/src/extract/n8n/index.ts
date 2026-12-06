@@ -1,0 +1,293 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import type { GraphEdge, ServiceNode, SymbolNode, WorkflowNode } from '@neat.is/types'
+import {
+  EdgeType,
+  NodeType,
+  Provenance,
+  confidenceForExtracted,
+  extractedEdgeId,
+  serviceId,
+  symbolId,
+  workflowId,
+} from '@neat.is/types'
+import type { NeatGraph } from '../../graph.js'
+import type { DiscoveredService } from '../shared.js'
+import { recordExtractionError } from '../errors.js'
+import { ensureFileNode } from '../calls/shared.js'
+import { declared } from '../declare.js'
+import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
+import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
+
+// n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
+// extraction"). A workflow export becomes:
+//
+//   service ──CONTAINS──▶ file ──CONTAINS──▶ workflow
+//                          file ──CONTAINS──▶ step      (SymbolNode, kind workflow-step)
+//                      workflow ──CONTAINS──▶ step
+//                          step ──CALLS──▶ step         (main, with outputIndex)
+//                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
+//
+// Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
+// version sources are later pieces. Parameters and pinData are never read: the
+// parse schema drops them before they reach this module.
+
+const PLATFORM = 'n8n'
+
+interface ParsedWorkflow {
+  candidate: WorkflowCandidate
+  workflow: N8nWorkflow
+  text: string
+}
+
+export interface N8nPhaseResult {
+  nodesAdded: number
+  edgesAdded: number
+  workflows: number
+  // True when the scan root owns at least one workflow because no discovered
+  // service contains it. The retire sweep then has source to sweep against even
+  // in a repo with no manifest.
+  rootOwned: boolean
+}
+
+export async function addN8nWorkflows(
+  graph: NeatGraph,
+  services: DiscoveredService[],
+  scanPath: string,
+): Promise<N8nPhaseResult> {
+  let nodesAdded = 0
+  let edgesAdded = 0
+
+  // ── Pass 1: find and parse every export, so keys can be decided across the scan.
+  const parsed: ParsedWorkflow[] = []
+  for (const candidate of await findWorkflowCandidates(services, scanPath)) {
+    if (!(await withinSizeCap(candidate.absPath))) continue
+    let text: string
+    try {
+      text = await fs.readFile(candidate.absPath, 'utf8')
+    } catch (err) {
+      recordExtractionError('n8n workflow', candidate.absPath, err)
+      continue
+    }
+    const outcome = parseN8nWorkflow(text)
+    if (outcome.kind === 'error') {
+      recordExtractionError('n8n workflow', candidate.absPath, outcome.error)
+      continue
+    }
+    if (outcome.kind === 'workflow') parsed.push({ candidate, workflow: outcome.workflow, text })
+  }
+  if (parsed.length === 0) return { nodesAdded, edgesAdded, workflows: 0, rootOwned: false }
+
+  // A platform id keys a workflow only when exactly one export in the scan carries
+  // it (ADR-293 decision 2). Two files sharing an id are both keyed by path.
+  const idCounts = new Map<string, number>()
+  for (const p of parsed) {
+    const id = platformId(p.workflow)
+    if (id !== null) idCounts.set(id, (idCounts.get(id) ?? 0) + 1)
+  }
+
+  // ── Pass 2: mint.
+  let rootOwned = false
+  for (const { candidate, workflow, text } of parsed) {
+    // One export failing to mint is that file's error, never the pass's
+    // (ADR-055): what it already wrote stays, and the next export goes on.
+    try {
+      const owner = ownerFor(graph, candidate, scanPath)
+      nodesAdded += owner.nodesAdded
+      if (candidate.service === null) rootOwned = true
+      const relPath = candidate.relPath
+
+      const file = ensureFileNode(graph, owner.name, owner.nodeId, relPath)
+      nodesAdded += file.nodesAdded
+      edgesAdded += file.edgesAdded
+
+      const pid = platformId(workflow)
+      const uniqueId = pid !== null && idCounts.get(pid) === 1
+      const key = uniqueId ? pid : `${owner.name}/${relPath}`
+      const wid = workflowId(PLATFORM, key)
+      declared(graph, 'node', wid)
+      if (!graph.hasNode(wid)) {
+        const node: WorkflowNode = {
+          id: wid,
+          type: NodeType.WorkflowNode,
+          platform: PLATFORM,
+          name:
+            workflow.name && workflow.name.length > 0
+              ? workflow.name
+              : path.posix.basename(relPath),
+          key,
+          keyKind: uniqueId ? 'platform-id' : 'path',
+          service: owner.name,
+          file: relPath,
+          ...(workflow.active !== undefined ? { active: workflow.active } : {}),
+          discoveredVia: 'static',
+        }
+        graph.addNode(wid, node)
+        nodesAdded++
+      }
+      edgesAdded += addEdge(graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
+
+      // Steps: one SymbolNode per n8n node, qualified by its name.
+      const lines = stepLines(text, workflow)
+      const stepIds = new Map<string, string>()
+      const disabled = new Set<string>()
+      for (const step of workflow.nodes) {
+        if (stepIds.has(step.name)) continue // names are unique within a workflow; keep the first
+        const sid = symbolId(owner.name, relPath, stepQualname(step.name))
+        stepIds.set(step.name, sid)
+        if (step.disabled === true) disabled.add(step.name)
+        const line = lines.get(step.name) ?? 1
+        declared(graph, 'node', sid)
+        if (!graph.hasNode(sid)) {
+          const node: SymbolNode = {
+            id: sid,
+            type: NodeType.SymbolNode,
+            kind: 'workflow-step',
+            qualname: step.name,
+            span: { startLine: line, endLine: line },
+            service: owner.name,
+            relPath,
+            stepType: step.type,
+            typeVersion: step.typeVersion,
+            ...(step.disabled === true ? { disabled: true } : {}),
+            discoveredVia: 'static',
+          }
+          graph.addNode(sid, node)
+          nodesAdded++
+        }
+        edgesAdded += addEdge(graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line)
+        edgesAdded += addEdge(graph, wid, sid, EdgeType.CONTAINS, relPath, line)
+      }
+
+      // Connections. A target that names no step in this workflow gets no edge.
+      for (const [sourceName, byType] of Object.entries(workflow.connections)) {
+        const sourceId = stepIds.get(sourceName)
+        if (!sourceId) continue
+        for (const [connectionType, outputs] of Object.entries(byType)) {
+          if (!outputs) continue
+          outputs.forEach((targets, outputIndex) => {
+            for (const endpoint of targets ?? []) {
+              const targetId = stepIds.get(endpoint.node)
+              if (!targetId) continue
+              // A step wired back into itself (a retry loop) is a self-loop the graph
+              // doesn't allow; the step stands, the loop gets no edge.
+              if (targetId === sourceId) continue
+              const isDisabled = disabled.has(sourceName) || disabled.has(endpoint.node)
+              const line = lines.get(sourceName) ?? 1
+              if (connectionType === 'main') {
+                edgesAdded += addEdge(graph, sourceId, targetId, EdgeType.CALLS, relPath, line, {
+                  outputIndex,
+                  ...(isDisabled ? { disabled: true } : {}),
+                })
+              } else if (connectionType.startsWith('ai_')) {
+                // An ai_* connection runs from the sub-node to the agent that uses
+                // it; the edge is drawn in the direction of use.
+                edgesAdded += addEdge(graph, targetId, sourceId, EdgeType.CALLS, relPath, line, {
+                  connectionType,
+                  ...(isDisabled ? { disabled: true } : {}),
+                })
+              }
+            }
+          })
+        }
+      }
+    } catch (err) {
+      recordExtractionError('n8n workflow', candidate.absPath, err)
+    }
+  }
+
+  return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
+}
+
+function platformId(workflow: N8nWorkflow): string | null {
+  if (workflow.id === undefined) return null
+  const id = String(workflow.id)
+  return id.length > 0 ? id : null
+}
+
+// A symbol id splits qualname from path on the last `#` and reads a trailing
+// `~<n>` as an ordinal, so those characters (and `%`, the escape) are
+// percent-encoded in a step's qualname. The node keeps the raw name in `qualname`.
+export function stepQualname(name: string): string {
+  return name.replace(/%/g, '%25').replace(/#/g, '%23').replace(/~/g, '%7E')
+}
+
+// The line each step's `"name"` sits on, searched after the `"nodes"` key so the
+// workflow's own name can't match. A step whose line can't be found gets line 1.
+function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
+  const out = new Map<string, number>()
+  const nodesAt = text.indexOf('"nodes"')
+  const from = nodesAt === -1 ? 0 : nodesAt
+  for (const step of workflow.nodes) {
+    if (out.has(step.name)) continue
+    const literal = JSON.stringify(step.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`"name"\\s*:\\s*${literal}`, 'g')
+    re.lastIndex = from
+    const m = re.exec(text)
+    if (!m) continue
+    out.set(step.name, lineAt(text, m.index))
+  }
+  return out
+}
+
+function lineAt(text: string, index: number): number {
+  let line = 1
+  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++
+  return line
+}
+
+interface Owner {
+  name: string
+  nodeId: string
+  nodesAdded: number
+}
+
+// The nearest discovered service owns the file; with none, the scan root does,
+// as a ServiceNode named by its directory basename (ADR-293 decision 3).
+function ownerFor(graph: NeatGraph, candidate: WorkflowCandidate, scanPath: string): Owner {
+  if (candidate.service) {
+    return { name: candidate.service.pkg.name, nodeId: candidate.service.node.id, nodesAdded: 0 }
+  }
+  const name = path.basename(path.resolve(scanPath))
+  const id = serviceId(name)
+  declared(graph, 'node', id)
+  if (graph.hasNode(id)) return { name, nodeId: id, nodesAdded: 0 }
+  const node: ServiceNode = {
+    id,
+    type: NodeType.ServiceNode,
+    name,
+    language: 'unknown',
+    framework: 'n8n',
+    dependencies: {},
+    repoPath: '',
+    discoveredVia: 'static',
+  }
+  graph.addNode(id, node)
+  return { name, nodeId: id, nodesAdded: 1 }
+}
+
+function addEdge(
+  graph: NeatGraph,
+  source: string,
+  target: string,
+  type: typeof EdgeType.CONTAINS | typeof EdgeType.CALLS,
+  file: string,
+  line: number,
+  extra: Partial<Pick<GraphEdge, 'outputIndex' | 'connectionType' | 'disabled'>> = {},
+): number {
+  const id = extractedEdgeId(source, target, type)
+  declared(graph, 'edge', id)
+  if (graph.hasEdge(id)) return 0
+  const edge: GraphEdge = {
+    id,
+    source,
+    target,
+    type,
+    provenance: Provenance.EXTRACTED,
+    confidence: confidenceForExtracted('structural'),
+    evidence: { file, line },
+    ...extra,
+  }
+  graph.addEdgeWithKey(id, source, target, edge)
+  return 1
+}
