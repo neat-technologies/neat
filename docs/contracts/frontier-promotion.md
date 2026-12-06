@@ -7,7 +7,7 @@ governs:
   - "packages/core/src/extract/aliases.ts"
   - "packages/core/src/watch.ts"
   - "packages/core/src/hang-sensor.ts"
-adr: [ADR-035, ADR-023, ADR-029, ADR-030, ADR-068, ADR-226]
+adr: [ADR-035, ADR-023, ADR-029, ADR-030, ADR-068, ADR-226, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -90,6 +90,15 @@ If the rewritten edge id already exists (because an OBSERVED edge between the ty
 ```
 
 No duplicate edge is created.
+
+## Statically minted FrontierNodes (ADR-293)
+
+FrontierNodes began as placeholders for OTel peers. Static extraction may also mint one, for a literal external host in an n8n workflow (static-extraction.md, n8n workflow extraction): `step ──CALLS──▶ frontierId(host)` with EXTRACTED provenance. `host` is the URL's lower-cased hostname with no scheme and no port, the same string ingest derives from `server.address` or the URL host, so a later OBSERVED edge to that host lands on the same node and the two edges coexist (provenance.md).
+
+- Such a node has no `firstObserved` or `lastObserved` until a span reaches it.
+- Promotion treats it like any other FrontierNode: when an alias resolves the host, its edges rewire to the typed node with provenance preserved.
+- The retire sweep drops a statically minted FrontierNode once no edge points at it, so a host removed from every workflow leaves no orphan.
+- Traversal is unchanged: FrontierNode-skip and Rule 3 apply as before.
 
 ## No reverse promotion
 
