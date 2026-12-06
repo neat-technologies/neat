@@ -54,6 +54,11 @@ export const TOOL_FAMILIES = {
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],
+  // Opt-in agent-session tools (ADR-287): read which sessions touched a file, and
+  // submit this agent's own session. Left out of DEFAULT_FAMILIES like `ops`, so a
+  // session that records (NEAT_RECORD_SESSIONS) opts the tools in with
+  // NEAT_MCP_TOOLS=...,sessions (or =all) and the default surface stays flat.
+  sessions: ['get_file_sessions', 'submit_session'],
   extend: TOOL_GROUPS.extend,
   connectors: TOOL_GROUPS.connectors,
 } as const satisfies Record<string, readonly MCPToolName[]>

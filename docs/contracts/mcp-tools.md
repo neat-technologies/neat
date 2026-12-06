@@ -17,8 +17,8 @@ The registered tool set is whatever `MCP_TOOL_NAMES` exports from `@neat.is/type
 
 **Lean session and tool families (opt-in, #1610, #1675, #1694).** Switches keep a session's setup small and identical from one session to the next. The default surface is the manifest minus any opt-in family.
 
-- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, extend, connectors, ops), and a family map in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security) without extend, connectors, or ops; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
-- A family left out of the default set is opt-in: its tools are hidden unless named (or with `all`), so the per-turn tool schema stays flat as the surface grows. `ops` is such a family (the read-only operational tools below).
+- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, extend, connectors, ops, sessions), and a family map in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security) without extend, connectors, ops, or sessions; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
+- A family left out of the default set is opt-in: its tools are hidden unless named (or with `all`), so the per-turn tool schema stays flat as the surface grows. `ops` and `sessions` are such families (the read-only operational tools below, and the agent-session tools).
 - `NEAT_SESSION_LEAD=0` keeps the server `instructions` to the static protocol. The ADR-260 session-start lead is neither read nor prepended, so the instructions are byte-identical across sessions and a client's prompt cache can reuse them. A live incident still reaches the agent through the search hook's incident-loud note, the monitor and `ask`.
 
 Whether any of these becomes a default waits on bench evidence (neat-bench#23), recorded in an ADR at that point.
@@ -33,6 +33,13 @@ Seven read-only tools surface what the daemon already serves over REST but no to
 - `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`.
 
 Each answer is capped (lines and characters for logs, a page or bucket for the rest) and names the exact follow-up call for more, the same compact-first rule the security tools follow ([`security-card.md`](./security-card.md)).
+
+## Agent-session tools (ADR-287, [`agent-sessions.md`](./agent-sessions.md))
+
+The opt-in `sessions` family, off the default surface, for the recorded agent-session layer:
+
+- `get_file_sessions` (`GET /graph/file-sessions/:nodeId`) reads which recorded sessions touched a file and what they did (read, edited, wrote), most recent first. Read-only, skip-layer, hard-capped like the rest.
+- `submit_session` (`POST /graph/sessions`) hands the daemon this agent's own session; the daemon scrubs and ingests it as the `mcp` agent. The server mutates no graph itself; the write is a session-layer write in core, the sibling of the connector tools' control-plane writes. Both are gated on `NEAT_RECORD_SESSIONS`: with recording off, a read answers empty and a submit is refused.
 
 ## `gate_verdict` (ADR-282)
 
