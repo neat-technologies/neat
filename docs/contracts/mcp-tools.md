@@ -39,7 +39,7 @@ Each answer is capped (lines and characters for logs, a page or bucket for the r
 The opt-in `sessions` family, off the default surface, for the recorded agent-session layer:
 
 - `get_file_sessions` (`GET /graph/file-sessions/:nodeId`) reads which recorded sessions touched a file and what they did (read, edited, wrote), most recent first. Read-only, skip-layer, hard-capped like the rest.
-- `submit_session` (`POST /graph/sessions`) hands the daemon this agent's own session; the daemon scrubs and ingests it as the `mcp` agent. The server mutates no graph itself; the write is a session-layer write in core, the sibling of the connector tools' control-plane writes. Both are gated on `NEAT_RECORD_SESSIONS`: with recording off, a read answers empty and a submit is refused.
+- `submit_session` (`POST /graph/sessions`) hands the daemon this agent's own session; the daemon scrubs and ingests it as the `mcp` agent. The server mutates no graph itself; the write is a session-layer write in core, the sibling of the connector tools' control-plane writes. Both are gated on `NEAT_RECORD_SESSIONS`: with recording off, or on a public-read daemon, a read answers empty and a submit is refused. Their input and answer shapes come from `@neat.is/types` (sessions.ts), and a TOUCHED edge is reported with the `Provenance.EXTRACTED` constant.
 
 ## `gate_verdict` (ADR-282)
 
@@ -145,5 +145,7 @@ HTTP / SSE / WebSocket transports remain post-MVP.
 ## Authority
 
 The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST — as the `/neat extend` tools already write local files over REST — but neither touches the graph, so the invariant holds.
+
+`submit_session` (ADR-287, [`agent-sessions.md`](./agent-sessions.md) §8) is the one tool whose request ends in a graph write, and the write is not the MCP server's. The tool POSTs the agent's own session to `POST /graph/sessions`; the daemon validates it against `SubmittedSessionSchema` (`@neat.is/types`), scrubs it, and ingests it into the agent-session layer as the `mcp` agent. That layer is a skipped layer: it sits outside every first-party query, so a submission moves no divergence, root cause, blast radius, policy or incident answer. The write is gated on `NEAT_RECORD_SESSIONS` and refused (403) without it, and refused on a public-read daemon. `packages/mcp/src/` still calls no graph mutation method, so the scan above holds unchanged; `get_file_sessions` is read-only.
 
 Full rationale: [ADR-039](../decisions.md#adr-039--mcp-tool-surface-contract), [ADR-228](../decisions.md#adr-228--hosted-connector-control-over-mcp).

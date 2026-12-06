@@ -59,6 +59,7 @@ import {
 } from './connectors/kubernetes/substrate.js'
 import { startDependencyCodeLoop } from './dependency-code-loop.js'
 import { startSessionRecorderLoop } from './sessions/recorder-loop.js'
+import { sessionRecordingEnabled } from './sessions/config.js'
 import { startFindingsLoop } from './findings-ledger.js'
 import { startExtractionLedger } from './extraction-ledger.js'
 import { startProjectConnectorsPlane } from './daemon-project-plane.js'
@@ -646,7 +647,9 @@ async function bootstrapProject(
     }
   }
 
-  await loadGraphFromDisk(graph, outPath)
+  // The agent-session layer comes back from its own local file only when
+  // recording is on (agent-sessions.md §4, §6); with it off the layer is not read.
+  await loadGraphFromDisk(graph, outPath, { agentSessions: sessionRecordingEnabled() })
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
   // startWatch. Without this the daemon's SSE stream carries heartbeats and

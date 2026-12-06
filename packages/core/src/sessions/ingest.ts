@@ -15,10 +15,12 @@ import {
   type AgentSessionNode,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
+import { markAgentSessionGraph } from '../persist.js'
 import type { ParsedSession, ServiceDir, TouchAction } from './model.js'
 import { sessionRecordingEnabled, sessionRetentionDays } from './config.js'
 import { parseClaudeSession } from './claude.js'
 import { listCodexSessions, type CodexFsDeps } from './codex-reader.js'
+import { scrubParsedSession } from './scrub.js'
 
 // Ingest agent sessions into the graph as a skipped layer (ADR-287,
 // docs/contracts/agent-sessions.md). A session becomes one AgentSessionNode plus
@@ -51,7 +53,20 @@ export function resolveTouchToFileId(absPath: string, services: ServiceDir[]): s
 // Add or refresh one session's node and its TOUCHED edges. Idempotent: the parse
 // is recomputed from the whole transcript each run, so re-ingesting a session
 // replaces its node and rebuilds its edges rather than double-counting.
-export function ingestSession(graph: NeatGraph, session: ParsedSession, services: ServiceDir[]): void {
+//
+// Every session passes the full scrub here, at the one place a session node is
+// written (scrub.ts): its strings are scrubbed and its timestamps normalized and
+// clamped to `now`, whatever the source already did. Returns the node id.
+export function ingestSession(
+  graph: NeatGraph,
+  raw: ParsedSession,
+  services: ServiceDir[],
+  now: Date = new Date(),
+): string {
+  const session = scrubParsedSession(raw, now)
+  // The graph now holds the session layer, so its saves keep the session file
+  // (persist.ts) in step, including when every session later expires.
+  markAgentSessionGraph(graph)
   const nodeId = agentSessionId(session.agent, session.sessionId)
 
   const resolved = new Map<string, Partial<Record<TouchAction, number>>>()
@@ -111,6 +126,7 @@ export function ingestSession(graph: NeatGraph, session: ParsedSession, services
     }
     graph.addEdgeWithKey(key, nodeId, fid, edge)
   }
+  return nodeId
 }
 
 // Drop session nodes whose last activity is older than the retention window.
@@ -214,7 +230,7 @@ export async function recordAgentSessions(graph: NeatGraph, opts: RecordOptions)
     if (!session) continue
     const last = session.endedAt ?? session.startedAt
     if (last && last < cutoff) continue
-    ingestSession(graph, session, opts.services)
+    ingestSession(graph, session, opts.services, now)
     ingested++
   }
 
@@ -224,7 +240,7 @@ export async function recordAgentSessions(graph: NeatGraph, opts: RecordOptions)
   for (const session of await listCodexSessions({ home, ...(opts.codexDeps ? { deps: opts.codexDeps } : {}) })) {
     const last = session.endedAt ?? session.startedAt
     if (last && last < cutoff) continue
-    ingestSession(graph, session, opts.services)
+    ingestSession(graph, session, opts.services, now)
     ingested++
   }
 

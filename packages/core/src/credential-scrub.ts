@@ -190,13 +190,33 @@ export function redactSecretValues(text: string): string {
 const USER_SEGMENT = String.raw`[^\s\/\\"'` + '`' + String.raw`)\]},;]+`
 const PATH_BOUNDARY = String.raw`[\s\/\\"'` + '`' + String.raw`)\]},;]`
 const NOT_AFTER_PATH_CHAR = String.raw`(?<![A-Za-z0-9._~-])`
+// Right after a URL's `<scheme>://<authority>`, where the path begins.
+const URL_AFTER_AUTHORITY = String.raw`(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s\/]*)`
+// A user segment inside a percent-encoded path: stops at the next escape, a
+// query or fragment delimiter, or whitespace.
+const ENCODED_SEGMENT = String.raw`[^%\s&#\/\\?"']+`
 const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  // A Windows home written with forward slashes, as a file URL spells it
+  // (`file:///C:/Users/alice/x`), with the colon plain or percent-encoded. First,
+  // so the Unix form below doesn't take the `/Users/<user>` after the drive letter.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}[A-Za-z](?::|%3A)\\/Users\\/${USER_SEGMENT}`, 'gi'), '~'],
   // Unix: /Users/<user> or /home/<user>, bare or with a tail.
   [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
   // Unix root home: /root, bare or with a tail (but not /rootfs).
   [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
   // Windows: <drive>:\Users\<user>, bare or with a tail.
   [new RegExp(`${NOT_AFTER_PATH_CHAR}[A-Za-z]:\\\\Users\\\\${USER_SEGMENT}`, 'gi'), '~'],
+  // Home paths inside URLs. A URL puts the path right after its authority, so the
+  // left anchor above (no path character before the slash) misses
+  // `vscode://file/Users/alice/x`; these match a home prefix that directly follows
+  // `<scheme>://<authority>`. `file:///Users/alice` is already caught above.
+  [new RegExp(`${URL_AFTER_AUTHORITY}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
+  [new RegExp(`${URL_AFTER_AUTHORITY}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
+  // A home path percent-encoded into a query or fragment
+  // (`?path=%2FUsers%2Falice%2Fapp.ts`, `C%3A%5CUsers%5Calice`).
+  [new RegExp(`%2F(?:Users|home)%2F${ENCODED_SEGMENT}`, 'gi'), '~'],
+  [new RegExp(`%2Froot(?=%2F|[\\s&#"']|$)`, 'gi'), '~'],
+  [new RegExp(`[A-Za-z]%3A(?:%5C|%2F)Users(?:%5C|%2F)${ENCODED_SEGMENT}`, 'gi'), '~'],
 ]
 
 /** A string with any absolute home-directory path prefix inside it rewritten to `~`. */
@@ -204,6 +224,18 @@ export function relativizeHomePaths(text: string): string {
   let out = text
   for (const [pattern, replacement] of HOME_PATH_PATTERNS) out = out.replace(pattern, replacement)
   return out
+}
+
+// An email address names a person, so free text a session carries (a branch
+// named after its author, a title quoting a commit trailer) has it replaced
+// before it is stored (ADR-287). Kept apart from redactSecretValues on purpose:
+// an email is not a credential, and the ledgers and edge snippets that value
+// scrub serves keep their text as it is. Idempotent: the placeholder holds no `@`.
+const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
+
+/** A string with every email address in it replaced by `[email]`. */
+export function redactEmails(text: string): string {
+  return text.replace(EMAIL_PATTERN, '[email]')
 }
 
 // How far past a clip point the scrub still reads. A credential that starts
