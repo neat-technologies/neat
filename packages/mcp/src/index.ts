@@ -155,7 +155,7 @@ async function composeInstructions(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  // ADR-296 — NEAT_MCP_HTTP_PORT serves the same surface over streamable HTTP
+  // ADR-296: NEAT_MCP_HTTP_PORT serves the same surface over streamable HTTP
   // instead of stdio. A setting that can't work (no token, a bad port) stops the
   // server here with the reason, before anything binds.
   const httpConfig = readHttpTransportConfig()
