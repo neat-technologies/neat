@@ -1,10 +1,10 @@
 <!-- NEAT graph-first directive. Paste this block into your agent's project
-     instructions — CLAUDE.md, AGENTS.md, .cursorrules, or the equivalent.
+     instructions, CLAUDE.md, AGENTS.md, .cursorrules, or the equivalent.
      Agent-agnostic: it is plain guidance, no Claude Code features required. -->
 
 ## Let NEAT investigate before you search files
 
-**Anything failing, slow, or crashing: call `investigate` first** — give it the
+**Anything failing, slow, or crashing: call `investigate` first**: give it the
 service, the symptom, or a node id, before kubectl, logs, Read, or Grep. One call
 composes the incident: the cause with its provenance, the blast radius, and the
 fix locus.
@@ -34,7 +34,7 @@ npx neat.is ask "what breaks if I change the orders table?"
 npx neat.is ask "what does the payments service depend on at runtime?"
 ```
 
-For a failing system, start with `investigate` — give it the service or the
+For a failing system, start with `investigate`, give it the service or the
 symptom and it composes one work order: the recorded failure with its deploy/env
 context, the likely cause chain with provenance, the blast radius, the governing
 policies, and where declared and observed behaviour diverge. (`get_incident_card`
@@ -53,8 +53,8 @@ with the live graph, and `get_recent_stale_edges` when traffic goes quiet.
 shows only seen runtime/provider calls. `semantic_search` finds node labels,
 not arbitrary source text.
 
-Trust the graph's answer by its provenance, and stop when the fault is localized
-— the failing node and what is wrong with it. Match one query to the symptom
+Trust the graph's answer by its provenance, and stop when the fault is localized,
+the failing node and what is wrong with it. Match one query to the symptom
 rather than re-running the same query or sweeping every tool; a provenance-tagged
 result is the answer, not a cue to re-confirm it by reading source.
 
