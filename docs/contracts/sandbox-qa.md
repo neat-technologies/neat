@@ -1,24 +1,24 @@
 ---
 name: sandbox-qa
-description: The sandboxed checks `neat gate --sandbox` runs in Docker (ADR-286): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, and a replay of `.neat/traffic.json`. Each is a gate condition provider. Governs the container rules (network only during the image build, nothing mounted, nothing published, everything removed afterwards), the two repo files, what each check passes, fails and reports unknown on, and what may appear in a verdict.
+description: The sandboxed checks `neat gate --sandbox` runs in Docker (ADR-286): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, a replay of `.neat/traffic.json`, and a run of the checkout's n8n workflows against a stub (ADR-294). Each is a gate condition provider. Governs the container rules (network only during the image build, nothing mounted, nothing published, everything removed afterwards), the two repo files, what each check passes, fails and reports unknown on, and what may appear in a verdict.
 governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
   - "packages/types/src/sandbox.ts"
-adr: [ADR-286, ADR-282, ADR-277, ADR-297]
+adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297]
 enforcement: [review]
 ---
 
 # Sandbox QA contract
 
-`neat gate --sandbox` runs four checks against a change in Docker and files each as a condition on the gate verdict (ADR-286). They are condition providers ([`no-regression-gate.md`](./no-regression-gate.md) section 5), all required, all in the `sandbox` evidence section. The code is `packages/core/src/sandbox/`, in the tooling layer. The two repo files' schemas are in `@neat.is/types` (`sandbox.ts`).
+`neat gate --sandbox` runs four checks against a change in Docker, plus `n8n-workflows` when the change holds n8n workflows (ADR-294), and files each as a condition on the gate verdict (ADR-286). They are condition providers ([`no-regression-gate.md`](./no-regression-gate.md) section 5), all required, all in the `sandbox` evidence section. The code is `packages/core/src/sandbox/`, in the tooling layer. The two repo files' schemas are in `@neat.is/types` (`sandbox.ts`).
 
 ## 1. The container rules
 
 These hold for every container the sandbox starts. A change to any of them is a change to this contract.
 
-- **Network only while the image builds.** The image build may reach the network, because installing dependencies needs it. Install scripts run by default, in that build only. Everything that runs afterwards has no route out: the test run uses `--network none`, and a booted app sits on a Docker network created `--internal`.
-- **Nothing from the host.** No volume, bind mount or env file. The host's environment is never passed in. The only variables an app container gets are `PORT` and the literal `app.env` values from `.neat/qa.json`.
+- **Network only while the image builds.** The image build may reach the network, because installing dependencies needs it. Install scripts run by default, in that build only. Everything that runs afterwards has no route out: the test run uses `--network none`, and a booted app sits on a Docker network created `--internal`. An n8n run (section 5) sits on its own `--internal` network whose only other peer is a stub container NEAT builds, serving fixed responses under aliases for the workflows' outbound hosts. The stub is capped, unprivileged and removed like any other sandbox container, and has no route out either.
+- **Nothing from the host.** No volume, bind mount or env file. The host's environment is never passed in. The only variables an app container gets are `PORT` and the literal `app.env` values from `.neat/qa.json`. An n8n container gets only variables NEAT sets: the stub CA path (`NODE_EXTRA_CA_CERTS`), the encryption-key setting that lets credentials import offline, and its timeouts. Its credentials are fakes NEAT writes from the workflows' `{ type, id }` references, with placeholder values; a real secret or a credentials export never enters.
 - **Nothing published.** No port is published to the host. Requests to a booted app come from a second container on the same internal network.
 - **Capped.** Every container runs with a memory limit (and the same swap limit), a CPU limit, a process limit, all capabilities dropped and `no-new-privileges`. The image build and the run each have a time limit that NEAT enforces itself by killing the client and removing the container. The defaults are 2048 MB, 2 CPUs, 512 processes and 10 minutes each.
 - **Not root.** Planned images run as an unprivileged user. A repo's own Dockerfile keeps its user only when the image declares a numeric, non-zero uid. Otherwise (no user, uid 0, or a user by name, which the image could map to uid 0) its container is started as `65534:65534`. The container that sends requests runs unprivileged too.
@@ -29,7 +29,7 @@ These hold for every container the sandbox starts. A change to any of them is a 
 
 ## 2. What may appear in a verdict
 
-A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message.
+A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value.
 
 ## 3. The image and the start command
 
@@ -72,12 +72,14 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 | `tests` | the test command exits 0 | it exits non-zero | no Docker, no plan for the runtime, no test command, the image did not build, the run timed out or ran out of memory, a Python run collected no tests |
 | `routes` | no route errors on head that did not on base | a route errors on head and answered on base | head or base could not be booted, or the calls could not be made |
 | `steps` | every step passes | a step fails | the app could not be booted, the steps could not be sent, or a file is malformed |
+| `n8n-workflows` | no covered workflow or node regressed between base and head | a workflow that completed on base errors on head, or a covered node stops running or changes its item count | no Docker, the image did not build, the instance did not start, or the run timed out |
 | `replay` | head answers every recorded request with the status base does | head answers one with a different status | either side could not be booted, the requests could not be sent, or a file is malformed |
 
 - **`tests`** replaces the built-in tests condition, so `--tests` cannot be given with `--sandbox`. A run made this way is `testsSource: 'provider'`.
 - **`routes`** calls each distinct method and path among the head graph's RouteNodes, for GET and HEAD unless `routes.methods` in the base checkout names more. Path parameters are filled with stand-in values, and the evidence says which calls used them. An error is a 5xx or no answer. A 4xx is an answer. Base is booted only when head has an erroring route, and is asked only those calls. A route that errors on both sides is counted and does not fail the check.
 - **`routes` with no route to call** passes with the detail `none extracted, not applicable` and boots nothing. This is the coverage-note case of [`no-regression-gate.md`](./no-regression-gate.md) section 5, and becomes a note when that field exists.
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
+- **`n8n-workflows`** (ADR-294) imports the checkout's workflows with `n8n import:workflow --separate` into an image planned from `n8nio/n8n` (the repo's exact version when it pins one, else NEAT's default pinned by digest), and runs each with `n8n execute --id` from base and from head, each side from an empty instance. It reads each workflow's completed or errored status and each node's ran-or-not and output item count, and never compares output bodies. It fails when a workflow that completed on base errors on head, or a covered node ran on base and doesn't on head or changes its item count. A node the index says the stub can't serve (no alias for its host, a non-HTTP protocol, a Python Code node) and a workflow `n8n execute` can't start are unknown, counted in the detail, and never a fail; the check passes when nothing covered regressed. It is unknown as a whole when it couldn't run (no Docker, no image, no instance, a timeout). Pinned data plays no part: `n8n execute` ignores it. It is added to a run only when the base or head graph holds an n8n `WorkflowNode`.
 - **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
 - **`openapi`** (ADR-297, lands with the #1920 code PRs) is added to a run when the head's `policy.json` has an `openapi` rule whose checks include `violated`. For each operation of a spec the rule names it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does, for GET and HEAD unless `routes.methods` in the base checkout names more, and validates the response's status and body against the operation's declared response. It passes when no operation violates its spec on head that didn't on base, fails when one does, and is `unknown` under the same conditions as `routes`. Its evidence names the operation, the status and the schema path that failed, never body content (section 2). It is the only place body shapes are checked: runtime judges method, path and status code only ([`divergence-query.md`](./divergence-query.md) §5k). Bodies are validated with a proven JSON Schema dependency that reads OpenAPI 3.0 and 3.1 (Ajv or equivalent), named with its reason in the code PR (Deniz, ADR-297, 2026-12-07). The sandbox that runs it is Recon (neat#1932), and a hosted pull request gets a Recon run.
 
@@ -85,4 +87,5 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 
 - QA steps submitted over MCP. `--steps <file>` is the path for an agent today.
 - A traffic recorder. Recording real requests means handling credentials and personal data, and needs its own ruling on scrubbing and consent before it is built.
+- Fixture responses for the n8n stub supplied by the repo, pinned data used as stub responses, and the n8n QA pass against a hosted server (ADR-294, open for Deniz).
 - Per-service boot for a repo with several services, and a start command for Python outside `.neat/qa.json`.

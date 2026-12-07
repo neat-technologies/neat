@@ -6959,6 +6959,94 @@ Reproduced on 2026-12-06 against the public template collection the scope reads 
 - `WorkflowNode` joins `GraphNodeSchema` and `workflow-step` joins `SymbolKindSchema`. Following ADR-158, the node-union addition steps `SCHEMA_VERSION` with a version-only migration: an older snapshot carries no workflows, and re-extraction mints them on the next pass.
 - FrontierNodes are no longer minted only by OTel ingest. Promotion, traversal (Rule 3) and provenance ranking are unchanged, but a FrontierNode can now exist before any traffic reaches it.
 
+## ADR-294: n8n workflows are QA'd in the sandbox against a stub server
+
+### Status
+
+Proposed. Deniz chose the first QA target on Jed's PC on 2026-12-06 (neat-infra#343 §7 Q10, recorded on neat #1911), and the step 1 spike on #1911 measured the driver path. Implementation: #1911.
+
+### Contracts
+
+`sandbox-qa.md` (§1 the container rules: an n8n run's internal network holds a NEAT-built stub; §2 what a verdict may carry; §5 the new `n8n-workflows` check; §6 not built), `no-regression-gate.md` §5 (a required condition provider in the `sandbox` evidence section, unchanged). Builds on ADR-277 (the gate), ADR-282 (condition providers), ADR-286 (`neat gate --sandbox`) and ADR-293 (the workflow index: `WorkflowNode`, step symbols and their outbound hosts, proposed in #1914).
+
+### Context
+
+ADR-293 puts n8n workflows in the graph, so the no-regression gate already sees graph changes to them: a new outbound host, a removed trigger, a new caller of a sub-workflow. It can't tell whether a workflow still runs. The sandbox (ADR-286) runs a change's tests, routes, steps and recorded traffic, and has nothing for a workflow, which is the thing an automation repo ships.
+
+Deniz (Q10), asked whether the first target is pin-everything or a stub server: "we QA on a stub server but then we do a better qa on the hosted server. ill post up the server when i can".
+
+The spike answered the three things this design depends on. `n8n execute --id` runs headless with SQLite and no owner account. It ignores `pinData`. And a stub server on an internal Docker network serves an HTTP Request node and app nodes unchanged, once the stub's CA is trusted.
+
+### Decision
+
+1. **A new check, `n8n-workflows`**, is a required condition provider with its evidence in the `sandbox` section. It joins a `--sandbox` run only when the head or base graph holds an n8n `WorkflowNode` (ADR-293), the way `steps` joins only when steps exist.
+2. **The image.** It's planned from `n8nio/n8n`, at the repo's exact version when ADR-293 decision 10 finds one, otherwise at NEAT's default, `n8nio/n8n:3.4.4@sha256:239af82b5092901ccf086942e1312a535faf6e329053ba653dad310eba119d19`. Community packages the workflows name install during the image build only, under the existing network rule. The build also bakes in the per-run stub CA certificate and seeds the instance's encryption key, so credential import works offline.
+3. **The stub.** A NEAT-built stub container is the only other peer on a per-run network created `--internal`, with no route out.
+   - It carries one network alias per outbound host the workflow index lists for the workflows under test: HTTP Request hosts, base URLs NEAT sets in the fake credentials, and hosts from ADR-293's curated vendor table.
+   - It serves HTTP and HTTPS. The HTTPS certificate comes from a CA made for that run, which the n8n container trusts through `NODE_EXTRA_CA_CERTS`.
+   - It answers every request with status 200 and a fixed JSON object body. Fixture responses supplied by the repo are a later `.neat/qa.json` amendment.
+   - It runs under the same caps as every sandbox container, unprivileged, with nothing mounted, and is removed with the run.
+4. **Fake credentials only.** For every credential reference in the index (`{ type, id }`, ADR-293 decision 7), NEAT writes a credential of that type and id with placeholder values, pointing any base URL at an aliased host, and imports it as plain JSON (`n8n import:credentials`). No real secret enters the sandbox, and NEAT never reads a credentials export.
+5. **The run.** NEAT imports the checkout's workflows with `n8n import:workflow --separate --input <dir>`. It then runs each workflow with `n8n execute --id <id>`, once from base and once from head, each side from the same empty instance. A short node timeout and an execution timeout keep an unreachable host from hanging the run, inside the sandbox's own time limit.
+6. **What it reads.**
+   - Per workflow: completed or errored, from the exit code and the run JSON's `status`.
+   - Per node: whether it ran, from `runData[node]`, and its output item count.
+   - The run JSON is taken from stdout as the block between the first line that is exactly `{` and the last line that is exactly `}`, because n8n mixes startup log lines into stdout.
+   - Output bodies are never compared and never stored.
+7. **The verdict.**
+   - The check **fails** when a workflow that completed on base errors on head, or when a covered node ran on base and doesn't on head, or its item count differs.
+   - A node is **unknown**, never a fail, when the index says it can't be served: its host has no stub alias (an expression-built URL, a credential-held host NEAT can't point, an IP literal), it speaks a protocol the stub doesn't (databases, SMTP, queues), or it's a Python Code node, whose task runner doesn't start in the image.
+   - A workflow whose start node `n8n execute` can't find is unknown.
+   - Unknown nodes and workflows are counted in the detail, and the check passes when nothing covered regressed. This follows ADR-282's interim for a check that ran but couldn't cover everything, until the `coverage` note exists.
+   - The check is **unknown** as a whole when it couldn't run: no Docker, the image didn't build, the instance didn't start, or the run timed out.
+8. **`pinData` plays no part.** `n8n execute` runs in `cli` mode, and n8n applies pinned data only in `manual` and `evaluation` modes. Pinned data is never read into a verdict and never sent to the stub in this cut.
+9. **A verdict carries no content.** The detail and evidence carry workflow keys and names, step names, per-workflow and per-node outcomes, item counts and timings. They never carry node output, a request or response body, a header, a credential value or an error message (sandbox-qa.md §2).
+
+### Evidence
+
+From the spike on 2026-12-06 on Docker 28.3.2 (Docker Desktop, Windows), with `n8nio/n8n:3.4.4`, digest `sha256:239af82b5092901ccf086942e1312a535faf6e329053ba653dad310eba119d19` (`n8n --version` prints `3.4.4`; image user `node`, uid 1000). The commands and trimmed outputs are posted on #1911. The workflows were written for the spike and copy nothing from any template collection.
+
+- **Headless, no owner, no network.** In a container created `--network none --memory 1g --cpus 1 --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges`, with nothing mounted and files copied in:
+  - `n8n import:workflow --separate --input=<dir>` imported 3 workflows (exit 0).
+  - `n8n execute --id spkTrivial000001`, a manual trigger into a Code node returning 3 items, printed `"status": "success"` with 3 items on the Code node (exit 0).
+  - A missing id exited 1.
+  - No `DB_TYPE`, `N8N_USER_FOLDER` or `N8N_ENCRYPTION_KEY` was set and no owner account was created: the instance generated a key, ran its SQLite migrations in about 4 seconds, and used the owner row the migrations create.
+- **Output.** The run JSON goes to stdout on success and after `Execution error:` on failure. `--rawOutput` still mixes startup log lines into stdout, so `JSON.parse` of stdout failed, and `N8N_LOG_OUTPUT=file` left stdout empty. Taking the block between the first line that is exactly `{` and the last that is exactly `}` parsed both the success and the error output.
+- **`pinData` is ignored.** A workflow with a manual trigger, then an HTTP Request to `https://orders.unreachable-host.invalid/api/orders` with 2 pinned items, then a Code node:
+  - `export:workflow` showed the pin survived the import.
+  - `n8n execute` still dialled out and errored (`AxiosError: timeout of 5000ms exceeded`, status `error`, exit 1), the same as an unpinned copy.
+  - The source explains it: `resolvePinData` in `dist/workflow-runner.js` returns pinned data only when `executionMode` is `manual` or `evaluation`, and `commands/execute.js` uses `cli`.
+- **The stub serves real nodes unchanged.** The setup:
+  - an `--internal` network;
+  - a stub container on it with aliases `stub`, `api.vendor-a.test`, `gitlab.vendor-b.test` and `api.hubapi.com`, serving HTTP and HTTPS from a throwaway CA;
+  - the n8n container started with `NODE_EXTRA_CA_CERTS`.
+
+  | Workflow (trigger, then X, then Code) | exit | X node | items |
+  |---|---|---|---|
+  | HTTP Request `http://stub/orders` | 0 | success | 3 |
+  | HTTP Request to `https://api.vendor-a.test/v1/orders`, unchanged | 0 | success | 3 |
+  | GitLab node, credential base URL `https://gitlab.vendor-b.test` | 0 | success | 1 |
+  | HubSpot node v2.3, host fixed at `api.hubapi.com` | 0 | success | 1 |
+  | HTTP Request to a host with no alias | 1 | error | 0 |
+  | The HTTPS cases without `NODE_EXTRA_CA_CERTS` | 1 | error (certificate not trusted) | 0 |
+
+  The stub's request log shows each served call arriving with the expected host and path. A host with no alias failed name resolution inside the network.
+- **Credentials offline.** `n8n import:credentials` on a fresh 3.4.4 instance fails with `No active encryption key found`, because only `start`, `worker` and `webhook` seed that key. Two fixes worked with no network: setting `N8N_ENV_FEAT_ENCRYPTION_KEY_ROTATION=false` (`Successfully imported 3 credentials.`, and the credentials decrypted at execute time), or running `n8n start` once until the editor is ready (about 26 seconds), which can happen at image build.
+- **Not measured yet:** how `n8n execute` picks the start node for webhook, schedule and app triggers (`findCliWorkflowStart`); OAuth2 token refresh against a separate host; SDK-based nodes; `n8n execute-batch`. The acceptance run in #1911 step 7 covers the first with real workflows.
+
+### Open for Deniz
+
+- **Item counts as a fail.** Decision 7 fails a covered node whose output item count differs between base and head. Against a fixed stub that's deterministic, but a change that legitimately reshapes a node's output fails until base catches up, the same trade ADR-286 made for steps. Should an item-count change fail, or be a note?
+- **Pinned data as stub responses.** Pinned outputs could feed the stub as response bodies, so a workflow's own fixtures drive its run. Node output and HTTP response shapes differ, so this is a later design, and the hosted-server pass may make it unnecessary.
+- **The hosted-server QA pass.** Deniz's "better qa on the hosted server" waits for the server he'll post. It isn't designed here.
+
+### Consequences
+
+- An n8n repo gets a gate condition that runs its workflows, not only one that diffs the graph: a change that makes a workflow error, or stops a step running, fails the gate.
+- Coverage is honest: a node the stub can't serve is counted as unknown in the detail and never reads as a regression. On n8n Cloud kits that mostly call HTTP and vendor APIs the stub covers most nodes. Database, mail and queue nodes stay unknown until the stub learns their protocols.
+- A run costs one image build plus one n8n boot per workflow on each side, since every `n8n execute` is a full boot. The layer cache shortens the build, not the boots.
+- `sandbox-qa.md` §1 gains one network shape. It stays internal with no route out, and no other rule moves.
+
 ## ADR-297: Policies read OpenAPI specs and standing Lean conditions, and are evaluated wherever an agent reads them
 
 ### Status
@@ -7050,6 +7138,7 @@ Nothing. Deniz ruled on the last items on 2026-12-07: hosted `POST /pr-verdict` 
 - The gate holds every policy in `policy.json` that it can encode or hold heuristically, whatever its action. A policy whose action is `log` can fail a merge, as it already can today, and a `block` rule NEAT can't prove now fails closed instead of passing silently. The exception is a `compatibility`, `blast-radius` or `field-guard` rule, which the TypeScript evaluator holds as a heuristic until its type's Lean encoding lands, so existing `critical` rules of those types don't start failing every gate run.
 - Standing conditions and an agent's stated conditions are one language with one Lean decider, so a rule a repo writes once holds every change, and `no-path-avoiding` is ready for auth once NEAT learns what auth is.
 - `DivergenceTypeSchema` grows by three values and the observed route edge by one optional field, schema growth per ADR-031. Whether the edge field steps `SCHEMA_VERSION` follows `persistence.md`; a spec itself is never in the snapshot, so nothing about it migrates.
+
 
 ## ADR-298: Proofs are a library called inside features, not a verb
 
