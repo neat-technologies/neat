@@ -8,6 +8,7 @@ export type { Advisory, AffectedPackage, OsvRecord, SeverityLabel } from './norm
 export { matchAdvisories } from './match.js'
 export type { AdvisoryMatch, AdvisorySnapshot, InventoryItem } from './match.js'
 export { advisoryDisclosure, advisoryDisclosureFor, advisorySource, loadAdvisorySnapshot, OSV_API } from './source.js'
+export { goStdlibCallees } from './go-stdlib.js'
 export type { AdvisorySource, SnapshotResult } from './source.js'
 
 // The project's resolved dependencies, as the matcher reads them. One item per

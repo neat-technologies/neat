@@ -792,21 +792,31 @@ async function loadAgentSessionLayer(graph: NeatGraph, snapshotPath: string): Pr
     // recorder rebuilds the layer from the transcripts on its next pass.
     return
   }
+  // The layer goes back in through graph.import, the same door the snapshot itself
+  // uses, so persistence stays out of the per-node mutation methods (ADR-030). Each
+  // entry is checked first, so the import can only bring back session nodes and
+  // TOUCHED edges between nodes the graph holds.
+  const nodes = new Map<string, ExportedLayer['nodes'][number]>()
   for (const n of Array.isArray(parsed.nodes) ? parsed.nodes : []) {
     // Only session nodes come back from this file, so it can't plant anything else.
     if (!n || typeof n.key !== 'string' || !isSessionLayerNode(n.key, n.attributes)) continue
     if (n.attributes?.type !== NodeType.AgentSessionNode) continue
-    if (graph.hasNode(n.key)) graph.replaceNodeAttributes(n.key, n.attributes as never)
-    else graph.addNode(n.key, n.attributes as never)
+    // The last entry for a key wins, as a replace would.
+    nodes.set(n.key, { key: n.key, attributes: n.attributes })
   }
+  const edges = new Map<string, ExportedLayer['edges'][number]>()
   for (const e of Array.isArray(parsed.edges) ? parsed.edges : []) {
     if (!e || typeof e.source !== 'string' || typeof e.target !== 'string') continue
     if (!isAgentSessionNodeId(e.source) || e.attributes?.type !== EdgeType.TOUCHED) continue
     // A TOUCHED edge links only to a file still in the graph; one whose file is gone
     // since the last save is dropped rather than minting the file back.
-    if (!graph.hasNode(e.source) || !graph.hasNode(e.target)) continue
+    const sourceKnown = nodes.has(e.source) || graph.hasNode(e.source)
+    if (!sourceKnown || !graph.hasNode(e.target)) continue
     const key = e.key ?? (e.attributes?.id as string | undefined)
-    if (!key || graph.hasEdge(key)) continue
-    graph.addEdgeWithKey(key, e.source, e.target, e.attributes as never)
+    if (!key || graph.hasEdge(key) || edges.has(key)) continue
+    edges.set(key, { key, source: e.source, target: e.target, attributes: e.attributes })
   }
+  // loadGraphFromDisk clears the graph and strips any session node before this runs,
+  // so merge only matters to a caller that loads twice; there it updates in place.
+  graph.import({ nodes: [...nodes.values()], edges: [...edges.values()] } as never, true)
 }

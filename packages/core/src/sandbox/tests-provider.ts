@@ -1,4 +1,5 @@
-import { copyBuildContext } from './context.js'
+import { holdResources } from './cleanup.js'
+import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -8,7 +9,8 @@ import {
   DEFAULT_LIMITS,
   buildImage,
   dockerAvailable,
-  removeImage,
+  labelStages,
+  removeBuild,
   runInSandbox,
   spawnExec,
   type Exec,
@@ -31,6 +33,7 @@ export type SandboxTestsOutcome =
   | 'no-docker'
   | 'no-plan'
   | 'build-failed'
+  | 'context-failed'
   | 'build-timed-out'
   | 'timed-out'
   | 'out-of-memory'
@@ -86,13 +89,26 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
       // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
       // the build reads a filtered copy of the checkout, never the checkout (context.ts).
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+      // The image and the test container share the tag as their name.
+      const release = holdResources({ containers: [tag], networks: [], images: [tag], labels: [id], dirs: [scratch] })
       try {
         const dockerfile = path.join(scratch, 'Dockerfile')
-        await fs.writeFile(dockerfile, plan.dockerfile)
+        await fs.writeFile(dockerfile, labelStages(plan.dockerfile, id))
         const contextDir = path.join(scratch, 'context')
-        await copyBuildContext(ctx.headDir, contextDir)
+        try {
+          await copyBuildContext(ctx.headDir, contextDir)
+        } catch (err) {
+          if (!(err instanceof BuildContextError)) throw err
+          return result('unknown', `the tests could not run: ${err.message}`, {
+            runtime: plan.runtime,
+            exitCode: null,
+            buildMs: null,
+            runMs: null,
+            outcome: 'context-failed',
+          })
+        }
 
-        const build = await buildImage(exec, { contextDir, dockerfile, tag, timeoutMs: limits.buildTimeoutMs })
+        const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
         const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
         if (build.timedOut) {
           return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {
@@ -139,8 +155,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           outcome: 'failed',
         })
       } finally {
-        await removeImage(exec, tag)
+        await removeBuild(exec, tag, id)
         await fs.rm(scratch, { recursive: true, force: true })
+        release()
       }
     },
   }
