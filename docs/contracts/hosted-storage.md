@@ -15,6 +15,8 @@ enforcement: [review]
 
 Hosted NEAT keeps the graph, the embeddings, and runs traversal in a **single Postgres**. No second datastore for vectors, no separate graph server, no search engine.
 
+On main, the core has no Postgres graph store; a hosted tenant daemon persists its graph through `persist.ts` to `neat-out/graph.json`, the same as a local one (`packages/core/src/daemon.ts:658`).
+
 ## 2. Relational graph
 
 Nodes and edges are rows. The property-graph model — type, provenance, confidence, evidence, signal — maps to typed columns / JSONB. The node/edge/provenance model is the same one the local graphology holds (`@neat.is/types`, ADR-041); Postgres is the durable form, not a different model.

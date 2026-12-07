@@ -8,7 +8,7 @@ it is also the natural **connected NEAT host** the Action's fused tier
 
 The App's security + wiring core (webhook signature verification, App JWT auth,
 event routing, comment posting) is built and tested (`test/app.test.mjs`). What
-remains is **operational** and needs GitHub-org admin + a public host — it can't
+remains is **operational** and needs GitHub-org admin + a public host. It can't
 be done from CI. Steps:
 
 ## 1. Register the App (org admin)
@@ -34,7 +34,7 @@ checkout). For the fused divergences, query the App's own persistent graph.
 ## 3. Deploy
 
 Any host that runs Node 20 and exposes a public HTTPS URL (Fly, Render, Cloud
-Run). No build step — `src/app.mjs` is zero-dependency. Environment:
+Run). No build step; `src/app.mjs` is zero-dependency. Environment:
 
 ```
 APP_ID=<from step 1>
@@ -49,12 +49,12 @@ computeImpact }`. Point the App's webhook URL (step 1) at `https://<host>/webhoo
 ## 4. Install
 
 Install the App on the target repos (org **Settings → GitHub Apps → Install**).
-On the next PR, the App posts the graph-impact comment — no workflow file needed.
+On the next PR, the App posts the graph-impact comment. No workflow file needed.
 
 ## Where the App and the Action meet
 
 - The **Action** is self-serve, runs in the user's CI, free, static tier.
-- The **App** is zero-config, stateful, and hosts the graph — so it doubles as
+- The **App** is zero-config, stateful, and hosts the graph, so it doubles as
   the fused tier's `neat-api-url` host and is the surface for managed hosting +
   billing.
 

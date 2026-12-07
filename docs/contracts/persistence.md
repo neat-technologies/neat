@@ -20,16 +20,20 @@ Default project: `<scanPath>/neat-out/graph.json` per ADR-017.
 
 Named projects: `~/.neat/projects/<name>/graph.json` per ADR-026.
 
+On main, a named project's snapshot is `<name>.json` in the same `neat-out/` directory, with sidecars named `errors.<name>.ndjson`, `stale-events.<name>.ndjson` and so on (`pathsForProject`, `packages/core/src/projects.ts:34-56`).
+
 ## Schema versioning
 
 `SCHEMA_VERSION = 11` today. Migration chain:
 
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
+
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
 - **v3 → v4** added the ServiceNode env discriminator (ADR-074); the v4 wire format is a superset of v3, so the env-less `service:<name>` form reads as `env='unknown'` and the migration is a version-only bump.
-- **v4 → v5** added `SymbolNode` to the node union (ADR-158); the v5 wire format is a superset of v4, so `migrateV4ToV5` is a version-only bump — an older snapshot carries no symbols and re-extraction mints them on the next pass.
+- **v4 → v5** added `SymbolNode` to the node union (ADR-158); the v5 wire format is a superset of v4, so `migrateV4ToV5` is a version-only bump: an older snapshot carries no symbols and re-extraction mints them on the next pass.
 - **v5 → v6** added column grain to a table InfraNode (ADR-157); `migrateV5ToV6` backfills `columns: []` on every table node so a loaded snapshot reads present-and-empty rather than absent.
-- **v6 → v7** added `ServerActionNode` to the node union (ADR-168); the v7 wire format is a superset of v6, so `migrateV6ToV7` is a version-only bump — an older snapshot carries no Server Actions and re-extraction mints them on the next pass.
+- **v6 → v7** added `ServerActionNode` to the node union (ADR-168); the v7 wire format is a superset of v6, so `migrateV6ToV7` is a version-only bump: an older snapshot carries no Server Actions and re-extraction mints them on the next pass.
 - **v7 → v8** added `DependencyNode` to the node union and the optional `dependency` facts on an edge (ADR-274); the v8 wire format is a superset of v7, so `migrateV7ToV8` is a version-only bump. An older snapshot carries no dependencies, and the next extract pass mints them from the lockfile.
 - **v8 → v9** keyed a networked DatabaseNode on engine and host (ADR-276). `migrateV8ToV9` re-keys every `database:<host>` node to `database:<engine>:<host>` and re-points its edges.
 - **v9 → v10** added `declaredBy` to every static node and EXTRACTED edge (#1729, #1698 slice zero). `migrateV9ToV10` seeds each FileNode's `declaredBy` from its ADR-233 `source`, the one owner a v9 snapshot records. Every other element's declarers stay absent, which reads as unknown, until the next pass that names a source stamps them.
@@ -39,7 +43,7 @@ Named projects: `~/.neat/projects/<name>/graph.json` per ADR-026.
 
 ## Forward-only migrations
 
-Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code — intentional.
+Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code: intentional.
 
 That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and merged; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
 
@@ -50,6 +54,8 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 ## Lifecycle
 
 - **Loaded once at startup.** `loadGraphFromDisk` runs in `server.ts` / `watch.ts` boot.
+
+  On main, `daemon.ts` also loads each project slot's snapshot (`packages/core/src/daemon.ts:637`).
 - **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
 
 Nothing else reads `graph.json` per Rule 6.
@@ -60,9 +66,9 @@ The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent
 
 ## Append-only ndjson sidecars
 
-- `errors.ndjson` — ErrorEvents.
-- `stale-events.ndjson` — STALE transitions per ADR-024.
-- `policy-violations.ndjson` — policy violations (v0.2.4).
+- `errors.ndjson`: ErrorEvents.
+- `stale-events.ndjson`: STALE transitions per ADR-024.
+- `policy-violations.ndjson`: policy violations (v0.2.4).
 - `findings.ndjson`: the first time a qualifying finding is present at a commit, and when it clears (ADR-279, [`finding-triggers.md`](./finding-triggers.md)). Bounded: at 16 MiB or 10,000 rows the rows of the oldest commits are dropped.
 - `extractions.ndjson`: one row per extraction pass, `{ at, project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`, written by the daemon slot from its project's `extraction-complete` events (`extraction-ledger.ts`), so the project feed (`GET /feed`) has pass history on a cold load. Counts only. Bounded: past 1,000 rows the oldest are dropped, through a temp file and a rename. A reader refuses a ledger over 1 MiB or with a row the schema rejects.
 - `gate-runs.ndjson`: one `GateRunRecord` per `neat gate` run posted to the daemon (`POST /gate/runs`, ADR-282 decision 8), so `GET /gate/verdict` can serve the latest (`gate-runs.ts`). A row holds the verdict, the base and head shas, when it ran, and the gate providers' evidence. Bounded: a row past 256 KiB is refused. Appends to one ledger are serialized in the daemon, and an append never re-reads the ledger. Once the ledger is past 1,000 rows plus 100 rows of slack, or past 32 MiB, it is trimmed to the newest rows within both bounds. The latest row is read from the ledger's tail.

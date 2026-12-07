@@ -39,6 +39,9 @@ export const MCP_TOOL_NAMES = [
   'security_fix_plan',
   // The last neat gate run the daemon stored (ADR-282 decision 8). Read-only.
   'gate_verdict',
+  // The conditions an agent states its change keeps true (ADR-281 target 4): resolved
+  // and previewed by the daemon, then written to .neat/conditions.json for neat gate.
+  'check_conditions',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',

@@ -1,4 +1,4 @@
-# e2e/brief — OBSERVED-tier live test
+# e2e/brief, OBSERVED-tier live test
 
 NEAT's thesis is that OBSERVED carries the load. This harness exercises that
 surface against Brief, the canonical OBSERVED demonstrator. It boots (or
@@ -37,7 +37,7 @@ Summary:
    OBSERVED tier carrying graded confidence per ADR-066.
 
 Brief-side instrumentation gaps (e.g. Prisma DB spans) are scoped out of this
-harness — they ride on Brief's own roadmap.
+harness, they ride on Brief's own roadmap.
 
 ## Pinning Brief
 

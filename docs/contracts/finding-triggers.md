@@ -38,6 +38,8 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 ## 4. When the daemon evaluates
 
 - After `extraction-complete`, a `stale-transition`, an OBSERVED `edge-added`, and each dependency-loop tick, debounced.
+
+  On main, each repo-sync extraction also schedules an evaluation (`packages/core/src/daemon.ts:755`).
 - Evaluation calls the pure queries and writes only to the ledger. It never mutates the graph.
 - `computeDivergences` and the security card composition are not changed and persist nothing (ADR-060).
 

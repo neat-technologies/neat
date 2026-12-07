@@ -5,14 +5,14 @@ import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { gateFromCheckouts } from './pr-verdict.js'
-import { budgetCutAny, coverageNote, scanCoverage } from './extract/scan-guard.js'
-import { NON_SECURITY_PHASES } from './extract/index.js'
+import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
+import { formalGateProviders } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -29,10 +29,11 @@ import { bold, dim, green, red, amber } from './style.js'
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget', '--conditions', '--proof']
 const USAGE = [
   'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]]',
-  '                 [--max-files <N>] [--max-services <N>] [--json]',
+  '                 [--max-files <N>] [--max-services <N>]',
+  '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
   '  One pass or fail verdict for a change: blast radius bounded, tests green, no new',
   '  divergence, no known vulnerability introduced. A check that could not run fails.',
@@ -50,7 +51,14 @@ const USAGE = [
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
   '  --budget <seconds>  stop extracting after this long and report partial coverage',
   '                      (default 900; 0 for none). Partial coverage is a note, except',
-  '                      that security is unknown (not passing) if the budget cut what it reads',
+  '                      that security is unknown (not passing) if the budget ran out',
+  '  --conditions <file> a JSON array of conditions the change states it meets. Each',
+  '                      must be proven over NEAT\'s graph of the head, or the gate fails',
+  '  --proof <file>      Lean proofs for stated conditions, keyed by index. Tried only',
+  '                      where NEAT\'s own proof fails. Needs --conditions',
+  '',
+  '  When the head has a policy.json, the gate also proves the change adds no policy',
+  '  violation. Proofs need Lean, which NEAT installs under NEAT_HOME on first use.',
   '  --json              print the gate run as one JSON object',
   '',
   '  Exit 0 when the gate passes, 1 when it does not, 2 on a usage error.',
@@ -143,6 +151,10 @@ async function isDir(p: string): Promise<boolean> {
   return fs.stat(p).then((s) => s.isDirectory(), () => false)
 }
 
+async function isFile(p: string): Promise<boolean> {
+  return fs.stat(p).then((s) => s.isFile(), () => false)
+}
+
 // Extraction prints progress, and a warning can quote source. Silence the producers
 // around the run so stdout carries only what this verb prints.
 async function silenced<T>(fn: () => Promise<T>): Promise<T> {
@@ -179,7 +191,8 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
     // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
     (parsed.sandbox && tests !== undefined) ||
-    (!parsed.sandbox && parsed.flags.has('--steps'))
+    (!parsed.sandbox && parsed.flags.has('--steps')) ||
+    (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
     err(USAGE)
     return 2
@@ -194,11 +207,27 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       return 2
     }
   }
-  const providersFor = parsed.sandbox
-    ? (baseDir: string, headDir: string): Promise<GateConditionProvider[]> => sandboxProviders(baseDir, headDir, callerSteps)
-    : undefined
   const base = parsed.flags.get('--base')
   const head = parsed.flags.get('--head')
+  const conditionsFile = parsed.flags.get('--conditions')
+  const proofFile = parsed.flags.get('--proof')
+  for (const [flag, file] of [['--conditions', conditionsFile], ['--proof', proofFile]] as const) {
+    if (file !== undefined && !(await isFile(path.resolve(cwd, file)))) {
+      err(`neat gate: ${flag} ${file} is not a file\n`)
+      return 2
+    }
+  }
+  // One list for the run: the registry's providers (or the sandbox's, which include the
+  // registry's, with --sandbox), then the proof conditions (ADR-281), each registered
+  // only when it applies; see formal/gate-providers.ts.
+  const providersFor = async (baseDir: string, headDir: string): Promise<GateConditionProvider[]> => [
+    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps) : gateProviders.list()),
+    ...(await formalGateProviders({
+      headDir,
+      ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
+      ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
+    })),
+  ]
   const gateInput: GateInput = {
     blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
     ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
@@ -216,8 +245,8 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     try {
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
-      const providers = providersFor ? await providersFor(baseDir, headDir) : undefined
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, ...(providers ? { providers } : {}) }))
+      const providers = await providersFor(baseDir, headDir)
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -228,7 +257,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, deps, out, err, providersFor })
+  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, providersFor, deps, out, err })
 }
 
 async function runRefForm(a: {
@@ -238,10 +267,10 @@ async function runRefForm(a: {
   json: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
+  providersFor: (baseDir: string, headDir: string) => Promise<GateConditionProvider[]>
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
-  providersFor?: (baseDir: string, headDir: string) => Promise<GateConditionProvider[]>
 }): Promise<number> {
   const { cwd, err, out } = a
   let repoRoot: string
@@ -301,9 +330,9 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await materializeRef(repoRoot, headSha, subdir, headDir)
     }
-    const providers = a.providersFor ? await a.providersFor(baseDir, headDir) : undefined
+    const providers = await a.providersFor(baseDir, headDir)
     verdict = await silenced(() =>
-      a.gate({ baseDir, headDir, gate: a.gateInput, onEvaluated: (e) => void (evaluated = e), ...(providers ? { providers } : {}) }),
+      a.gate({ baseDir, headDir, gate: a.gateInput, providers, onEvaluated: (e) => void (evaluated = e) }),
     )
   } catch {
     err('neat gate: could not build the gate verdict, so the gate does not pass\n')
@@ -368,16 +397,16 @@ function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string
 
 // The scan guard's coverage on the verdict (coverage.ts), when a guard ran, with a note
 // on stderr when it is incomplete. Partial coverage is a note for every condition but
-// one (ADR-282 decision 3): when the budget cut a phase the security check reads, a
-// passing `security` is unknown instead, so a tiny budget can't pass it on nothing
-// read (ruled by Deniz 2026-12-01). A security fail stands: what was read found it.
-const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT read the code and dependencies this check needs'
+// one (ADR-282 decision 3): when the time budget ran out at all, a passing `security`
+// is unknown instead, so a tiny budget can't pass it on what wasn't read (ruled by
+// Deniz 2026-12-01). A security fail stands: what was read found it.
+const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT finished reading the code and dependencies'
 function withCoverage(verdict: NoRegressionGateVerdict, err: (s: string) => void): NoRegressionGateVerdict {
   const coverage = scanCoverage()
   if (!coverage) return verdict
   const note = coverageNote(coverage)
   if (note) err(`neat gate: ${note}\n`)
-  if (!coverage.budget || !budgetCutAny(NON_SECURITY_PHASES)) return { ...verdict, coverage }
+  if (!coverage.budget) return { ...verdict, coverage }
   let changed = false
   const conditions = verdict.conditions.map((c) => {
     if (c.name !== 'security' || c.status !== 'pass') return c
