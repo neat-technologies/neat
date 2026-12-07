@@ -6884,6 +6884,81 @@ An introduced `imported` card fails the gate and the action's check, but an intr
 - Options set outside the call (a global default, a wrapper that adds them) aren't seen. The `limits` line says so on every `precondition-unmet` card.
 - Coverage on real findings is small until tiers 2 and 3 land (2 of 16 here); the grade's shape doesn't change when they do.
 
+## ADR-293: n8n workflows are extracted: a WorkflowNode over primitive steps, literal hosts as frontiers, nothing guessed
+
+### Status
+
+Proposed. The evidence below is reproduced. Deniz answered every open question in the n8n scope (neat-infra#343 §7) on Jed's PC on 2026-12-06, through the Claude Code question prompt with the scope's suggestion offered first. His answers are quoted verbatim in each decision and recorded in full on neat #1910. The code lands piece by piece under #1910; each piece is its own PR from main.
+
+### Contracts
+
+`static-extraction.md` (the n8n producer, its phase, detection, the parameter allowlist and the never-guess rules), `identity.md` (the `WorkflowNode` wire format), `file-awareness.md` (a WorkflowNode under its file; steps as symbols; code-node symbols carry a node locus), `frontier-promotion.md` (static extraction may mint a FrontierNode for a literal external host), `dependency-inventory.md` (an exact `n8nio/n8n` image tag is an exact pin), `schema.md` (a node-union addition with a version-only step, as ADR-158). Builds on ADR-023 (FrontierNode), ADR-028 (identity helpers), ADR-065 (precision and loud failure), ADR-089 (file-first), ADR-119 (route matching), ADR-158 (symbols), ADR-168 (a node kind owned by its file), ADR-200 (nearest-service ownership) and ADR-274 (dependency inventory).
+
+### Context
+
+An n8n workflow is a JSON export: `nodes[]` (each `{ id?, name, type, typeVersion, parameters, credentials?, disabled? }`) and a `connections` object keyed by source node name, one array per output index. Node names are unique within a workflow and connections refer to nodes by name. A workflow starts at a trigger (webhook, schedule, manual, chat, form, app trigger, error trigger, or `executeWorkflowTrigger` for a sub-workflow), and reaches the outside world through HTTP Request nodes, vendor app nodes and AI nodes. Parameter values may be expressions (a stored string starting with `=` holding `{{ ... }}`), and Code nodes hold a JavaScript or Python function body. The export carries no n8n version, no environment, no instance URL and no secrets, but parameters can hold literal secrets (an imported cURL header), and `pinData` can hold real sample payloads.
+
+None of this is a manifest NEAT discovers today, so a repo of workflow kits reads as empty. The scope in neat-infra#343 lays out the format with corpus counts and proposes a mapping; this ADR fixes the mapping with Deniz's answers.
+
+### Decision
+
+1. **A workflow is a `WorkflowNode`; its steps are primitives.** Deniz (Q1): "workflownode but strip it down to its basics. its a ts file at the end of the day. treat it as its primitives. on the GUI tho, treat it like an n8n workflow. we can also treat things on hubspot etc as workflownodes like their native automations". Follow-up, choosing between readings: "Workflow=WorkflowNode".
+   - `WorkflowNode` is a new node type, kept minimal: `{ id, type: 'WorkflowNode', platform, name, key, keyKind: 'platform-id' | 'path', file, active? }`. `platform` is `'n8n'` here; other automation platforms (HubSpot workflows, later) reuse the type with their own platform token. `name` is the display name from the export, or the file's basename when the export has none.
+   - It is owned by its workflow file, `file ──CONTAINS──▶ workflow`, the same containment level as a ServerActionNode (ADR-168).
+   - Each n8n node is a `SymbolNode` under the file, `symbolId(service, relPath, <node name>)`, with `kind: 'workflow-step'`, its n8n `type`, `typeVersion`, and the attributes the later decisions allow. Steps are the file's primitives, the way functions are a TS file's, so traversal, blast radius and policies work on them unchanged. The workflow names its steps through `workflow ──CONTAINS──▶ step`, so a surface can draw it as a workflow while the file stays primary.
+   - A `main` connection is `step ──CALLS──▶ step` with `outputIndex` on the edge; its meaning (true or false, a switch rule) is not modelled. An `ai_*` connection is reversed to the direction of use, `agent ──CALLS──▶ sub-node`, carrying `connectionType`.
+   - The hosted console renders a WorkflowNode as an n8n workflow. That is neat-infra work and changes nothing here.
+2. **Identity: the n8n id, then the path.** Deniz (Q2): "n8n id, then path".
+   - The id is `workflow:<platform>:<key>`, built by a new `workflowId(platform, key)` helper in `@neat.is/types/identity`.
+   - `key` is the export's top-level `id` when exactly one workflow file in the scan carries that id (`keyKind: 'platform-id'`). When the export has no `id`, or two files in the scan share one (two instances, or a copied file), each of those files is keyed by `<service>/<relPath>` (`keyKind: 'path'`), and nothing is merged on a shared id.
+   - No `n8n/` service namespace is needed: the `workflow:` prefix keeps a workflow apart from a code service of the same name.
+3. **Owning service.** A workflow file is owned by the nearest discovered service that contains it (ADR-200). When no discovered service contains it (a kit repo with no manifest), the n8n phase mints a ServiceNode for the scan root, named by the scan root directory's basename, and the file is owned by that. The FileNode is `fileId(service, relPath)` as for any file.
+4. **External hosts are frontiers.** Deniz (Q3): "(a) frontierId(host)".
+   - A literal outbound host (an HTTP Request URL whose scheme and host are literal, or a host from the curated vendor table) gives `step ──CALLS──▶ frontierId(host)` with EXTRACTED provenance. `host` is the URL's lower-cased hostname with no scheme and no port, the same string OTel ingest derives from `server.address` or the URL host, so a later OBSERVED edge to that host lands on the same node.
+   - A host that is a discovered service's name or alias resolves to that service (or its route, through the ADR-119 matcher) instead, as any static call does.
+   - FrontierNode promotion runs over these nodes unchanged. A statically minted FrontierNode has no `firstObserved` or `lastObserved` until a span reaches it, and the retire sweep drops it once no edge points at it.
+5. **First cut is all of pieces 1 to 8.** Deniz (Q4): "All of 1 to 8". The pieces are structure, triggers, outbound, sub-workflows, credentials, code nodes, version sources and advisories, and the corpus smoke. Advisory reachability at step grain (decision 10) is in as well.
+6. **Never guess.**
+   - An expression-built value gives no target. The step and the parameter's existence are recorded (`target: 'unknown'` with the reason), the value never is. The one exception is a literal scheme and host before the first `{{`, which gives a host-grain edge and nothing finer.
+   - `$env`, `$vars`, a host behind a credential (databases, self-hosted apps), and a sub-workflow chosen by expression, URL, or not in the scan, all stay unknown.
+   - The vendor-host table (`extract/n8n/hosts.json`) is curated and closed: a node type not in it gives no host edge, and no host is ever derived from a type name.
+   - A sub-workflow call resolves only by a literal id (`mode: 'id'` or `'list'`, or a plain string) that exactly one scanned workflow carries. `cachedResultName` is never matched on.
+7. **Credentials: type and id only.** Deniz (Q5): "type and id only". A step records `credentials: [{ type, id }]`. The display name is never stored. A reference that is a plain string rather than an object is recorded as `{ type, id: 'unknown' }`, and its value is never stored. Parameters are read through an allowlist (URL, path, HTTP method, cron or schedule rule, webhook path and method, sub-workflow reference, connection references); a whole `parameters` object is never copied onto a node, headers and bodies are never read, and `pinData` never enters the graph. Anything kept as evidence text passes `credential-scrub.ts`.
+8. **Self-calls resolve.** Deniz (Q6): "Resolve to caller". A sub-workflow call whose `workflowId` is exactly `={{ $workflow.id }}` resolves to the calling workflow's own `executeWorkflowTrigger` step. It is the one expression resolved, because its value is fixed by the file it sits in.
+9. **Disabled nodes stay, marked.** Deniz (Q7): "Keep, marked disabled". A step with `disabled: true` keeps its node and its edges, with `disabled: true` on the step and on every edge it originates or receives. Surfaces show the shape; nothing counts a disabled path as live.
+10. **Versions and advisories at step grain.** Deniz (Q8): "Yes, exact pin". Deniz (Q9): "symbol grain yezz".
+    - An `n8nio/n8n:<x.y.z>` (or `docker.n8n.io/n8nio/n8n:<x.y.z>`) image tag in a Dockerfile `FROM` or a compose `image:` in the same repo is an exact pin. It gives a DependencyNode `dep:npm:n8n@x.y.z`, with the image line as `manifest`. A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin, and gives no node. A lockfile that resolves `n8n` wins over an image tag.
+    - Community packages (the type prefix outside `n8n-nodes-base` and `@n8n/*`) are listed as used, and get a DependencyNode only from a lockfile (`~/.n8n/nodes/package-lock.json` committed to the repo, or a Dockerfile `npm i pkg@x.y.z`).
+    - A curated, closed map from n8n advisory ids to the node types they affect (`extract/n8n/advisory-node-types.json`) carries an advisory card from package grain down to the steps of that type: "workflow X uses the affected node". An advisory not in the map stays at package grain.
+11. **Code nodes go through the existing parsers.** The body is wrapped as a function, parsed with the existing JS or Python grammar, and positions are mapped back as a line offset within the node. Symbols defined in the body become SymbolNodes under the step, qualified `<node name>/<symbol>`. `require` or `import` specifiers become IMPORTS edges to a DependencyNode only when a version source exists (decision 10). The parsers are reused, not changed.
+12. **Where it runs.** `packages/core/src/extract/n8n/` is one phase in `extract/index.ts`, after `addRoutes` and before `addCallEdges`, so the cross-service matcher sees webhook routes. A webhook trigger with a literal path gives `RouteNode(service, method, '/webhook/<path>')` and `route ──CALLS──▶ trigger step`. Schedule, manual, chat, form, app and error triggers record `trigger: { kind, ... }` on the step. Detection is by content: a `.json` file whose top level has a `nodes` array and a `connections` object, every node has a string `name` and `type` and a numeric `typeVersion`, and at least one `type` matches `^(@[^/]+/)?n8n-nodes-[^.]+\.`. Files over 2 MB are skipped. A file that fails to parse is an extraction error (ADR-065) only when its text names an `n8n-nodes-` type.
+
+### Evidence
+
+Reproduced on 2026-12-06 against the public template collection the scope reads (`enescingoz/awesome-n8n-templates` at `8271103`), with a read-only Node script that counts and prints nothing else. Nothing from the collection is in the repository, and test fixtures are written fresh. To reproduce, clone the collection at that commit and count the fields below. The scope's numbers in neat-infra#343 all match when they're counted the scope's way. The corrections below are where that way differs from the obvious one.
+
+- **Files.** 369 `.json` files. 361 parse as workflows and all of them meet decision 12's detection rule. 7 hold one valid workflow followed by more content (2 have a second workflow appended, 5 have a short non-JSON trailer), and 1 is empty.
+- **Nodes and connections.** 6,428 nodes, 297 with no `id`. Connections have 4,071 source nodes and 4,603 target references, and every target resolves to a node name in its workflow. By target reference, `main` has 3,867, `ai_languageModel` 288, `ai_tool` 155 and `ai_memory` 71. (The scope's 3,348 for `main` and 8,674 in total count each source node once per type and add the targets.)
+- **Identity.** 169 of 361 workflows carry a top-level `id`, so path keys (decision 2) cover the rest. **134 have no `name` at all**, so a WorkflowNode's `name` falls back to the file's basename. Only 2 real names repeat.
+- **Triggers.** manualTrigger 123, webhook 84 (all 84 with a literal path), scheduleTrigger 63 plus legacy cron 2, chatTrigger 53, executeWorkflowTrigger 41, formTrigger 24, errorTrigger 8, and 83 app-trigger nodes across 18 types. 97 workflows have more than one trigger, or 98 counting cron.
+- **Outbound.** 528 HTTP Request nodes: 245 with a literal URL, 122 with a literal scheme and host and an expression path (a host-grain edge under decision 6), and 161 with no literal host (158 whole-expression URLs, 5 of them with a templated host, and 3 with no URL at all), which stay unknown.
+- **Sub-workflows.** 18 `executeWorkflow` and 44 `toolWorkflow` nodes. 30 of them, in 23 workflows, call `={{ $workflow.id }}` (decision 8).
+- **Credentials.** 1,428 references are `{ id, name }` objects. 24 are a plain string (7 of them empty) and 2 carry a name only. A string reference is treated as unknown and its value is never stored, since it may be a secret.
+- **AI and code.** 1,143 `@n8n/n8n-nodes-langchain` nodes. Code nodes: 274 `jsCode`, 5 legacy `function`/`functionItem`, 10 `pythonCode`. 17 carry a `require(`, `import` statement or `import(` (decision 11).
+- **Pinned data.** 27 workflows carry non-empty `pinData`, which decision 7 keeps out of the graph.
+
+### Open for Deniz
+
+- **Observability source.** "Observable" needs a runtime source. #343 lists, in order: n8n's own OpenTelemetry, the executions API (`/api/v1/executions`) through a pull connector, and execution-log streaming. The target runs on n8n Cloud, where self-hosted OTel isn't available. This gets researched with evidence under #1910 and put to Deniz on this box before it's built. It doesn't change any decision above, because executions land on the step SymbolNodes and the WorkflowNode these decisions create.
+
+### Consequences
+
+- A repo of n8n workflow kits stops reading as empty: its workflows, steps, triggers, webhook routes, literal outbound hosts and sub-workflow calls are in the graph, and the existing queries, policies and the no-regression gate read them unchanged.
+- Code that calls a workflow's webhook URL matches the workflow's route, and a workflow that calls a code service's route matches it, through the existing matcher.
+- An outbound call built by an expression is recorded as an unknown target with its reason. Coverage is honest, not complete: in the corpus, 161 of 528 HTTP Request nodes have no literal host (see Evidence).
+- `WorkflowNode` joins `GraphNodeSchema` and `workflow-step` joins `SymbolKindSchema`. Following ADR-158, the node-union addition steps `SCHEMA_VERSION` with a version-only migration: an older snapshot carries no workflows, and re-extraction mints them on the next pass.
+- FrontierNodes are no longer minted only by OTel ingest. Promotion, traversal (Rule 3) and provenance ranking are unchanged, but a FrontierNode can now exist before any traffic reaches it.
+
 ## ADR-294: n8n workflows are QA'd in the sandbox against a stub server
 
 ### Status
@@ -6971,3 +7046,31 @@ From the spike on 2026-12-06 on Docker 28.3.2 (Docker Desktop, Windows), with `n
 - Coverage is honest: a node the stub can't serve is counted as unknown in the detail and never reads as a regression. On n8n Cloud kits that mostly call HTTP and vendor APIs the stub covers most nodes. Database, mail and queue nodes stay unknown until the stub learns their protocols.
 - A run costs one image build plus one n8n boot per workflow on each side, since every `n8n execute` is a full boot. The layer cache shortens the build, not the boots.
 - `sandbox-qa.md` §1 gains one network shape. It stays internal with no route out, and no other rule moves.
+
+## ADR-298: Proofs are a library called inside features, not a verb
+
+### Status
+
+Proposed. The ruling is Deniz's, given on #1919 on 2026-12-06: "forget neat prove. it doesnt need its own command. it needs to just slot into the codebase in features manually like the sniper flow, gate, and recon's sniper usage." Amends ADR-281.
+
+**Contracts:** amends [`formal-proofs.md`](contracts/formal-proofs.md) section 5.
+
+### Context
+
+ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. The verb printed one proof result as JSON (`gate`, `no-path`, `policies`, `conditions`). Nobody calls it: the gate reaches the same proofs through its condition providers, neat-action shells to `neat gate`, and an agent states conditions through `check_conditions` and meets the proofs in the gate's verdict. A verb of its own is one more surface to keep honest for no caller.
+
+### Decision
+
+1. **`neat prove` is removed.** `prove-cli.ts`, its dispatch in `cli.ts` and its contract section are deleted. `neat prove` is now an unknown verb.
+2. **The proofs stay a library.** Everything in `packages/core/src/formal/` stays: the toolchain install, the four properties, the Lean sources and the gate providers. ADR-281's properties, axioms rule, fail-closed rule and honesty rule are unchanged.
+3. **Features call the library.** The gate already does. The Sniper flow (prove a fix PR's conditions before it merges) and Recon's Sniper usage are the next callers, each built in its own change.
+
+### Evidence
+
+- No code calls `runProveCommand` except the `cli.ts` dispatch, and no workflow, test, skill or doc runs `neat prove` (searched on main at the time of this ADR). CI's Lean job builds the library and runs the formal tests, which call `formal/` directly.
+- The gate proves without the verb: `e2e/proofs/run.sh` (#1919) states conditions through `check_conditions`, has `neat gate` prove them with Lean, refuses a change that breaks one, and reads "Lean toolchain unavailable" with no toolchain.
+
+### Consequences
+
+- `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
+- ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
