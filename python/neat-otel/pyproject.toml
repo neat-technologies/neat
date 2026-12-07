@@ -49,6 +49,11 @@ test = [
   "opentelemetry-instrumentation-httpx",
   "opentelemetry-instrumentation-fastapi",
   "opentelemetry-instrumentation-flask",
+  "django",
+  "djangorestframework",
+  "opentelemetry-instrumentation-django",
+  "celery",
+  "opentelemetry-instrumentation-celery",
 ]
 
 # The zero-source-edit delivery: `opentelemetry-instrument` loads this after it

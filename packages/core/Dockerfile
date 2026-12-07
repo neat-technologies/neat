@@ -17,7 +17,6 @@ COPY package.json package-lock.json turbo.json tsconfig.base.json ./
 COPY packages/types/package.json packages/types/
 COPY packages/core/package.json packages/core/
 COPY packages/mcp/package.json packages/mcp/
-COPY packages/web/package.json packages/web/
 COPY demo/service-a/package.json demo/service-a/
 COPY demo/service-b/package.json demo/service-b/
 RUN npm ci

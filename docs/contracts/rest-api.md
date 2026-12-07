@@ -15,9 +15,9 @@ Governs `packages/core/src/api.ts`. Amended 2026-05-11 by ADR-061 (path canonica
 
 A daemon serves its project at the root of its REST surface: `/X` needs no project name, because the daemon is the project (`project-daemon.md` §4, ADR-096). That is the model new work targets.
 
-The `/projects/:project/X` mount still ships. `registerRoutes(scope, ctx)` is called twice with different scope prefixes, so every route answers at both shapes, and new routes go through the helper so the two stay in step for as long as both exist. ADR-229 marks the prefixed mount legacy and slates it for removal; it is not the shape to build against, and a consumer reaching a project should select that project's daemon — by the ports in its `neat-out/daemon.json` — rather than name the project in a URL.
+The `/projects/:project/X` mount still ships. `registerRoutes(scope, ctx)` is called twice with different scope prefixes, so every route answers at both shapes, and new routes go through the helper so the two stay in step for as long as both exist. ADR-229 marks the prefixed mount legacy and slates it for removal; it is not the shape to build against, and a consumer reaching a project should select that project's daemon, by the ports in its `neat-out/daemon.json`, rather than name the project in a URL.
 
-On the legacy mount, a missing `:project` resolves to the literal `'default'`. A daemon scoped by `NEAT_PROJECT` instead reads a missing or `default` param as its own one project, per ADR-096. Where neither holds — a registry daemon hosting no project named `default` — ADR-229 §4 governs: an unprefixed request resolves to the sole hosted project when there is exactly one, and when there are several the 404's `hint` names the hosted projects the caller could have meant. A project registered as `default` still takes the unprefixed routes ahead of the sole-project rule, and a request that did name a project keeps the `hostedHere` hint pointing at `GET /projects`.
+On the legacy mount, a missing `:project` resolves to the literal `'default'`. A daemon scoped by `NEAT_PROJECT` instead reads a missing or `default` param as its own one project, per ADR-096. Where neither holds (a registry daemon hosting no project named `default`), ADR-229 §4 governs: an unprefixed request resolves to the sole hosted project when there is exactly one, and when there are several the 404's `hint` names the hosted projects the caller could have meant. A project registered as `default` still takes the unprefixed routes ahead of the sole-project rule, and a request that did name a project keeps the `hostedHere` hint pointing at `GET /projects`.
 
 ## Response envelope rule (ADR-061)
 
@@ -25,7 +25,7 @@ Every GET response is a JSON object. Never a bare array, never a bare value. The
 
 - **List endpoints** wrap in plural-noun fields plus a count: `{ count, total, events: [...] }`, `{ violations: [...] }`. `count` is the length of the returned array; `total` is the size of the underlying collection before filtering / limiting.
 - **Single-item endpoints** wrap the item in a singular field: `{ node }`, `{ edge }`.
-- **Structured-result endpoints** (root cause, blast radius, divergences, diff) return their result type as the top-level object — already objects by virtue of their schema.
+- **Structured-result endpoints** (root cause, blast radius, divergences, diff) return their result type as the top-level object: already objects by virtue of their schema.
 
 Bare arrays from REST endpoints are a contract violation. Why: an object can grow new top-level fields without breaking parsers; a bare array can't.
 
@@ -33,54 +33,75 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 
 | Path | Returns | Response shape |
 |------|---------|----------------|
-| `GET /health` | receiver health + project name | `{ ok, project, uptimeMs }` |
+| `GET /health` | receiver health + project name, and the incident sink's held and lost counts (#1678, `otel-ingest.md` §When an incident can't be stored) | `{ ok, project, uptimeMs, incidentSink: { pending, dropped, failing } }` |
 | `GET /graph` | full snapshot plus process-local hosted source evidence, one entry per bound repository ([source-baseline.md](./source-baseline.md)) | `{ nodes, edges, sourceBaselines }` |
+| `GET /source-baselines` | the source evidence alone, the same entries `GET /graph` carries, for a reader that needs only the commit ([source-baseline.md](./source-baseline.md)). Takes `?ref=<key>` like `/graph` | `{ sourceBaselines }` |
 | `GET /graph/node/:id` | single node by id | `{ node: GraphNode }` |
 | `GET /graph/edges/:id` | inbound + outbound edges from a node | `{ inbound: GraphEdge[], outbound: GraphEdge[] }` |
 | `GET /graph/dependencies/:nodeId?depth=N` | transitive outbound walk (default 3, max 10) | `TransitiveDependenciesResult` |
-| `GET /graph/observed-dependencies/:nodeId` | OBSERVED-only runtime deps, file-grained — for a ServiceNode, the OBSERVED edges of the files it owns too (the call-site processor lands them on files, not the service). Each dependency carries its full per-edge `signal` (`errorCount`, `lastObserved`, `latencyMs`, `anomalous` — the navigation's classification inputs, ADR-190); a node-level **inbound block** `{ inboundVolume, window, inboundLastObserved }` states how hard and how recently production hits *this* node (ADR-190). Names REST parity for the MCP `get_observed_dependencies` tool (ADR-116) | `ObservedDependenciesResult` |
-| `GET /graph/blast-radius/:nodeId?depth=N` | BFS inbound — the origin's dependents (default 10, max 20), per [`get-blast-radius.md`](./get-blast-radius.md) / ADR-110 | `BlastRadiusResult` |
+| `GET /graph/observed-dependencies/:nodeId` | OBSERVED-only runtime deps, file-grained: for a ServiceNode, the OBSERVED edges of the files it owns too (the call-site processor lands them on files, not the service). Each dependency carries its full per-edge `signal` (`errorCount`, `lastObserved`, `latencyMs`, `anomalous`: the navigation's classification inputs, ADR-190); a node-level **inbound block** `{ inboundVolume, window, inboundLastObserved }` states how hard and how recently production hits *this* node (ADR-190). Names REST parity for the MCP `get_observed_dependencies` tool (ADR-116). Answered for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7), with `env` naming it (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` | `ObservedDependenciesResult` |
+| `GET /graph/blast-radius/:nodeId?depth=N` | BFS inbound: the origin's dependents (default 10, max 20), per [`get-blast-radius.md`](./get-blast-radius.md) / ADR-110 | `BlastRadiusResult` |
 | `GET /graph/root-cause/:nodeId` | getRootCause result (navigation: ranked candidates + per-node classification, ADR-189) | `RootCauseResult` |
 | `GET /graph/incident-card/:nodeId` | the composed incident work order (ADR-221): the incident fused with its root-cause chain, blast radius, applicable policies, and node divergence, each claim provenance-stamped. `?errorId=` pins one incident; default is the node's most-recent. Backs `get_incident_card` and the monitor `incident` fact | `IncidentCard` |
-| `GET /graph/expand/:nodeId?direction=up\|down` | one bidirectional navigation step (ADR-189) — up = callers/dependents, down = callees/dependencies — with per-node classification | `ExpandResult` |
+| `GET /graph/security/reachable-cves?service=&ref=` | known vulnerabilities in the project's dependencies as security cards (security-card.md §5, §6): `findings` ranked by reachability level, then severity, then direct before transitive; `present` cards apart as `context`. Reads the advisory snapshot through the advisory cache; `advisories: 'disabled'` when NEAT_ADVISORIES=off. Backs `get_reachable_cves`. With `?ref=<key>` it answers for that ref's view and carries the `ref` block ([`ref-views.md`](./ref-views.md) §6) | `SecurityScanResult` |
+| `GET /graph/security/scan-diff?base=&head=&service=` | the known vulnerabilities a change introduced, removed and left in place (security-card.md §6): `base` (a ref or commit) against `head` (a ref or commit, or the working tree when omitted), each extracted into a scratch graph and judged against one advisory snapshot. Findings (`imported` and above) are compared by advisory, package and service across versions; lockfile-only matches move under `context`. 400 without `base`, 422 when a ref doesn't resolve, 429 while another diff runs. Backs `scan_diff` | `SecurityDiff` |
+| `GET /graph/security/is-reachable?package=&version=&ecosystem=&service=&ref=` | one package's security cards, the highest reachability `level` they reach (null when no advisory matches it), and `reachable` at dependency grain: true when a known-vulnerable version is imported by first-party code. `package` is required (400 without it). With `symbol=`, the answer is at symbol grain: `reachable` when an EXTRACTED call path runs from the service's code to that function, with the `path`, and `limits` when it can't be answered. Backs `is_reachable`. With `?ref=<key>` it answers for that ref's view and carries the `ref` block ([`ref-views.md`](./ref-views.md) §6) | `ReachabilityAnswer` |
+| `GET /graph/security/fix-plan?service=&ref=` | the structured security fix plan (security-card.md, ADR-274 fix loop): per dependency, the one upgrade that clears all its findings (`fixable`: `{dependency, to, advisories}`) or why it cannot be auto-fixed (`skipped`: `{dependency, reason, breakingTo?}`, where `breakingTo` is the breaking major release that would clear it when one exists, absent when no fixed release clears it), read off the reconciled card.fix.action. Read-only, it never applies anything; `advisories: 'disabled'` with empty lists when NEAT_ADVISORIES=off. Backs `security_fix_plan`. With `?ref=<key>` it answers for that ref's view and carries the `ref` block ([`ref-views.md`](./ref-views.md) §6) | `{ advisories, fixable, skipped }` (FixPlan) |
+| `GET /graph/expand/:nodeId?direction=up\|down` | one bidirectional navigation step (ADR-189): up = callers/dependents, down = callees/dependencies, with per-node classification | `ExpandResult` |
 | `GET /graph/relate?a=X&b=Y&maxDepth=N` | pairwise directed link-confirmation (ADR-189): does a path run between a and b, which way, and does it carry the failure | `RelateResult` |
 | `GET /graph/diff?against=path` | snapshot diff | `GraphDiffResult` |
 | `GET /graph/divergences` | EXTRACTED-vs-OBSERVED divergences (ADR-060) | `DivergenceResult` |
 | `GET /graph/ask?q=...` | plain-language door (ADR-198): resolves the question to nodes (token/label + the search embedder, no LLM) and routes it to the existing traversals, answering with one compact, provenance-tagged payload. A question that names no entity but is inherently graph-wide (overview / divergences / incidents, or a subject-less failure question like "what is failing?") is answered across the whole graph; the result carries an optional `scope` (`'node'` \| `'global'`) | `AskResult` |
 | `GET /search?q=...&limit=N` | semantic search via ADR-025 embedder chain | `{ query, provider, matches: SearchMatch[] }` |
 | `GET /incidents?limit=N&since=<ISO8601>` | recent ErrorEvents (bounded, see note); `since` keeps those stamped at or after it, before the limit applies (ADR-261) | `{ count, total, events: ErrorEvent[], omitted? }` |
+| `GET /graph/changes?at=<ISO8601>&from=<nodeId>` | what changed since the system was last healthy (ADR-270): object specs, served flags and newly erroring edges against the latest healthy baseline written before `at`; `at` defaults to the onset of the incident lead's top node; `from` ranks by undirected graph distance. Reads this project's own baseline only, never a caller-supplied path (#693). 400 on an unparseable `at`, 404 on an unknown `from` | `ChangesSinceHealthy` (`{ at, base, from?, changes, provenance }`) |
+| `GET /incidents/lead` | the incident lead (ADR-264): culprit candidates ranked by onset (new / rising, then steady, then quiet), then incidents in the window, then recency; traffic sources listed apart with the callees whose calls failed. A ranked row may be a **silent cause candidate** (ADR-271): a declared node emitting no incident of its own that the failing victims depend on through declared topology and whose signal went quiet at onset, carried with `silent: true` + `dependents` and ranked by the in-window volume it explains. The one ranking `ask`, the MCP session lead, the search hook and `investigate`'s fallback read | `IncidentLead` (`{ window, total, ranked, trafficSources }`) |
 | `GET /incidents/:nodeId?limit=N` | recent ErrorEvents filtered to a node, newest first (bounded, see note) | `{ count, total, events: ErrorEvent[], omitted? }` |
 | `GET /graph/incident-history/:nodeId?limit=N` | same handler as `/incidents/:nodeId`, under the graph-query name that mirrors the MCP `get_incident_history` tool (ADR-116) | `{ count, total, events: ErrorEvent[], omitted? }` |
+| `GET /feed?limit=N&before=<cursor>` | the project feed: one newest-first page across the incident ledger (`errors.ndjson`), the findings ledger (`findings.ndjson`), the extractions ledger (`extractions.ndjson`) and the gate-runs ledger (`gate-runs.ndjson`, one `gate-verdict` item per stored `neat gate` run with a `computedAt`, keyed to its head sha, or its base sha for a working-tree run), for the hosted News page through the control plane's GET-only proxy. Items carry identifiers, kinds and counts only, never a message, snippet or source. `limit` is 1 to 200 (default 50). `before` is the opaque `next` of the previous page; items strictly older than it are returned, ordered by time then id, descending. Incidents and gate runs come from the newest 4 MiB of their ledgers, read from the tail, so a busy project's feed still shows its latest incidents. Older incidents are past the feed's reach, and `GET /incidents` serves them. A missing ledger is empty. A ledger that can't be read (a corrupt row, or an oversized findings or extractions ledger) is listed in `unavailable` and its items are left out, so one bad source never fails the page. A malformed `limit` or cursor is a 400 | `FeedPage`: `{ items: FeedItem[], next?: string, unavailable?: FeedItemType[] }`, `FeedItem` = `{ id, type: 'incident' \| 'finding' \| 'gate-verdict' \| 'extraction', at, summary, ref }` |
+| `GET /gate/verdict` | the latest stored `neat gate` run (ADR-282 decision 8): the newest row of the project's `gate-runs.ndjson`, read from its tail. 404 `{ error: 'no gate has run' }` when none is stored; 503 when the ledger can't be read | `GateRunRecord`: `{ verdict, baseSha?, headSha?, computedAt?, sandbox?, proofs?, sessions?, testsSource? }` |
 | `GET /stale-events?limit=N&edgeType=X` | recent STALE transitions | `{ count, total, events: StaleEvent[] }` |
-| `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store — `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
+| `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store: `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
 | `GET /policies` | parsed `policy.json` | `{ version, policies: Policy[] }` |
 | `GET /policies/violations?severity=X&policyId=X` | current violations, filterable | `{ violations: PolicyViolation[] }` |
 | `GET /policies/applicable?node=X` | soft guardrail (ADR-108): policies that govern a node, matched by direct subject/region. Informs, never blocks | `{ node, applicable: ApplicablePolicy[] }` |
-| `GET /connectors` | the project's configured connectors from `~/.neat/connectors.json` (ADR-130), credentials redacted to the env-ref pointer (never resolved), each with its live poll health from the in-process status tracker (ADR-136, `connectors.md` §8) | `ConnectorsStatusResponse` — `{ connectors: ConnectorStatusEntry[] }` |
+| `GET /connectors` | the project's configured connectors from `~/.neat/connectors.json` (ADR-130), credentials redacted to the env-ref pointer (never resolved), each with its live poll health from the in-process status tracker (ADR-136, `connectors.md` §8) | `ConnectorsStatusResponse`: `{ connectors: ConnectorStatusEntry[] }` |
 | `POST /connectors/:id/poll` | run one poll of the named connector on demand and return the outcome (#871, `connectors.md` §8.1); reuses the background loop's `buildRegistration` + `runConnectorPoll` and records the tick in the same status tracker | `{ id, outcome: 'ok', signalsLastPoll, status }`; `404` unknown id, `409` push provider, `400` broken entry, `502 { id, outcome: 'error', error, status }` |
 | `GET /instrumentation` | the web ObservedOverlay's honesty probe (#823): fuses `describeProjectInstrumentation` (hook state) with `listUninstrumented` (registry coverage gaps) into the overlay's Mode A / Mode B verdict. Wired and clean → `engaged: true`; a missing hook or a named coverage gap → `engaged: false` plus the one fix command; no scan path or an unreadable `package.json` → `engaged: null` (neutral, never a fabricated cause) | `{ engaged: boolean \| null, diagnosis?: { reason, fixCommand, detail } }` |
-| `GET /projects` | the project(s) this daemon serves (single-mount; not dual-mounted). A per-project daemon (ADR-096 §4) returns only its own project; the legacy multi-project daemon returns the machine-wide registry | `Array<RegistryEntry>` *(the one bare-array exception — its consumers (the dashboard's project pin, the CLI's bare-verb resolver) treat it as a list primitive)* |
+| `GET /projects` | the project(s) this daemon serves (single-mount; not dual-mounted). A per-project daemon (ADR-096 §4) returns only its own project; the legacy multi-project daemon returns the machine-wide registry | `Array<RegistryEntry>` *(the one bare-array exception: its consumers (the dashboard's project pin, the CLI's bare-verb resolver) treat it as a list primitive)* |
 | `GET /projects/:project` | singular project lookup | `{ project: RegistryEntry }` |
 | `GET /api/config` | daemon auth-mode negotiation (ADR-073 §3a); always unauthenticated | `{ publicRead: boolean, authProxy: boolean }` |
 
-The `observed-dependencies` and `incident-history` graph-query routes mirror their MCP tools so REST and MCP expose the same query surface, and `resolveDaemonUrl` reaches any project's daemon rather than only the default port — query-surface parity per [ADR-116](../decisions.md#adr-116--query-surface-parity-observed-dependencies-rest-route-incident-history-rest-route-registry-daemon-resolution-amends-adr-039--adr-040--adr-050).
+On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
+
+The hosted News page named in the `/feed` row: Superseded by ADR-289.
+
+The web ObservedOverlay named in the `/instrumentation` row: Superseded by ADR-289 (the local web UI was removed in #1838). On main, the route still answers `{ engaged, diagnosis? }` (packages/core/src/api.ts:1770).
+
+The dashboard's project pin named in the `/projects` row: Superseded by ADR-289. On main, each entry is a `ProjectListEntry`, a `RegistryEntry` plus `hostedHere` (packages/core/src/api.ts:2126).
+
+On main, `/projects/:project` returns `{ project: { ...entry, hostedHere }, servedBy? }`, with `servedBy` naming the owning daemon when this one doesn't host the project (packages/core/src/api.ts:2163).
+
+On main, `/api/config` also returns `requiresAuth` (packages/core/src/api.ts:2018).
+
+The `observed-dependencies` and `incident-history` graph-query routes mirror their MCP tools so REST and MCP expose the same query surface, and `resolveDaemonUrl` reaches any project's daemon rather than only the default port: query-surface parity per [ADR-116](../decisions.md#adr-116--query-surface-parity-observed-dependencies-rest-route-incident-history-rest-route-registry-daemon-resolution-amends-adr-039--adr-040--adr-050).
 
 ### Bounded incident reads (#1083)
 
-`errors.ndjson` is append-only and unbounded, so on a long-running daemon a busy erroring service accumulates an incident history large enough that reading the whole file into one string — or serializing the whole set into one response — crosses V8's ~2^29-char ceiling and 500s (`Invalid string length`). The incident-backed reads are therefore bounded on both sides:
+`errors.ndjson` is append-only and unbounded, so on a long-running daemon a busy erroring service accumulates an incident history large enough that reading the whole file into one string, or serializing the whole set into one response, crosses V8's ~2^29-char ceiling and 500s (`Invalid string length`). The incident-backed reads are therefore bounded on both sides:
 
 - The store read (`readErrorEvents`) never pulls more than a fixed byte budget into a string; past it, it tail-reads the most-recent slice (newest incidents sit at the file's tail) and caps the parsed result. Root-cause and ask consume this bounded window, not the full history.
 - `/incidents`, `/incidents/:nodeId`, and `/graph/incident-history/:nodeId` slice before serializing: `?limit=N` bounds the page (default 50, hard cap 200) and `/incidents/:nodeId` returns newest first. When records are held back the envelope carries an `omitted` count (the "N more incidents" marker); `omitted` is absent when nothing was dropped. On a store larger than the read window, `total` reflects that most-recent window rather than the full on-disk count.
 
-A store-side retention cap / ring buffer on `errors.ndjson` is a follow-up (see #1083) — this note governs the read + serialization bound only.
+A store-side retention cap / ring buffer on `errors.ndjson` is a follow-up (see #1083): this note governs the read + serialization bound only.
 
 ### The `observed-dependencies` inbound block (ADR-190)
 
-`ObservedDependenciesResult` carries, alongside the per-dependency `signal`, a node-level view of the traffic *into* the node — the "how hard and how recently did production hit this node" story the navigation reads and neat-action's verdict renders:
+`ObservedDependenciesResult` carries, alongside the per-dependency `signal`, a node-level view of the traffic *into* the node: the "how hard and how recently did production hit this node" story the navigation reads and neat-action's verdict renders:
 
-- `inboundVolume` — aggregate production call volume *into* the node (summed inbound OBSERVED-edge count). Distinct from `inboundObservedCount` (the number of inbound edges) and from any outbound count.
-- `window` — labels `inboundVolume` (`"7d"` | `"lifetime"`). The signal is cumulative today, so the honest label is `"lifetime"`; a rolling window ships when the ingest supplies one cheaply. A consumer renders a window only when this field names it — a lifetime count must never be rendered as a 7-day rate.
-- `inboundLastObserved` — when production last *called* this node, raw ISO8601. Distinct from a dependency's (outbound) `lastObserved`. Absent when the node has no inbound observation; **never pre-formatted** — the consumer formats "14m ago", the API emits the timestamp.
+- `inboundVolume`: aggregate production call volume *into* the node (summed inbound OBSERVED-edge count). Distinct from `inboundObservedCount` (the number of inbound edges) and from any outbound count.
+- `window`: labels `inboundVolume` (`"7d"` | `"lifetime"`). The signal is cumulative today, so the honest label is `"lifetime"`; a rolling window ships when the ingest supplies one cheaply. A consumer renders a window only when this field names it: a lifetime count must never be rendered as a 7-day rate.
+- `inboundLastObserved`: when production last *called* this node, raw ISO8601. Distinct from a dependency's (outbound) `lastObserved`. Absent when the node has no inbound observation; **never pre-formatted**: the consumer formats "14m ago", the API emits the timestamp.
 
 All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever built API-side. This pins the neat-action honesty rule ([`action-hosted-seam.md`](./action-hosted-seam.md)): render when present, degrade to counts when absent, never fabricate a window or a timestamp.
 
@@ -89,12 +110,18 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | Path | Effect | Response shape |
 |------|--------|----------------|
 | `POST /graph/scan` | re-runs static-extraction pass | `{ nodesAdded, edgesAdded, durationMs }` |
-| `POST /policies/check` | dry-run policy evaluation; body `{ hypotheticalAction? }` | `{ allowed, violations: PolicyViolation[] }` |
-| `POST /snapshot` | merges an incoming snapshot from `neat sync` (ADR-074 §1); body `{ snapshot: <persisted graph> }` at any `schemaVersion` the daemon can migrate forward (`persistence.md` §Forward-only migrations) — newer than the daemon answers 400 | `{ project, nodesAdded, edgesAdded, nodeCount, edgeCount }` |
+| `POST /gate/conditions/check` | the daemon half of `check_conditions` (ADR-281 target 4, [`mcp-tools.md`](./mcp-tools.md)): body `{ conditions, dir? }`, 1 to 50 conditions in the `--conditions` shape, each validated against `StatedConditionSchema` (`@neat.is/types`; node and edge types must be schema types). Node references resolve to ids (an id to itself, a name only when exactly one node has it), and each condition is previewed over the live graph without Lean: `no-path` and `keeps-edge` hold or fail with a witness (the shortest path, or the missing edge), the base-relative kinds say `gate` with how many matching edges or nodes the graph has now. With `dir`, `dirInProject` says whether it lies inside this project. Writes nothing. 400 on a body that isn't 1 to 50 entries | `{ project, resolved?, previews, problems, dirInProject? }` (ConditionsCheckResponse); `resolved` only when `problems` is empty |
+| `POST /gate/runs` | stores one `neat gate` run (ADR-282 decision 8): the body is a `GateRunRecord`, validated, appended to the project's `gate-runs.ndjson`. Writes the ledger only, never the graph. 400 on a body the schema rejects, 413 past 256 KiB | `201 { stored: true, project }` |
+| `POST /policies/check` | dry-run policy evaluation; body `{ hypotheticalAction? }`. With `?ref=<key>` it evaluates on that ref's view ([`ref-views.md`](./ref-views.md) §6) and the answer carries the `ref` block | `{ allowed, violations: PolicyViolation[], env? }`. Evaluated for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7) and `env` says which (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` |
+| `POST /snapshot` | merges an incoming snapshot from `neat sync` (ADR-074 §1); body `{ snapshot: <persisted graph> }` at any `schemaVersion` the daemon can migrate forward (`persistence.md` §Forward-only migrations): newer than the daemon answers 400 | `{ project, nodesAdded, edgesAdded, nodeCount, edgeCount }` |
 | `POST /pr-verdict` | the hosted PR verdict (ADR-235): clones a PR's base and head commits, extracts each into a scratch graph, diffs them, reads OBSERVED from this project's graph, renders with neat-action's renderer. Body `{ owner, name, baseSha, headSha, cloneUrl, changedFiles?, tone? }`. `400` bad body, `422` + `stage` clone/extract failed, `429` one already running, `504` over the limit. The live graph is only read | `{ project, marker, body, base: { sha, nodes, edges }, head: { … }, changedFiles, observedBreaks, divergences, durationMs }` |
 | `POST /repo-sync` | hosted only: starts a bound-repo sync pass now, or queues one behind the pass in flight ([`connectors.md`](./connectors.md) §3a). No body. `202`; `404` on a daemon with no repo-sync | `{ project, status: 'started' \| 'queued', lastPass?: { listed, synced, failed, startedAt, finishedAt } }` |
-| `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply — OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
+| `POST /refs` | ref views ([`ref-views.md`](./ref-views.md) §6, ADR-278): asks for the static layer of one commit of one repository. Body `{ repository, sha, cloneUrl? }`; with a `cloneUrl` the commit is cloned, without one it is read from git at the project's scan path. Answers at once and builds behind the entry; a second request for the same key shares the build. Layers are memory only | `{ ref, status: 'building' \| 'ready' \| 'incomplete' \| 'failed' }` |
+| `GET /refs` | the retained static layers with key, status and age. No graph content. The read routes ref-views.md §6 lists take `?ref=<key>` and answer from that layer's view with a `ref` block in the body; an unknown, evicted, building or failed ref is a `404` or `409` with a fixed `code`, never the live graph | `{ refs: [...] }` |
+| `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
+
+On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
 ## `/extend` endpoints (ADR-081, ADR-086)
 
@@ -111,21 +138,31 @@ Six surgical instrumentation tools. Three read-only, three operative (file-scope
 
 Dual-mounted at `/extend/...` (default project) and `/projects/:project/extend/...` (named project). File-scope constraint: apply writes only to `instrumentation*.ts`, `otel-init*.ts`, and `package.json`.
 
-The OTLP receiver lives on its own port (`:4318`) — not part of the REST API.
+The OTLP receiver lives on its own port (`:4318`): not part of the REST API.
+
+On main, the REST surface also relays OTLP/HTTP to the receiver through the `/v1/traces` routes in the write-side table (packages/core/src/api.ts:1942).
 
 ## SSE endpoint
 
-`GET /events` — Server-Sent Events stream per ADR-051 (frontend-facing API contract). The taxonomy includes nine types after ADR-221 added `incident`; see [`frontend-api.md`](./frontend-api.md).
+`GET /events`: Server-Sent Events stream per ADR-051 (frontend-facing API contract). The taxonomy includes ten types after ADR-221 added `incident` and ADR-279 added `finding`; see [`frontend-api.md`](./frontend-api.md).
 
-`GET /incident-triggers` — incident-only stream for the hosted Sniper bridge, also available on the legacy `/projects/:project/incident-triggers` mount. It requires a dedicated stream bearer distinct from the general daemon bearer, carries bounded source-free `IncidentEventPayload` fields, and attests stream scope, resolved project, and replay completeness only when the durable incident ledger is enabled. It never carries the other `/events` types; see [`incident-trigger-stream.md`](./incident-trigger-stream.md).
+An `extraction-complete` frame on `/events` carries `{ project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`. The removal counts are the nodes and edges the pass dropped, counted from the graph's own drop events, for the full extract and the watch re-extract alike.
+
+`GET /incident-triggers`: incident-only stream for the hosted Sniper bridge, also available on the legacy `/projects/:project/incident-triggers` mount. It requires a dedicated stream bearer distinct from the general daemon bearer, carries bounded source-free `IncidentEventPayload` fields, and attests stream scope, resolved project, and replay completeness only when the durable incident ledger is enabled. It never carries the other `/events` types; see [`incident-trigger-stream.md`](./incident-trigger-stream.md).
+
+`GET /finding-triggers`: finding-only stream beside the incident one (ADR-279), also available on the `/projects/:project/finding-triggers` mount. It requires the same dedicated stream bearer and the same durability assertion, replays `findings.ndjson` after the exact `Last-Event-ID`, and carries `event: finding` frames with `id: <findingId>:<sha>` and the source-free ledger row as data, under `X-NEAT-Event-Scope: finding-only-v1`. It never carries an incident or any other `/events` type; see [`finding-triggers.md`](./finding-triggers.md).
 
 ## Error responses
 
 JSON shape: `{ error: string, status: number, details?: unknown }`. `400` for bad input / Zod failure, `404` for missing resource, `500` for schema violation. No HTML pages.
 
+On main, error replies send `{ error }`, sometimes with `details` or the project name, and carry no `status` field (for example packages/core/src/api.ts:1356 and :2169).
+
 ## Schema validation
 
 Every `app.post` body parses via Zod schemas from `@neat.is/types`. Failure → 400 with the Zod error in `details`.
+
+On main, the `/extend/apply`, `/extend/dry-run` and `/extend/rollback` handlers check body fields by hand (packages/core/src/api.ts:1824, :1848, :1872), and `/snapshot` checks its envelope by hand (packages/core/src/api.ts:1356), validating nodes and edges inside `mergeSnapshot`.
 
 Every GET response also parses through its declared schema (per ADR-061's enforcement). Schemas added in this contract:
 
@@ -157,5 +194,7 @@ No backward-compat aliases. The drifted paths were never on the contract; no non
 ## Authority
 
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
+
+On main, `/snapshot` merges the incoming snapshot into the live graph through `mergeSnapshot` (packages/core/src/api.ts:1382), and the other write routes write ledgers, files or scratch graphs.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

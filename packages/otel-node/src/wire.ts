@@ -2,9 +2,12 @@
 // injected (not imported here) so the CJS entry can load them synchronously
 // (`--require` needs init ordering preserved) and the ESM entry can `await
 // import` them (top-level await), without this file having to be built twice.
-import { NeatCallSiteSpanProcessor, installFacades } from './processor.js'
+import { NeatCallSiteSpanProcessor } from './processor.js'
+import { installFacades } from './facades/index.js'
+import type { ModuleLoaders } from './facades/kit.js'
 import { applyNeatEnv, loadExtraInstrumentations } from './env.js'
 import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
+import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
 
@@ -16,6 +19,10 @@ export interface WireDeps {
   NodeSDK: new (config: { instrumentations: unknown[] }) => { start: () => void; shutdown?: () => Promise<unknown> }
   getNodeAutoInstrumentations: () => unknown
   trace: { getTracerProvider: () => unknown }
+  // How the handler-entry and off-stack facades hook the app's modules. The
+  // ESM entry must pass these: its build has no `require`, and an ESM `import`
+  // is visible only to import-in-the-middle.
+  loaders?: ModuleLoaders
 }
 
 export function wire(deps: WireDeps): void {
@@ -26,11 +33,14 @@ export function wire(deps: WireDeps): void {
   // Endpoint, auth header and protocol, set before the SDK reads them.
   applyNeatEnv()
   const sdk = new deps.NodeSDK({
-    // postgres.js has no upstream instrumentation; NEAT ships its own. The
+    // postgres.js and the pre-3.3 mongodb lines have no upstream instrumentation;
+    // NEAT ships its own. The
     // OpenFeature hook records flag evaluations, only in apps that load the SDK.
     instrumentations: [
       deps.getNodeAutoInstrumentations(),
       new PostgresJsInstrumentation(),
+      // mongodb 2.x / 3.0-3.2 (mongodb-core); the upstream instrumentation starts at 3.3.
+      new MongodbCoreInstrumentation(),
       new OpenFeatureInstrumentation(),
       ...loadExtraInstrumentations(),
     ],
@@ -63,7 +73,7 @@ export function wire(deps: WireDeps): void {
   }
 
   try {
-    installFacades()
+    installFacades(deps.loaders)
   } catch {
     // Facade install is best-effort: the stack-walk + handler-entry floor still
     // attributes the sync-wrapper majority even if an off-stack wrap fails.
