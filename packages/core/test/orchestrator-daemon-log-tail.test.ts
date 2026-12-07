@@ -37,14 +37,14 @@ describe('readDaemonLogTail', () => {
     const diagnostic = [
       'neatd: REST listening on http://127.0.0.1:8081',
       'neatd: OTLP listening on http://127.0.0.1:4319/v1/traces',
-      'neatd: web UI standalone build missing at .../server.js.',
-      '       run `npm run build --workspace @neat.is/web` first, or set NEAT_WEB_DISABLED=1.',
+      'neatd: project "tenant-app" failed to bootstrap, its path is gone.',
+      '       run `neatd reload` after restoring it, or `neat init` to re-register.',
     ].join('\n')
     const dir = await project(`${diagnostic}\n`)
     const tail = await readDaemonLogTail(dir)
     expect(tail).toHaveLength(4)
-    expect(tail[2]).toContain('web UI standalone build missing')
-    expect(tail[3]).toContain('NEAT_WEB_DISABLED=1')
+    expect(tail[2]).toContain('failed to bootstrap')
+    expect(tail[3]).toContain('neatd reload')
   })
 
   it('drops blank lines so the tail is all signal', async () => {

@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest'
 import { EdgeType, Provenance } from '@neat.is/types'
 import type { Divergence, GateStatus, SecurityDiff, SecurityDiffEntry } from '@neat.is/types'
 import { buildGateVerdict, type GateVerdictInput } from '../src/pr-verdict.js'
+import type { EvaluatedCondition } from '../src/gate-providers.js'
+import { checkLean, ensureLean } from '../src/formal/lean.js'
+import { LEAN_PRELUDE, leanString } from '../src/formal/encode.js'
 
 // ADR-281, target 1. packages/core/lean/NeatProofs/Gate.lean proves that the modelled
 // verdict passes only when every required condition ran and passed. This binds that
@@ -68,6 +71,8 @@ function generate(seed: number): GateVerdictInput {
     observedBreaks: Array.from({ length: n(2) }, (_, i) => ({ id: `service:x${i}` })),
     affectedFiles: n(30),
     affectedServices: n(8),
+    // Changed source files NEAT has no node for make blast radius unknown (#1855).
+    ...(pick([0, 0, 1]) === 1 ? { uncoveredPaths: ['backend/app.py'] } : {}),
     gate: {
       ...(pick([true, false]) ? { blastRadius: { maxFiles, maxServices } } : {}),
       ...(pick([0, 1, 2]) === 0 ? {} : { tests: pick(['pass', 'fail'] as const) }),
@@ -94,8 +99,9 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
       expect(model.has(k), `seed ${seed}: ${k}`).toBe(true)
       expect(verdict.passed, `seed ${seed}: ${k}`).toBe(model.get(k))
     }
-    // blast-radius and no-new-divergence are never unknown in the code, so 2 x 3 x 2 x 3.
-    expect(seen.size).toBe(36)
+    // no-new-divergence is never unknown in the code; blast-radius is when a changed
+    // source file has no node (#1855). So 3 x 3 x 2 x 3.
+    expect(seen.size).toBe(54)
   })
 
   it('observed-break findings never change the verdict', () => {
@@ -103,4 +109,51 @@ describe('the shipped gate verdict agrees with the Lean model (ADR-281)', () => 
     const withBreaks = { ...clean, observedBreaks: [{ id: 'service:a' }, { id: 'service:b' }] }
     expect(buildGateVerdict(withBreaks).passed).toBe(buildGateVerdict({ ...clean, observedBreaks: [] }).passed)
   })
+})
+
+// Provider conditions (gate-providers.ts) against the same model, evaluated by Lean
+// itself. Each seeded case adds conditions under unique names (buildGateVerdict refuses
+// a duplicate, #1812): some replace a built-in, some are new, required or not. The
+// model's required list is the four built-ins plus every required added name, and its
+// conditions are the verdict's own list. Runs where the pinned toolchain is available.
+const lean = process.env.NEAT_LEAN_ELAN_HOME ? describe : describe.skip
+const BUILTINS = ['blast-radius', 'tests', 'no-new-divergence', 'security']
+const POOL = ['tests', 'security', 'boots', 'sandbox', 'proven-policies', 'stated-conditions']
+
+function withProviders(seed: number): { input: GateVerdictInput; required: string[] } {
+  const r = rng(seed * 7919)
+  const names = POOL.filter(() => r() < 0.5)
+  const extra: EvaluatedCondition[] = names.map((name) => ({
+    condition: { name, status: (['pass', 'fail', 'unknown'] as const)[Math.floor(r() * 3)]!, detail: 'd' },
+    required: r() < 0.6,
+  }))
+  const required = [...BUILTINS, ...extra.filter((e) => e.required && !BUILTINS.includes(e.condition.name)).map((e) => e.condition.name)]
+  return { input: { ...generate(seed), extra }, required }
+}
+
+lean('provider conditions agree with the Lean model (ADR-281, #1812)', () => {
+  it('agrees on 400 generated cases with added and replacing conditions', async () => {
+    const cases = Array.from({ length: 400 }, (_, i) => withProviders(i + 1))
+    const verdicts = cases.map((c) => buildGateVerdict(c.input))
+    const status = (s: string) => (s === 'pass' ? '.pass' : s === 'fail' ? '.fail' : '.unknown')
+    const lines = verdicts.map((v, i) => {
+      const cs = v.conditions.map((c) => `⟨${leanString(c.name)}, ${status(c.status)}⟩`).join(', ')
+      const req = cases[i]!.required.map(leanString).join(', ')
+      return `#eval IO.println s!"CASE ${i} {verdict [${req}] [${cs}]}"`
+    })
+    const check = await checkLean(await ensureLean(), `${LEAN_PRELUDE}open NeatProofs.Gate\n\n${lines.join('\n')}\n`, 300_000)
+    const answers = new Map([...check.output.matchAll(/CASE (\d+) (true|false)/g)].map((m) => [Number(m[1]), m[2] === 'true']))
+    expect(answers.size).toBe(cases.length)
+    let replaced = 0
+    let addedRequired = 0
+    for (let i = 0; i < cases.length; i++) {
+      expect(verdicts[i]!.passed, `case ${i}`).toBe(answers.get(i))
+      const names = (cases[i]!.input.extra ?? []).map((e) => e.condition.name)
+      if (names.some((n) => BUILTINS.includes(n))) replaced++
+      if (cases[i]!.required.length > BUILTINS.length) addedRequired++
+    }
+    // The cases exercise both shapes the seam adds.
+    expect(replaced).toBeGreaterThan(50)
+    expect(addedRequired).toBeGreaterThan(50)
+  }, 600_000)
 })

@@ -177,7 +177,9 @@ describe('gateFromCheckouts with providers', () => {
     headDir = path.join(root, 'repo-head')
     await fs.mkdir(baseDir, { recursive: true })
     await fs.mkdir(headDir, { recursive: true })
-    await fs.writeFile(path.join(headDir, 'added.ts'), 'export const x = 1\n')
+    // A non-source file: the extraction here is stubbed empty, and a changed source
+    // file with no node would make blast radius unknown (#1855).
+    await fs.writeFile(path.join(headDir, 'notes.md'), 'added\n')
   })
 
   afterAll(async () => {
@@ -197,7 +199,7 @@ describe('gateFromCheckouts with providers', () => {
     })
     expect(seen!.baseDir).toBe(baseDir)
     expect(seen!.headDir).toBe(headDir)
-    expect(seen!.changedPaths).toEqual(['added.ts'])
+    expect(seen!.changedPaths).toEqual(['notes.md'])
     expect(typeof seen!.baseGraph.order).toBe('number')
     expect(typeof seen!.headGraph.order).toBe('number')
     expect(verdict.conditions.find((c) => c.name === 'tests')!.status).toBe('pass')

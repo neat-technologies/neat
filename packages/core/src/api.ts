@@ -26,7 +26,8 @@ import {
 } from '@neat.is/types'
 import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
-import { GateRunRecordSchema } from '@neat.is/types'
+import { ConditionsCheckRequestSchema, GateRunRecordSchema } from '@neat.is/types'
+import { checkConditions, dirInProject } from './formal/conditions-check.js'
 import {
   applyExtension,
   describeProjectInstrumentation,
@@ -1438,6 +1439,26 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     },
   )
 
+  // The daemon half of `check_conditions` (ADR-281 target 4, mcp-tools.md): parse the
+  // conditions an agent states, resolve node names to ids, and preview each one over the
+  // live graph without Lean. It writes nothing; the MCP server writes the file. With
+  // `dir`, it says whether that directory lies inside this project. Every problem comes
+  // back with its index and field, and `resolved` only when there are none.
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/gate/conditions/check', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const parsed = ConditionsCheckRequestSchema.safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'invalid conditions', project: proj.name, issues: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) })
+    }
+    const result = checkConditions(proj.graph, parsed.data.conditions)
+    return reply.send({
+      project: proj.name,
+      ...result,
+      ...(parsed.data.dir !== undefined ? { dirInProject: dirInProject(parsed.data.dir, proj.scanPath) } : {}),
+    })
+  })
+
   scope.get<{ Params: { project?: string } }>('/gate/verdict', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1751,10 +1772,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // GET /instrumentation — the web ObservedOverlay's honesty probe (#823).
+  // GET /instrumentation — the instrumentation honesty probe (#823).
   //
-  // The overlay (packages/web/app/components/ObservedOverlay.tsx), through its
-  // proxy (packages/web/app/api/instrumentation/route.ts), reads the daemon
+  // The hosted overlay reads the daemon
   // ROOT `/instrumentation` to pick Mode A (instrumentation wired, idle — run
   // your app) vs Mode B (didn't engage — here's the one fix) and to pull the
   // specific Mode B diagnosis. This fuses the static hook state

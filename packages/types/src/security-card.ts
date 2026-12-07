@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ScanCoverageSchema } from './coverage.js'
 
 // The security card (ADR-274, docs/contracts/security-card.md): the work order for
 // one known vulnerability in one service, parallel to the incident card. One card
@@ -10,10 +11,14 @@ import { z } from 'zod'
 // below `reachable-static`: a call path reaches code the fix release changed, but no
 // fix commit narrowed the release to the advisory's own change, and the advisory
 // doesn't name the symbol reached, so the release's unrelated changes can't be
-// ruled out.
+// ruled out. `precondition-unmet` (ADR-292) is a `reachable-static` path whose every
+// call site was read and fails the option guard the fix's changed code runs under:
+// the code is reached, but not in the configuration the advisory is about. It is
+// shown, never counted as exploitable and never a gate fail.
 export const ReachabilityLevelSchema = z.enum([
   'present',
   'imported',
+  'precondition-unmet',
   'reachable-release-change',
   'reachable-static',
   'reachable-observed',
@@ -86,6 +91,24 @@ export const SecurityReachabilitySchema = z.object({
     }),
   ),
   supporting: z.array(z.object({ kind: z.literal('importer-observed'), symbol: z.string(), at: z.string() })),
+  // The fix's option precondition checked against the service's call sites
+  // (security-card.md §2d, ADR-292). Set when a call path reached the advisory's own
+  // change and the fix commit's changed code sits under option guards.
+  precondition: z
+    .object({
+      status: z.enum(['met', 'unmet', 'unchecked']),
+      // The guards in words: a conjunction per changed hunk, joined by "or".
+      guards: z.string(),
+      sites: z.array(
+        z.object({
+          file: z.string(),
+          line: z.number().int().nonnegative(),
+          verdict: z.enum(['met', 'unmet', 'unreadable']),
+          detail: z.string(),
+        }),
+      ),
+    })
+    .optional(),
   method: z.literal('call-graph, no dataflow'),
   limits: z.array(z.string()),
 })
@@ -138,6 +161,9 @@ export const SecurityScanResultSchema = z.object({
   inventory: z.number().int().nonnegative(),
   findings: z.array(SecurityCardSchema),
   context: z.array(SecurityCardSchema),
+  // How much of the repository the scan covered (coverage.ts). Absent on a
+  // daemon's live-graph answer, which isn't an extraction run.
+  coverage: ScanCoverageSchema.optional(),
 })
 export type SecurityScanResult = z.infer<typeof SecurityScanResultSchema>
 
@@ -193,5 +219,7 @@ export const SecurityDiffSchema = z.object({
   removed: z.array(SecurityDiffEntrySchema),
   stillPresent: z.array(SecurityDiffEntrySchema),
   context: z.object({ introduced: z.array(SecurityDiffEntrySchema), removed: z.array(SecurityDiffEntrySchema) }),
+  // How much of the two checkouts the diff covered (coverage.ts), both sides together.
+  coverage: ScanCoverageSchema.optional(),
 })
 export type SecurityDiff = z.infer<typeof SecurityDiffSchema>

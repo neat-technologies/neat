@@ -5,9 +5,9 @@
 # them to survive restarts.
 #
 # Default CMD runs `neatd start` (ADR-049 + ADR-073), which boots the multi-
-# project daemon plus the bundled web UI: REST on :8080, OTLP on :4318, web
-# on :6328. Set NEAT_AUTH_TOKEN to bind on a public interface; loopback-only
-# stays unauthenticated for the laptop dev path.
+# project daemon: REST on :8080, OTLP on :4318. Set NEAT_AUTH_TOKEN to bind on
+# a public interface; loopback-only stays unauthenticated for the laptop dev
+# path.
 
 FROM node:20-bookworm-slim AS builder
 WORKDIR /repo
@@ -24,7 +24,6 @@ COPY packages/types/package.json packages/types/
 COPY packages/instrumentation-registry/package.json packages/instrumentation-registry/
 COPY packages/core/package.json packages/core/
 COPY packages/mcp/package.json packages/mcp/
-COPY packages/web/package.json packages/web/
 COPY demo/service-a/package.json demo/service-a/
 COPY demo/service-b/package.json demo/service-b/
 RUN npm ci
@@ -44,11 +43,6 @@ ENV NEAT_OUT_PATH=/neat-out/graph.json
 ENV HOST=0.0.0.0
 ENV PORT=8080
 ENV OTEL_PORT=4318
-# The image ships without @neat.is/web — that's the npm-install distribution
-# path. `neat deploy`'s docker-compose snippet keeps :6328 in the surface so
-# an operator who layers the web package in still works; unset this in your
-# own image / compose override once the web tarball is included.
-ENV NEAT_WEB_DISABLED=1
 
 COPY --from=builder /repo/node_modules ./node_modules
 COPY --from=builder /repo/packages/types/dist ./packages/types/dist
@@ -98,9 +92,9 @@ RUN mkdir -p /workspace /root/.neat \
     '}' > /root/.neat/projects.json
 
 VOLUME ["/workspace", "/neat-out"]
-EXPOSE 8080 4318 6328
+EXPOSE 8080 4318
 
-# Default to `neatd start` — the multi-project daemon plus the bundled web UI.
+# Default to `neatd start` — the multi-project daemon.
 # Override with e.g.
 #   docker run ... ghcr.io/neat-technologies/neat:latest neat watch /workspace
 #   docker run ... ghcr.io/neat-technologies/neat:latest neat init /workspace --project a

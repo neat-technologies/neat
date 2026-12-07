@@ -23,6 +23,22 @@ const ELAN_ASSETS: Record<string, { file: string; sha256: string }> = {
   'darwin-x64': { file: 'elan-x86_64-apple-darwin.tar.gz', sha256: 'a5123096d662216ceaf69d68d6bbabb118c024d20d270bf0d639a830dd4ff97e' },
   'linux-arm64': { file: 'elan-aarch64-unknown-linux-gnu.tar.gz', sha256: '45cde3006f82f98804c94cf2ca4949d117060a5f3cc8afa62f523759947ee21f' },
   'linux-x64': { file: 'elan-x86_64-unknown-linux-gnu.tar.gz', sha256: '0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2' },
+  'win32-x64': { file: 'elan-x86_64-pc-windows-msvc.zip', sha256: '63f50605424284927799702347e2bdbd99d017b9d80ae083c65ee2189c4caf75' },
+}
+
+// elan, lake and elan-init are .exe files on Windows, and execFile needs the full name.
+const EXE = process.platform === 'win32' ? '.exe' : ''
+
+/** One of elan's binaries under an ELAN_HOME. */
+function elanBin(elanHome: string, name: 'elan' | 'lake'): string {
+  return path.join(elanHome, 'bin', `${name}${EXE}`)
+}
+
+// Windows ships bsdtar as System32/tar.exe, which reads the zip elan publishes for it.
+// It's named in full so a GNU tar earlier on PATH (Git Bash's) isn't picked up instead.
+function tarCommand(): string {
+  if (process.platform !== 'win32') return 'tar'
+  return path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
 }
 
 /** The only axioms a proof NEAT accepts may rest on: Lean's standard three. */
@@ -67,7 +83,10 @@ async function installElan(elanHome: string): Promise<void> {
   const asset = ELAN_ASSETS[`${process.platform}-${process.arch}`]
   if (!asset) throw new LeanUnavailableError(`no pinned elan build for ${process.platform}-${process.arch}`)
   const url = `https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${asset.file}`
-  const res = await fetch(url)
+  // No response at all (offline, DNS) names itself too, apart from a bad status.
+  const res = await fetch(url).catch(() => {
+    throw new LeanUnavailableError('elan download failed (no response; offline?)')
+  })
   if (!res.ok) throw new LeanUnavailableError(`elan download failed (${res.status})`)
   const bytes = Buffer.from(await res.arrayBuffer())
   const digest = createHash('sha256').update(bytes).digest('hex')
@@ -76,8 +95,8 @@ async function installElan(elanHome: string): Promise<void> {
   try {
     const archive = path.join(scratch, asset.file)
     await fs.writeFile(archive, bytes)
-    await run('tar', ['-xzf', archive, '-C', scratch])
-    await run(path.join(scratch, 'elan-init'), ['-y', '--no-modify-path', '--default-toolchain', 'none'], {
+    await run(tarCommand(), ['-xf', archive, '-C', scratch])
+    await run(path.join(scratch, `elan-init${EXE}`), ['-y', '--no-modify-path', '--default-toolchain', 'none'], {
       env: { ...process.env, ELAN_HOME: elanHome },
     })
   } finally {
@@ -86,6 +105,22 @@ async function installElan(elanHome: string): Promise<void> {
 }
 
 let ready: Promise<LeanEnv> | undefined
+// A failure is remembered for the rest of the process, so one gate run tries the
+// install once and prints its notice once, however many proofs it asks for.
+let failed: LeanUnavailableError | undefined
+
+/** Forget a remembered failure, so the next ensureLean tries again. For tests. */
+export function forgetLeanFailure(): void {
+  failed = undefined
+}
+
+// An unexpected error can carry a local path or a tool's output, and a reason ends up
+// in a gate verdict posted on public pull requests. So the full message goes to stderr
+// once, and the reason says only what failed.
+function unexpectedFailure(err: unknown): LeanUnavailableError {
+  process.stderr.write(`neat: Lean could not be prepared: ${String((err as Error)?.message ?? err)}\n`)
+  return new LeanUnavailableError('Lean could not be installed or built (the error is on stderr)')
+}
 
 /**
  * Make sure the pinned Lean and the proof library are installed and built under
@@ -95,12 +130,16 @@ let ready: Promise<LeanEnv> | undefined
  * unproven, which fails closed.
  */
 export function ensureLean(): Promise<LeanEnv> {
+  if (failed) return Promise.reject(failed)
   ready ??= prepare().catch((err) => {
     ready = undefined
-    throw err instanceof LeanUnavailableError ? err : new LeanUnavailableError(String((err as Error)?.message ?? err))
+    failed = err instanceof LeanUnavailableError ? err : unexpectedFailure(err)
+    throw failed
   })
   return ready
 }
+
+const TOOLCHAIN_INSTALL_TIMEOUT_MS = 60 * 60_000
 
 /** Measured for v4.35.0 (ADR-281): the archive is about 550 MB and unpacks to 2.8 GB. */
 export const LEAN_INSTALL_NOTICE = (dir: string) =>
@@ -115,15 +154,22 @@ async function prepare(): Promise<LeanEnv> {
     if (!announced) process.stderr.write(LEAN_INSTALL_NOTICE(root))
     announced = true
   }
-  if (!(await exists(path.join(elanHome, 'bin', 'elan')))) {
+  if (!(await exists(elanBin(elanHome, 'elan')))) {
     announce()
     await fs.mkdir(root, { recursive: true })
     await installElan(elanHome)
   }
-  const toolchains = await run(path.join(elanHome, 'bin', 'elan'), ['toolchain', 'list'], { env })
+  const toolchains = await run(elanBin(elanHome, 'elan'), ['toolchain', 'list'], { env })
   if (!toolchains.stdout.includes(LEAN_TOOLCHAIN.replace(/^leanprover\/lean4:/, ''))) {
     announce()
-    await run(path.join(elanHome, 'bin', 'elan'), ['toolchain', 'install', LEAN_TOOLCHAIN], { env, timeout: 600_000 })
+    // The toolchain is a 550 MB download that unpacks to 2.8 GB in about 10,000 files, so
+    // the limit leaves room for a slow link and a slow disk. On a Windows machine with a
+    // virus scanner and a slow link it took 36 minutes, where ten would have killed it.
+    await run(elanBin(elanHome, 'elan'), ['toolchain', 'install', LEAN_TOOLCHAIN], { env, timeout: TOOLCHAIN_INSTALL_TIMEOUT_MS }).catch((err) => {
+      // elan's output names the URL and local paths, so it goes to stderr only.
+      process.stderr.write(`neat: Lean could not be prepared: ${String((err as Error)?.message ?? err)}\n`)
+      throw new LeanUnavailableError(`elan could not install ${LEAN_TOOLCHAIN} (the error is on stderr)`)
+    })
   }
 
   const projectDir = path.join(root, 'proofs', sourcesHash())
@@ -134,7 +180,7 @@ async function prepare(): Promise<LeanEnv> {
       await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.writeFile(target, text)
     }
-    await run(path.join(elanHome, 'bin', 'lake'), ['build'], { cwd: projectDir, env, timeout: 600_000 })
+    await run(elanBin(elanHome, 'lake'), ['build'], { cwd: projectDir, env, timeout: 600_000 })
     await fs.writeFile(built, new Date().toISOString())
   }
   return { elanHome, projectDir }
@@ -157,7 +203,7 @@ export async function checkLean(env: LeanEnv, source: string, timeoutMs = 120_00
   const file = path.join(dir, `i${randomBytes(8).toString('hex')}.lean`)
   await fs.writeFile(file, source)
   try {
-    const { stdout, stderr } = await run(path.join(env.elanHome, 'bin', 'lake'), ['env', 'lean', file], {
+    const { stdout, stderr } = await run(elanBin(env.elanHome, 'lake'), ['env', 'lean', file], {
       cwd: env.projectDir,
       env: leanPathEnv(env.elanHome),
       timeout: timeoutMs,

@@ -6,9 +6,9 @@ import { promises as fs } from 'node:fs'
 import { resetGraph, getGraph } from '../src/graph.js'
 import { buildApi } from '../src/api.js'
 
-// #823 — GET /instrumentation backs the web ObservedOverlay's honesty probe.
-// The daemon serves the ROOT `/instrumentation` the web proxy
-// (packages/web/app/api/instrumentation/route.ts) hits. It fuses
+// #823 — GET /instrumentation backs the instrumentation honesty probe.
+// The daemon serves the ROOT `/instrumentation` a read client (the hosted
+// overlay) hits. It fuses
 // describeProjectInstrumentation (hook state) with listUninstrumented (registry
 // coverage gaps) and answers the overlay's contract shape:
 //   { engaged: boolean | null, diagnosis?: { reason, fixCommand, detail } }.

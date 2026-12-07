@@ -1,5 +1,5 @@
 import type { NeatGraph } from './graph.js'
-import { advisoryDisclosureFor, inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
+import { advisoryDisclosureFor, goStdlibCallees, inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
 import { discoverServices } from './extract/services.js'
 import { dropDependencyCode, extractDependencyCode, type DependencySymbolsResult } from './extract/dependency-symbols/index.js'
 import { isImportedDependency } from './security-card.js'
@@ -69,7 +69,8 @@ export async function runDependencyCodeTick(
   // Disabled, or no snapshot at all: change nothing. Dropping code because the
   // feed is unreachable would erase reachability the last good snapshot found.
   if (!loaded.snapshot || stopped()) return result
-  const matched = new Set(matchAdvisories(inventory, loaded.snapshot).map((m) => m.dependencyId))
+  const matches = matchAdvisories(inventory, loaded.snapshot)
+  const matched = new Set(matches.map((m) => m.dependencyId))
   result.matched = matched.size
 
   // Versions whose code is in the graph but that no longer match. Only on a clean
@@ -90,7 +91,8 @@ export async function runDependencyCodeTick(
   }
 
   if (matched.size > 0 && !stopped()) {
-    const r = await loadMatchedDependencyCode(input.graph, input.projectDir, [...matched], input.env)
+    const callees = goStdlibCallees(input.graph, matches, loaded.snapshot)
+    const r = await loadMatchedDependencyCode(input.graph, input.projectDir, [...matched], input.env, callees)
     result.extracted = r.nodesAdded
     result.notLocated = r.notLocated.length
   }
@@ -110,9 +112,10 @@ export async function loadMatchedDependencyCode(
   projectDir: string,
   dependencyIds: readonly string[],
   env?: NodeJS.ProcessEnv,
+  goStdlibCallees?: ReadonlySet<string>,
 ): Promise<DependencySymbolsResult> {
   const services = await discoverServices(projectDir)
-  return extractDependencyCode(graph, services, projectDir, [...new Set(dependencyIds)].sort(), env)
+  return extractDependencyCode(graph, services, projectDir, [...new Set(dependencyIds)].sort(), env, goStdlibCallees)
 }
 
 // Said once per process, not once per project slot (advisory-cache.md §2).

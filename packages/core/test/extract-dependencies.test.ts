@@ -372,7 +372,8 @@ describe('go.mod', () => {
     expect(inv.resolution).toBe('complete')
     const by = Object.fromEntries(inv.dependencies.map((d) => [d.name, d]))
     expect(Object.keys(by).sort()).toEqual(
-      ['github.com/bytedance/sonic', 'github.com/gin-gonic/gin', 'github.com/google/uuid', 'golang.org/x/net', 'golang.org/x/text'].sort(),
+      // The standard library rides along at the version go.mod implies (ADR-290).
+      ['github.com/bytedance/sonic', 'github.com/gin-gonic/gin', 'github.com/google/uuid', 'golang.org/x/net', 'golang.org/x/text', 'stdlib'].sort(),
     )
     expect(by['github.com/gin-gonic/gin']).toMatchObject({ ecosystem: 'Go', version: '1.9.0', scope: 'direct' })
     expect(by['github.com/bytedance/sonic']).toMatchObject({ scope: 'transitive', introducedBy: [] })
@@ -394,7 +395,7 @@ describe('go.mod', () => {
     const inv = resolveGoMod(goMod, '/x/go.mod', goSum)!
     expect(inv.resolution).toBe('complete')
     const by = Object.fromEntries(inv.dependencies.map((d) => [d.name, d]))
-    expect(Object.keys(by).sort()).toEqual(['github.com/direct/dep', 'github.com/hidden/transitive'])
+    expect(Object.keys(by).sort()).toEqual(['github.com/direct/dep', 'github.com/hidden/transitive', 'stdlib'])
     // The go.sum-only module is transitive with no known introducer.
     expect(by['github.com/hidden/transitive']).toMatchObject({ ecosystem: 'Go', version: '2.1.0', scope: 'transitive', dev: false, introducedBy: [] })
     // The require module keeps its direct scope.
@@ -463,7 +464,8 @@ describe('polyglot service directory', () => {
     const npmId = dependencyId('npm', 'left-pad', '1.3.0')
     expect(graph.hasNode(goId)).toBe(true)
     expect(graph.hasNode(npmId)).toBe(true)
-    expect(Object.keys(edges).sort()).toEqual([goId, npmId].sort())
+    const stdId = dependencyId('Go', 'stdlib', '1.21.0')
+    expect(Object.keys(edges).sort()).toEqual([goId, npmId, stdId].sort())
     // Each DEPENDS_ON edge points at its own ecosystem's manifest.
     expect(edges[goId]?.evidence?.file).toBe('go.mod')
     expect(edges[npmId]?.evidence?.file).toBe('package-lock.json')
@@ -471,7 +473,7 @@ describe('polyglot service directory', () => {
 
     // Re-running the phase yields the same edge set across both ecosystems.
     await extractFromDirectory(graph, root, { announce: false })
-    expect(Object.keys(depEdges(graph, svc)).sort()).toEqual([goId, npmId].sort())
+    expect(Object.keys(depEdges(graph, svc)).sort()).toEqual([goId, npmId, stdId].sort())
   })
 })
 

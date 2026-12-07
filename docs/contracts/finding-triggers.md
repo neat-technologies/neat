@@ -38,6 +38,8 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 ## 4. When the daemon evaluates
 
 - After `extraction-complete`, a `stale-transition`, an OBSERVED `edge-added`, and each dependency-loop tick, debounced.
+
+  On main, each repo-sync extraction also schedules an evaluation (`packages/core/src/daemon.ts:755`).
 - Evaluation calls the pure queries and writes only to the ledger. It never mutates the graph.
 - `computeDivergences` and the security card composition are not changed and persist nothing (ADR-060).
 
@@ -63,6 +65,7 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 - The same finding at a new commit is recorded once more.
 - No `ready` baseline: nothing is recorded, and it is recorded once the baseline is ready.
 - A vulnerability at `imported` is not recorded, and is recorded when it becomes `reachable-release-change` or `reachable-static`.
+- A vulnerability at `precondition-unmet` (security-card.md §2d) is not recorded.
 - The gate's `findingId` for a divergence equals the ledger's for the same divergence.
 - A row carries only the listed fields.
 - The stream replays after a cursor, refuses an unknown one, and never carries an incident.

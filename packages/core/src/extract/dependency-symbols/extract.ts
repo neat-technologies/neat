@@ -16,6 +16,7 @@ import { internalModuleCalls } from './internal-modules.js'
 import { symbolEdgeParserFor, symbolEdgesOfFile, type SymbolEdgeContext } from '../symbol-edges.js'
 import { pythonSymbolEdgesOfFile } from './python-internal-edges.js'
 import { pythonParser } from './python-calls-into.js'
+import { goModuleInternalEdges } from './go-calls-into.js'
 import type { DependencyRef } from './ref.js'
 
 export type { DependencyRef } from './ref.js'
@@ -96,6 +97,14 @@ export async function dependencySymbolEdges(dep: DependencyRef, files: Map<strin
       fileEdges = await symbolEdgesOfFile(parseSource(parser, content).rootNode, relPath, content, ctx)
     }
     for (const e of fileEdges) {
+      if (seen.has(e.id)) continue
+      seen.add(e.id)
+      out.push(e)
+    }
+  }
+  // A Go module: calls across its files and packages, resolved by go-calls.ts (ADR-290).
+  if (dep.ecosystem === 'Go') {
+    for (const e of goModuleInternalEdges(dep, files)) {
       if (seen.has(e.id)) continue
       seen.add(e.id)
       out.push(e)

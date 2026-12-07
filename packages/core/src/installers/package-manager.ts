@@ -124,9 +124,13 @@ export async function runPackageManagerInstall(
       cwd: cmd.cwd,
       // Inherit PATH + HOME so the user's installed managers resolve.
       env: process.env,
-      // `false` keeps the parent in control of cleanup if the orchestrator
-      // exits before install finishes. Cross-platform-safe.
-      shell: false,
+      // No shell, so the parent stays in control of cleanup if the orchestrator
+      // exits before install finishes. Windows is the exception: npm, pnpm, yarn
+      // and bun install there as `.cmd` shims, which Node only starts through a
+      // shell (without one the spawn fails with ENOENT, or EINVAL on current
+      // Node). The command and its args are the fixed values above, never user
+      // input, so the shell has nothing to interpret.
+      shell: process.platform === 'win32',
       stdio: ['ignore', 'ignore', 'pipe'],
     })
     let stderr = ''

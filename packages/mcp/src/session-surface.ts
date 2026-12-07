@@ -49,8 +49,9 @@ export const TOOL_FAMILIES = {
   ],
   policy: ['check_policies', 'policy_read'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
-  // The stored neat gate run (ADR-282): whether the last gate passed, and why not.
-  gate: ['gate_verdict'],
+  // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
+  // the conditions an agent states its change keeps true (ADR-281 target 4).
+  gate: ['gate_verdict', 'check_conditions'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],

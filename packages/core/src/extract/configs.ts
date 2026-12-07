@@ -58,7 +58,7 @@ export async function addConfigNodes(
   for (const service of services) {
     const configFiles = await walkConfigFiles(service.dir, service.excludeDirs)
     for (const file of configFiles) {
-      const relPath = path.relative(scanPath, file)
+      const relPath = toPosix(path.relative(scanPath, file))
       const node: ConfigNode = {
         id: configId(relPath),
         type: NodeType.ConfigNode,

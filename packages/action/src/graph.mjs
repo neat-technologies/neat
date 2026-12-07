@@ -47,11 +47,42 @@ export function diffGraphs(base, head) {
 
 // Map changed paths (repo-relative) to FileNode ids, matching a FileNode's
 // service-relative `path` as a suffix so it works in both flat and monorepo repos.
+// Each service's directory relative to the scanned checkout ('' at its root), from the
+// ServiceNode's own `repoPath`, keyed by the name its FileNodes carry.
+export function serviceRoots(graph) {
+  const roots = new Map()
+  for (const [, attrs] of graph.nodes) {
+    if (attrs.type !== 'ServiceNode' || typeof attrs.repoPath !== 'string') continue
+    const rel = attrs.repoPath.split('\\').join('/')
+    roots.set(attrs.name, rel === '.' ? '' : rel)
+  }
+  return roots
+}
+
+// `git diff --name-only` paths are relative to the checkout root, while a graph
+// extracted at `scan-path` holds paths relative to that directory. Re-base each path
+// onto the scan directory and drop the ones outside it.
+export function pathsUnderScan(changedPaths, scanPath) {
+  const dir = (scanPath ?? '').split('\\').join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+  if (dir === '' || dir === '.') return [...changedPaths]
+  const prefix = `${dir}/`
+  return changedPaths.filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length))
+}
+
+// A changed path matches a file only at its own service's root: the service's
+// `repoPath` plus the file's service-relative path. So a file that shares a relative
+// path with another service's file is never counted there (#1854). A service with no
+// `repoPath` (an older graph) falls back to matching any file the path ends with.
 export function changedFileNodeIds(graph, changedPaths) {
   const ids = []
+  const changed = new Set(changedPaths)
+  const roots = serviceRoots(graph)
   for (const [key, attrs] of graph.nodes) {
     if (attrs.type !== 'FileNode' || !attrs.path) continue
-    if (changedPaths.some((c) => c === attrs.path || c.endsWith('/' + attrs.path))) ids.push(key)
+    const root = roots.get(attrs.service)
+    if (root !== undefined) {
+      if (changed.has(root ? `${root}/${attrs.path}` : attrs.path)) ids.push(key)
+    } else if (changedPaths.some((c) => c === attrs.path || c.endsWith('/' + attrs.path))) ids.push(key)
   }
   return ids
 }
