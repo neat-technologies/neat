@@ -4,10 +4,9 @@ description: Lean in NEAT's toolchain (ADR-281). NEAT installs a pinned, sha256-
 governs:
   - "packages/core/lean/**"
   - "packages/core/src/formal/**"
-  - "packages/core/src/prove-cli.ts"
   - "packages/core/test/formal-*.test.ts"
   - "scripts/sync-lean-sources.mjs"
-adr: [ADR-281, ADR-277]
+adr: [ADR-281, ADR-277, ADR-298]
 enforcement: [lint, review]
 ---
 
@@ -51,16 +50,12 @@ enforcement: [lint, review]
 - A policy result lists the policies whose rule type isn't encoded (`outside`).
 - No proof here is about advisory reachability. The no-path proof is about NEAT's call graph only. Until the changed-symbol set is narrowed to the fix commit (#1796), any output that pairs a proof with an advisory says "a path to code changed in the fix release", never "a path to the vulnerable function".
 
-## 5. The `neat prove` verb
+## 5. Where proofs run
 
-Hidden, like `gate`. One JSON result on stdout; exit 0 proven, 1 refuted or unproven, 2 bad usage.
+Proofs are a library (`packages/core/src/formal/`), called inside the features that need them (ADR-298). There is no verb of their own: `neat prove` is gone.
 
-```
-neat prove gate
-neat prove no-path --dir <checkout> --from <node-id> --to <node-id> [--edge-types CALLS,IMPORTS]
-neat prove policies --base <dir> --head <dir> [--policy <policy.json>]
-neat prove conditions --base <dir> --head <dir> --conditions <file.json> [--proof <file.json>] [--policy <policy.json>]
-```
+- **The gate** registers `proven-policies` and `stated-conditions` as condition providers (section 1, section 6).
+- **The Sniper flow** and **Recon's Sniper usage** are where proofs go next: a fix PR's conditions proven before it merges. Until that lands, the gate is the only caller.
 
 ## 6. Conditions an agent states (ADR-281 target 4)
 
