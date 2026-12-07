@@ -8,6 +8,7 @@ import type { FixDiff } from '../src/advisories/fixdiff.js'
 import { runSecurityCommand } from '../src/security-cli.js'
 import { parseCommitPatch } from '../src/advisories/fixdiff.js'
 import { readFixPreconditions } from '../src/advisories/option-guards.js'
+import { INPUT_PRECONDITION_UNCHECKED } from '../src/security-card.js'
 
 // ADR-292 tier 1: a call path into the advisory's own change, checked against the
 // option guard that change runs under. Modelled on qs GHSA-w7fw: the fix commit
@@ -131,7 +132,11 @@ describe('option precondition on a reachable fix (#1840, ADR-292)', () => {
     )
     expect(card.reachability.level).toBe('reachable-static')
     expect(card.reachability.precondition?.status).toBe('met')
-    expect(card.reachability.limits.join(' ')).toContain('that holds at')
+    // The option guard was checked and met, so only the triggering input is left
+    // unchecked; the card never also says the options weren't checked (#1858 review).
+    expect(card.reachability.limits).toHaveLength(2)
+    expect(card.reachability.limits[0]).toMatch(/^The code the fix changed runs only when .*, and that holds at /)
+    expect(card.reachability.limits[1]).toBe(INPUT_PRECONDITION_UNCHECKED)
   })
 
   it('never reads unmet past the recorded call sites', async () => {

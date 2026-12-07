@@ -26,6 +26,8 @@ export { highestLevel, rankSecurityCards } from './security/presentation.js'
 
 export const PRECONDITIONS_UNCHECKED =
   "The advisory's preconditions (the options it needs, the input that triggers it) are not checked, so reaching this code does not show the vulnerability can be triggered."
+export const INPUT_PRECONDITION_UNCHECKED =
+  "Whether input that triggers the vulnerability reaches this call is not checked, so reaching this code does not show the vulnerability can be triggered."
 
 type PathHop = NonNullable<SecurityCard['reachability']['path']>[number]
 
@@ -113,14 +115,6 @@ export function buildSecurityCard(
         ? 'imported'
         : 'present'
   const limits: string[] = []
-  if (level === 'reachable-static' && curated) {
-    // A call into a function the advisory names is the strongest static evidence NEAT
-    // has, and still not exploitability: the advisory's own preconditions (the options
-    // set, the input that reaches it) are not checked yet (#1840).
-    limits.push(
-      "The call reaches a function the advisory names, but the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so this does not show the vulnerability can be triggered.",
-    )
-  }
   if (depNode.ecosystem === 'Go' && depNode.name === GO_STDLIB) {
     // ADR-290 decision 6: the stdlib version comes from go.mod, not the binary.
     limits.push(
@@ -190,10 +184,13 @@ export function buildSecurityCard(
       )
     }
   }
-  // Last, after the specific reasons. A reachable card is a call path, not a triggered vulnerability: the advisory's own
-  // preconditions are not checked yet (#1840). Every reachable level says so, until a
-  // check for the precondition replaces this line on the cards it covers.
-  if (level.startsWith('reachable')) limits.push(PRECONDITIONS_UNCHECKED)
+  // Last, after the specific reasons. A reachable card is a call path, not a triggered
+  // vulnerability, so every reachable level says which preconditions weren't checked.
+  // Where the option-guard check (security-card.md §2d, ADR-292) ran and the guard is
+  // met, the options half is checked, and only the triggering input is left.
+  if (level.startsWith('reachable')) {
+    limits.push(precondition?.status === 'met' ? INPUT_PRECONDITION_UNCHECKED : PRECONDITIONS_UNCHECKED)
+  }
   const path: PathHop[] | null = hops
     ? hops.map((e) => ({ from: e.source, to: e.target, provenance: Provenance.EXTRACTED }))
     : null

@@ -9,7 +9,7 @@ import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
-import { buildSecurityCard } from '../src/security-card.js'
+import { PRECONDITIONS_UNCHECKED, buildSecurityCard } from '../src/security-card.js'
 
 // ADR-290 decision 5: a first-party Go call into a located module resolves through the
 // import binding to the module's symbol, the module's own calls resolve inside it, and
@@ -116,7 +116,8 @@ describe('Go dependency reachability (ADR-290)', () => {
     expect(card.reachability.path?.map((h) => h.to).at(-1)).toContain('decode/parse.go#parse')
     expect(card.headline).toContain('a function the advisory names')
     expect(card.headline).not.toContain('fix release')
-    expect(card.reachability.limits.join(' ')).toContain('preconditions')
+    // A curated card states the unchecked preconditions once (#1858 review).
+    expect(card.reachability.limits.filter((l) => /preconditions/.test(l))).toEqual([PRECONDITIONS_UNCHECKED])
   })
 
   it('stays imported, and says so, when no path reaches a named function', async () => {
