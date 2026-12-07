@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+import { runAssessCommand } from './assess-cli.js'
+import { runGateCommand } from './gate-cli.js'
+import { runGuarded } from './scan-supervisor.js'
+import { runGoAttach } from './installers/go-attach.js'
+import { goAttachMessage } from './installers/go.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -63,14 +68,14 @@ import { runDoctorCommand } from './doctor-cli.js'
 import { runUpCommand } from './up-cli.js'
 import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
-import { runHooksCommand } from './hooks-cli.js'
-import { runClaudeCommand } from './claude-cli.js'
+import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
+import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
 import { runMonitor } from './monitor.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
-import { DivergenceTypeSchema, type DivergenceType } from '@neat.is/types'
+import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
 import {
   createHttpClient,
   exitCodeForError,
@@ -180,6 +185,16 @@ export function usage(): void {
   console.log('                 neat-out/, policy.json, or any user file.')
   console.log('  prune          Drop registry entries whose path is gone from disk.')
   console.log('                 Flags: --json   emit the removed list as JSON')
+  console.log('  gate           One pass/fail verdict for a change: blast radius bounded, tests')
+  console.log('                 green, no new divergence, no known vulnerability introduced.')
+  console.log('                 A check that could not run fails. In-process, no daemon.')
+  console.log('                 Flags: --base <ref> (default: the fork point with the default')
+  console.log('                 branch), --head <ref> (default: the working tree), --tests')
+  console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
+  console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
+  console.log('  attach go      Attach OpenTelemetry Go automatic instrumentation (eBPF) to a')
+  console.log('                 running Go service, with no source edit. Linux, needs root.')
+  console.log('                 Flags: --exe <path> | --pid <n>, --service <dir>.')
   console.log('  security       Scan for known-vulnerability findings, or diff what a')
   console.log('                 change introduced — the engine in-process, no daemon, for CI.')
   console.log('                 Subcommands:')
@@ -192,7 +207,10 @@ export function usage(): void {
   console.log('  skill          Install or print the Claude Code MCP drop-in.')
   console.log('                 Flags:')
   console.log('                   --print-config   print the JSON snippet to stdout')
-  console.log('                   --apply          merge mcpServers.neat into ~/.claude.json')
+  console.log('                   --apply          merge mcpServers.neat into ~/.claude.json, plus')
+  console.log('                                    the directive, the search hook and the ship gate')
+  console.log('                   --block-ship     with --apply, deny a push or merge until')
+  console.log('                                    `neat gate` passes (default: a strong nudge)')
   console.log('  hooks          Wire NEAT into your agent so it queries the graph before')
   console.log('                 grepping. Installs a Claude Code search hook (nudge by default,')
   console.log('                 or a hard gate) and agent-agnostic graph-first guidance.')
@@ -304,7 +322,7 @@ export function usage(): void {
   console.log('  root-cause <node-id>             Walk inbound edges to find what broke first.')
   console.log(`                                   example: ${neat} root-cause service:<name>`)
   console.log('  blast-radius <node-id>           BFS inbound — the dependents that break if this dies.')
-  console.log(`                                   example: ${neat} blast-radius database:<host>`)
+  console.log(`                                   example: ${neat} blast-radius database:<engine>:<host>`)
   console.log('  dependencies <node-id>           Transitive outbound dependencies.')
   console.log('                                   Flags: --depth N (default 3, max 10)')
   console.log(`                                   example: ${neat} dependencies service:<name> --depth 2`)
@@ -335,7 +353,7 @@ export function usage(): void {
   console.log('  0  success')
   console.log('  1  server error (4xx/5xx body printed to stderr)')
   console.log('  2  misuse (missing args, bad flags) — handled before any network call')
-  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318 / 6328')
+  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318')
   console.log('     is held by another process when `neat <path>` tries to spawn the daemon')
   console.log('')
   console.log('environment:')
@@ -355,11 +373,11 @@ interface ParsedArgs {
   noInstall: boolean
   noInstrument: boolean
   sourceEdit: boolean
-  open: boolean
-  noOpen: boolean
   yes: boolean
   verbose: boolean
   printConfig: boolean
+  mcpOnly: boolean
+  blockShip: boolean
   json: boolean
   depth: number | null
   limit: number | null
@@ -408,11 +426,11 @@ function parseArgs(rest: string[]): ParsedArgs {
     noInstall: false,
     noInstrument: false,
     sourceEdit: false,
-    open: false,
-    noOpen: false,
     yes: false,
     verbose: false,
     printConfig: false,
+    mcpOnly: false,
+    blockShip: false,
     json: false,
     depth: null,
     limit: null,
@@ -437,11 +455,11 @@ function parseArgs(rest: string[]): ParsedArgs {
     if (arg === '--no-install') { out.noInstall = true; continue }
     if (arg === '--no-instrument') { out.noInstrument = true; continue }
     if (arg === '--source-edit') { out.sourceEdit = true; continue }
-    if (arg === '--open') { out.open = true; continue }
-    if (arg === '--no-open') { out.noOpen = true; continue }
     if (arg === '--yes' || arg === '-y') { out.yes = true; continue }
     if (arg === '--verbose') { out.verbose = true; continue }
     if (arg === '--print-config') { out.printConfig = true; continue }
+    if (arg === '--mcp-only') { out.mcpOnly = true; continue }
+    if (arg === '--block-ship') { out.blockShip = true; continue }
     if (arg === '--json') { out.json = true; continue }
 
     // String/number flags via the shared table.
@@ -553,7 +571,7 @@ function renderMachineInventory(
     const d = found?.ports ? found : undefined
     const id = r.projectId ?? style.dim('(no .neat/project.json)')
     const state = d ? styleState(d.state) : styleState(r.status === 'broken' ? 'broken' : 'registered')
-    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp} web=${d.ports.web}`) : ''
+    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp}`) : ''
     const where = d?.pid !== undefined ? `${r.path}  ${style.dim(`pid=${d.pid}`)}` : r.path
     return [r.name, id, state, ports, where]
   }
@@ -637,7 +655,7 @@ async function buildPatchSections(
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented
     // end-to-end and drop out.
-    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined) continue
+    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) continue
     sections.push({ installer: installer.name, plan })
   }
   return sections
@@ -754,6 +772,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       let libOnly = 0
       let browserBundle = 0
       let reactNative = 0
+      let goAttach = 0
+      const goAttachPrinted = new Set<string>()
       for (const section of sections) {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
@@ -771,6 +791,14 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         } else if (outcome.outcome === 'react-native') {
           reactNative++
           console.log(`skipping ${section.plan.serviceDir}: React Native target; browser-OTel support lands in a future release.`)
+        } else if (outcome.outcome === 'go-attach') {
+          // ADR-290: a Go module attached by eBPF. Only .env.neat was written.
+          goAttach++
+          for (const f of outcome.writtenFiles) written.push(f)
+          if (!goAttachPrinted.has(section.plan.serviceDir)) {
+            goAttachPrinted.add(section.plan.serviceDir)
+            console.log(goAttachMessage(section.plan.serviceDir, section.plan.attachDirs ?? [section.plan.serviceDir]))
+          }
         }
       }
       if (sections.length > 0) {
@@ -782,6 +810,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         ]
         if (browserBundle > 0) parts.push(`browser-bundle ${browserBundle}`)
         if (reactNative > 0) parts.push(`react-native ${reactNative}`)
+        if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
         console.log(`apply: ${parts.join(', ')}`)
         console.log('Run `npm install` (or your language equivalent) to refresh lockfiles.')
       }
@@ -918,6 +947,10 @@ function claudeConfigPath(): string {
 export interface SkillOptions {
   apply: boolean
   printConfig: boolean
+  mcpOnly: boolean
+  // With --apply: the ship gate denies a push or merge that hasn't passed `neat gate`,
+  // instead of the default (forceful) nudge.
+  blockShip?: boolean
 }
 
 export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }> {
@@ -929,6 +962,7 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
   }
 
   if (opts.apply) {
+    // 1. The MCP server (both modes).
     let written: { target: string; env: Record<string, string> }
     try {
       written = await writeClaudeMcpEntry()
@@ -937,26 +971,70 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
       return { exitCode: 1 }
     }
     console.log(`neat skill: wrote mcpServers.neat to ${written.target}, ${describeMcpEnv(written.env)}`)
-    console.log('restart Claude Code to pick up the new MCP server.')
+
+    if (opts.mcpOnly) {
+      console.log('(--mcp-only) left the graph-first directive, the search-nudge hook and the ship gate alone.')
+      console.log('restart Claude Code to pick up the new MCP server.')
+      return { exitCode: 0 }
+    }
+
+    // 2 + 3. The graph-first directive and the PreToolUse nudge hook, so the push
+    // to the graph does not depend on a second command. Both idempotent, both
+    // merge into existing files and never overwrite the user's own content.
+    try {
+      const directive = await applyDirective()
+      console.log(
+        `neat skill: ${directive.action} the \`## neat\` directive in ${directive.file}` +
+          `${directive.found ? '' : ' (new section; your other content left intact)'}`,
+      )
+      const hook = await applyHooks()
+      console.log(
+        `neat skill: ${hook.alreadyPresent ? 'refreshed' : 'added'} the PreToolUse search-nudge hook (a nudge, not a gate)`,
+      )
+      console.log(`  hook script: ${hook.scriptPath}`)
+      console.log(`  settings:    ${hook.settingsFile} (merged; your other hooks left intact)`)
+      console.log(`  guidance:    ${hook.guidePath}`)
+      const ship = await applyShipGate({ block: opts.blockShip })
+      console.log(
+        `neat skill: ${ship.alreadyPresent ? 'refreshed' : 'added'} the ship-gate hook, which runs \`neat gate\` before a git push or gh pr merge ` +
+          (ship.block ? '(blocking: a push or merge that has not passed is denied)' : '(a strong nudge: it tells the agent not to ship until the gate passes)'),
+      )
+      console.log(`  hook script: ${ship.scriptPath}`)
+    } catch (err) {
+      console.error(
+        `neat skill: wrote the MCP server, but the directive/hook step failed: ${(err as Error).message}`,
+      )
+      console.error('Re-run `neat skill --apply`, or install those by hand with `neat claude install` and `neat hooks --apply`.')
+      return { exitCode: 1 }
+    }
     console.log('')
-    console.log('Tip: run `neat hooks --apply` to also install the search-nudge hook, so')
-    console.log('your agent reaches for the graph before it grep-scans the repo.')
+    console.log('restart Claude Code to pick up the MCP server, the directive and the hook.')
+    console.log('The hook nudges the agent to query NEAT before grepping; it never blocks. For a')
+    console.log('hard gate run `neat hooks --apply --gate`; for the MCP server alone, --mcp-only.')
+    if (!opts.blockShip) {
+      console.log('The ship gate nudges; to deny a push or merge until `neat gate` passes, re-run with --block-ship.')
+    }
     return { exitCode: 0 }
   }
 
-  console.log('neat skill — Claude Code MCP drop-in for NEAT')
+  // No --apply: print the plan, change nothing.
+  console.log('neat skill: wire NEAT into Claude Code (MCP server, graph-first directive, search-nudge hook)')
   console.log('')
-  console.log('  --print-config   print the JSON snippet to stdout')
-  console.log('  --apply          merge mcpServers.neat into ~/.claude.json')
+  console.log('--apply writes all four, idempotently, without overwriting your own content:')
+  console.log(`  1. mcpServers.neat in ${claudeConfigPath()} (the MCP server)`)
+  console.log(`  2. a \`## neat\` section in ${claudeMdPath()} (the graph-first directive)`)
+  console.log('  3. the PreToolUse search-nudge hook in ~/.claude/settings.json, with its script')
+  console.log('     and guidance under ~/.neat/ (merged, leaving your other hooks intact)')
+  console.log('  4. the PreToolUse ship-gate hook, which runs `neat gate` before a git push or')
+  console.log('     gh pr merge and tells the agent not to ship until it passes')
   console.log('')
-  console.log('Manual install: copy mcpServers.neat from --print-config into ~/.claude.json,')
-  console.log('then restart Claude Code. See packages/claude-skill/SKILL.md for the tool list.')
+  console.log('  --apply          write all four (restart Claude Code afterward)')
+  console.log('  --mcp-only       with --apply, write only the MCP server')
+  console.log('  --block-ship     with --apply, deny a push or merge until `neat gate` passes')
+  console.log('  --print-config   print the MCP JSON snippet to stdout')
   console.log('')
-  console.log('--apply aims the server at this directory\'s daemon (NEAT_CORE_URL in its env).')
-  console.log('Without it, the MCP server finds the daemon itself when it starts.')
-  console.log('')
-  console.log('See also `neat hooks --apply` — the search-nudge hook + graph-first guidance')
-  console.log('that steer an agent to query the graph before falling back to text search.')
+  console.log('The hook is a nudge, never a gate (`neat hooks --apply --gate` for a hard gate).')
+  console.log('See packages/claude-skill/SKILL.md for the tool list.')
   return { exitCode: 0 }
 }
 
@@ -989,8 +1067,41 @@ export async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   // First token, for the help/version flag checks. The command dispatch below
   // keys off the first *positional* (flag-stripped) instead, so a bare
-  // `npx neat.is --no-open` still reaches the orchestrator.
+  // `npx neat.is --no-instrument` still reaches the orchestrator.
   const cmd0 = argv[0]
+
+  // Internal Sniper confidence seam (docs/contracts/candidate-assessment.md).
+  // Callable by the hosted worker, kept out of usage(), QUERY_VERBS and the
+  // user-facing CLI contract. Its flags are fixed, so it runs before help.
+  if (cmd0 === 'assess') {
+    const code = await runAssessCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // `neat gate`: one pass/fail verdict for a change (docs/contracts/no-regression-gate.md,
+  // ADR-277). Not a query verb, so it parses its own argv (and its own --help) and runs
+  // before the help check. neat-action shells to its checkout form in CI. Exit 1
+  // carries a failing verdict.
+  if (cmd0 === 'gate') {
+    // Under the scan guard (scan-supervisor.ts): a worker process that survives a
+    // native parser crash by skipping the file, inside a time budget.
+    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun }))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // `neat attach go`: attach eBPF instrumentation to a running Go service with no
+  // source edit (cli-surface.md, ADR-290). Parses its own argv, like `gate`.
+  if (cmd0 === 'attach') {
+    if (argv[1] !== 'go') {
+      console.error('usage: neat attach go (--exe <path> | --pid <n>) [--service <dir>]')
+      process.exit(2)
+    }
+    const code = await runGoAttach(argv.slice(2))
+    if (code !== 0) process.exit(code)
+    return
+  }
 
   // `-h` / `--help` print the usage screen and exit clean — after a verb as well as
   // before one. `neat init --help` used to reach `init`'s positional handling and
@@ -1063,7 +1174,11 @@ export async function main(): Promise<void> {
   // so the neat-action gate runs self-contained on a fresh checkout. Results go to
   // stdout, diagnostics to stderr, exit 0 even with findings.
   if (cmd0 === 'security') {
-    const code = await runSecurityCommand(argv.slice(1))
+    // scan and diff run under the scan guard; fix writes files, so it isn't restarted.
+    const guarded = argv[1] === 'scan' || argv[1] === 'diff'
+    const code = guarded
+      ? await runGuarded(argv, () => runSecurityCommand(argv.slice(1)))
+      : await runSecurityCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
     return
   }
@@ -1174,7 +1289,7 @@ export async function main(): Promise<void> {
   }
 
   // No positional command — `npx neat.is` (optionally with flags like
-  // `--no-open`) run from inside a repo. This is the zero-to-graph path
+  // `--no-instrument`) run from inside a repo. This is the zero-to-graph path
   // (issue #483): run the orchestrator on the current working directory, the
   // same dispatch the explicit `neat <path>` form takes (project name =
   // basename of cwd). We detect "no command" by the absence of any
@@ -1418,7 +1533,7 @@ export async function main(): Promise<void> {
   }
 
   if (cmd === 'skill') {
-    const result = await runSkill({ apply: parsed.apply, printConfig: parsed.printConfig })
+    const result = await runSkill({ apply: parsed.apply, printConfig: parsed.printConfig, mcpOnly: parsed.mcpOnly, blockShip: parsed.blockShip })
     if (result.exitCode !== 0) process.exit(result.exitCode)
     return
   }
@@ -1495,9 +1610,6 @@ export async function main(): Promise<void> {
     console.log()
     console.log("For your application's deploy platform, set these env vars:")
     console.log(block.split('\n').map((l) => `  ${l}`).join('\n'))
-    console.log()
-    console.log('Once NEAT is running, your dashboard will be at:')
-    console.log('  https://<host>:6328')
     console.log()
     console.log('To start NEAT, run:')
     console.log(`  ${artifact.startCommand}`)
@@ -1592,8 +1704,6 @@ async function tryOrchestrator(
     projectExplicit,
     noInstrument: parsed.noInstrument,
     sourceEdit: parsed.sourceEdit,
-    open: parsed.open,
-    noOpen: parsed.noOpen,
     yes: parsed.yes,
     ...(overrides.skipBanner ? { skipBanner: true } : {}),
   })
@@ -1603,7 +1713,7 @@ async function tryOrchestrator(
 // Wire the injectable welcome menu to the real login + orchestrator paths. The
 // login option takes the browser method by default; the self-hosted option runs
 // the same `tryOrchestrator(process.cwd(), …)` path a bare `neat` uses, so any
-// flags the user passed (e.g. `--no-open`) still apply. tryOrchestrator returns
+// flags the user passed (e.g. `--no-instrument`) still apply. tryOrchestrator returns
 // null only for a non-directory path, which process.cwd() never is, so `?? 0`
 // is just a total-function guard.
 async function runWelcomeFlow(parsed: ParsedArgs): Promise<number> {
@@ -1952,6 +2062,35 @@ function reportTarget(target: ClientTarget): void {
 
 // The endpoint half of `resolveClientTarget`, kept for callers and tests that
 // only need the URL. Precedence lives in one place — this delegates.
+// Post a `neat gate` run to the daemon this directory resolves to (ADR-282 decision
+// 8), for GET /gate/verdict. Best-effort and short: a directory with no project, a
+// daemon that isn't running, or a refusal only means the run isn't stored. The
+// bearer rides with the endpoint it was resolved with, as for every verb.
+async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: boolean; reason?: string }> {
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({ cwd })
+  } catch {
+    return { stored: false, reason: 'no daemon for this directory' }
+  }
+  const project = target.daemonProject
+  const url = `${target.endpoint.replace(/\/$/, '')}${project ? `/projects/${encodeURIComponent(project)}` : ''}/gate/runs`
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(target.authToken ? { authorization: `Bearer ${target.authToken}` } : {}),
+      },
+      body: JSON.stringify(run),
+      signal: AbortSignal.timeout(3000),
+    })
+    return res.ok ? { stored: true } : { stored: false, reason: `the daemon answered ${res.status}` }
+  } catch {
+    return { stored: false, reason: 'the daemon could not be reached' }
+  }
+}
+
 export async function resolveDaemonUrl(project?: string, profile?: string): Promise<string> {
   return (await resolveClientTarget({ project, profile })).endpoint
 }

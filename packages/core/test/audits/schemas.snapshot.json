@@ -33,6 +33,39 @@
         }
       },
       "origin": "_string",
+      "ref": {
+        "_optional": {
+          "_object": {
+            "extractionErrors": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "hiddenRuntimeEdges": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "key": {
+              "_string": [
+                "regex"
+              ]
+            },
+            "skippedFiles": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "totalAffected": {
         "_number": [
           "int",
@@ -78,7 +111,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -93,12 +127,60 @@
                             ]
                           }
                         },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
                               "max",
                               "min"
                             ]
+                          }
+                        },
+                        "declaredBy": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "dependency": {
@@ -117,9 +199,33 @@
                             }
                           }
                         },
+                        "env": {
+                          "_optional": "_string"
+                        },
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -159,6 +265,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -285,7 +396,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -305,12 +417,60 @@
                             ]
                           }
                         },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
                               "max",
                               "min"
                             ]
+                          }
+                        },
+                        "declaredBy": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "dependency": {
@@ -329,9 +489,33 @@
                             }
                           }
                         },
+                        "env": {
+                          "_optional": "_string"
+                        },
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -371,6 +555,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -497,7 +686,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -537,7 +727,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -552,12 +743,60 @@
                             ]
                           }
                         },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
                               "max",
                               "min"
                             ]
+                          }
+                        },
+                        "declaredBy": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "dependency": {
@@ -576,9 +815,33 @@
                             }
                           }
                         },
+                        "env": {
+                          "_optional": "_string"
+                        },
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -618,6 +881,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -744,7 +1012,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -825,12 +1094,60 @@
                           ]
                         }
                       },
+                      "callOptions": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "file": {
+                                "_optional": "_string"
+                              },
+                              "line": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              },
+                              "readable": "_boolean",
+                              "unresolvedUse": {
+                                "_optional": {
+                                  "_literal": true
+                                }
+                              },
+                              "values": {
+                                "_optional": {
+                                  "_record": {
+                                    "_other": "ZodLazy"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "callee": {
+                        "_optional": {
+                          "_string": [
+                            "min"
+                          ]
+                        }
+                      },
                       "confidence": {
                         "_optional": {
                           "_number": [
                             "max",
                             "min"
                           ]
+                        }
+                      },
+                      "declaredBy": {
+                        "_optional": {
+                          "_array": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
                         }
                       },
                       "dependency": {
@@ -849,9 +1166,33 @@
                           }
                         }
                       },
+                      "env": {
+                        "_optional": "_string"
+                      },
                       "evidence": {
                         "_optional": {
                           "_object": {
+                            "agentActions": {
+                              "_optional": {
+                                "_array": {
+                                  "_object": {
+                                    "action": {
+                                      "_enum": [
+                                        "edited",
+                                        "read",
+                                        "wrote"
+                                      ]
+                                    },
+                                    "count": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
+                            },
                             "approximate": {
                               "_optional": "_boolean"
                             },
@@ -891,6 +1232,11 @@
                             },
                             "specifier": {
                               "_optional": "_string"
+                            },
+                            "specifiers": {
+                              "_optional": {
+                                "_array": "_string"
+                              }
                             }
                           }
                         }
@@ -1017,7 +1363,8 @@
                           "INHERITS",
                           "PUBLISHES_TO",
                           "REFERENCES",
-                          "RUNS_ON"
+                          "RUNS_ON",
+                          "TOUCHED"
                         ]
                       }
                     }
@@ -1121,7 +1468,8 @@
                         "INHERITS",
                         "PUBLISHES_TO",
                         "REFERENCES",
-                        "RUNS_ON"
+                        "RUNS_ON",
+                        "TOUCHED"
                       ]
                     }
                   },
@@ -1204,12 +1552,60 @@
                             ]
                           }
                         },
+                        "callOptions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "file": {
+                                  "_optional": "_string"
+                                },
+                                "line": {
+                                  "_optional": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  }
+                                },
+                                "readable": "_boolean",
+                                "unresolvedUse": {
+                                  "_optional": {
+                                    "_literal": true
+                                  }
+                                },
+                                "values": {
+                                  "_optional": {
+                                    "_record": {
+                                      "_other": "ZodLazy"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "callee": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
                         "confidence": {
                           "_optional": {
                             "_number": [
                               "max",
                               "min"
                             ]
+                          }
+                        },
+                        "declaredBy": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "dependency": {
@@ -1228,9 +1624,33 @@
                             }
                           }
                         },
+                        "env": {
+                          "_optional": "_string"
+                        },
                         "evidence": {
                           "_optional": {
                             "_object": {
+                              "agentActions": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "action": {
+                                        "_enum": [
+                                          "edited",
+                                          "read",
+                                          "wrote"
+                                        ]
+                                      },
+                                      "count": {
+                                        "_number": [
+                                          "int",
+                                          "min"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              },
                               "approximate": {
                                 "_optional": "_boolean"
                               },
@@ -1270,6 +1690,11 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
+                              },
+                              "specifiers": {
+                                "_optional": {
+                                  "_array": "_string"
+                                }
                               }
                             }
                           }
@@ -1396,7 +1821,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         }
                       }
@@ -1555,6 +1981,39 @@
           ]
         }
       },
+      "ref": {
+        "_optional": {
+          "_object": {
+            "extractionErrors": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "hiddenRuntimeEdges": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "key": {
+              "_string": [
+                "regex"
+              ]
+            },
+            "skippedFiles": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "totalAffected": {
         "_number": [
           "int",
@@ -1592,7 +2051,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -1607,12 +2067,60 @@
                       ]
                     }
                   },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
                         "max",
                         "min"
                       ]
+                    }
+                  },
+                  "declaredBy": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "dependency": {
@@ -1631,9 +2139,33 @@
                       }
                     }
                   },
+                  "env": {
+                    "_optional": "_string"
+                  },
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -1673,6 +2205,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -1799,7 +2336,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -1819,12 +2357,60 @@
                       ]
                     }
                   },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
                         "max",
                         "min"
                       ]
+                    }
+                  },
+                  "declaredBy": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "dependency": {
@@ -1843,9 +2429,33 @@
                       }
                     }
                   },
+                  "env": {
+                    "_optional": "_string"
+                  },
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -1885,6 +2495,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -2011,7 +2626,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -2051,7 +2667,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -2066,12 +2683,60 @@
                       ]
                     }
                   },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
                         "max",
                         "min"
                       ]
+                    }
+                  },
+                  "declaredBy": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "dependency": {
@@ -2090,9 +2755,33 @@
                       }
                     }
                   },
+                  "env": {
+                    "_optional": "_string"
+                  },
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -2132,6 +2821,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -2258,7 +2952,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -2339,12 +3034,60 @@
                     ]
                   }
                 },
+                "callOptions": {
+                  "_optional": {
+                    "_array": {
+                      "_object": {
+                        "file": {
+                          "_optional": "_string"
+                        },
+                        "line": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "readable": "_boolean",
+                        "unresolvedUse": {
+                          "_optional": {
+                            "_literal": true
+                          }
+                        },
+                        "values": {
+                          "_optional": {
+                            "_record": {
+                              "_other": "ZodLazy"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "callee": {
+                  "_optional": {
+                    "_string": [
+                      "min"
+                    ]
+                  }
+                },
                 "confidence": {
                   "_optional": {
                     "_number": [
                       "max",
                       "min"
                     ]
+                  }
+                },
+                "declaredBy": {
+                  "_optional": {
+                    "_array": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
                   }
                 },
                 "dependency": {
@@ -2363,9 +3106,33 @@
                     }
                   }
                 },
+                "env": {
+                  "_optional": "_string"
+                },
                 "evidence": {
                   "_optional": {
                     "_object": {
+                      "agentActions": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "action": {
+                                "_enum": [
+                                  "edited",
+                                  "read",
+                                  "wrote"
+                                ]
+                              },
+                              "count": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
                       "approximate": {
                         "_optional": "_boolean"
                       },
@@ -2405,6 +3172,11 @@
                       },
                       "specifier": {
                         "_optional": "_string"
+                      },
+                      "specifiers": {
+                        "_optional": {
+                          "_array": "_string"
+                        }
                       }
                     }
                   }
@@ -2531,7 +3303,8 @@
                     "INHERITS",
                     "PUBLISHES_TO",
                     "REFERENCES",
-                    "RUNS_ON"
+                    "RUNS_ON",
+                    "TOUCHED"
                   ]
                 }
               }
@@ -2635,7 +3408,8 @@
                   "INHERITS",
                   "PUBLISHES_TO",
                   "REFERENCES",
-                  "RUNS_ON"
+                  "RUNS_ON",
+                  "TOUCHED"
                 ]
               }
             },
@@ -2718,12 +3492,60 @@
                       ]
                     }
                   },
+                  "callOptions": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "file": {
+                            "_optional": "_string"
+                          },
+                          "line": {
+                            "_optional": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          },
+                          "readable": "_boolean",
+                          "unresolvedUse": {
+                            "_optional": {
+                              "_literal": true
+                            }
+                          },
+                          "values": {
+                            "_optional": {
+                              "_record": {
+                                "_other": "ZodLazy"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "callee": {
+                    "_optional": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
+                  },
                   "confidence": {
                     "_optional": {
                       "_number": [
                         "max",
                         "min"
                       ]
+                    }
+                  },
+                  "declaredBy": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "dependency": {
@@ -2742,9 +3564,33 @@
                       }
                     }
                   },
+                  "env": {
+                    "_optional": "_string"
+                  },
                   "evidence": {
                     "_optional": {
                       "_object": {
+                        "agentActions": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "action": {
+                                  "_enum": [
+                                    "edited",
+                                    "read",
+                                    "wrote"
+                                  ]
+                                },
+                                "count": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
                         "approximate": {
                           "_optional": "_boolean"
                         },
@@ -2784,6 +3630,11 @@
                         },
                         "specifier": {
                           "_optional": "_string"
+                        },
+                        "specifiers": {
+                          "_optional": {
+                            "_array": "_string"
+                          }
                         }
                       }
                     }
@@ -2910,7 +3761,8 @@
                       "INHERITS",
                       "PUBLISHES_TO",
                       "REFERENCES",
-                      "RUNS_ON"
+                      "RUNS_ON",
+                      "TOUCHED"
                     ]
                   }
                 }
@@ -3073,7 +3925,8 @@
       "INHERITS",
       "PUBLISHES_TO",
       "REFERENCES",
-      "RUNS_ON"
+      "RUNS_ON",
+      "TOUCHED"
     ]
   },
   "ErrorEventSchema": {
@@ -3101,6 +3954,9 @@
             ]
           }
         }
+      },
+      "env": {
+        "_optional": "_string"
       },
       "errorMessage": "_string",
       "errorType": {
@@ -3162,12 +4018,60 @@
           ]
         }
       },
+      "callOptions": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "file": {
+                "_optional": "_string"
+              },
+              "line": {
+                "_optional": {
+                  "_number": [
+                    "int",
+                    "min"
+                  ]
+                }
+              },
+              "readable": "_boolean",
+              "unresolvedUse": {
+                "_optional": {
+                  "_literal": true
+                }
+              },
+              "values": {
+                "_optional": {
+                  "_record": {
+                    "_other": "ZodLazy"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "callee": {
+        "_optional": {
+          "_string": [
+            "min"
+          ]
+        }
+      },
       "confidence": {
         "_optional": {
           "_number": [
             "max",
             "min"
           ]
+        }
+      },
+      "declaredBy": {
+        "_optional": {
+          "_array": {
+            "_string": [
+              "min"
+            ]
+          }
         }
       },
       "dependency": {
@@ -3186,9 +4090,33 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "evidence": {
         "_optional": {
           "_object": {
+            "agentActions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "action": {
+                      "_enum": [
+                        "edited",
+                        "read",
+                        "wrote"
+                      ]
+                    },
+                    "count": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
             "approximate": {
               "_optional": "_boolean"
             },
@@ -3228,6 +4156,11 @@
             },
             "specifier": {
               "_optional": "_string"
+            },
+            "specifiers": {
+              "_optional": {
+                "_array": "_string"
+              }
             }
           }
         }
@@ -3354,7 +4287,8 @@
           "INHERITS",
           "PUBLISHES_TO",
           "REFERENCES",
-          "RUNS_ON"
+          "RUNS_ON",
+          "TOUCHED"
         ]
       }
     }
@@ -3372,6 +4306,15 @@
             },
             "dbConnectionTarget": {
               "_optional": "_string"
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
             },
             "declaredImage": {
               "_optional": "_string"
@@ -3573,6 +4516,15 @@
                 }
               }
             },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3599,6 +4551,15 @@
         },
         "ConfigNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "fileType": "_string",
             "id": "_string",
             "name": "_string",
@@ -3643,6 +4604,15 @@
                       }
                     }
                   }
+                }
+              }
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
                 }
               }
             },
@@ -3765,6 +4735,15 @@
         },
         "FrontierNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "firstObserved": {
               "_optional": {
                 "_string": [
@@ -3789,6 +4768,15 @@
         },
         "FileNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3823,6 +4811,15 @@
         },
         "RouteNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3846,7 +4843,9 @@
             },
             "method": "_string",
             "name": "_string",
-            "path": "_string",
+            "path": {
+              "_optional": "_string"
+            },
             "pathTemplate": "_string",
             "service": "_string",
             "type": {
@@ -3856,6 +4855,15 @@
         },
         "GraphQLOperationNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3888,6 +4896,15 @@
         },
         "GrpcMethodNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3923,6 +4940,15 @@
         "WebSocketChannelNode": {
           "_object": {
             "channel": "_string",
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -3953,6 +4979,15 @@
         },
         "SymbolNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -4015,6 +5050,15 @@
         },
         "ServerActionNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -4047,6 +5091,15 @@
         },
         "DependencyNode": {
           "_object": {
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -4064,6 +5117,59 @@
               "_literal": "DependencyNode"
             },
             "version": "_string"
+          }
+        },
+        "AgentSessionNode": {
+          "_object": {
+            "agent": {
+              "_enum": [
+                "claude-code",
+                "codex",
+                "mcp"
+              ]
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
+            "endedAt": {
+              "_optional": "_string"
+            },
+            "gitBranch": {
+              "_optional": "_string"
+            },
+            "id": "_string",
+            "messageCount": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "sessionId": "_string",
+            "startedAt": {
+              "_optional": "_string"
+            },
+            "title": {
+              "_optional": "_string"
+            },
+            "touchesOutsideGraph": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "type": {
+              "_literal": "AgentSessionNode"
+            }
           }
         }
       }
@@ -4638,6 +5744,39 @@
           }
         }
       },
+      "ref": {
+        "_optional": {
+          "_object": {
+            "extractionErrors": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "hiddenRuntimeEdges": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "key": {
+              "_string": [
+                "regex"
+              ]
+            },
+            "skippedFiles": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "rootCause": {
         "_nullable": {
           "_object": {
@@ -4704,6 +5843,7 @@
   },
   "NodeTypeSchema": {
     "_enum": [
+      "AgentSessionNode",
       "ConfigNode",
       "DatabaseNode",
       "DependencyNode",
@@ -4766,11 +5906,13 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         },
                         "fromNodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -4788,6 +5930,7 @@
                         },
                         "toNodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -4840,7 +5983,8 @@
                             "INHERITS",
                             "PUBLISHES_TO",
                             "REFERENCES",
-                            "RUNS_ON"
+                            "RUNS_ON",
+                            "TOUCHED"
                           ]
                         },
                         "required": {
@@ -4882,6 +6026,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -4920,6 +6065,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -4948,6 +6094,7 @@
                         },
                         "nodeType": {
                           "_enum": [
+                            "AgentSessionNode",
                             "ConfigNode",
                             "DatabaseNode",
                             "DependencyNode",
@@ -4995,6 +6142,9 @@
   },
   "PolicyViolationSchema": {
     "_object": {
+      "env": {
+        "_optional": "_string"
+      },
       "id": {
         "_string": [
           "min"
@@ -5189,6 +6339,39 @@
       "fixRecommendation": {
         "_optional": "_string"
       },
+      "ref": {
+        "_optional": {
+          "_object": {
+            "extractionErrors": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "hiddenRuntimeEdges": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "key": {
+              "_string": [
+                "regex"
+              ]
+            },
+            "skippedFiles": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "rootCauseNode": "_string",
       "rootCauseReason": "_string",
       "traversalPath": {
@@ -5220,7 +6403,8 @@
                 "INHERITS",
                 "PUBLISHES_TO",
                 "REFERENCES",
-                "RUNS_ON"
+                "RUNS_ON",
+                "TOUCHED"
               ]
             },
             "nodeId": "_string",
@@ -5243,6 +6427,39 @@
         ]
       },
       "origin": "_string",
+      "ref": {
+        "_optional": {
+          "_object": {
+            "extractionErrors": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            },
+            "hiddenRuntimeEdges": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "key": {
+              "_string": [
+                "regex"
+              ]
+            },
+            "skippedFiles": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "total": {
         "_number": [
           "int",

@@ -20,6 +20,7 @@ const WEBSOCKET_CHANNEL_PREFIX = 'ws:'
 const SYMBOL_PREFIX = 'symbol:'
 const SERVER_ACTION_PREFIX = 'action:'
 const DEPENDENCY_PREFIX = 'dep:'
+const AGENT_SESSION_PREFIX = 'session:'
 
 // ServiceNode id: `service:<name>` for env-unknown nodes (the default,
 // produced by static extraction or by ingest when the span carries no env
@@ -34,7 +35,21 @@ const DEPENDENCY_PREFIX = 'dep:'
 // The env discriminator is ADR-074 §2. `env === 'unknown'` is the honest
 // "no signal" sentinel; emitting it as the env-less wire format keeps
 // pre-v0.3.9 snapshots byte-stable on disk.
-const ENV_UNKNOWN = 'unknown'
+export const ENV_UNKNOWN = 'unknown'
+
+// The environment value as NEAT keeps it (ADR-280 decision 9): trimmed and
+// lower-cased, nothing else rewritten, so `Prod` and `prod` are one environment
+// and `prod` and `production` are two. A value that is empty after trimming, or
+// that holds a character an id cannot carry, is `unknown`. The environment rides
+// in service ids and runtime edge ids, so it is held to a plain token: a letter or
+// digit first, then letters, digits, `.`, `_` or `-`, at most 64 characters.
+const ENV_TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+export function normalizeEnv(raw: string | undefined | null): string {
+  if (typeof raw !== 'string') return ENV_UNKNOWN
+  const v = raw.trim().toLowerCase()
+  return ENV_TOKEN.test(v) ? v : ENV_UNKNOWN
+}
 
 export function serviceId(name: string, env?: string): string {
   if (env === undefined || env === ENV_UNKNOWN) return `${SERVICE_PREFIX}${name}`
@@ -53,14 +68,36 @@ export function parseServiceId(id: string): { name: string; env: string } | null
   return { name: rest.slice(0, colon), env: rest.slice(colon + 1) }
 }
 
-// DatabaseNode id: `database:<host>`. Port is intentionally excluded; two DBs
-// on the same host different ports collide. See ADR-028 §6 for deferral.
-export function databaseId(host: string): string {
+// DatabaseNode id: `database:<engine>:<host>` (ADR-276). The engine is in the id
+// so two datastores on one host (Postgres and Redis on 127.0.0.1, the common
+// localhost / sidecar shape) stay two nodes. The engine goes first so an IPv6
+// host's colons sit at the tail and the id parses on its first colon. Port is
+// still excluded: static config often names only a host while a span carries
+// `server.port`, and an id the two sides can't both compute never fuses. Two
+// same-engine databases on one host at different ports therefore still share a
+// node (ADR-028 §6). Callers pass the canonical engine (`canonicalEngine` in
+// core's compat.ts), so static and observed agree on its spelling.
+export function databaseId(engine: string, host: string): string {
+  return `${DATABASE_PREFIX}${engine}:${host}`
+}
+
+// The host-only DatabaseNode id every snapshot before v9 carries. Used only by
+// the v8 → v9 snapshot migration to recognise a node to re-key; nothing mints it.
+export function legacyDatabaseId(host: string): string {
   return `${DATABASE_PREFIX}${host}`
 }
 
-export function parseDatabaseId(id: string): string | null {
-  return id.startsWith(DATABASE_PREFIX) ? id.slice(DATABASE_PREFIX.length) : null
+// Parse a networked DatabaseNode id into (engine, host). Returns null for any
+// other id, including a service-local one (`database:<service>/<name>`, which
+// carries no colon) and a pre-ADR-276 `database:<host>`.
+export function parseDatabaseId(id: string): { engine: string; host: string } | null {
+  if (!id.startsWith(DATABASE_PREFIX)) return null
+  const rest = id.slice(DATABASE_PREFIX.length)
+  const colon = rest.indexOf(':')
+  if (colon <= 0 || colon === rest.length - 1) return null
+  const engine = rest.slice(0, colon)
+  if (!/^[a-z0-9_-]+$/i.test(engine)) return null
+  return { engine, host: rest.slice(colon + 1) }
 }
 
 // In-process / embedded DatabaseNode id: `database:<service>/<name>`. An
@@ -403,12 +440,29 @@ export function extractedEdgeId(source: string, target: string, type: string): s
   return `${type}:${source}${EDGE_ARROW}${target}`
 }
 
-export function observedEdgeId(source: string, target: string, type: string): string {
-  return `${type}:OBSERVED:${source}${EDGE_ARROW}${target}`
+// An EXTRACTED CALLS edge that names its callee (GraphEdge.callee, ADR-290): the
+// callee follows the plain id after `#`, one edge per (caller, callee).
+export function calleeEdgeId(source: string, target: string, callee: string): string {
+  return `${extractedEdgeId(source, target, 'CALLS')}#${callee}`
 }
 
-export function inferredEdgeId(source: string, target: string, type: string): string {
-  return `${type}:INFERRED:${source}${EDGE_ARROW}${target}`
+// Runtime evidence carries its environment, and its id includes it (ADR-280
+// decision 2), so one call site holds a separate edge per environment and
+// counters never merge across environments. `unknown` keeps the env-less wire
+// format, the same convention `serviceId` uses: an edge id minted before ADR-280
+// is the `unknown` edge's id unchanged, and a project with no environment label
+// sees no id change at all.
+function runtimeSegment(prov: 'OBSERVED' | 'INFERRED', env: string | undefined): string {
+  const e = normalizeEnv(env)
+  return e === ENV_UNKNOWN ? prov : `${prov}@${e}`
+}
+
+export function observedEdgeId(source: string, target: string, type: string, env?: string): string {
+  return `${type}:${runtimeSegment('OBSERVED', env)}:${source}${EDGE_ARROW}${target}`
+}
+
+export function inferredEdgeId(source: string, target: string, type: string, env?: string): string {
+  return `${type}:${runtimeSegment('INFERRED', env)}:${source}${EDGE_ARROW}${target}`
 }
 
 // FRONTIER edge id (ADR-094 / ADR-226): a staged surface — a placeholder for an
@@ -433,6 +487,9 @@ export function parseEdgeId(id: string): {
   provenance: 'EXTRACTED' | 'OBSERVED' | 'INFERRED' | 'FRONTIER'
   source: string
   target: string
+  // The environment an OBSERVED or INFERRED id names (ADR-280); `unknown` for
+  // the env-less form and for every other provenance.
+  env: string
 } | null {
   const arrowIdx = id.lastIndexOf(EDGE_ARROW)
   if (arrowIdx === -1) return null
@@ -445,6 +502,8 @@ export function parseEdgeId(id: string): {
   //   `${type}:OBSERVED:${source}`    → OBSERVED
   //   `${type}:INFERRED:${source}`    → INFERRED
   //   `${type}:FRONTIER:${source}`    → FRONTIER (ADR-226, a staged surface)
+  //   `${type}:OBSERVED@${env}:${source}` / `${type}:INFERRED@${env}:${source}`
+  //                                   → runtime evidence in a named environment (ADR-280)
   const firstColon = left.indexOf(':')
   if (firstColon === -1) return null
   const type = left.slice(0, firstColon)
@@ -452,10 +511,17 @@ export function parseEdgeId(id: string): {
 
   for (const prov of ['OBSERVED', 'INFERRED', 'FRONTIER'] as const) {
     if (rest.startsWith(`${prov}:`)) {
-      return { type, provenance: prov, source: rest.slice(prov.length + 1), target }
+      return { type, provenance: prov, source: rest.slice(prov.length + 1), target, env: ENV_UNKNOWN }
+    }
+    if (prov !== 'FRONTIER' && rest.startsWith(`${prov}@`)) {
+      const colon = rest.indexOf(':', prov.length + 1)
+      if (colon === -1) return null
+      const env = rest.slice(prov.length + 1, colon)
+      if (normalizeEnv(env) !== env || env === ENV_UNKNOWN) return null
+      return { type, provenance: prov, source: rest.slice(colon + 1), target, env }
     }
   }
-  return { type, provenance: 'EXTRACTED', source: rest, target }
+  return { type, provenance: 'EXTRACTED', source: rest, target, env: ENV_UNKNOWN }
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -566,6 +632,34 @@ export function parseDependencySymbolId(id: string): {
 
 export function isDependencySymbolId(id: string): boolean {
   return parseDependencySymbolId(id) !== null
+}
+
+// AgentSessionNode id: `session:<agent>:<sessionId>` (ADR-287,
+// docs/contracts/agent-sessions.md). `agent` is the producing agent (one of
+// `claude-code`, `codex`, `mcp`) and carries no colon, so the id splits on the
+// first colon after the prefix; `sessionId` is the agent's own id for the
+// session (a UUID for Claude Code and Codex; agent-supplied over MCP) and may
+// itself contain colons, which the first-colon split preserves.
+export function agentSessionId(agent: string, sessionId: string): string {
+  return `${AGENT_SESSION_PREFIX}${agent}:${sessionId}`
+}
+
+// Parse an agent-session id into its (agent, sessionId) tuple. Returns null when
+// the input isn't an agent-session id.
+export function parseAgentSessionId(id: string): { agent: string; sessionId: string } | null {
+  if (!id.startsWith(AGENT_SESSION_PREFIX)) return null
+  const rest = id.slice(AGENT_SESSION_PREFIX.length)
+  const colon = rest.indexOf(':')
+  if (colon <= 0 || colon === rest.length - 1) return null
+  return { agent: rest.slice(0, colon), sessionId: rest.slice(colon + 1) }
+}
+
+// True for a node in the agent-session layer (ADR-287): an AgentSessionNode.
+// First-party queries skip these nodes and every edge that touches one, exactly
+// as they skip the dependency layer, so adding the layer leaves their answers
+// unchanged.
+export function isAgentSessionNodeId(id: string): boolean {
+  return id.startsWith(AGENT_SESSION_PREFIX)
 }
 
 // True for a node in the dependency layer (ADR-274): a DependencyNode, or a

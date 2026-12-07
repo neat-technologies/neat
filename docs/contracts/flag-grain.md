@@ -112,6 +112,8 @@ Computed, never stored, in `divergences.ts`, over every `flag-store` InfraNode. 
 - Policies on flags.
 - Per-SDK call recognizers.
 - YAML flag files and flags embedded in a manifest's ConfigMap.
+
+  On main, flags committed in a ConfigMap are read, as §2 describes (`configMapFlagsFromYaml`, `packages/core/src/extract/flags.ts:113`).
 - Providers other than flagd. The node, grain and divergence are provider-neutral; a provider adds a `compat.json` entry and a reader.
 - Writing flags, and evaluating targeting.
 

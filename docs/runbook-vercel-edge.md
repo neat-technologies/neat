@@ -1,4 +1,4 @@
-# Runbook — deploy-and-observe: Vercel edge-runtime tracing (ADR-126)
+# Runbook, deploy-and-observe: Vercel edge-runtime tracing (ADR-126)
 
 Next.js apps on Vercel run two runtimes. Node-runtime routes get the standard
 `@opentelemetry/sdk-node` init (`instrumentation.node.ts`); edge-runtime routes and
@@ -6,7 +6,7 @@ middleware run in a V8 isolate where the Node SDK cannot execute at all, so NEAT
 instruments them through `@vercel/otel`'s `registerOTel()` in a generated
 `instrumentation.edge.ts` (ADR-126, [framework-installers §7](contracts/framework-installers.md)).
 This runbook is how you confirm, against a **real Vercel deployment**, that
-edge-runtime spans actually reach a NEAT daemon and mint `OBSERVED` edges — the
+edge-runtime spans actually reach a NEAT daemon and mint `OBSERVED` edges, the
 half of a Vercel app that is dark by default.
 
 Everything up to "Deploy to Vercel" you can do on a laptop. The deploy-and-observe
@@ -19,13 +19,13 @@ network.
 three-file instrumentation shape at the package root (or under `src/` for
 `create-next-app --src-dir` layouts):
 
-- `instrumentation.ts` — the runtime gate. Next calls its `register()` once per
+- `instrumentation.ts`: the runtime gate. Next calls its `register()` once per
   runtime it boots; it dispatches on `process.env.NEXT_RUNTIME`:
   `'nodejs'` → `await import('./instrumentation.node')`,
   `'edge'` → `await import('./instrumentation.edge')`.
-- `instrumentation.node.ts` — `@opentelemetry/sdk-node`, endpoint resolved from
+- `instrumentation.node.ts`: `@opentelemetry/sdk-node`, endpoint resolved from
   `neat-out/daemon.json` at boot (ADR-096).
-- `instrumentation.edge.ts` — `registerOTel()` from `@vercel/otel`, wired to the
+- `instrumentation.edge.ts`: `registerOTel()` from `@vercel/otel`, wired to the
   **same** OTLP endpoint / protocol / bearer the Node file uses.
 
 It also adds `@vercel/otel` to `package.json` `dependencies` (the one named
@@ -47,24 +47,23 @@ registerOTel({ serviceName: process.env.OTEL_SERVICE_NAME })
 ```
 
 Why these four env lines and not a daemon.json walk like the Node file: the Edge
-runtime forbids `node:fs`/`node:net`, so there is no filesystem probe to run —
-the endpoint must arrive as an environment variable. `@vercel/otel@^2.x` reads
+runtime forbids `node:fs`/`node:net`, so there is no filesystem probe to run, the endpoint must arrive as an environment variable. `@vercel/otel@^2.x` reads
 all four at `registerOTel()` time: it builds its OTLP exporter URL from
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, its wire format from
 `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json` → the JSON exporter NEAT's receiver
 validates hardest), and its auth header from `OTEL_EXPORTER_OTLP_HEADERS`. This
-is the identical OTLP surface the Node installer wires — one receiver, one wire
+is the identical OTLP surface the Node installer wires, one receiver, one wire
 format, one token.
 
 ## Prerequisites
 
 - A Next.js app with at least one edge-runtime surface: a `middleware.ts` (always
   edge) and/or a route/handler declaring `export const runtime = 'edge'`. Middleware
-  alone is enough — it is the most common edge surface and runs on every matched
+  alone is enough, it is the most common edge surface and runs on every matched
   request.
 - A Vercel account and the `vercel` CLI (`npm i -g vercel`), or a connected Git repo.
 - A NEAT daemon reachable from Vercel's network. `localhost` is **not** reachable
-  from a deployed isolate (see Troubleshooting) — you need a public/tunneled OTLP
+  from a deployed isolate (see Troubleshooting), you need a public/tunneled OTLP
   endpoint. For a quick loop, a tunnel (`cloudflared tunnel --url http://localhost:4318`,
   `ngrok http 4318`) in front of a local `neat` daemon works; for anything durable,
   run the daemon on a host with a routable address.
@@ -85,7 +84,7 @@ grep -q "registerOTel" instrumentation.edge.ts && echo "edge OK"
 grep '"@vercel/otel"' package.json  # dep added
 ```
 
-Sanity checks — the edge file must **not** carry any Node-only surface (Next's
+Sanity checks, the edge file must **not** carry any Node-only surface (Next's
 edge bundler rejects `node:fs`, and it would defeat the point):
 
 ```bash
@@ -94,7 +93,7 @@ grep -n "node:fs\|neat-out\|NodeSDK\|BatchSpanProcessor" instrumentation.edge.ts
   || echo "edge file is clean"
 ```
 
-Then sync the lockfile (NEAT never touches lockfiles — that is yours):
+Then sync the lockfile (NEAT never touches lockfiles, that is yours):
 
 ```bash
 npm install                          # pulls @vercel/otel + the OTel deps
@@ -102,7 +101,7 @@ npm run build                        # confirm the edge bundle compiles
 ```
 
 If `npm run build` fails complaining that an edge file imports a Node API, the
-failure is in your own edge routes, not the generated file — the generated file
+failure is in your own edge routes, not the generated file, the generated file
 imports only `@vercel/otel`, which ships an `edge-light` build Next selects
 automatically.
 
@@ -153,7 +152,7 @@ for i in $(seq 1 20); do curl -s -o /dev/null "https://<your-app>.vercel.app/api
 
 Each edge invocation is a short-lived isolate. `@vercel/otel` flushes its spans
 per-invocation by holding the invocation open with `waitUntil` until the root
-span ends and the batch is exported — this is exactly why the generated file uses
+span ends and the batch is exported, this is exactly why the generated file uses
 `registerOTel()` and not a raw `BatchSpanProcessor` (whose timer-based flush loses
 spans when the isolate is torn down mid-interval). You do not need to add any
 flush code.
@@ -175,7 +174,7 @@ neat query 'observed edges where service = "<service-name>"'   # or via the REST
 Success looks like: the service node exists, and edges you know only the edge
 runtime exercises (middleware → downstream fetch, an edge route → an upstream API)
 carry `OBSERVED` provenance with a recent `lastObserved`. That is the whole point
-of ADR-126 — the edge half of the app is no longer dark.
+of ADR-126, the edge half of the app is no longer dark.
 
 If you also have Node-runtime routes, drive those too and confirm **both**
 runtimes report: Node routes via `instrumentation.node.ts`, edge routes/middleware
@@ -185,14 +184,14 @@ via `instrumentation.edge.ts`. Two runtimes, one service node, one receiver.
 
 The generated files are removable. On a **partial apply failure**, the installer
 writes `neat-rollback.patch` at the package root listing every file it restored or
-removed (including `instrumentation.edge.ts`) — the apply is transactional, so a
+removed (including `instrumentation.edge.ts`), the apply is transactional, so a
 failure never leaves a half-instrumented tree.
 
 To back the instrumentation out by hand, delete the three `instrumentation*.ts`
 files, drop `@vercel/otel` and the three `@opentelemetry/*` deps from
 `package.json`, and re-run your package manager's install. Deleting only
 `instrumentation.edge.ts` and re-running `neat init --apply` regenerates exactly
-that file (the deps and the Node pair are left alone) — the apply is idempotent
+that file (the deps and the Node pair are left alone), the apply is idempotent
 and file-presence-driven.
 
 ## Troubleshooting
@@ -205,14 +204,13 @@ network-reachable `…/v1/traces` URL and that you redeployed after setting it
 (env changes need a new deployment).
 
 **Nothing exports at all, from either runtime.** Turn on `@vercel/otel`'s diag
-logging with `OTEL_LOG_LEVEL=debug` (Vercel env) and read the function logs —
-`registerOTel` logs its chosen exporter, protocol, and header names at startup.
+logging with `OTEL_LOG_LEVEL=debug` (Vercel env) and read the function logs, `registerOTel` logs its chosen exporter, protocol, and header names at startup.
 
 **Edge spans go to Vercel's collector, not NEAT.** `@vercel/otel` has two
 higher-precedence paths that *bypass* the env-configured OTLP exporter:
 - If the deployment has **Vercel trace drains** configured (an OTel Collector
   integration on the project), `@vercel/otel` routes to the drain and skips the
-  automatic env exporter. This is by design — and it is exactly the push-shaped
+  automatic env exporter. This is by design, and it is exactly the push-shaped
   path the (out-of-scope) Vercel Drains connector would receive. The env-based
   edge installer and a Vercel drain are mutually exclusive; pick one.
 - If Vercel sets `VERCEL_OTEL_ENDPOINTS` (its internal collector), the same
@@ -221,13 +219,13 @@ higher-precedence paths that *bypass* the env-configured OTLP exporter:
   Vercel trace drain configured.
 
 **`tsc` in the host project complains about `@vercel/otel` types.** Run
-`npm install` first — the dep is added to `package.json` but the lockfile and
+`npm install` first, the dep is added to `package.json` but the lockfile and
 `node_modules` are yours to sync (NEAT never writes lockfiles).
 
-**Verifying without a live deploy.** The complete wire path — which env vars
+**Verifying without a live deploy.** The complete wire path, which env vars
 `@vercel/otel@2.1.3` reads, that `http/json` selects its JSON exporter, that
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` becomes the exporter URL verbatim, and that
-`waitUntil` drives per-invocation flush — is asserted against the generated file
+`waitUntil` drives per-invocation flush, is asserted against the generated file
 in the `§7 Next.js edge-runtime branch (ADR-126)` suite in
 `packages/core/test/audits/contracts.test.ts`. Those lock the contract this
 runbook exercises live.

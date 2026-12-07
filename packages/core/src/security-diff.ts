@@ -8,7 +8,10 @@ import { inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './adv
 import type { InventoryItem } from './advisories/index.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
-import { buildSecurityCards, rankSecurityCards, reconcileDepFixActions } from './security-card.js'
+import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
+import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
+import { loadMatchedDependencyCode } from './dependency-code-loop.js'
+import { setCheckoutSubdir } from './extract/scan-guard.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -95,6 +98,9 @@ export interface ScanDiffOptions {
   now?: () => number
   // Only this service (its name or its node id).
   service?: string
+  // Load matched dependency code into each side's graph before its cards are
+  // built (security-scan.ts). scanDiffLocal passes it for its scratch graphs.
+  loadDependencyCode?: LoadDependencyCode
 }
 
 function serviceName(graph: NeatGraph, service: string): string {
@@ -116,7 +122,10 @@ export async function scanDiffGraphs(
   const invA = inventoryFromGraph(after)
   const union = new Map<string, InventoryItem>()
   for (const i of [...invB, ...invA]) union.set(i.dependencyId, i)
-  const loaded = await loadAdvisorySnapshot([...union.values()], opts)
+  const loaded = await loadAdvisorySnapshot([...union.values()], {
+    ...opts,
+    fixDiffFor: (i) => isImportedDependency(before, i.dependencyId) || isImportedDependency(after, i.dependencyId),
+  })
   const head = {
     advisories: loaded.source,
     stale: loaded.stale,
@@ -128,14 +137,16 @@ export async function scanDiffGraphs(
     return { ...head, asOf: null, introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] } }
   }
   const snapshot = loaded.snapshot
-  const cardsOf = (graph: NeatGraph, inv: InventoryItem[]) => {
+  const cardsOf = async (graph: NeatGraph, inv: InventoryItem[]) => {
     const want = opts.service ? serviceName(graph, opts.service) : undefined
+    const matches = matchAdvisories(inv, snapshot)
+    const notInstalled = await loadMatchedCode(graph, matches, opts.loadDependencyCode, snapshot)
     // One fix target per dependency across its advisories, as scanProjectCves
     // gives it, so a diff and a scan never suggest different bumps for one package.
-    return reconcileDepFixActions(matchAdvisories(inv, snapshot).flatMap((m) => buildSecurityCards(graph, m, snapshot)), snapshot)
+    return reconcileSecurityCards(matches.flatMap((m) => buildSecurityCards(graph, m, snapshot, { notInstalled })), snapshot)
       .filter((c) => !want || c.service === want)
   }
-  return { ...head, asOf: snapshot.asOf, ...diffSecurityCards(cardsOf(before, invB), cardsOf(after, invA)) }
+  return { ...head, asOf: snapshot.asOf, ...diffSecurityCards(await cardsOf(before, invB), await cardsOf(after, invA)) }
 }
 
 const MAX_BLOB_BYTES = 2 * 1024 * 1024
@@ -183,6 +194,17 @@ export async function resolveRevision(repoRoot: string, rev: string): Promise<st
   return resolveIn(await openRepo(repoRoot), rev)
 }
 
+/**
+ * The best common ancestor of two revisions (the commit a branch forked from), or null when
+ * they share no history.
+ */
+export async function mergeBaseOf(repoRoot: string, a: string, b: string): Promise<string | null> {
+  const repo = await openRepo(repoRoot)
+  const oids = [await resolveIn(repo, a), await resolveIn(repo, b)]
+  const bases = await git.findMergeBase({ fs, gitdir: repo.gitdir, oids })
+  return bases[0] ?? null
+}
+
 async function resolveIn(repo: Repo, rev: string): Promise<string> {
   const m = /^(.*?)((?:~\d*|\^)*)$/.exec(rev.trim())!
   const name = m[1]!
@@ -206,6 +228,7 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
  * out; extraction doesn't read them.
  */
 export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+  setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
   const prefix = subdir ? `${subdir.split(path.sep).join('/')}/` : ''
@@ -255,9 +278,14 @@ export async function scanDiffLocal(
     }
     const before = makeGraph()
     const after = makeGraph()
-    await extractFromDirectory(before, baseDir, { announce: false })
-    await extractFromDirectory(after, headDir, { announce: false })
-    return await scanDiffGraphs(before, after, { base: refs.base, head: refs.head ?? 'working tree' }, opts)
+    await extractFromDirectory(before, baseDir, { announce: false, scope: 'security' })
+    await extractFromDirectory(after, headDir, { announce: false, scope: 'security' })
+    // Each side reads dependency code from its own tree. A side materialized from
+    // git carries no installed packages, so its cards say the package isn't
+    // installed rather than borrowing another tree's copy.
+    const dirOf = new Map([[before, baseDir], [after, headDir]])
+    const loadDependencyCode: LoadDependencyCode = (g, ids, callees) => loadMatchedDependencyCode(g, dirOf.get(g)!, ids, opts.env, callees)
+    return await scanDiffGraphs(before, after, { base: refs.base, head: refs.head ?? 'working tree' }, { loadDependencyCode, ...opts })
   } finally {
     await fs.rm(tmp, { recursive: true, force: true })
   }

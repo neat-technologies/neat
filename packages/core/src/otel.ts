@@ -5,6 +5,18 @@ import type { Transform } from 'node:stream'
 import Fastify, { type FastifyInstance } from 'fastify'
 import protobuf from 'protobufjs'
 import { mountBearerAuth } from './auth.js'
+import { incidentRetry, UNRESOLVED_INCIDENT_PROJECT } from './incident-retry.js'
+import {
+  reshapeGrpcRequest,
+  type OtlpAnyValue,
+  type OtlpEvent,
+  type OtlpKeyValue,
+  type OtlpTracesRequest,
+} from './otlp-wire.js'
+import { normalizeEnv } from '@neat.is/types'
+import { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
+
+export type { OtlpTracesRequest } from './otlp-wire.js'
 
 // OTLP/HTTP receiver. Listens on /v1/traces and decodes the JSON wire format
 // (collector's `otlphttp` exporter with `encoding: json`). Each span is
@@ -177,8 +189,9 @@ export type ProjectSpanHandler = (project: string, span: ParsedSpan) => void | P
 
 export interface BuildOtelReceiverOptions {
   onSpan: SpanHandler
-  // Synchronous handler for spans with statusCode === 2. The receiver awaits
-  // it before replying, so a write failure can return 500 → OTel SDK retries.
+  // Handler for spans with statusCode === 2, awaited before the reply. A failure
+  // never fails the batch (#1678): the incident is held for retry or counted as
+  // lost, and the batch is accepted.
   // Optional — wiring is expected to plumb appendErrorEvent here when error
   // durability matters; ad-hoc receivers leave it undefined.
   // See docs/contracts/otel-ingest.md §Error events.
@@ -221,44 +234,6 @@ export interface BuildOtelReceiverOptions {
   // Same shape as the REST middleware: skip the request-side check when an
   // upstream reverse proxy already authenticated.
   trustProxy?: boolean
-}
-
-interface OtlpKeyValue {
-  key: string
-  value?: OtlpAnyValue
-}
-
-interface OtlpAnyValue {
-  stringValue?: string
-  intValue?: string | number
-  doubleValue?: number
-  boolValue?: boolean
-  arrayValue?: { values?: OtlpAnyValue[] }
-  // kvlistValue / bytesValue are skipped — neither is on the demo path.
-}
-
-interface OtlpStatus {
-  code?: number
-  message?: string
-}
-
-interface OtlpEvent {
-  name?: string
-  timeUnixNano?: string
-  attributes?: OtlpKeyValue[]
-}
-
-interface OtlpSpan {
-  traceId?: string
-  spanId?: string
-  parentSpanId?: string
-  name?: string
-  kind?: number
-  startTimeUnixNano?: string
-  endTimeUnixNano?: string
-  attributes?: OtlpKeyValue[]
-  events?: OtlpEvent[]
-  status?: OtlpStatus
 }
 
 // The per-message events an RPC span carries (ADR-272): named `message`, or
@@ -319,19 +294,6 @@ function extractFlagEvaluations(events: OtlpEvent[] | undefined): FlagEvaluation
     })
   }
   return out.length > 0 ? out : undefined
-}
-
-interface OtlpScopeSpans {
-  spans?: OtlpSpan[]
-}
-
-interface OtlpResourceSpans {
-  resource?: { attributes?: OtlpKeyValue[] }
-  scopeSpans?: OtlpScopeSpans[]
-}
-
-export interface OtlpTracesRequest {
-  resourceSpans?: OtlpResourceSpans[]
 }
 
 function flattenAttribute(v: OtlpAnyValue | undefined): AttributeValue {
@@ -398,7 +360,10 @@ function pickEnv(
   for (const attrs of [spanAttrs, resourceAttrs]) {
     for (const key of [ENV_ATTR_CANONICAL, ENV_ATTR_COMPAT]) {
       const v = attrs[key]
-      if (typeof v === 'string' && v.length > 0) return v
+      // The first attribute that is set wins, normalised once here (ADR-280
+      // decision 9): a value that does not survive normalisation is `unknown`, it
+      // does not fall through to the next attribute.
+      if (typeof v === 'string' && v.length > 0) return normalizeEnv(v)
     }
   }
   return ENV_FALLBACK
@@ -420,102 +385,40 @@ function normalizeDbSystem(attrs: Record<string, AttributeValue>): string | unde
   return raw === 'mongoose' ? 'mongodb' : raw
 }
 
-// The table a SQL statement targets, for the OBSERVED table-grain edge. The
-// SQLAlchemy / dbapi instrumentation emits no dedicated table attribute (verified
-// against a live app — ADR-152); the table lives only in the `db.statement` SQL.
-// Conservative by design: the single table after FROM / INTO / UPDATE, quote- and
-// schema-stripped. A joined or multi-`FROM` (subquery) statement degrades to
-// `null` — the database-grain edge stands, and the table is never guessed.
-export function tableFromSqlStatement(sql: string): string | null {
-  if (typeof sql !== 'string' || sql.length === 0) return null
-  if (/\bjoin\b/i.test(sql)) return null
-  const froms = sql.match(/\bfrom\b/gi)
-  if (froms && froms.length > 1) return null // subquery / multi-table — degrade
-  const m = /\b(?:from|into|update)\s+(?:"?[\w$]+"?\s*\.\s*)?"?([a-zA-Z_][\w$]*)"?/i.exec(sql)
-  return m ? m[1]! : null
-}
-
-// The columns a SQL statement TOUCHES, for the OBSERVED column-grain attributes
-// (ADR-157 §2) — the column sibling of `tableFromSqlStatement` above. Production
-// statements are parameterized (values redacted to `$1`), but the column NAMES
-// are still in the text: an INSERT names its column list, an UPDATE its SET
-// targets, a SELECT its projection, and each of those plus a DELETE names the
-// columns in its WHERE predicate. Real ORM SQL is quoted and schema-qualified,
-// and SQLAlchemy projects every column as `<table>.<col> AS <table>_<col>`, so
-// the parse strips quotes and the table/schema qualifier and drops the `AS`
-// alias to recover the REAL column name, never the alias (`orders.id AS
-// orders_id` → `id`). Aggregate / function / `*` projections yield no column.
-// It degrades to `[]` on the same JOIN / multi-`FROM` (subquery) shapes
-// `tableFromSqlStatement` degrades to `null` on — there the columns belong to
-// more than one table and can't be attributed honestly. Returned names are
-// lowercased and de-duplicated; an unparseable or empty statement yields `[]`.
-// Ported verbatim from the proven column-grain spike.
-export function columnsFromSqlStatement(sql: string): string[] {
-  if (typeof sql !== 'string' || sql.length === 0) return []
-  const s = sql.replace(/\s+/g, ' ').trim()
-  if (/\bjoin\b/i.test(s)) return []
-  if ((s.match(/\bfrom\b/gi) ?? []).length > 1) return [] // subquery / multi-table — degrade
-
-  // One projected/assigned term → its bare column name, or null to skip it (an
-  // aggregate / function / wildcard, or a token that isn't a plain identifier).
-  const bare = (raw: string): string | null => {
-    let t = raw.trim().replace(/"/g, '')
-    if (/[()*]/.test(t)) return null // aggregate / func / wildcard — skip
-    t = t.split(/\s+as\s+/i)[0]!.trim() // drop "AS alias" — keep the real column
-    t = t.split('.').pop()! // drop table / schema qualifier
-    return /^[a-z_][\w$]*$/i.test(t) ? t.toLowerCase() : null
-  }
-  const isCol = (c: string | null): c is string => c !== null
-  const cols = (list: string): string[] => [...new Set(list.split(',').map(bare).filter(isCol))]
-  const whereCols = (w: string | undefined): string[] =>
-    w
-      ? [
-          ...new Set(
-            [
-              ...w.matchAll(
-                /(?:"?[\w$]+"?\.)?"?([a-z_][\w$]*)"?\s*(?:=|<|>|<=|>=|<>|!=|\bis\b|\bin\b|\blike\b)/gi,
-              ),
-            ]
-              .map((match) => match[1]!.toLowerCase())
-              .filter((c) => !/^(and|or|not|null)$/i.test(c)),
-          ),
-        ]
-      : []
-
-  let m: RegExpExecArray | null
-  if ((m = /\binsert\s+into\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s*\(([^)]*)\)/i.exec(s))) {
-    return cols(m[1]!)
-  }
-  if ((m = /\bupdate\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?\s+set\s+(.+?)(?:\bwhere\b(.+))?$/i.exec(s))) {
-    const set = m[1]!
-      .split(',')
-      .map((p) => bare(p.split('=')[0]!))
-      .filter(isCol)
-    return [...new Set([...set, ...whereCols(m[2] ?? undefined)])]
-  }
-  if ((m = /\bdelete\s+from\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?(?:\s+where\b(.+))?$/i.exec(s))) {
-    return whereCols(m[1] ?? undefined)
-  }
-  if ((m = /\bselect\s+(.+?)\s+from\s+(?:"?[\w$]+"?\.)?"?[\w$]+"?(?:\s+where\b(.+))?$/i.exec(s))) {
-    if (m[1]!.trim() === '*') return [] // SELECT * — no column list to attribute
-    return [...new Set([...cols(m[1]!), ...whereCols(m[2] ?? undefined)])]
-  }
-  return []
-}
+// The SQL-statement table/column recovery moved to identity/sql-table.ts (#1641), so
+// the static SQL-literal extractors (extract/calls/go, dbapi-python, mysql-js) and
+// this observed parser share one home. Re-exported here for the connectors and tests
+// that import it from otel; imported above for this module's own span parsing.
+export { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
 
 // The messaging destination (topic / queue / stream) a producer or consumer
 // span names. `messaging.destination.name` is the canonical semconv key
 // (SC v1.24+); `messaging.destination` is the older form some instrumentations
 // still emit. Prefer the canonical one, fall back to the legacy, and treat an
 // empty string as absent so an anonymous destination never keys a node.
+//
+// socket.io is the exception. Its instrumentation puts the namespace (`/`,
+// `/admin`) in the destination and the event in `messaging.socket.io.event_name`,
+// so read at face value every event of an app is one node. The event is what the
+// code emits and listens for, so the destination is `<namespace>#<event>`. `#`
+// can't appear in a namespace (a path), so `/#chat` never collides with a `/chat`
+// namespace. A span with no event name keeps the namespace alone.
 function messagingDestinationOf(
   attrs: Record<string, AttributeValue>,
 ): string | undefined {
+  let destination: string | undefined
   for (const key of ['messaging.destination.name', 'messaging.destination']) {
     const v = attrs[key]
-    if (typeof v === 'string' && v.length > 0) return v
+    if (typeof v === 'string' && v.length > 0) {
+      destination = v
+      break
+    }
   }
-  return undefined
+  const event = attrs['messaging.socket.io.event_name']
+  if (destination && attrs['messaging.system'] === 'socket.io' && typeof event === 'string' && event.length > 0) {
+    return `${destination}#${event}`
+  }
+  return destination
 }
 
 // True when the span's `Upgrade` request header names `websocket`. OTel HTTP
@@ -838,12 +741,10 @@ async function decodeProtobufBody(buf: Buffer): Promise<OtlpTracesRequest> {
   // → empty trace/span IDs) and enums as name strings ("SPAN_KIND_CLIENT"
   // never matches the numeric mint gate) — every http/protobuf span was
   // accepted and then silently minted nothing (#468).
-  // Dynamic import sidesteps the circular module dep with otel-grpc.ts.
   const decoded = Type.toObject(Type.decode(buf), {
     longs: String,
     enums: Number,
   }) as Record<string, unknown>
-  const { reshapeGrpcRequest } = await import('./otel-grpc.js')
   return reshapeGrpcRequest(decoded as never)
 }
 
@@ -1113,6 +1014,25 @@ export async function buildOtelReceiver(
 
   app.get('/health', async () => ({ ok: true }))
 
+  // The receiver's error-span writes, before the reply. Storing an incident is
+  // not a precondition for accepting the batch (ruled by Deniz 2026-11-15, #1678):
+  // the writer holds a sink failure for retry itself, and anything else that stops
+  // one incident is counted as lost. Either way the whole batch is enqueued.
+  const writeErrorSpans = async (
+    spans: ParsedSpan[],
+    write: (span: ParsedSpan) => Promise<void>,
+    project = UNRESOLVED_INCIDENT_PROJECT,
+  ): Promise<void> => {
+    for (const span of spans) {
+      if (span.statusCode !== 2) continue
+      try {
+        await write(span)
+      } catch (err) {
+        incidentRetry.lost(project, err)
+      }
+    }
+  }
+
   app.post('/v1/traces', async (req, reply) => {
     // Legacy global endpoint. Spans land here when an OTel exporter hasn't
     // migrated to the project-scoped URL yet (issue #367); the daemon still
@@ -1125,17 +1045,7 @@ export async function buildOtelReceiver(
     }
     const spans = parseOtlpRequest(result.body)
     for (const s of spans) warnLegacyEndpoint(s.service)
-    if (opts.onErrorSpanSync) {
-      try {
-        for (const span of spans) {
-          if (span.statusCode === 2) await opts.onErrorSpanSync(span)
-        }
-      } catch (err) {
-        return reply.code(500).send({
-          error: `error-event write failed: ${(err as Error).message}`,
-        })
-      }
-    }
+    if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync)
     enqueue(spans)
     // #881 — the routing decision runs off the queue (above), so by reply time
     // we don't yet know a span will be dropped. Ask the pure classifier now:
@@ -1170,27 +1080,9 @@ export async function buildOtelReceiver(
       return reply.code(result.code).send({ error: result.error })
     }
     const spans = parseOtlpRequest(result.body)
-    if (opts.onProjectErrorSpanSync) {
-      try {
-        for (const span of spans) {
-          if (span.statusCode === 2) await opts.onProjectErrorSpanSync(project, span)
-        }
-      } catch (err) {
-        return reply.code(500).send({
-          error: `error-event write failed: ${(err as Error).message}`,
-        })
-      }
-    } else if (opts.onErrorSpanSync) {
-      try {
-        for (const span of spans) {
-          if (span.statusCode === 2) await opts.onErrorSpanSync(span)
-        }
-      } catch (err) {
-        return reply.code(500).send({
-          error: `error-event write failed: ${(err as Error).message}`,
-        })
-      }
-    }
+    const projectWriter = opts.onProjectErrorSpanSync
+    if (projectWriter) await writeErrorSpans(spans, (span) => projectWriter(project, span), project)
+    else if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync, project)
     enqueueProject(project, spans)
     return sendOtlpSuccess(reply, result.flavor)
   })

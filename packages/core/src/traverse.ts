@@ -1,3 +1,4 @@
+import { edgeEnv, environmentFor, envField, type EnvironmentRequest } from './runtime-env.js'
 import type {
   BlastRadiusAffectedNode,
   BlastRadiusResult,
@@ -19,7 +20,7 @@ import type {
   TransitiveDependenciesResult,
   TransitiveDependency,
 } from '@neat.is/types'
-import { codeFilepathOf, codeLinenoOf } from './ingest.js'
+import { codeFilepathOf, codeLinenoOf } from './otel-code-attrs.js'
 import {
   BlastRadiusResultSchema,
   EdgeType,
@@ -34,6 +35,7 @@ import {
   TransitiveDependenciesResultSchema,
   fileId,
   frontierEdgeId,
+  isAgentSessionNodeId,
   isDependencyNodeId,
   parseSymbolId,
 } from '@neat.is/types'
@@ -186,7 +188,7 @@ function bestEdgeBySource(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.source) || isFrontierEdge(e) || isDependencyNodeId(e.source)) continue
+    if (isFrontierNode(graph, e.source) || isFrontierEdge(e) || isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
     const cur = best.get(e.source)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.source, e)
@@ -199,7 +201,7 @@ function bestEdgeByTarget(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.target) || isFrontierEdge(e) || isDependencyNodeId(e.target)) continue
+    if (isFrontierNode(graph, e.target) || isFrontierEdge(e) || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
     const cur = best.get(e.target)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.target, e)
@@ -1127,10 +1129,16 @@ export function getTransitiveDependencies(
 export function getObservedDependencies(
   graph: NeatGraph,
   nodeId: string,
+  // Which environment's runtime evidence to read (ADR-280 decisions 3 and 4).
+  // With none named, the project's production environment, else the only one
+  // present; several and none of them production throws EnvironmentRequiredError.
+  envRequest: EnvironmentRequest = {},
 ): ObservedDependenciesResult {
+  const env = environmentFor(graph, envRequest)
   if (!graph.hasNode(nodeId)) {
     return ObservedDependenciesResultSchema.parse({
       origin: nodeId,
+      ...envField(env),
       dependencies: [],
       observed: false,
       inboundObservedCount: 0,
@@ -1163,8 +1171,9 @@ export function getObservedDependencies(
       // CONTAINS is structural ownership, never a runtime dependency. An edge into
       // the dependency layer (a file importing a package, ADR-274) isn't one of the
       // system's own dependencies either.
-      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target)) continue
+      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       if (e.provenance === Provenance.OBSERVED) {
+        if (edgeEnv(e) !== env) continue
         if (!seenEdge.has(e.id)) {
           seenEdge.add(e.id)
           dependencies.push(e)
@@ -1189,7 +1198,7 @@ export function getObservedDependencies(
     for (const edgeId of graph.inboundEdges(tgt)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) continue
-      if (e.provenance === Provenance.OBSERVED) {
+      if (e.provenance === Provenance.OBSERVED && edgeEnv(e) === env) {
         inboundObservedCount += 1
         inboundVolume += e.callCount ?? e.signal?.spanCount ?? 1
         if (e.lastObserved && (!inboundLastObserved || e.lastObserved > inboundLastObserved)) {
@@ -1208,6 +1217,7 @@ export function getObservedDependencies(
 
   return ObservedDependenciesResultSchema.parse({
     origin: nodeId,
+    ...envField(env),
     dependencies,
     observed: dependencies.length > 0 || inboundObservedCount > 0,
     inboundObservedCount,
@@ -1320,8 +1330,9 @@ export function nodeContext(
       // carries no observed traffic and must not feed classification context.
       if (isFrontierEdge(e)) continue
       // Nor does the dependency layer (ADR-274): a package's code is answered by
-      // the security card, and classification reads the same without it.
-      if (isDependencyNodeId(e.source)) continue
+      // the security card, and classification reads the same without it. The
+      // agent-session layer (ADR-287) is excluded the same way.
+      if (isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
       errorsFromCallers += e.signal?.errorCount ?? 0
       inboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true
@@ -1348,7 +1359,7 @@ export function nodeContext(
         continue
       }
       if (isFrontierEdge(e)) continue
-      if (isDependencyNodeId(e.target)) continue
+      if (isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       outboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.type === EdgeType.CALLS) outboundErrors += e.signal?.errorCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true
@@ -1998,6 +2009,9 @@ function declaredOutboundCallees(
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.EXTRACTED) continue
+      // A call into a third-party package (a CALLS edge to a dependency node or its
+      // symbols) is not a hop a request waits on: the hang path stays first-party.
+      if (isDependencyNodeId(e.target)) continue
       if (e.target === nodeId || byTarget.has(e.target)) continue
       const route = e.evidence?.pathTemplate
       byTarget.set(

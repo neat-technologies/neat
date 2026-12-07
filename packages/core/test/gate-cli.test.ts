@@ -1,0 +1,404 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+import type { NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
+import { runGateCommand } from '../src/gate-cli.js'
+import { gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+// `neat gate` (docs/contracts/no-regression-gate.md, cli-surface.md): the no-regression
+// gate (ADR-277) as one verdict and one exit code, in the ref form people and agents run
+// and the checkout form neat-action shells to.
+
+const cleanDiff = (over: Partial<SecurityDiff> = {}): SecurityDiff =>
+  ({
+    advisories: 'mirror',
+    asOf: '2026-11-16T00:00:00Z',
+    stale: 0,
+    errors: [],
+    base: { ref: 'base', inventory: 0 },
+    head: { ref: 'head', inventory: 0 },
+    introduced: [],
+    removed: [],
+    stillPresent: [],
+    context: { introduced: [], removed: [] },
+    ...over,
+  }) as SecurityDiff
+
+// An extractor that writes nothing: the scratch graphs stay empty, so the gate's
+// graph-derived conditions (blast radius, no-new-divergence) are clean and the test
+// drives tests/security through the inputs.
+const emptyExtract: GateCheckoutsDeps['extract'] = async () => ({ extractionErrors: 0, skippedFiles: 0 })
+
+describe('neat gate is public', () => {
+  it('is listed in usage() and is not a query verb', async () => {
+    const cli = await fs.readFile(path.join(__dirname, '..', 'src', 'cli.ts'), 'utf8')
+    const usageBody = cli.match(/function usage\(\)[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(usageBody).toMatch(/console\.log\('\s*gate\b/)
+    // Importing cli.ts cold loads the whole CLI. That takes 2-3 s alone and can pass
+    // the default 5 s under a full parallel run, so this test gets more room.
+    const { QUERY_VERBS } = await import('../src/cli.js')
+    expect([...QUERY_VERBS]).not.toContain('gate')
+  }, 30_000)
+
+  it('is documented in cli-surface.md', async () => {
+    const surface = await fs.readFile(
+      path.join(__dirname, '..', '..', '..', 'docs', 'contracts', 'cli-surface.md'),
+      'utf8',
+    )
+    expect(surface).toMatch(/## `neat gate/)
+  })
+})
+
+describe('runGateCommand usage', () => {
+  it('exits 2 on a missing required flag', async () => {
+    expect(await runGateCommand(['--base', '/tmp', '--head', '/tmp', '--max-files', '10'])).toBe(2)
+  })
+
+  it('exits 2 on a non-integer ceiling', async () => {
+    expect(
+      await runGateCommand(['--base', '/tmp', '--head', '/tmp', '--max-files', 'lots', '--max-services', '10']),
+    ).toBe(2)
+  })
+
+  it('exits 2 on a ceiling below one', async () => {
+    expect(
+      await runGateCommand(['--base', '/tmp', '--head', '/tmp', '--max-files', '0', '--max-services', '10']),
+    ).toBe(2)
+  })
+
+  it('exits 2 on a --tests value other than pass or fail', async () => {
+    expect(
+      await runGateCommand([
+        '--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10', '--tests', 'maybe',
+      ]),
+    ).toBe(2)
+  })
+
+  it('exits 2 when --sandbox is combined with a reported test outcome, or given twice', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--sandbox', '--tests', 'pass'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--sandbox'])).toBe(2)
+  })
+
+  it('exits 2 on --steps without --sandbox, or with a file that cannot be read', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--steps', '/tmp/steps.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--steps', '/nonexistent/steps.json'])).toBe(2)
+  })
+
+  it('exits 2 when a checkout is not a directory', async () => {
+    expect(
+      await runGateCommand([
+        '--base', '/nope/does/not/exist', '--head', '/nope/either', '--max-files', '10', '--max-services', '10',
+      ]),
+    ).toBe(2)
+  })
+})
+
+describe('gateFromCheckouts (ADR-277, CI path)', () => {
+  let baseDir: string
+  let headDir: string
+
+  beforeAll(async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-cli-test-'))
+    baseDir = path.join(root, 'repo-base')
+    headDir = path.join(root, 'repo-head')
+    await fs.mkdir(baseDir, { recursive: true })
+    await fs.mkdir(headDir, { recursive: true })
+    // A non-source file: the extraction here is stubbed empty, and a changed source
+    // file with no node would make blast radius unknown (#1855).
+    await fs.writeFile(path.join(headDir, 'notes.md'), 'added\n')
+  })
+
+  afterAll(async () => {
+    await fs.rm(path.dirname(baseDir), { recursive: true, force: true })
+  })
+
+  it('passes when all four conditions pass, with empty findings and no observed breaks', async () => {
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+    })
+    expect(verdict.conditions.map((c) => c.name)).toEqual(['blast-radius', 'tests', 'no-new-divergence', 'security'])
+    expect(verdict.conditions.every((c) => c.status === 'pass')).toBe(true)
+    expect(verdict.findings).toHaveLength(0)
+    expect(verdict.passed).toBe(true)
+  })
+
+  it('fails closed when the advisory lookup is unavailable (security unknown)', async () => {
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: { extract: emptyExtract, scanDiff: async () => cleanDiff({ asOf: null, advisories: 'disabled' }) },
+    })
+    expect(verdict.conditions.find((c) => c.name === 'security')!.status).toBe('unknown')
+    expect(verdict.passed).toBe(false)
+  })
+
+  it('fails closed when the scan throws', async () => {
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: {
+        extract: emptyExtract,
+        scanDiff: async () => {
+          throw new Error('offline')
+        },
+      },
+    })
+    expect(verdict.conditions.find((c) => c.name === 'security')!.status).toBe('unknown')
+    expect(verdict.passed).toBe(false)
+  })
+
+  it('leaves the tests condition unknown when no outcome is supplied', async () => {
+    const verdict = await gateFromCheckouts({
+      baseDir,
+      headDir,
+      gate: { blastRadius: { maxFiles: 50, maxServices: 10 } },
+      deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+    })
+    expect(verdict.conditions.find((c) => c.name === 'tests')!.status).toBe('unknown')
+    expect(verdict.passed).toBe(false)
+  })
+})
+
+describe('runGateCommand, the ref form', () => {
+  let repo: string
+  let tmpRoot: string
+  const sh = (args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()
+  const greenVerdict = (): NoRegressionGateVerdict => ({
+    conditions: [{ name: 'tests', status: 'pass', detail: 'ok' }],
+    findings: [],
+    passed: true,
+  })
+
+  beforeAll(async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-ref-test-'))
+    repo = path.join(root, 'app')
+    tmpRoot = path.join(root, 'scratch')
+    await fs.mkdir(repo)
+    await fs.mkdir(tmpRoot)
+    sh(['init', '-q', '-b', 'main'])
+    sh(['config', 'user.email', 't@example.com'])
+    sh(['config', 'user.name', 't'])
+    await fs.writeFile(path.join(repo, 'a.ts'), 'export const a = 1\n')
+    sh(['add', 'a.ts'])
+    sh(['commit', '-q', '-m', 'base'])
+    sh(['checkout', '-q', '-b', 'feature'])
+    await fs.writeFile(path.join(repo, 'b.ts'), 'export const b = 2\n')
+    sh(['add', 'b.ts'])
+    sh(['commit', '-q', '-m', 'feature'])
+  })
+
+  afterAll(async () => {
+    await fs.rm(path.dirname(repo), { recursive: true, force: true })
+  })
+
+  it('compares the working tree against the fork point with the default branch by default', async () => {
+    const seen: { baseDir: string; headDir: string }[] = []
+    const out: string[] = []
+    const code = await runGateCommand(['--json'], {
+      cwd: repo,
+      tmpRoot,
+      now: () => new Date('2026-11-29T00:00:00Z'),
+      out: (s) => out.push(s),
+      err: () => undefined,
+      gate: async (input) => {
+        seen.push(input)
+        expect(await fs.readFile(path.join(input.baseDir, 'a.ts'), 'utf8')).toContain('a = 1')
+        await expect(fs.stat(path.join(input.baseDir, 'b.ts'))).rejects.toThrow()
+        return greenVerdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(seen[0]!.headDir).toBe(repo)
+    expect(path.basename(seen[0]!.baseDir)).toBe('app')
+    const run = JSON.parse(out.join(''))
+    expect(run.baseSha).toBe(sh(['rev-parse', 'main']))
+    expect(run.headSha).toBeUndefined()
+    expect(run.computedAt).toBe('2026-11-29T00:00:00.000Z')
+    expect(run.testsSource).toBeUndefined()
+    expect(run.verdict.passed).toBe(true)
+    // The scratch checkout is gone afterwards.
+    expect(await fs.readdir(tmpRoot)).toEqual([])
+  })
+
+  it('materializes an explicit --head ref and records its sha', async () => {
+    const out: string[] = []
+    const code = await runGateCommand(['--base', 'main', '--head', 'feature', '--tests', 'pass', '--json'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: () => undefined,
+      gate: async (input) => {
+        expect(input.headDir).not.toBe(repo)
+        expect(path.basename(input.headDir)).toBe('app')
+        expect(await fs.readFile(path.join(input.headDir, 'b.ts'), 'utf8')).toContain('b = 2')
+        return greenVerdict()
+      },
+    })
+    expect(code).toBe(0)
+    const run = JSON.parse(out.join(''))
+    expect(run.headSha).toBe(sh(['rev-parse', 'feature']))
+    // A --tests outcome is the caller's claim, and the run says so.
+    expect(run.testsSource).toBe('attested')
+  })
+
+  it('exits 1 with a human summary when the verdict does not pass', async () => {
+    const out: string[] = []
+    const code = await runGateCommand(['--base', 'main'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: () => undefined,
+      gate: async () => ({ conditions: [{ name: 'tests', status: 'unknown', detail: 'no test outcome provided' }], findings: [], passed: false }),
+    })
+    expect(code).toBe(1)
+    expect(out.join('')).toMatch(/did not pass: 1 condition/)
+  })
+
+  it('fails closed (exit 1) when the verdict cannot be built', async () => {
+    const err: string[] = []
+    const code = await runGateCommand(['--base', 'main'], {
+      cwd: repo,
+      tmpRoot,
+      out: () => undefined,
+      err: (s) => err.push(s),
+      gate: async () => {
+        throw new Error('extract blew up at /secret/path.ts')
+      },
+    })
+    expect(code).toBe(1)
+    expect(err.join('')).not.toContain('secret')
+  })
+
+  it('exits 2 on a ref that does not resolve', async () => {
+    expect(await runGateCommand(['--base', 'no-such-ref'], { cwd: repo, tmpRoot, out: () => undefined, err: () => undefined })).toBe(2)
+  })
+
+  it('exits 2 outside a git repository', async () => {
+    expect(await runGateCommand([], { cwd: tmpRoot, out: () => undefined, err: () => undefined })).toBe(2)
+  })
+
+  it('exits 2 when a checkout directory is mixed with a ref', async () => {
+    expect(
+      await runGateCommand(['--base', repo, '--head', 'main', '--max-files', '5', '--max-services', '5'], {
+        cwd: repo,
+        out: () => undefined,
+        err: () => undefined,
+      }),
+    ).toBe(2)
+  })
+
+  it('prints help and exits 0', async () => {
+    const out: string[] = []
+    expect(await runGateCommand(['--help'], { out: (s) => out.push(s) })).toBe(0)
+    expect(out.join('')).toMatch(/usage: neat gate/)
+  })
+})
+
+describe('neat gate --conditions / --proof (ADR-281)', () => {
+  let dir: string
+  let baseDir: string
+  let headDir: string
+  let conditions: string
+  let proof: string
+  const verdict = (): NoRegressionGateVerdict => ({ conditions: [], findings: [], passed: true })
+  const quiet = { out: () => undefined, err: () => undefined }
+  const checkout = (extra: string[]) => ['--base', baseDir, '--head', headDir, '--max-files', '5', '--max-services', '5', ...extra]
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-proof-flags-'))
+    baseDir = path.join(dir, 'base')
+    headDir = path.join(dir, 'head')
+    await fs.mkdir(baseDir)
+    await fs.mkdir(headDir)
+    conditions = path.join(dir, 'conditions.json')
+    proof = path.join(dir, 'proof.json')
+    await fs.writeFile(conditions, '[]')
+    await fs.writeFile(proof, '{}')
+  })
+
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('runs no proof provider without --conditions or a policy.json', async () => {
+    const names: string[][] = []
+    const code = await runGateCommand(checkout([]), {
+      ...quiet,
+      gate: async (input) => {
+        names.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(names).toEqual([[]])
+  })
+
+  it('registers stated-conditions, required, with --conditions and --proof', async () => {
+    const seen: Array<{ name: string; required: boolean }[]> = []
+    await runGateCommand(checkout(['--conditions', conditions, '--proof', proof]), {
+      ...quiet,
+      gate: async (input) => {
+        seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
+        return verdict()
+      },
+    })
+    expect(seen).toEqual([[{ name: 'stated-conditions', required: true }]])
+  })
+
+  it('runs the sandbox providers, then the proof providers, with --sandbox and --conditions', async () => {
+    const seen: string[][] = []
+    const code = await runGateCommand(checkout(['--sandbox', '--conditions', conditions]), {
+      ...quiet,
+      gate: async (input) => {
+        seen.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([['tests', 'routes', 'stated-conditions']])
+  })
+
+  it('registers proven-policies when the head has a policy.json', async () => {
+    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
+    try {
+      const names: string[][] = []
+      await runGateCommand(checkout([]), {
+        ...quiet,
+        gate: async (input) => {
+          names.push((input.providers ?? []).map((p) => p.name))
+          return verdict()
+        },
+      })
+      expect(names).toEqual([['proven-policies']])
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+  })
+
+  it('exits 2 for --proof without --conditions', async () => {
+    expect(await runGateCommand(checkout(['--proof', proof]), { ...quiet, gate: async () => verdict() })).toBe(2)
+  })
+
+  it('exits 2 when the conditions file is missing', async () => {
+    const err: string[] = []
+    const code = await runGateCommand(checkout(['--conditions', path.join(dir, 'nope.json')]), {
+      out: () => undefined,
+      err: (s) => err.push(s),
+      gate: async () => verdict(),
+    })
+    expect(code).toBe(2)
+    expect(err.join('')).toContain('--conditions')
+  })
+})

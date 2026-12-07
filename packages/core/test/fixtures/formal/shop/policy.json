@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "policies": [
+    {
+      "id": "service-has-database",
+      "name": "Every service connects to a database",
+      "severity": "error",
+      "rule": { "type": "structural", "fromNodeType": "ServiceNode", "edgeType": "CONNECTS_TO", "toNodeType": "DatabaseNode" }
+    },
+    {
+      "id": "calls-to-b-seen-at-runtime",
+      "name": "Calls into service-b are confirmed at runtime",
+      "severity": "warning",
+      "rule": { "type": "provenance", "edgeType": "CALLS", "targetNodeId": "service:service-b", "required": "OBSERVED" }
+    }
+  ]
+}

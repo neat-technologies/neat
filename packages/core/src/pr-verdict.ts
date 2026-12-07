@@ -23,12 +23,15 @@
 // Bounds: one verdict at a time per daemon, one scratch graph per commit, a
 // wall-clock limit, and temp dirs removed whatever happens.
 
+import { resolveEnvironment } from './runtime-env.js'
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { SERVICE_FILE_EXTENSIONS } from './extract/shared.js'
 import {
   changedFileNodeIds,
+  serviceRoots,
   changedNodeIds,
   changedNodesForObservedScan,
   diffGraphs,
@@ -37,12 +40,28 @@ import {
   observedBreakFrom,
   renderVerdict,
 } from '@neat.is/action/src/graph.mjs'
-import { PrVerdictBodySchema, type ErrorEvent } from '@neat.is/types'
+import {
+  Provenance,
+  parseFileId,
+  PrVerdictBodySchema,
+  type ErrorEvent,
+  type Divergence,
+  type SecurityDiff,
+  type SecurityDiffEntry,
+  type GateCondition,
+  type GateFinding,
+  type GateFindingLocus,
+  type GateInput,
+  type NoRegressionGateVerdict,
+} from '@neat.is/types'
 import { defaultCloneCommit, scrubCloneToken, type CloneCommit } from './connectors/hosted-repos.js'
-import { computeDivergences } from './divergences.js'
+import { computeDivergences, newDivergences } from './divergences.js'
+import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from './findings-ledger.js'
+import { scanDiffGraphs } from './security-diff.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { getObservedDependencies } from './traverse.js'
+import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
@@ -59,7 +78,10 @@ export interface PrVerdictRequest {
   headSha: string
   /** `https://x-access-token:<token>@github.com/<owner>/<name>.git`. Used for the two clones, then gone. */
   cloneUrl: string
-  /** Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. */
+  /**
+   * Repo-relative paths the PR changes, from the caller. Absent → the two trees are compared. Both
+   * clones are extracted at the repo root, so repo-relative is also graph-relative here.
+   */
   changedFiles?: string[]
   tone?: 'loud' | 'professional'
 }
@@ -72,6 +94,12 @@ export interface PrVerdictResult {
   changedFiles: number
   observedBreaks: number
   divergences: number
+  // Divergences the head introduces over the base (ADR-277), keyed on identity. Raw across all
+  // types over the EXTRACTED-only scratch graphs; the gate (G3) decides which types count.
+  newDivergences: number
+  // The no-regression gate verdict (ADR-277): four tri-state conditions + the findings a
+  // PR-Sniper run can target. Additive to the rendered body.
+  gate: NoRegressionGateVerdict
   durationMs: number
 }
 
@@ -123,6 +151,9 @@ export interface PrVerdictContext {
   liveGraph: NeatGraph
   /** The project's recorded incidents, for symbol-grain divergences — the same read `/graph/divergences` does. */
   incidents?: ErrorEvent[]
+  /** No-regression gate inputs the gate cannot compute itself (ADR-277): the repo's test outcome
+   *  (absent makes the tests condition unknown) and the blast-radius ceiling. */
+  gate?: GateInput
 }
 
 export type PrVerdictRunner = (req: PrVerdictRequest, ctx: PrVerdictContext) => Promise<PrVerdictResult>
@@ -220,6 +251,14 @@ async function computePrVerdict(
 
     const base = graphFromExport(baseGraph.export())
     const head = graphFromExport(headGraph.export())
+    // Base-versus-head divergence delta (ADR-277): the divergences the head introduces over the
+    // base, keyed on identity so a moved line is not new. This is the raw primitive across all
+    // types over the EXTRACTED-only scratch graphs; the gate verdict (G3) decides which types
+    // count for "no new divergence".
+    const introducedDivergences = newDivergences(
+      computeDivergences(baseGraph).divergences,
+      computeDivergences(headGraph).divergences,
+    )
     const delta = diffGraphs(base, head)
     const changedPaths = req.changedFiles ?? (await changedPathsBetween(baseDir, headDir))
     const changedFiles = changedFileNodeIds(head, changedPaths)
@@ -231,11 +270,44 @@ async function computePrVerdict(
       changedNodeIds(base, head),
     )
     const observedBreaks = []
+    // Production calling what the change removes (ADR-280: the production
+    // environment, else the only one present). A project with several and none
+    // of them production is asked once per environment, one break per node.
+    const resolved = resolveEnvironment(ctx.liveGraph)
+    const envs = 'refused' in resolved ? resolved.environments : [resolved.env]
     for (const node of changedNodesForObservedScan(base, head)) {
       if (!ctx.liveGraph.hasNode(node.id)) continue
-      const found = observedBreakFrom(node, getObservedDependencies(ctx.liveGraph, node.id))
-      if (found) observedBreaks.push(found)
+      for (const env of envs) {
+        const found = observedBreakFrom(node, getObservedDependencies(ctx.liveGraph, node.id, { env }))
+        if (found) {
+          observedBreaks.push(found)
+          break
+        }
+      }
     }
+
+    // No-regression gate (ADR-277): the four conditions + the Sniper-targetable findings, from the same
+    // base/head graphs. security is computed here (scanDiffGraphs over the two graphs), never an input;
+    // the advisory lookup is the one I/O step, so a failure or advisories-off makes security `unknown`,
+    // never pass. tests is an input via ctx.gate (absent => unknown). Additive to the rendered body.
+    let securityDiff: SecurityDiff | null
+    try {
+      securityDiff = await scanDiffGraphs(baseGraph, headGraph, { base: req.baseSha, head: req.headSha })
+    } catch {
+      securityDiff = null
+    }
+    const affectedServices = new Set(
+      changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
+    ).size
+    const gate = buildGateVerdict({
+      introducedDivergences,
+      securityDiff,
+      observedBreaks,
+      affectedFiles: changedFiles.length,
+      affectedServices,
+      uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
+      gate: ctx.gate,
+    })
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
@@ -257,6 +329,8 @@ async function computePrVerdict(
       changedFiles: changedFiles.length,
       observedBreaks: observedBreaks.length,
       divergences: divergences.length,
+      newDivergences: introducedDivergences.length,
+      gate,
       durationMs: now() - startedAt,
     }
   } finally {
@@ -297,4 +371,352 @@ export async function changedPathsBetween(baseDir: string, headDir: string): Pro
   for (const [file, hash] of head) if (base.get(file) !== hash) changed.push(file)
   for (const file of base.keys()) if (!head.has(file)) changed.push(file)
   return changed.sort().slice(0, MAX_CHANGED_FILES)
+}
+
+// ── the no-regression gate verdict (ADR-277) ─────────────────────────────────
+
+// The blast-radius ceiling when the caller configures none. Proposed defaults; the caller
+// (the action's workflow, a host) overrides via GateInput.blastRadius.
+const DEFAULT_BLAST_RADIUS = { maxFiles: 50, maxServices: 10 }
+
+// Divergence types the gate counts for "no new divergence". missing-observed and
+// missing-extracted are the declared-versus-observed edge family: over the EXTRACTED-only
+// scratch graphs they fire for every declared edge as "not seen yet", so counting them would
+// fail the gate on any PR that adds a call. They do not count; the remaining types (a new
+// config mismatch, a compat violation, a host mismatch, ...) are real regressions.
+const UNCOUNTED_DIVERGENCE_TYPES: ReadonlySet<string> = new Set(['missing-observed', 'missing-extracted'])
+
+function sha256Hex(canonical: string): string {
+  return createHash('sha256').update(canonical).digest('hex')
+}
+
+// A `file:line` or bare-`file` string into a repo-relative locus. Strips a leading slash and
+// rejects a path with a `..` segment (Sniper rejects those at admission); null when unusable.
+function parseLocusString(loc: string): GateFindingLocus | null {
+  const m = /^(.*):(\d+)$/.exec(loc)
+  const file = (m ? m[1]! : loc).replace(/^\/+/, '')
+  if (file.length === 0 || file.split('/').includes('..')) return null
+  return m ? { file, line: Number(m[2]) } : { file }
+}
+
+function divergenceFinding(d: Divergence): GateFinding {
+  const provenance = 'provenance' in d && d.provenance ? d.provenance : Provenance.EXTRACTED
+  const locus = 'location' in d && typeof d.location === 'string' ? parseLocusString(d.location) : null
+  return {
+    findingId: divergenceFindingId(d),
+    kind: 'divergence',
+    // The declaring side is the one an agent edits (the target is often an external entity).
+    affectedNode: d.source,
+    locus,
+    provenance,
+  }
+}
+
+function vulnerabilityFinding(entry: SecurityDiffEntry): GateFinding | null {
+  const card = entry.after
+  if (!card) return null
+  // Where it points depends on how it is fixed (ruled 2026-11-21, #1751): the
+  // manifest for a bump, the first first-party caller otherwise.
+  const target = vulnerabilityTarget(card)
+  const fixedIn =
+    card.fix.action?.kind === 'bump-to-fixedIn' ? card.fix.action.to : (card.fix.fixedIn?.[0] ?? undefined)
+  return {
+    findingId: vulnerabilityFindingId({ advisoryId: entry.advisoryId, package: entry.package, version: card.dependency.version }),
+    kind: 'vulnerability',
+    affectedNode: target.affectedNode,
+    locus: target.locus,
+    provenance: card.reachability.observed.length > 0 ? Provenance.OBSERVED : Provenance.EXTRACTED,
+    advisoryId: entry.advisoryId,
+    ...(fixedIn ? { fixedIn } : {}),
+  }
+}
+
+function observedBreakFinding(b: { id: string }): GateFinding {
+  return {
+    findingId: sha256Hex(`observed-break\u0000${b.id}`),
+    kind: 'observed-break',
+    affectedNode: b.id,
+    locus: null,
+    provenance: Provenance.OBSERVED,
+  }
+}
+
+export interface GateVerdictInput {
+  introducedDivergences: Divergence[]
+  // null when the scan could not run at all; its `asOf` is null when advisories are off or unavailable.
+  securityDiff: SecurityDiff | null
+  observedBreaks: Array<{ id: string }>
+  affectedFiles: number
+  affectedServices: number
+  // Changed source files (an extension NEAT extracts) that match no file in either
+  // graph, so the change reaches code NEAT can't see (#1855). Absent or empty: none.
+  uncoveredPaths?: string[]
+  gate?: GateInput
+  // Conditions from gate providers (gate-providers.ts). One named after a built-in
+  // replaces it in place and always counts; the rest follow the four, and only the
+  // required ones count toward `passed`.
+  extra?: EvaluatedCondition[]
+}
+
+/**
+ * Assemble the four tri-state conditions and the parallel findings list (ADR-277). A condition
+ * that cannot be evaluated is `unknown`, and `passed` is true only when all four are `pass`
+ * (fail-closed). observed-break findings ride the list but never affect a condition or `passed`.
+ */
+export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
+  const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
+  const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
+  // A card whose every call site fails the fix's option precondition is shown, never a
+  // gate fail (security-card.md §2d, ADR-292).
+  const introducedVulns = (input.securityDiff?.introduced ?? []).filter(
+    (e) => e.after?.reachability.level !== 'precondition-unmet',
+  )
+
+  // A count over the ceiling fails on what NEAT can see. Under it, a changed source file
+  // NEAT has no node for makes the count a lower bound, so the condition can't be
+  // evaluated: unknown, which fails closed (ADR-277), naming the files (#1855).
+  const uncovered = input.uncoveredPaths ?? []
+  const over = input.affectedFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
+  const seenCount = `${input.affectedFiles} file(s), ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`
+  const blastRadius: GateCondition = {
+    name: 'blast-radius',
+    status: over ? 'fail' : uncovered.length > 0 ? 'unknown' : 'pass',
+    detail:
+      !over && uncovered.length > 0
+        ? `${seenCount}; ${uncovered.length} changed source file(s) are not in NEAT's graph, so the reach is unknown: ${uncovered.slice(0, 5).join(', ')}${uncovered.length > 5 ? `, and ${uncovered.length - 5} more` : ''}`
+        : seenCount,
+  }
+  const tests: GateCondition = {
+    name: 'tests',
+    status: input.gate?.tests ?? 'unknown',
+    // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
+    // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
+    detail: input.gate?.tests
+      ? `test suite: ${input.gate.tests} (attested by caller, not run by NEAT)`
+      : 'no test outcome provided',
+  }
+  const noNewDivergence: GateCondition = {
+    name: 'no-new-divergence',
+    status: counted.length === 0 ? 'pass' : 'fail',
+    detail: counted.length === 0 ? 'no new divergence' : `${counted.length} new divergence(s)`,
+  }
+  let security: GateCondition
+  if (!input.securityDiff || input.securityDiff.asOf === null) {
+    security = {
+      name: 'security',
+      status: 'unknown',
+      detail: input.securityDiff?.advisories === 'disabled' ? 'advisories disabled' : 'advisory lookup unavailable',
+    }
+  } else {
+    security = {
+      name: 'security',
+      status: introducedVulns.length === 0 ? 'pass' : 'fail',
+      detail:
+        introducedVulns.length === 0
+          ? 'no known vulnerability introduced'
+          : `${introducedVulns.length} known vulnerabilit${introducedVulns.length === 1 ? 'y' : 'ies'} introduced`,
+    }
+  }
+
+  const builtins = [blastRadius, tests, noNewDivergence, security]
+  const extra = input.extra ?? []
+  // One name, one condition (no-regression-gate.md section 5), whichever entry point
+  // built `extra`: runGateProviders refuses duplicates, and so does this, so a direct
+  // caller can't have two conditions under one name decide the verdict differently.
+  // A built-in's name may appear once, to replace it.
+  const names = new Set<string>()
+  for (const e of extra) {
+    if (names.has(e.condition.name)) throw new Error(`gate verdict: condition "${e.condition.name}" given more than once`)
+    names.add(e.condition.name)
+  }
+  const byName = new Map(extra.map((e) => [e.condition.name, e]))
+  const conditions = builtins.map((c) => byName.get(c.name)?.condition ?? c)
+  const builtinNames = new Set(builtins.map((c) => c.name))
+  const added = extra.filter((e) => !builtinNames.has(e.condition.name))
+  conditions.push(...added.map((e) => e.condition))
+  const counting = [...conditions.slice(0, builtins.length), ...added.filter((e) => e.required).map((e) => e.condition)]
+  const findings: GateFinding[] = [
+    ...counted.map(divergenceFinding),
+    ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
+    ...input.observedBreaks.map(observedBreakFinding),
+  ]
+  return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
+}
+
+// ── the no-regression gate over two checkouts, for the CI path (ADR-277) ──────
+//
+// The hosted verdict (computePrVerdict) assembles the gate from the base and head
+// graphs it already extracts. The action has no host in CI, so the hidden `neat
+// gate` verb does the same assembly from two checkouts on disk. This is that
+// assembly, factored out so the two paths compute one gate the same way.
+
+export interface GateCheckoutsDeps {
+  extract?: typeof extractFromDirectory
+  scanDiff?: typeof scanDiffGraphs
+}
+
+export interface GateCheckoutsInput {
+  // The PR's base commit and its head commit, each checked out on disk. The caller
+  // gives them the same leaf directory name, so a package.json with no name is the
+  // same service on both sides (#1557) rather than one removed and one added.
+  baseDir: string
+  headDir: string
+  // Names the extraction source. Cosmetic here (the graphs are scratch), kept so a
+  // nameless package resolves to the same service name on both sides.
+  source?: string
+  // What the gate can't read from the two graphs: the test outcome (absent => the
+  // tests condition is unknown) and the blast-radius ceiling.
+  gate?: GateInput
+  // Gate providers to run after extraction. Defaults to the process-wide registry's
+  // providers; pass [] to run the four built-ins alone.
+  providers?: readonly GateConditionProvider[]
+  // Called with the providers' outcomes before the verdict is built, so a caller
+  // can file their evidence (gateEvidence) and tell which ones ran.
+  onEvaluated?: (evaluated: EvaluatedCondition[]) => void
+  deps?: GateCheckoutsDeps
+}
+
+/**
+ * The no-regression gate verdict (ADR-277) for a pull request, computed from two checkouts: extract the
+ * base and the head into scratch graphs and assemble the four conditions and the findings exactly as the
+ * hosted verdict does, minus the live OBSERVED graph. A CI run has no connected daemon, so observed
+ * breaks are empty here. A runtime break is a Sniper target found on the hosted path, never a gate
+ * condition. Security is the one network step (the advisory lookup); a failure leaves it `unknown`, never
+ * pass. Nothing is persisted: both graphs are scratch and dropped when the process exits.
+ */
+export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRegressionGateVerdict> {
+  const extract = input.deps?.extract ?? extractFromDirectory
+  const scanDiff = input.deps?.scanDiff ?? scanDiffGraphs
+  const extractOpts = { source: input.source ?? 'pr-gate', announce: false }
+
+  const baseGraph = makeGraph()
+  const headGraph = makeGraph()
+  await extract(baseGraph, input.baseDir, extractOpts)
+  await extract(headGraph, input.headDir, extractOpts)
+
+  const head = graphFromExport(headGraph.export())
+  const introducedDivergences = newDivergences(
+    computeDivergences(baseGraph).divergences,
+    computeDivergences(headGraph).divergences,
+  )
+  const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
+  const changedFiles = changedFileNodeIds(head, changedPaths)
+  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())], checkoutDirProbe([input.headDir, input.baseDir]))
+  const affectedServices = new Set(
+    changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
+  ).size
+
+  // The advisory lookup is the one I/O step; a failure or advisories-off makes the
+  // security condition `unknown` (via buildGateVerdict), never a silent pass.
+  let securityDiff: SecurityDiff | null
+  try {
+    securityDiff = await scanDiff(baseGraph, headGraph, { base: 'base', head: 'head' })
+  } catch {
+    securityDiff = null
+  }
+
+  const providers = input.providers ?? gateProviders.list()
+  const extra = await runGateProviders(providers, {
+    baseDir: input.baseDir,
+    headDir: input.headDir,
+    baseGraph,
+    headGraph,
+    changedPaths,
+  })
+  input.onEvaluated?.(extra)
+
+  return buildGateVerdict({
+    introducedDivergences,
+    securityDiff,
+    observedBreaks: [],
+    affectedFiles: changedFiles.length,
+    affectedServices,
+    uncoveredPaths,
+    gate: input.gate,
+    extra,
+  })
+}
+
+// Files that mark a directory as an app or service in some language: a manifest, a
+// lockfile, a container build. A directory holding one is code someone runs, so a
+// changed source file under it that NEAT has no node for is a gap in what NEAT saw.
+const APP_MANIFESTS = new Set([
+  'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile', 'uv.lock', 'poetry.lock',
+  'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Gemfile', 'composer.json', 'mix.exs', 'Dockerfile',
+])
+// An entry point beside the code: `main.py`, `main.go`, `__main__.py`.
+const isEntryPoint = (name: string): boolean => /^(main|__main__)\.[A-Za-z0-9]+$/.test(name)
+// Build output and repository tooling: never a service's own code.
+const OUTPUT_SEGMENTS = new Set(['dist', 'build', 'out', 'node_modules', 'vendor', '.next', 'coverage'])
+
+/** What a directory (repo-relative, '' for the root) holds: its file names in either checkout. */
+export type DirProbe = (dir: string) => ReadonlySet<string>
+
+/** A DirProbe over checkouts on disk, cached per directory. */
+export function checkoutDirProbe(checkouts: readonly string[]): DirProbe {
+  const cache = new Map<string, Set<string>>()
+  return (dir) => {
+    let names = cache.get(dir)
+    if (!names) {
+      names = new Set()
+      for (const root of checkouts) {
+        try {
+          for (const n of readdirSync(path.join(root, dir))) names.add(n)
+        } catch {
+          // Not in this checkout.
+        }
+      }
+      cache.set(dir, names)
+    }
+    return names
+  }
+}
+
+/**
+ * Changed paths with an extension NEAT extracts that match a file in neither graph (the
+ * head's for a changed or added file, the base's for a deleted one) and sit in code
+ * someone runs that NEAT didn't extract (#1855). Matched the way changedFileNodeIds
+ * matches: at the service's own root, by suffix only for a service with no repoPath.
+ *
+ * A path counts only when a directory between it and the repository root marks an app
+ * (a manifest, a lockfile, a Dockerfile, or a `main.*` entry point) and no extracted
+ * service's root is nearer. So a change to repository tooling (a root config, a root
+ * `scripts/`, `.github/`), to build output (`dist/`, `build/`, `out/`) or to a file an
+ * extracted service chose not to read leaves the count as it is.
+ */
+export function uncoveredSourcePaths(
+  changedPaths: readonly string[],
+  graphs: ReadonlyArray<Parameters<typeof changedFileNodeIds>[0]>,
+  probe: DirProbe,
+): string[] {
+  const covered = new Set<string>()
+  const roots = new Set<string>()
+  for (const graph of graphs) {
+    const byName = serviceRoots(graph)
+    for (const r of byName.values()) roots.add(r)
+    for (const [, attrs] of graph.nodes) {
+      const a = attrs as { type?: string; path?: string; service?: string }
+      if (a.type !== 'FileNode' || !a.path || !a.service) continue
+      const root = byName.get(a.service)
+      if (root !== undefined) covered.add(root ? `${root}/${a.path}` : a.path)
+      else for (const c of changedPaths) if (c === a.path || c.endsWith(`/${a.path}`)) covered.add(c)
+    }
+  }
+  const inUnextractedApp = (p: string): boolean => {
+    const parts = p.split('/')
+    if (parts.length < 2 || parts[0] === '.github' || (parts[0] === 'scripts' && !roots.has('scripts'))) return false
+    if (parts.slice(0, -1).some((seg) => OUTPUT_SEGMENTS.has(seg))) return false
+    // From the file's own directory up to, not including, the repository root.
+    for (let depth = parts.length - 1; depth >= 1; depth--) {
+      const dir = parts.slice(0, depth).join('/')
+      if (roots.has(dir)) return false
+      // Under a service at the repository root, an entry point is that service's own
+      // layout; only a manifest marks a separate app inside it.
+      for (const n of probe(dir)) if (APP_MANIFESTS.has(n) || (!roots.has('') && isEntryPoint(n))) return true
+    }
+    return false
+  }
+  return changedPaths
+    .filter((p) => SERVICE_FILE_EXTENSIONS.has(path.posix.extname(p)) && !covered.has(p) && inUnextractedApp(p))
+    .sort()
 }

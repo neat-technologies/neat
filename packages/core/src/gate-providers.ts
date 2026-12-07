@@ -1,0 +1,112 @@
+import type { GateCondition, GateEvidenceSection, GateRunRecord } from '@neat.is/types'
+import type { NeatGraph } from './graph.js'
+
+// The condition-provider seam for the no-regression gate (ADR-277). The gate's four
+// built-in conditions are computed from the base and head graphs in pr-verdict.ts.
+// A provider is a check that needs more than the two graphs (running the repo's tests,
+// booting the app, reading runtime data), and plugs a condition into the same verdict.
+//
+// Fail closed: a required provider that throws, or that returns `unknown`, makes the
+// verdict not pass. A provider named after a built-in condition (say `tests`) replaces
+// that condition in place and is always required, because a built-in always counts.
+
+export interface GateContext {
+  // The base and head checkouts on disk.
+  baseDir: string
+  headDir: string
+  // The two graphs extracted from them. Read-only for a provider.
+  baseGraph: NeatGraph
+  headGraph: NeatGraph
+  // Repo-relative paths that differ between the two checkouts, forward slashes.
+  changedPaths: string[]
+}
+
+export interface GateConditionProvider {
+  // The condition's name in the verdict. Unique across the providers in one run.
+  name: string
+  // A required condition must pass for the verdict to pass. A non-required one is
+  // reported in the verdict and never affects `passed`.
+  required: boolean
+  // Where the provider's evidence lands in a stored gate run, if it returns any.
+  section?: GateEvidenceSection
+  run(ctx: GateContext): Promise<GateProviderResult>
+}
+
+// A condition plus an optional evidence blob for the stored gate run. The blob never
+// affects the verdict.
+export type GateProviderResult = GateCondition & { evidence?: unknown }
+
+// A provider's outcome, ready for buildGateVerdict.
+export interface EvaluatedCondition {
+  condition: GateCondition
+  required: boolean
+  section?: GateEvidenceSection
+  evidence?: unknown
+}
+
+export class GateProviderRegistry {
+  private readonly providers = new Map<string, GateConditionProvider>()
+
+  register(provider: GateConditionProvider): void {
+    if (!provider.name) throw new Error('gate provider: name must not be empty')
+    if (this.providers.has(provider.name)) throw new Error(`gate provider: "${provider.name}" is already registered`)
+    this.providers.set(provider.name, provider)
+  }
+
+  unregister(name: string): boolean {
+    return this.providers.delete(name)
+  }
+
+  list(): GateConditionProvider[] {
+    return [...this.providers.values()]
+  }
+}
+
+// The process-wide registry gateFromCheckouts reads when it isn't handed one.
+export const gateProviders = new GateProviderRegistry()
+
+/**
+ * Run each provider against the context, in order, one at a time. A provider that throws becomes an
+ * `unknown` condition rather than an exception, so one broken check never hides the others. The
+ * error's message is left out of the detail on purpose: the verdict is posted on public pull
+ * requests, and a message can quote source or a path.
+ */
+export async function runGateProviders(
+  providers: readonly GateConditionProvider[],
+  ctx: GateContext,
+): Promise<EvaluatedCondition[]> {
+  const seen = new Set<string>()
+  for (const p of providers) {
+    if (seen.has(p.name)) throw new Error(`gate provider: "${p.name}" given more than once`)
+    seen.add(p.name)
+  }
+  const out: EvaluatedCondition[] = []
+  for (const p of providers) {
+    try {
+      const result = await p.run(ctx)
+      const condition: GateCondition = { name: p.name, status: result.status, detail: result.detail }
+      out.push({
+        condition,
+        required: p.required,
+        ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
+      })
+    } catch {
+      const condition: GateCondition = { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }
+      out.push({ condition, required: p.required })
+    }
+  }
+  return out
+}
+
+/**
+ * Group the providers' evidence into the stored gate run's sections, each keyed by provider name.
+ * A section with no evidence is left out.
+ */
+export function gateEvidence(evaluated: readonly EvaluatedCondition[]): Pick<GateRunRecord, GateEvidenceSection> {
+  const out: Pick<GateRunRecord, GateEvidenceSection> = {}
+  for (const e of evaluated) {
+    if (!e.section || e.evidence === undefined) continue
+    ;(out[e.section] ??= {})[e.condition.name] = e.evidence
+  }
+  return out
+}

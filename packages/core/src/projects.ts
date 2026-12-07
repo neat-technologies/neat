@@ -7,7 +7,7 @@
 import path from 'node:path'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT, getGraph } from './graph.js'
-import type { SearchIndex } from './search.js'
+import type { SearchIndex } from './search-types.js'
 
 export interface ProjectPaths {
   snapshotPath: string
@@ -18,6 +18,15 @@ export interface ProjectPaths {
   // in the same neat-out directory as the other ndjson sidecars; daemons
   // wire PolicyViolationsLog to it.
   policyViolationsPath: string
+  // The findings ledger (ADR-279, finding-triggers.md §3). Optional so a
+  // hand-built ProjectPaths without one reads as "no findings ledger".
+  findingsPath?: string
+  // The extractions ledger (persistence.md): one row per extraction pass, for the
+  // project feed. Optional so a hand-built ProjectPaths without one reads as none.
+  extractionsPath?: string
+  // The gate-runs ledger (persistence.md, ADR-282 decision 8): the `neat gate` runs
+  // posted to this daemon. Optional so a hand-built ProjectPaths reads as none.
+  gateRunsPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -30,6 +39,9 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       staleEventsPath: path.join(baseDir, 'stale-events.ndjson'),
       embeddingsCachePath: path.join(baseDir, 'embeddings.json'),
       policyViolationsPath: path.join(baseDir, 'policy-violations.ndjson'),
+      findingsPath: path.join(baseDir, 'findings.ndjson'),
+      extractionsPath: path.join(baseDir, 'extractions.ndjson'),
+      gateRunsPath: path.join(baseDir, 'gate-runs.ndjson'),
     }
   }
   return {
@@ -38,6 +50,9 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     staleEventsPath: path.join(baseDir, `stale-events.${project}.ndjson`),
     embeddingsCachePath: path.join(baseDir, `embeddings.${project}.json`),
     policyViolationsPath: path.join(baseDir, `policy-violations.${project}.ndjson`),
+    findingsPath: path.join(baseDir, `findings.${project}.ndjson`),
+    extractionsPath: path.join(baseDir, `extractions.${project}.ndjson`),
+    gateRunsPath: path.join(baseDir, `gate-runs.${project}.ndjson`),
   }
 }
 
