@@ -304,7 +304,7 @@ export async function addDatabasesAndCompat(
       // ConfigNode id (Phase 3 runs after this and is idempotent on the node);
       // the CONFIGURED_BY edge is service-grained here, matching the grain of
       // the declared target it backs.
-      const relPath = path.relative(scanPath, primary.sourceFile)
+      const relPath = toPosix(path.relative(scanPath, primary.sourceFile))
       const cfgId = configId(relPath)
       declared(graph, 'node', cfgId)
       if (!graph.hasNode(cfgId)) {
