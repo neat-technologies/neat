@@ -6,7 +6,8 @@
 // the one place that happens, so a write can't go round the gate:
 //
 //   1. `proposeConnectorWrite` runs the gate for one write request. Only when the
-//      verdict passes does it mint a `GatePass`. Passes are recorded in a
+//      verdict passes, with at least one condition and every condition `pass`, does
+//      it mint a `GatePass`. Passes are recorded in a
 //      module-private WeakMap, so an object built anywhere else, however it is
 //      shaped, is not a pass.
 //   2. `executeConnectorWrite` takes the pass and the request. It refuses, before
@@ -15,7 +16,8 @@
 //      spends the pass and hands the provider's writer a transport. The writer
 //      never holds a credential or a raw fetch: the transport adds the auth
 //      headers and goes through the connector junction with one attempt, since a
-//      retried write could land twice.
+//      retried write could land twice. The transport reaches only the provider's
+//      origin, and it is revoked once the writer's `send` settles.
 //   3. Every attempt, refused or not, is recorded: what, target, verdict, outcome.
 //      The record carries no payload and no credential.
 //
@@ -110,8 +112,9 @@ export interface ConnectorWriteResult {
 }
 
 // Passes this module minted and hasn't seen spent, each with the fingerprint of the
-// request it was minted for.
+// request it was minted for and the payload's wire form at mint time.
 const minted = new WeakMap<GatePass, string>()
+const mintedPayload = new WeakMap<GatePass, unknown>()
 
 function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable)
@@ -123,9 +126,27 @@ function stable(value: unknown): unknown {
   return value
 }
 
-/** A hash of everything that decides what a write does, payload included. */
+// The payload as it goes on the wire: its JSON form, so a Date, a Map or a class
+// instance is fingerprinted as what the writer would send, never as `{}`. Throws on
+// a payload JSON can't carry (a BigInt, a cycle).
+function wirePayload(payload: unknown): unknown {
+  if (payload === undefined) return undefined
+  const text = JSON.stringify(payload)
+  return text === undefined ? undefined : JSON.parse(text)
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    for (const v of Object.values(value as Record<string, unknown>)) deepFreeze(v)
+    Object.freeze(value)
+  }
+  return value
+}
+
+/** A hash of everything that decides what a write does, payload included, as it goes on the wire. */
 export function fingerprintConnectorWrite(request: ConnectorWriteRequest): string {
-  const { provider, connectorId, operation, target, payload } = request
+  const { provider, connectorId, operation, target } = request
+  const payload = wirePayload(request.payload)
   return createHash('sha256').update(JSON.stringify(stable({ provider, connectorId, operation, target, payload }))).digest('hex')
 }
 
@@ -179,6 +200,21 @@ export interface ProposeResult {
   reason?: string
 }
 
+// Fail closed (ADR-295 decision 2): a write passes only on a verdict that passed,
+// holds at least one condition, and has every condition `pass`. The gate's own
+// `passed` can be true while a condition no rule requires is `unknown` or `fail`;
+// a write is refused on either. Returns why, or null when the verdict clears.
+function verdictRefusal(verdict: NoRegressionGateVerdict | null | undefined): string | null {
+  if (!verdict || typeof verdict !== 'object') return 'the gate returned no verdict'
+  const conditions = Array.isArray(verdict.conditions) ? verdict.conditions : []
+  const notPassing = conditions.filter((c) => c?.status !== 'pass').map((c) => `${c?.name}: ${c?.status}`)
+  if (verdict.passed !== true || notPassing.length > 0) {
+    return `the gate did not pass${notPassing.length ? ` (${notPassing.join(', ')})` : ''}`
+  }
+  if (conditions.length === 0) return 'the gate checked no condition'
+  return null
+}
+
 /**
  * Run the gate for one write. A pass comes back only when the verdict passes; a gate that
  * throws or a verdict that doesn't pass gives none. Nothing is sent to the provider here.
@@ -190,9 +226,15 @@ export async function proposeConnectorWrite(request: ConnectorWriteRequest, gate
   } catch (err) {
     return { verdict: null, pass: null, reason: `the gate errored: ${redactSecretValues(sanitizePollError(err))}` }
   }
-  if (!verdict || verdict.passed !== true) {
-    const failing = (verdict?.conditions ?? []).filter((c) => c.status !== 'pass').map((c) => `${c.name}: ${c.status}`)
-    return { verdict: verdict ?? null, pass: null, reason: `the gate did not pass${failing.length ? ` (${failing.join(', ')})` : ''}` }
+  const refusal = verdictRefusal(verdict)
+  if (refusal) return { verdict: verdict ?? null, pass: null, reason: refusal }
+  let payload: unknown
+  let fingerprint: string
+  try {
+    payload = deepFreeze(wirePayload(request.payload))
+    fingerprint = fingerprintConnectorWrite(request)
+  } catch (err) {
+    return { verdict, pass: null, reason: `the payload can't be sent as JSON: ${sanitizePollError(err)}` }
   }
   const frozenVerdict = Object.freeze({ ...verdict, conditions: Object.freeze(verdict.conditions.map((c) => Object.freeze({ ...c }))) }) as Readonly<NoRegressionGateVerdict>
   const pass: GatePass = Object.freeze({
@@ -202,7 +244,8 @@ export async function proposeConnectorWrite(request: ConnectorWriteRequest, gate
     target: request.target,
     verdict: frozenVerdict,
   })
-  minted.set(pass, fingerprintConnectorWrite(request))
+  minted.set(pass, fingerprint)
+  mintedPayload.set(pass, payload)
   return { verdict, pass }
 }
 
@@ -215,6 +258,9 @@ export interface ExecuteConnectorWriteInput {
   authHeaders: Record<string, string>
   // The junction's per-account key for this provider. An identifier, never a secret.
   accountKey: string
+  // The provider's API origin ('https://api.hubapi.com'). The transport refuses any
+  // other origin before it adds the auth headers.
+  origin: string
   recorder: ConnectorWriteRecorder
   // Test seam for the junction's fetch.
   fetchImpl?: typeof fetch
@@ -234,32 +280,65 @@ export async function executeConnectorWrite(input: ExecuteConnectorWriteInput): 
   if (expected !== fingerprintConnectorWrite(request)) {
     return finish(recorder, request, 'refused', pass!.verdict, 'the gate pass was minted for a different write')
   }
-  if (pass!.verdict.passed !== true) {
-    return finish(recorder, request, 'refused', pass!.verdict, 'the gate did not pass')
+  const refusal = verdictRefusal(pass!.verdict)
+  if (refusal) return finish(recorder, request, 'refused', pass!.verdict, refusal)
+  let origin: string
+  try {
+    origin = new URL(input.origin).origin
+  } catch {
+    return finish(recorder, request, 'refused', pass!.verdict, 'the provider origin is not a URL')
   }
   if (writer.provider !== request.provider) {
     return finish(recorder, request, 'refused', pass!.verdict, `writer for ${writer.provider} cannot send a ${request.provider} write`)
   }
   // Spend the pass before sending, so a second call with it is refused even while this
-  // one is still in flight.
+  // one is still in flight. The writer gets the payload as the gate saw it.
+  const payload = mintedPayload.get(pass!)
   minted.delete(pass!)
+  mintedPayload.delete(pass!)
+  const sent: ConnectorWriteRequest = Object.freeze({ ...request, payload })
 
-  const transport: ConnectorWriteTransport = (url, init = {}) => {
+  // The transport is good for this one send, and for the provider's origin only.
+  let open = true
+  const statuses: number[] = []
+  const transport: ConnectorWriteTransport = async (url, init = {}) => {
+    if (!open) throw new Error('the write transport was used after its write finished')
+    let target: URL
+    try {
+      target = new URL(url)
+    } catch {
+      throw new Error('the write transport takes an absolute URL')
+    }
+    if (target.origin !== origin) throw new Error(`the write transport only reaches ${origin}`)
     const headers = new Headers(init.headers)
     for (const [k, v] of Object.entries(input.authHeaders)) headers.set(k, v)
-    return junctionFetch(url, { ...init, headers }, {
+    // A redirect is not followed: it could carry the auth headers somewhere else.
+    const res = await junctionFetch(target, { ...init, headers, redirect: 'error' }, {
       provider: request.provider,
       accountKey: input.accountKey,
       maxAttempts: 1,
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     })
+    statuses.push(res.status)
+    return res
   }
 
   try {
-    await writer.send(request, transport)
+    await writer.send(sent, transport)
   } catch (err) {
+    open = false
     return finish(recorder, request, 'failed', pass!.verdict, sanitizePollError(err))
+  }
+  open = false
+  // A provider that answered with an error didn't take the write, whether or not
+  // the writer checked; nothing is marked as written.
+  const rejected = statuses.find((status) => status < 200 || status >= 300)
+  if (rejected !== undefined) {
+    return finish(recorder, request, 'failed', pass!.verdict, `the provider answered ${rejected}`)
+  }
+  if (statuses.length === 0) {
+    return finish(recorder, request, 'failed', pass!.verdict, 'the writer sent nothing')
   }
   return finish(recorder, request, 'written', pass!.verdict)
 }

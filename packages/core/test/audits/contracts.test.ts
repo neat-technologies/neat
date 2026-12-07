@@ -14142,13 +14142,20 @@ describe('Connectors plane contract (ADR-124)', () => {
   it('§11: a provider write module reaches the provider only through the gated transport (ADR-295)', () => {
     // connectors/write.ts is the one seam: it holds the gate pass check and hands a
     // writer its transport. A provider's own write module (connectors/<provider>/write.ts)
-    // must not import the junction or call fetch itself, or a write could skip the gate.
+    // (or a helper beside it, connectors/<provider>/write*.ts) must not import the
+    // junction, an HTTP client or call fetch itself, or a write could skip the gate.
     const offenders: string[] = []
     for (const file of walkSrc(CONNECTORS_SRC)) {
       const rel = file.slice(CONNECTORS_SRC.length + 1).replace(/\\/g, '/')
-      if (!/^[^/]+\/write\.ts$/.test(rel)) continue
+      if (!/^[^/]+\/write[^/]*\.ts$/.test(rel)) continue
       const src = readFileSync(file, 'utf8')
-      if (/junction(\.js)?['"]/.test(src) || /\bjunctionFetch\b|\bdbJunction\b/.test(src) || /(^|[^.\w])fetch\s*\(/m.test(src)) {
+      if (
+        /junction(\.js)?['"]/.test(src) ||
+        /\bjunctionFetch\b|\bdbJunction\b/.test(src) ||
+        /(^|[^.\w])fetch\s*\(/m.test(src) ||
+        /\bglobalThis\s*\.\s*fetch\b/.test(src) ||
+        /['"](node:)?https?['"]|['"]undici['"]/.test(src)
+      ) {
         offenders.push(rel)
       }
     }

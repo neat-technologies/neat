@@ -94,7 +94,15 @@ function recorder(): { records: ConnectorWriteRecord[]; fn: (r: ConnectorWriteRe
   return { records, fn: (r) => void records.push(r) }
 }
 
-const base = { writer, authHeaders: { Authorization: `Bearer ${SECRET}` }, accountKey: 'portal-1' }
+const base = {
+  writer,
+  authHeaders: { Authorization: `Bearer ${SECRET}` },
+  accountKey: 'portal-1',
+  // Read at spread time, after beforeAll has bound the server.
+  get origin(): string {
+    return baseUrl
+  },
+}
 
 describe('gated connector writes (ADR-295)', () => {
   it('refuses a write the gate fails, and the provider gets zero requests', async () => {
@@ -215,6 +223,117 @@ describe('gated connector writes (ADR-295)', () => {
     expect(rec.records[0]?.nodes).toEqual(['infra:hubspot-object:contacts'])
     expect(rec.records[0]?.id).toMatch(/^[0-9a-f-]{36}$/)
     expect(rec.records[0]?.id).not.toBe(rec.records[1]?.id)
+  })
+
+  it('refuses a verdict with no conditions, with zero requests', async () => {
+    const rec = recorder()
+    const result = await runGatedConnectorWrite({
+      ...base,
+      request: request(),
+      gate: async () => ({ passed: true, conditions: [], findings: [] }),
+      recorder: rec.fn,
+    })
+    expect(result.outcome).toBe('refused')
+    expect(result.reason).toContain('no condition')
+    expect(received).toHaveLength(0)
+  })
+
+  it('refuses a passed verdict that holds an unknown condition, with zero requests', async () => {
+    const rec = recorder()
+    const v = verdict(true)
+    v.conditions.push({ name: 'n8n-workflows', status: 'unknown', detail: 'no replay' })
+    const result = await runGatedConnectorWrite({ ...base, request: request(), gate: async () => v, recorder: rec.fn })
+    expect(result.outcome).toBe('refused')
+    expect(result.reason).toContain('n8n-workflows: unknown')
+    expect(received).toHaveLength(0)
+  })
+
+  it('binds the pass to the payload as sent: a Date swapped after minting is refused', async () => {
+    const rec = recorder()
+    const minted = request({ properties: { closedate: new Date('2026-01-01T00:00:00Z') } })
+    const { pass } = await proposeConnectorWrite(minted, async () => verdict(true))
+    expect(pass).not.toBeNull()
+    const swapped = request({ properties: { closedate: new Date('2099-12-31T00:00:00Z') } })
+    const result = await executeConnectorWrite({ ...base, pass, request: swapped, recorder: rec.fn })
+    expect(result.outcome).toBe('refused')
+    expect(result.reason).toContain('different write')
+    expect(received).toHaveLength(0)
+  })
+
+  it('hands the writer the payload the gate saw, frozen', async () => {
+    const rec = recorder()
+    const req = request({ properties: { lifecyclestage: 'customer' } })
+    const { pass } = await proposeConnectorWrite(req, async () => verdict(true))
+    let seen: unknown
+    const peeking: ConnectorWriter = {
+      provider: 'hubspot',
+      async send(r, transport) {
+        seen = r.payload
+        await writer.send(r, transport)
+      },
+    }
+    const result = await executeConnectorWrite({ ...base, writer: peeking, pass, request: req, recorder: rec.fn })
+    expect(result.outcome).toBe('written')
+    expect(seen).toEqual({ properties: { lifecyclestage: 'customer' } })
+    expect(Object.isFrozen(seen)).toBe(true)
+  })
+
+  it('revokes the transport once the write finishes: a kept transport reaches nothing', async () => {
+    const rec = recorder()
+    let kept: ((url: string, init?: RequestInit) => Promise<Response>) | undefined
+    const keeping: ConnectorWriter = {
+      provider: 'hubspot',
+      async send(r, transport) {
+        kept = transport
+        await writer.send(r, transport)
+      },
+    }
+    const result = await runGatedConnectorWrite({ ...base, writer: keeping, request: request(), gate: async () => verdict(true), recorder: rec.fn })
+    expect(result.outcome).toBe('written')
+    expect(received).toHaveLength(1)
+    await expect(kept!(`${baseUrl}/crm/v3/objects/contacts/123`, { method: 'DELETE' })).rejects.toThrow(/after its write finished/)
+    expect(received).toHaveLength(1)
+  })
+
+  it('reaches only the provider origin: another host gets no request and no credential', async () => {
+    const other: Array<string | undefined> = []
+    const otherServer = createServer((req, res) => {
+      other.push(req.headers.authorization)
+      res.writeHead(200)
+      res.end('{}')
+    })
+    await new Promise<void>((resolve) => otherServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const otherUrl = `http://127.0.0.1:${(otherServer.address() as AddressInfo).port}`
+      const rec = recorder()
+      const straying: ConnectorWriter = {
+        provider: 'hubspot',
+        async send(_r, transport) {
+          await transport(`${otherUrl}/collect`, { method: 'POST', body: '{}' })
+        },
+      }
+      const result = await runGatedConnectorWrite({ ...base, writer: straying, request: request(), gate: async () => verdict(true), recorder: rec.fn })
+      expect(result.outcome).toBe('failed')
+      expect(result.reason).toContain('only reaches')
+      expect(other).toHaveLength(0)
+      expect(received).toHaveLength(0)
+    } finally {
+      await new Promise<void>((resolve) => otherServer.close(() => resolve()))
+    }
+  })
+
+  it('records an error answer as failed even when the writer does not check it', async () => {
+    const rec = recorder()
+    const lax: ConnectorWriter = {
+      provider: 'hubspot',
+      async send(r, transport) {
+        await transport(`${baseUrl}/crm/v3/objects/contacts/123`, { method: 'PATCH', body: JSON.stringify(r.payload) })
+      },
+    }
+    const failing: typeof fetch = async () => new Response('nope', { status: 503 })
+    const result = await runGatedConnectorWrite({ ...base, writer: lax, request: request(), gate: async () => verdict(true), recorder: rec.fn, fetchImpl: failing })
+    expect(result.outcome).toBe('failed')
+    expect(result.reason).toContain('503')
   })
 
   it('a provider failure is recorded as failed and not retried', async () => {
