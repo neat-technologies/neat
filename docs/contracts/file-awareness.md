@@ -11,7 +11,7 @@ governs:
   - "packages/core/src/extract/retire.ts"
   - "packages/core/src/traverse.ts"
   - "packages/core/src/divergences.ts"
-adr: [ADR-087, ADR-089, ADR-100, ADR-158]
+adr: [ADR-087, ADR-089, ADR-100, ADR-158, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -26,6 +26,8 @@ An agent consuming NEAT gets a deterministic answer when the result names *where
 Symbols nest **under** the file (ADR-158). A `SymbolNode` — a function, method, constructor, or class definition, identified by `symbolId(service, relPath, qualname, disambiguator?)` → `symbol:<service>:<relPath>#<qualname>` — is owned by its file through `file ──CONTAINS──▶ symbol`, one containment level below `service ──CONTAINS──▶ file`. The extractor mints one per definition with its `{ startLine, endLine }` span (static-first: a symbol exists in the inventory whether or not runtime ever exercised it), and a query descends to symbol grain where it needs the deeper trace. This is additive: symbols are a layer under the file, never a replacement for it — the file stays primary and global.
 
 A Next.js Server Action nests under the file the same way (ADR-168). A `ServerActionNode` — an exported `"use server"` function, identified by `serverActionId(service, module, exportName)` → `action:<service>:<module>#<exportName>` — is owned by its declaring file through `file ──CONTAINS──▶ action`, the same containment level as `file ──CONTAINS──▶ symbol`. A client file that references the imported action lands a `file ──CALLS──▶ action` edge, so the client→action call path is a first-class relationship the file originates like any other. This is the same additive shape: an action is a node under the file, and the file stays primary.
+
+An automation workflow nests under its file the same way (ADR-293). A `WorkflowNode`, identified by `workflowId(platform, key)`, is owned by its workflow file through `file ──CONTAINS──▶ workflow`. The workflow's steps are the file's primitives: each is a `SymbolNode` of kind `workflow-step` under the file (`file ──CONTAINS──▶ symbol`), qualified by the step's name, and the workflow names them through `workflow ──CONTAINS──▶ step` so a surface can draw the workflow without the file losing its place as the primary node. A symbol defined inside a code step's body is a `SymbolNode` under that step, qualified `<step name>/<symbol>`; its `evidence.file` is the workflow file and its line span is the line offset within the step's code. Blast radius keeps `CONTAINS` inbound here as it does for symbols, so a changed step reaches its workflow, file and service.
 
 File-node existence is independent of edge-target precision, and symbols inherit that independence. A matched call site is a parsed fact: the `FileNode` and its owning `service ──CONTAINS──▶ file` edge materialize for every site, whatever the confidence in the resolved target; a statically-extracted symbol likewise exists whether or not any edge was ever observed on it (the denominator). The precision floor (ADR-066 §3) gates the file→target edge alone — a sub-floor target is recorded as a drop and the resolved relationship stays out of the graph, but the certain file fact still surfaces. A file that originates only low-confidence calls is present in the graph; what's withheld is the claim about what it calls, not the file itself.
 

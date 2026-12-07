@@ -85,6 +85,42 @@ describe('readFixPreconditions', () => {
     const p = parseCommitPatch(patch('@@ -1,1 +1,1 @@\n-a\n+b').replace(/lib\/parse\.js/g, 'README.md'))
     expect(readFixPreconditions(new Map([['lib/parse.js', vulnerable]]), new Map(), p, isSource)).toBeUndefined()
   })
+  // #1912: tier 1 shapes that would call a site unmet that runs the changed code.
+  describe('when in doubt, not gated (#1912)', () => {
+    const readBody = (fn: string[], line: number, body: string) =>
+      readFixPreconditions(new Map([['lib/x.js', fn.join('\n') + '\n']]), new Map(), [{ path: 'lib/x.js', hunks: `@@ -${line},1 +${line},1 @@\n-${body}\n+${body.replace('run()', 'runSafely()')}\n` }], isSource)?.hunks
+    const under = (decl: string[], cond: string) => {
+      const fn = ['function f(str, options) {', ...decl, `  if (${cond}) {`, '    run()', '  }', '}']
+      return readBody(fn, decl.length + 3, '    run()')
+    }
+
+    it('does not read a local destructured with a default', () => {
+      expect(under(['  const { comma = true } = options'], 'comma')).toEqual([[]])
+      expect(under(['  const { comma: c = true } = options'], 'c')).toEqual([[]])
+      expect(under(['  const { comma } = options'], 'comma')).toEqual([[{ key: 'comma', test: { kind: 'truthy' } }]])
+    })
+
+    it('does not read a local that is assigned again', () => {
+      expect(under(['  let comma = options.comma', '  if (str) comma = true'], 'comma')).toEqual([[]])
+    })
+
+    it('does not read a string literal with an escape sequence', () => {
+      expect(under([], "options.mode === 'c\\x6fmma'")).toEqual([[]])
+      expect(under([], "options.mode === 'comma'")).toEqual([[{ key: 'mode', test: { kind: 'equals', value: 'comma' } }]])
+    })
+
+    it('reads loose equality only against null, and strict equality never against null or undefined', () => {
+      expect(under([], 'options.depth == 1')).toEqual([[]])
+      expect(under([], 'options.strict != true')).toEqual([[]])
+      expect(under([], 'options.depth != null')).toEqual([[{ key: 'depth', test: { kind: 'notEquals', value: null } }]])
+      expect(under([], 'options.depth !== null')).toEqual([[]])
+      expect(under([], 'options.depth === undefined')).toEqual([[]])
+    })
+
+    it('does not read a number Number() cannot spell', () => {
+      expect(under([], 'options.depth === 1_000')).toEqual([[]])
+    })
+  })
 })
 
 function parse(src: string) {
