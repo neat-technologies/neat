@@ -401,15 +401,23 @@ function ownerOf(spans: SymbolSpan[], row: number): SymbolSpan | null {
   return best
 }
 
-// Where a block of lines starts in a file, compared trimmed. -1 when it isn't there.
+// Where a block of lines starts in a file, compared trimmed. -1 when it isn't there,
+// and -1 too when it is there more than once: a fix that changes two look-alike
+// blocks (the same guard added to two loops) can't be placed by its text, and
+// crediting only the first would drop the other. The caller falls back to the name
+// rule. The hunk header's line numbers aren't used to break the tie, because a
+// release drifts from the commit's parent.
 function locateBlock(lines: string[], block: string[]): number {
   if (block.length === 0) return -1
+  let found = -1
   for (let start = 0; start + block.length <= lines.length; start++) {
     let ok = true
     for (let j = 0; j < block.length && ok; j++) if (lines[start + j]!.trim() !== block[j]!.trim()) ok = false
-    if (ok) return start
+    if (!ok) continue
+    if (found >= 0) return -1
+    found = start
   }
-  return -1
+  return found
 }
 
 function hunksOfText(text: string): string[][] {

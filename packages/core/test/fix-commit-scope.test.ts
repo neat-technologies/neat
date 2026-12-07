@@ -166,6 +166,40 @@ describe('scopeToFixCommits with the releases', () => {
     expect(marked(scopeToFixCommits(changedIn(['isBuffer', 'combine', 'merge']), [{ url, patch: p }]))).toEqual(['combine', 'isBuffer'])
   })
 
+  it('falls back to the name rule when a hunk matches two look-alike blocks', () => {
+    // A prototype-pollution fix adds the same guard to two loops with the same body.
+    const loop = (name: string, guarded: boolean) => [
+      `var ${name} = function ${name}(target, source) {`,
+      '    for (var key in source) {',
+      ...(guarded ? ["        if (key === '__proto__') {", '            continue;', '        }'] : []),
+      '        target[key] = source[key];',
+      '    }',
+      '    return target;',
+      '};',
+      '',
+    ]
+    const v = ["'use strict';", '', ...loop('merge', false), ...loop('assign', false), 'module.exports = { assign: assign, merge: merge };', ''].join('\n')
+    const f = ["'use strict';", '', ...loop('merge', true), ...loop('assign', true), 'module.exports = { assign: assign, merge: merge };', ''].join('\n')
+    const hunk = (at: number) => [
+      `@@ -${at},4 +${at},7 @@`,
+      '     for (var key in source) {',
+      "+        if (key === '__proto__') {",
+      '+            continue;',
+      '+        }',
+      '         target[key] = source[key];',
+      '     }',
+      '     return target;',
+    ]
+    const p = filePatch([...hunk(3), ...hunk(11)])
+    const d: FixDiff = {
+      from: '1.0.0',
+      to: '1.0.1',
+      changed: ['merge', 'assign'].map((symbol) => ({ symbol, file: 'lib/utils.js', kind: 'function', status: 'modified' as const, namedInAdvisory: false })),
+    }
+    const releases = { vulnerable: new Map([['lib/utils.js', v]]), fixed: new Map([['lib/utils.js', f]]) }
+    expect(marked(scopeToFixCommits(d, [{ url, patch: p }], releases))).toEqual(['assign', 'merge'])
+  })
+
   it('credits nothing for a hunk header, an export trailing comma or a new module-level declaration', () => {
     const fixed = utilsV
       .replace("'use strict';\nvar decode", "'use strict';\nvar decode")
