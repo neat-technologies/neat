@@ -37,9 +37,23 @@ interface StandIn {
   close: () => Promise<void>
 }
 
-async function startStandInDaemon(): Promise<StandIn> {
+// With `prefix`, the stand-in answers only under that path, the way the hosted
+// relay serves a project at /me/projects/<id>/agent (neat-infra#359), and
+// records anything that arrives outside it.
+async function startStandInDaemon(prefix = ''): Promise<StandIn & { outside: string[] }> {
   const seenAuth: string[] = []
+  const outside: string[] = []
   const server = http.createServer((req, res) => {
+    if (prefix) {
+      const raw = req.url ?? '/'
+      if (!(raw === prefix || raw.startsWith(`${prefix}/`) || raw.startsWith(`${prefix}?`))) {
+        outside.push(`${req.method} ${raw}`)
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'outside the prefix' }))
+        return
+      }
+      req.url = raw.slice(prefix.length) || '/'
+    }
     seenAuth.push(req.headers.authorization ?? '')
     if (req.headers.authorization !== `Bearer ${DAEMON_TOKEN}`) {
       res.writeHead(401, { 'content-type': 'application/json' })
@@ -72,8 +86,9 @@ async function startStandInDaemon(): Promise<StandIn> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: `http://127.0.0.1:${port}${prefix}`,
     seenAuth,
+    outside,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }
 }
@@ -93,7 +108,7 @@ function textOf(result: unknown): string {
   return content.map((c) => c.text ?? '').join('\n')
 }
 
-let daemon: StandIn
+let daemon: StandIn & { outside: string[] }
 let home: string
 
 beforeAll(async () => {
@@ -315,4 +330,54 @@ describe('HTTP transport settings', () => {
     expect(bearerMatches('Basic abc', 'abc')).toBe(false)
     expect(bearerMatches(undefined, 'abc')).toBe(false)
   })
+})
+
+describe('an endpoint with a path prefix (a hosted relay URL)', () => {
+  const PREFIX = '/me/projects/p1/agent'
+  let relay: StandIn & { outside: string[] }
+  let relayHome: string
+
+  beforeAll(async () => {
+    relay = await startStandInDaemon(PREFIX)
+    relayHome = mkdtempSync(join(os.tmpdir(), 'neat-mcp-relay-'))
+    writeFileSync(
+      join(relayHome, 'profiles.json'),
+      JSON.stringify({ active: 'hosted', profiles: [{ name: 'hosted', endpoint: relay.url, authToken: DAEMON_TOKEN }] }),
+    )
+  })
+
+  afterAll(async () => {
+    await relay?.close()
+    if (relayHome) rmSync(relayHome, { recursive: true, force: true })
+  })
+
+  async function callThrough(env: Record<string, string>): Promise<string> {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [serverEntry],
+      cwd: relayHome,
+      env: cleanEnv({ NEAT_HOME: relayHome, ...env }),
+      stderr: 'pipe',
+    })
+    const c = new Client({ name: 'relay-prefix-test', version: '0.0.0' })
+    await c.connect(transport)
+    try {
+      const res = await c.callTool({ name: 'get_dependencies', arguments: { nodeId: 'service:checkout' } })
+      expect(res.isError).toBeFalsy()
+      return textOf(res)
+    } finally {
+      await c.close()
+    }
+  }
+
+  it('keeps the path through a `neat login` profile', async () => {
+    expect(await callThrough({ NEAT_PROFILE: 'hosted' })).toContain('database:orders')
+    expect(relay.outside).toEqual([])
+  }, 30_000)
+
+  it('keeps the path through NEAT_CORE_URL, with and without a trailing slash', async () => {
+    expect(await callThrough({ NEAT_CORE_URL: relay.url, NEAT_AUTH_TOKEN: DAEMON_TOKEN })).toContain('database:orders')
+    expect(await callThrough({ NEAT_CORE_URL: `${relay.url}/`, NEAT_AUTH_TOKEN: DAEMON_TOKEN })).toContain('database:orders')
+    expect(relay.outside).toEqual([])
+  }, 30_000)
 })
