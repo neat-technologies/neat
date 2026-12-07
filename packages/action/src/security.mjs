@@ -17,6 +17,7 @@ const LEVEL_TEXT = {
   'reachable-observed': 'called in production',
   'reachable-static': 'reachable from your code',
   'reachable-release-change': 'your code calls code changed in the fix release (fix commit unknown)',
+  'precondition-unmet': "your code calls the fixed code, but no call site sets the option it runs under",
   imported: 'imported by your code',
   present: 'in the lockfile only',
 }
@@ -223,7 +224,10 @@ export function renderSecurity(result) {
       L.push('')
     }
     L.push(`<sub>Base and head checked against one advisory snapshot, so every difference comes from this PR. ${sourceNote(result)}</sub>`)
-    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: introduced.length, present: still.length, checked: true }
+    // A card whose every call site fails the fix's option precondition is listed but
+    // never fails the check (security-card.md §2d).
+    const gating = introduced.filter((c) => c.reachability?.level !== 'precondition-unmet').length
+    return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true }
   }
 
   // Head-only scan: what the code pulls in now, new or not.

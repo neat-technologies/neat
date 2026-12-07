@@ -11,6 +11,7 @@ import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
 import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
+import { setCheckoutSubdir } from './extract/scan-guard.js'
 
 // scan_diff (security-card.md §6): the known vulnerabilities a change introduced,
 // removed and left in place. It is the check behind "the fix removed the CVE and
@@ -139,7 +140,7 @@ export async function scanDiffGraphs(
   const cardsOf = async (graph: NeatGraph, inv: InventoryItem[]) => {
     const want = opts.service ? serviceName(graph, opts.service) : undefined
     const matches = matchAdvisories(inv, snapshot)
-    const notInstalled = await loadMatchedCode(graph, matches, opts.loadDependencyCode)
+    const notInstalled = await loadMatchedCode(graph, matches, opts.loadDependencyCode, snapshot)
     // One fix target per dependency across its advisories, as scanProjectCves
     // gives it, so a diff and a scan never suggest different bumps for one package.
     return reconcileSecurityCards(matches.flatMap((m) => buildSecurityCards(graph, m, snapshot, { notInstalled })), snapshot)
@@ -227,6 +228,7 @@ async function resolveIn(repo: Repo, rev: string): Promise<string> {
  * out; extraction doesn't read them.
  */
 export async function materializeRef(repoRoot: string, ref: string, subdir: string, outDir: string): Promise<void> {
+  setCheckoutSubdir(subdir)
   const repo = await openRepo(repoRoot)
   const oid = await resolveIn(repo, ref)
   const prefix = subdir ? `${subdir.split(path.sep).join('/')}/` : ''
@@ -282,7 +284,7 @@ export async function scanDiffLocal(
     // git carries no installed packages, so its cards say the package isn't
     // installed rather than borrowing another tree's copy.
     const dirOf = new Map([[before, baseDir], [after, headDir]])
-    const loadDependencyCode: LoadDependencyCode = (g, ids) => loadMatchedDependencyCode(g, dirOf.get(g)!, ids, opts.env)
+    const loadDependencyCode: LoadDependencyCode = (g, ids, callees) => loadMatchedDependencyCode(g, dirOf.get(g)!, ids, opts.env, callees)
     return await scanDiffGraphs(before, after, { base: refs.base, head: refs.head ?? 'working tree' }, { loadDependencyCode, ...opts })
   } finally {
     await fs.rm(tmp, { recursive: true, force: true })

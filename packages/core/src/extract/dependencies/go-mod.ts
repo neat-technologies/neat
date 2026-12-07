@@ -13,9 +13,10 @@ import type { ResolvedDependency, ServiceInventory } from './resolved.js'
 // directives that point at another module version substitute that version, and
 // ones that point at a local path are first-party code and drop out.
 //
-// The Go standard library is not listed: the toolchain that actually builds the
-// service isn't recorded in go.mod (the `go` line is a minimum), so NEAT doesn't
-// guess it.
+// The Go standard library is listed as OSV's `stdlib` package (ADR-290 decision 6).
+// The toolchain that actually builds the service isn't recorded in go.mod, so the
+// version is read from what go.mod does say: its `toolchain` line, else its `go`
+// line as a floor. Every stdlib finding says the version was inferred from go.mod.
 
 interface Requirement {
   module: string
@@ -82,6 +83,38 @@ function parseGoSum(sum: string): Array<{ module: string; version: string }> {
   return out
 }
 
+// A Go release name as the vulnerability database writes it: `1.22` is 1.22.0, and a
+// prerelease `1.23rc1` or `1.21beta2` is 1.23.0-rc.1 or 1.21.0-beta.2.
+const GO_RELEASE = /^(\d+)\.(\d+)(?:\.(\d+))?(?:(rc|beta)(\d+))?$/
+
+function goReleaseSemver(v: string): string | null {
+  const m = GO_RELEASE.exec(v)
+  if (!m) return null
+  const base = `${m[1]}.${m[2]}.${m[3] ?? '0'}`
+  return m[4] ? `${base}-${m[4]}.${m[5]}` : base
+}
+
+// The first argument of a directive line, with a trailing `// comment` allowed.
+function directiveArg(source: string, directive: string): string | null {
+  const re = new RegExp(`^\\s*${directive}\\s+(\\S+)\\s*(?://.*)?$`, 'm')
+  return re.exec(source)?.[1] ?? null
+}
+
+/**
+ * The stdlib version go.mod implies: `toolchain go1.22.5` gives 1.22.5, else `go 1.22.3`
+ * gives 1.22.3 and `go 1.22` gives 1.22.0 (the line is a minimum). A prerelease
+ * (`go1.23rc1`) gives 1.23.0-rc.1. A trailing comment is allowed. Null without either.
+ */
+export function goStdlibVersion(source: string): string | null {
+  const toolchain = directiveArg(source, 'toolchain')
+  const fromToolchain = toolchain?.startsWith('go') ? goReleaseSemver(toolchain.slice(2)) : null
+  if (fromToolchain) return fromToolchain
+  const go = directiveArg(source, 'go')
+  return go ? goReleaseSemver(go) : null
+}
+
+export const GO_STDLIB = 'stdlib'
+
 export function resolveGoMod(source: string, sourcePath: string, sum?: string | null): ServiceInventory | null {
   const goLine = /^\s*go\s+(\S+)/m.exec(source)?.[1]
   if (!/^\s*module\s+\S+/m.test(source)) return null
@@ -139,6 +172,12 @@ export function resolveGoMod(source: string, sourcePath: string, sum?: string | 
       })
     }
     resolution = 'complete'
+  }
+
+  // The standard library, at the version go.mod implies (see goStdlibVersion).
+  const stdlib = goStdlibVersion(source)
+  if (stdlib) {
+    dependencies.push({ ecosystem: 'Go', name: GO_STDLIB, version: stdlib, scope: 'direct', dev: false, introducedBy: [] })
   }
 
   return { source: sourcePath, resolution, dependencies }

@@ -1,3 +1,4 @@
+import { admitSourceFile, budgetSpent, contentHash, markFileInHand, progressWatched } from '../scan-guard.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractedConfidenceKind, FileNode, GraphEdge } from '@neat.is/types'
@@ -207,8 +208,14 @@ export async function loadSourceFiles(
   dir: string,
   excludeDirs: string[] = [],
 ): Promise<SourceFile[]> {
+  // The scan guard (scan-guard.ts): past the time budget, no producer reads any more
+  // files; a file that crashed a native parser on an earlier attempt is left out; and
+  // under a supervisor, each file is marked as the one in hand when a producer reads
+  // its content, just before it can reach a parser.
+  if (budgetSpent()) return []
   const paths = await walkSourceFiles(dir, excludeDirs)
   const out: SourceFile[] = []
+  const watched = progressWatched()
   for (const p of paths) {
     try {
       const content = await fs.readFile(p, 'utf8')
@@ -217,7 +224,21 @@ export async function loadSourceFiles(
         noteSkippedFile({ path: p, reason: 'minified', detail: verdict.detail })
         continue
       }
-      out.push({ path: p, content })
+      if (!admitSourceFile(p, content)) continue
+      if (!watched) {
+        out.push({ path: p, content })
+        continue
+      }
+      const hash = contentHash(content)
+      const file = { path: p } as SourceFile
+      Object.defineProperty(file, 'content', {
+        enumerable: true,
+        get() {
+          markFileInHand(p, hash)
+          return content
+        },
+      })
+      out.push(file)
     } catch {
       // unreadable, skip
     }

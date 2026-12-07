@@ -50,14 +50,18 @@ describe('Go static symbol edges (#1409 — the Go rung of ADR-158 §3)', () => 
     expect(graph.hasEdge(extractedEdgeId(sym('build'), sym('tally'), EdgeType.CALLS))).toBe(true)
   })
 
-  it('never guesses: method selector, builtin, recursion, and cross-file calls mint nothing', async () => {
+  it('never guesses: a method on a parameter, a builtin and recursion mint nothing; a cross-file call resolves', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, FIXTURES)
 
-    // The complete Go symbol→symbol CALLS set for this fixture is exactly the two
-    // confident same-file edges. Everything else is left to observed / a later rung.
+    // The complete Go symbol→symbol CALLS set for this fixture: the two same-file
+    // calls and the cross-file same-package one (ADR-290). Everything else is left alone.
     expect(new Set(goCalls(graph))).toEqual(
-      new Set([`${sym('build')} -> ${sym('helper')}`, `${sym('build')} -> ${sym('tally')}`]),
+      new Set([
+        `${sym('build')} -> ${sym('helper')}`,
+        `${sym('build')} -> ${sym('tally')}`,
+        `${sym('build')} -> ${symbolId(SVC, 'more.go', 'extra')}`,
+      ]),
     )
 
     // No self-loop from the recursive loop().
@@ -66,10 +70,10 @@ describe('Go static symbol edges (#1409 — the Go rung of ADR-158 §3)', () => 
     expect(
       graph.hasEdge(extractedEdgeId(sym('describe'), sym('Server.Render'), EdgeType.CALLS)),
     ).toBe(false)
-    // build()'s cross-file extra() (same package, another file) is a deferred rung.
+    // build()'s cross-file extra() (same package, another file) resolves (ADR-290).
     expect(
       graph.hasEdge(extractedEdgeId(sym('build'), symbolId(SVC, 'more.go', 'extra'), EdgeType.CALLS)),
-    ).toBe(false)
+    ).toBe(true)
   })
 
   it('is idempotent — a second extract pass adds no Go CALLS', async () => {

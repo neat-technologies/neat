@@ -16,6 +16,8 @@ The incident card says "this broke, here is where and why". The security card sa
 
 `buildSecurityCard(graph, match, snapshot)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3) and the advisory snapshot: no I/O, no mutation, no clock. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
 
+On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:40).
+
 ## 2. The reachability ladder
 
 Each card has exactly one `level`, the highest step its evidence supports:
@@ -24,6 +26,7 @@ Each card has exactly one `level`, the highest step its evidence supports:
 |---|---|---|
 | `present` | The service resolves the vulnerable version (a `DEPENDS_ON` edge) | EXTRACTED |
 | `imported` | At least one non-test first-party file imports the package (`IMPORTS` edge) | EXTRACTED |
+| `precondition-unmet` | A `reachable-static` path whose every reaching call site was read and fails the option guard the fix commit's changed code runs under (§2d) | EXTRACTED |
 | `reachable-release-change` | The same EXTRACTED CALLS path, ending on a symbol the fix release changed that no fix commit ties to this advisory and the advisory doesn't name (§2c) | EXTRACTED |
 | `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's own change: one its fix commit touches, or, with no fix commit, one the advisory names (§2c) | EXTRACTED |
 | `reachable-observed` | Runtime evidence that the package's own code executed (§2a) | OBSERVED |
@@ -44,6 +47,8 @@ A fix commit never costs the card its fix-diff. A referenced commit that can't b
 
 A path to a strong target always wins over one to a weak target. The by-name fallback of §2b applies to strong targets only (an in-commit symbol, or an advisory-named one). `reachable-release-change` is a finding everywhere `reachable-static` is (finding-triggers.md, the no-regression gate), ranked below it (§5).
 
+**2d. The option precondition (ADR-292).** When a path reaches a fix-commit target and the fix-diff carries `preconditions` (advisory-cache.md §4), the card checks every first-party call site in the service that reaches the targets. A site meets the precondition when, for some changed hunk, every option guard holds with the options the site passes (`callOptions` on its CALLS edge) merged over the library's defaults. Every resolved site read and none meeting it, with every file that imports the package holding a resolved call into it and no file using it any other way (an `unresolvedUse` entry, dependency-inventory.md §5), grades `precondition-unmet`. An importing file with no resolved call, or with such a use, keeps `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays, the headline says no call site sets the option, and `limits` names each site and the guard that fails there, and says options set outside the call aren't seen. A site that meets it keeps `reachable-static`, and `limits` names where the guard holds. No site meeting it but one unreadable keeps `reachable-static`, with "Precondition could not be checked" in `limits`. A fix with an ungated hunk, a fix-diff without `preconditions` and a release-scoped card are unchanged. `precondition-unmet` is never a finding (finding-triggers.md) and never fails the no-regression gate or the action's security check.
+
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
 **Limits stated on the card.** `method` is `'call-graph, no dataflow'`. NEAT does not claim that untrusted input reaches the symbol. Every `reachable-*` card also says, in `limits`, that the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so reaching the code does not show the vulnerability can be triggered. That line comes off a card only where a precondition check (#1840) has actually run. A call that doesn't go through code (a template string invoking a filter, a dynamic `require`, reflection) isn't resolved. When an import exists but no path is found, the card stays at `imported`, and `limits` names the reason where one is known. When the caller that loaded dependency code looked for the installed copy and found none (dependency-inventory.md §5), the limit says the package was not found installed, so a reader can tell "not installed" from "not reachable".
@@ -52,7 +57,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 
 `grain` is the finest the evidence supports: `'symbol' | 'file' | 'package'`. `grainSource` records where it came from:
 - `'fix-diff'`: NEAT's diff of the fix release (advisory-cache.md §4)
-- `'curated'`: symbols published with the advisory (Go)
+- `'curated'`: symbols published with the advisory (Go). For the Go standard library, whose source is not read, the path is one hop: a first-party symbol's `CALLS` edge to the `stdlib` node whose `callee` the advisory names (dependency-inventory.md §5)
 - `'package'`: neither was available
 
 `changedInFix` lists the changed symbols with `namedInAdvisory`, and with `inFixCommit` when a fix commit scoped the set. `fixScope` says which scope the card used (§2c). Card copy never calls a reached symbol "the vulnerable function": with a fix commit it says "changed by the advisory's fix commit", without one "changed in the fix release", and a `reachable-release-change` card adds "fix commit unknown".
@@ -77,6 +82,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
     path:         [{ from, to, provenance }] | null,
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
     supporting:   [{ kind: 'importer-observed', symbol, at }],
+    precondition?: { status: 'met' | 'unmet' | 'unchecked', guards, sites: [{ file, line, verdict: 'met' | 'unmet' | 'unreadable', detail }] },  // §2d
     method: 'call-graph, no dataflow',
     limits: string[],
   },
@@ -85,6 +91,8 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 }
 ```
 
+On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :139).
+
 Every claim on the card carries its provenance.
 - `coverage.instrumented` is per service. When it isn't `'yes'`, the absence of `reachable-observed` is never presented as "not running". The headline says the service isn't instrumented.
 - `dev: true` is shown on the card. A dev-only dependency is context unless it is `reachable-observed`.
@@ -92,10 +100,14 @@ Every claim on the card carries its provenance.
 ## 5. Ranking
 
 A list surface orders cards by:
-1. `level`: `reachable-observed` > `reachable-static` > `reachable-release-change` > `imported`. `present` cards are context and are never ranked as findings.
+1. `level`: `reachable-observed` > `reachable-static` > `reachable-release-change` > `precondition-unmet` > `imported`. `present` cards are context and are never ranked as findings.
 2. then `advisory.severity`;
 3. then `scope`: direct before transitive.
 
 ## 6. Surfaces
 
+A scan or diff run by the CLI carries `coverage` (`ScanCoverage`): whether every source file was read, which were skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). A card's grade is only as complete as that coverage. A daemon's live-graph answer isn't an extraction run, and leaves `coverage` absent.
+
 The MCP and REST surfaces that return cards (`get_cves`, `get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity) return this shape. Their names and parameters are set by the surface PR under mcp-tools.md and rest-api.md, against this card.
+
+On main, there is no `get_cves` tool; the security tools are `get_reachable_cves`, `is_reachable`, `scan_diff` and `security_fix_plan` (packages/mcp/src/session-surface.ts:51).

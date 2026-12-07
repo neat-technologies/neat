@@ -85,7 +85,6 @@ function daemonPidPath(): string {
 export interface DaemonPorts {
   rest: number
   otlp: number
-  web: number
 }
 
 export interface DaemonRecord {
@@ -145,8 +144,7 @@ function parseDaemonRecord(raw: string): DaemonRecord | undefined {
     typeof r.neatVersion !== 'string' ||
     !ports ||
     !isFiniteInt(ports.rest) ||
-    !isFiniteInt(ports.otlp) ||
-    !isFiniteInt(ports.web)
+    !isFiniteInt(ports.otlp)
   ) {
     return undefined
   }
@@ -156,7 +154,7 @@ function parseDaemonRecord(raw: string): DaemonRecord | undefined {
     projectPath: r.projectPath,
     pid: r.pid,
     status: r.status,
-    ports: { rest: ports.rest, otlp: ports.otlp, web: ports.web },
+    ports: { rest: ports.rest, otlp: ports.otlp },
     startedAt: r.startedAt,
     neatVersion: r.neatVersion,
   }
