@@ -4,9 +4,9 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { goAttachMessage, goInstaller } from '../src/installers/go.js'
+import { goAttachMessage, goInstaller, neatCommand } from '../src/installers/go.js'
 import { wrapGoSource } from '../src/installers/go-source-edit.js'
-import { parseEnvNeat, runGoAttach } from '../src/installers/go-attach.js'
+import { isLoopbackEndpoint, parseEnvNeat, runGoAttach } from '../src/installers/go-attach.js'
 import { GoAttachUnavailableError, ensureGoAuto } from '../src/installers/go-ebpf.js'
 
 // ADR-290: Go attaches by eBPF by default, editing no source, and `--source-edit`
@@ -280,6 +280,7 @@ describe('neat attach go', () => {
       platform: 'linux',
       arch: 'x64',
       isRoot: () => false,
+      argv0: 'neat',
       ensure: async () => {
         fetched = true
         return '/x'
@@ -334,7 +335,7 @@ describe('neat attach go, review fixes', () => {
     await envNeat('http://localhost:4318/projects/p/v1/traces')
     const err: string[] = []
     await runGoAttach(['--exe', "./my app's bin", '--service', '.'], {
-      out: () => undefined, err: (s) => err.push(s), cwd: dir, platform: 'linux', arch: 'x64', isRoot: () => false,
+      out: () => undefined, err: (s) => err.push(s), cwd: dir, platform: 'linux', arch: 'x64', isRoot: () => false, argv0: 'neat',
     })
     expect(err.join('')).toContain(`--exe './my app'\\''s bin' --service .`)
   })
@@ -432,12 +433,38 @@ describe.runIf(Boolean(process.env.NEAT_GO_BIN))('a --source-edit service builds
 
 describe('the attach message', () => {
   it('names one quoted command per binary on Linux, and why not elsewhere', () => {
-    const linux = goAttachMessage('/srv/shop', ['/srv/shop/cmd/api', "/srv/my shop/cmd/worker"], 'linux')
+    const linux = goAttachMessage('/srv/shop', ['/srv/shop/cmd/api', "/srv/my shop/cmd/worker"], 'linux', 'neat')
     expect(linux).toContain('sudo neat attach go --exe <the binary it runs as> --service /srv/shop/cmd/api')
     expect(linux).toContain("--service '/srv/my shop/cmd/worker'")
     const mac = goAttachMessage('/srv/shop', ['/srv/shop'], 'darwin')
     expect(mac).toContain('needs Linux')
     expect(mac).toContain('--source-edit')
     expect(mac).not.toContain('sudo')
+  })
+})
+
+describe('attach follow-up fixes', () => {
+  it('counts only localhost, [::1] and 127.0.0.0/8 IPv4 literals as this machine', () => {
+    for (const u of ['http://localhost:4318/x', 'http://127.0.0.1:4318/x', 'http://127.9.8.7/x', 'http://[::1]:4318/x']) {
+      expect(isLoopbackEndpoint(u), u).toBe(true)
+    }
+    for (const u of ['http://127.evil.example/x', 'http://127.0.0.1.nip.io/x', 'http://127.0.0.256/x', 'http://localhost.evil.example/x', 'https://collector.example.com/x', 'not a url']) {
+      expect(isLoopbackEndpoint(u), u).toBe(false)
+    }
+  })
+
+  it('leaves a file with a blank or dot otelhttp import alone', () => {
+    for (const name of ['_', '.']) {
+      const src = `package main\n\nimport (\n\t"net/http"\n\t${name} "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"\n)\n\nfunc main() { _ = http.ListenAndServe(":1", nil) }\n`
+      expect(wrapGoSource(src).source, name).toBeNull()
+    }
+  })
+
+  it('prints the sudo line with the running CLI by absolute path', () => {
+    expect(neatCommand('/usr/local/bin/node', '/home/me/.npm/_npx/abc/node_modules/neat.is/dist/cli.cjs')).toBe(
+      '/usr/local/bin/node /home/me/.npm/_npx/abc/node_modules/neat.is/dist/cli.cjs',
+    )
+    expect(neatCommand('/opt/my node/bin/node', '/x/cli.cjs')).toBe("'/opt/my node/bin/node' /x/cli.cjs")
+    expect(goAttachMessage('/srv/a', ['/srv/a'], 'linux', '/n /c')).toContain('sudo /n /c attach go')
   })
 })
