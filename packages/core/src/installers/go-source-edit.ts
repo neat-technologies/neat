@@ -111,9 +111,13 @@ export function wrapGoSource(source: string): GoWrapResult {
   const httpName = specs.find((s) => s.path === 'net/http')?.binding ?? null
   const sqlSpec = specs.find((s) => s.path === 'database/sql')
   const sqlName = sqlSpec?.binding ?? null
-  // An existing import of either wrapper is used under the name the file gave it.
-  const wrapHttp = specs.find((s) => s.path === OTELHTTP_IMPORT)?.binding ?? 'otelhttp'
-  const wrapSql = specs.find((s) => s.path === OTELSQL_IMPORT)?.binding ?? 'otelsql'
+  // An existing import of either wrapper is used under the name the file gave it. A
+  // blank or dot import of one names nothing to call it by, so that file is left
+  // alone for that wrapper rather than given a reference that doesn't compile.
+  const httpSpec = specs.find((s) => s.path === OTELHTTP_IMPORT)
+  const sqlWrapSpec = specs.find((s) => s.path === OTELSQL_IMPORT)
+  const wrapHttp = httpSpec ? httpSpec.binding : 'otelhttp'
+  const wrapSql = sqlWrapSpec ? sqlWrapSpec.binding : 'otelsql'
   const splices: Splice[] = []
   const edits: GoWrapEdit[] = []
   let usesHttpWrap = false
@@ -134,7 +138,7 @@ export function wrapGoSource(source: string): GoWrapResult {
     usesHttpWrap = true
   }
 
-  if (httpName) {
+  if (httpName && wrapHttp) {
     for (const call of root.descendantsOfType('call_expression')) {
       const fn = call.childForFieldName('function')
       const args = call.childForFieldName('arguments')?.namedChildren ?? []
@@ -155,7 +159,7 @@ export function wrapGoSource(source: string): GoWrapResult {
     }
   }
 
-  if (sqlName) {
+  if (sqlName && wrapSql) {
     for (const call of root.descendantsOfType('call_expression')) {
       const fn = call.childForFieldName('function')
       if (!isSelector(fn, sqlName, ['Open']) || shadowed(call, sqlName)) continue
