@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ProvenanceSchema, EdgeTypeSchema, GraphEdgeSchema } from './edges.js'
+import { RefBlockSchema } from './ref-view.js'
 
 // Per-node classification inputs, kept separate so a caller can classify a node
 // without re-deriving anything (ADR-189). Every field reads real edge / incident
@@ -85,6 +86,8 @@ export const RootCauseResultSchema = z.object({
   // cycle. A saturated downstream victim classifies `symptom-only` here and the
   // ranking walks up to the load origin instead of naming the victim.
   candidates: z.array(RootCauseCandidateSchema).optional(),
+  // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
+  ref: RefBlockSchema.optional(),
 })
 export type RootCauseResult = z.infer<typeof RootCauseResultSchema>
 
@@ -174,6 +177,8 @@ export const BlastRadiusResultSchema = z.object({
   origin: z.string(),
   affectedNodes: z.array(BlastRadiusAffectedNodeSchema),
   totalAffected: z.number().int().nonnegative(),
+  // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
+  ref: RefBlockSchema.optional(),
 })
 export type BlastRadiusResult = z.infer<typeof BlastRadiusResultSchema>
 
@@ -199,6 +204,8 @@ export const TransitiveDependenciesResultSchema = z.object({
   depth: z.number().int().positive(),
   dependencies: z.array(TransitiveDependencySchema),
   total: z.number().int().nonnegative(),
+  // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
+  ref: RefBlockSchema.optional(),
 })
 export type TransitiveDependenciesResult = z.infer<typeof TransitiveDependenciesResultSchema>
 
@@ -218,6 +225,9 @@ export type TransitiveDependenciesResult = z.infer<typeof TransitiveDependencies
 // genuine no-runtime-traffic case.
 export const ObservedDependenciesResultSchema = z.object({
   origin: z.string(),
+  // The environment this answer is for (ADR-280 decisions 3 and 4). Absent for
+  // `unknown`, which is every project whose telemetry names no environment.
+  env: z.string().optional(),
   // OBSERVED outbound edges (CALLS/CONNECTS_TO/etc.), file-grained. Structural
   // CONTAINS ownership is never listed here — it is not a runtime dependency.
   dependencies: z.array(GraphEdgeSchema),
@@ -354,6 +364,14 @@ export const IncidentLeadRowSchema = z.object({
   message: z.string(),
   kind: z.string().optional(),
   onset: IncidentOnsetSchema,
+  // A silent cause candidate (ADR-271): a declared node that emits no incident of
+  // its own but on which the failing victims depend through declared topology, and
+  // whose expected runtime signal is missing or went quiet. It carries `count` 0 /
+  // `windowCount` 0 — its magnitude is `dependents`, the number of ranked victims
+  // that declare a path to it, which is what it ranks on within its onset class.
+  // Absent on an ordinary error-emitting row.
+  silent: z.boolean().optional(),
+  dependents: z.number().int().nonnegative().optional(),
 })
 export type IncidentLeadRow = z.infer<typeof IncidentLeadRowSchema>
 
@@ -379,3 +397,43 @@ export const IncidentLeadSchema = z.object({
   trafficSources: z.array(TrafficSourceRowSchema),
 })
 export type IncidentLead = z.infer<typeof IncidentLeadSchema>
+
+// What changed since the system was last healthy (ADR-270, `GET /graph/changes`,
+// the card's `changedSinceHealthy`). The base is the latest healthy baseline
+// written before `at`; a baseline written after the failure's onset is never the
+// base. Each change is OBSERVED: a declared object read off the live system
+// (a Kubernetes object, keyed `k8s:<kind>/<namespace>/<name>` with its spec hash),
+// a flag the store now serves differently, or an edge that went from no errors to
+// some. Ranked by graph distance to `from` when one is given. No verdict.
+export const SpecFieldChangeSchema = z.object({
+  path: z.string(),
+  before: z.unknown().optional(),
+  after: z.unknown().optional(),
+})
+export type SpecFieldChangeShape = z.infer<typeof SpecFieldChangeSchema>
+
+export const HealthyChangeSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['object', 'flag', 'edge']),
+  // The graph node the change sits on (the object's InfraNode, the flag store, the
+  // edge's source).
+  node: z.string(),
+  change: z.enum(['added', 'removed', 'modified', 'started-erroring']),
+  fields: z.array(SpecFieldChangeSchema),
+  // Hops from `from`, undirected; absent when no path joins them.
+  distance: z.number().int().nonnegative().optional(),
+  // The spec hashes either side, for an object (#1496 fingerprints key on these).
+  hashBefore: z.string().optional(),
+  hashAfter: z.string().optional(),
+})
+export type HealthyChange = z.infer<typeof HealthyChangeSchema>
+
+export const ChangesSinceHealthySchema = z.object({
+  at: z.string(),
+  // Null when no healthy baseline was written before `at`.
+  base: z.object({ takenAt: z.string() }).nullable(),
+  from: z.string().optional(),
+  changes: z.array(HealthyChangeSchema),
+  provenance: ProvenanceSchema,
+})
+export type ChangesSinceHealthy = z.infer<typeof ChangesSinceHealthySchema>

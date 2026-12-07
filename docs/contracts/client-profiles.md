@@ -5,8 +5,7 @@ governs:
   - "packages/core/src/cli-client.ts"
   - "packages/core/src/cli.ts"
   - "packages/mcp/src/base-url.ts"
-  - "packages/web/lib/resolve-project.ts"
-adr: [ADR-102, ADR-101, ADR-096, ADR-073, ADR-241, ADR-259]
+adr: [ADR-102, ADR-101, ADR-096, ADR-073, ADR-241, ADR-259, ADR-273, ADR-289]
 enforcement: [lint, review]
 ---
 
@@ -25,6 +24,8 @@ A daemon serves its one project at the REST root (`GET /graph`, not `/projects/:
 The CLI's `/projects/:name` prefix (`cli-client.ts` `projectPath`, cross-cutting rule 7 / ADR-026) is the pre-ADR-096 dual-mount path; it reconciles to root-addressing as the daemon refactor lands. New client code targets the profile endpoint root.
 
 ## 3. Resolution precedence (CLI + MCP)
+
+> **Superseded by ADR-273 for target resolution.** The project-scoped resolution in [`project-identity.md`](./project-identity.md) §3–§4 replaces the table below once the resolution rewrite ships. Two rows change meaning: **level 3** (the persisted `active` profile) no longer routes anything — being logged in supplies credentials for hosted-bound projects only — and **level 4b** (the sole running daemon) is retired in favour of an error that names the running daemons. Levels 1–2 (an explicit profile, the env pin) survive as project-identity level 1. The table stays as the description of `NEAT_LEGACY_ROUTING=1` (project-identity §7) for one minor release.
 
 A client with no explicit selection resolves its profile in this order, falling through on each miss. This extends the existing `NEAT_CORE_URL → daemon.json → loopback` chain (`mcp/base-url.ts`) with profile selection on top, keeping the primitives:
 
@@ -45,7 +46,7 @@ Level 4b (CLI) catches the gap level 4 leaves. A verb run from a directory that 
 
 **Installers write the resolved address (ADR-259).** `neat skill --apply` and `neat claude install` write `mcpServers.neat` with an `env` block holding the endpoint this chain resolves for the installing directory (`NEAT_CORE_URL`), plus `NEAT_AUTH_TOKEN` when the installing shell carries one or a profile supplies it. A local daemon records no token, so none is invented. When nothing resolves (level 5), they write no `env`, and the server resolves at start. The shipped snippet (`claude_code_config.json`, the plugin's `.mcp.json`) pins no address.
 
-Resolution never throws below level 1: a missing, malformed, or `status:"stopped"` daemon record — or an `active` pointer naming a profile that isn't there — falls through to the next level. The GUI's resolution (URL `?project=` → `localStorage` → daemon discovery → null, ADR-101 / [`web-multi-project.md`](./web-multi-project.md)) is the web-side instance of the same idea — choose a profile, then talk to its endpoint.
+Resolution never throws below level 1: a missing, malformed, or `status:"stopped"` daemon record — or an `active` pointer naming a profile that isn't there — falls through to the next level. The hosted dashboard resolves the same profile shape in the hosted-web repo (ADR-101): choose a profile, then talk to its endpoint.
 
 ## 4. Named profiles are a client address book, not a daemon registry
 
@@ -73,6 +74,8 @@ The bearer travels as `Authorization: Bearer <token>` on REST and SSE; OTel expo
 
 ## 7. The profile source is the only local↔hosted swap point
 
+> Since ADR-273 the swap point is the **project's binding** (`.neat/binding.json`), resolved per command; the profile store supplies the endpoint and bearer for a hosted binding's `org`, and nothing else.
+
 - **Local:** enumerate per-project daemon discovery — `neat-out/daemon.json` for the cwd project (CLI/MCP), the machine-wide running-list for the GUI switcher — one profile per running daemon.
 - **Hosted (additive, later):** the platform's project list, each entry an `{ endpoint, authToken }`.
 
@@ -80,7 +83,7 @@ Same clients, same resolution, same request code. Hosted adds a source and a tok
 
 ## Authority
 
-`packages/core/src/cli-client.ts` (the shared REST helper + `resolveAuthToken`) and `packages/core/src/cli.ts` (profile selection / `--profile`) for the CLI; `packages/mcp/src/base-url.ts` for the MCP server; the web profile resolver (`packages/web/lib/resolve-project.ts`, ADR-101) for the GUI. The per-user store at `~/.neat/profiles.json`. The CLI client and the MCP client share one REST helper module — one endpoint surface, two consumers.
+`packages/core/src/cli-client.ts` (the shared REST helper + `resolveAuthToken`) and `packages/core/src/cli.ts` (profile selection / `--profile`) for the CLI; `packages/mcp/src/base-url.ts` for the MCP server. The hosted GUI resolves the same profile shape in the hosted-web repo (ADR-101); the local web UI was removed in 0.13.0 (ADR-289). The per-user store at `~/.neat/profiles.json`. The CLI client and the MCP client share one REST helper module — one endpoint surface, two consumers.
 
 ## Enforcement
 

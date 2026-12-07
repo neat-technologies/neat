@@ -18,7 +18,8 @@ import { addHttpCallEdges } from './http.js'
 import { addRouteCallEdges } from './route-match.js'
 import { ensureFileNode, loadSourceFiles, toPosix, type ExternalEndpoint, type SourceFile } from './shared.js'
 import { kafkaEndpointsFromFile } from './kafka.js'
-import { redisEndpointsFromFile } from './redis.js'
+import { goRedisEndpointsFromFile, redisEndpointsFromFile } from './redis.js'
+import { mongoGoEndpointsFromFile } from './mongo-go.js'
 import { awsEndpointsFromFile } from './aws.js'
 import { grpcEndpointsFromFile } from './grpc.js'
 import { supabaseEndpointsFromFile } from './supabase.js'
@@ -38,6 +39,7 @@ import { efcoreEndpointsFromFile } from './efcore.js'
 import { mysqlJsEndpointsFromFile } from './mysql-js.js'
 import { pythonDbapiEndpointsFromFile } from './dbapi-python.js'
 import { jpaEndpoints } from './jpa.js'
+import { declared } from '../declare.js'
 
 export interface CallExtractResult {
   nodesAdded: number
@@ -117,6 +119,14 @@ async function addExternalEndpointEdges(
       // masked copy), so Go `//` comments are excluded structurally as `comment`
       // nodes. Wrapped because tree-sitter-go is a native module — a per-file
       // failure must not abort the phase (ADR-055).
+      // go-redis and the MongoDB Go driver (#1828). Both parse the raw file with
+      // tree-sitter-go, like the GORM reader below, so Go comments drop out as nodes.
+      try {
+        endpoints.push(...goRedisEndpointsFromFile(file, service.dir))
+        endpoints.push(...mongoGoEndpointsFromFile(file, service.dir))
+      } catch (err) {
+        recordExtractionError('go datastore call extraction', file.path, err)
+      }
       try {
         endpoints.push(...gormEndpointsFromFile(file, service.dir))
       } catch (err) {
@@ -207,6 +217,7 @@ async function addExternalEndpointEdges(
 
     const seenEdges = new Set<string>()
     for (const ep of endpoints) {
+      declared(graph, 'node', ep.infraId)
       if (!graph.hasNode(ep.infraId)) {
         const node: InfraNode = {
           id: ep.infraId,
@@ -294,6 +305,7 @@ async function addExternalEndpointEdges(
       const edgeId = makeEdgeId(fileNodeId, ep.infraId, edgeType)
       if (seenEdges.has(edgeId)) continue
       seenEdges.add(edgeId)
+      declared(graph, 'edge', edgeId)
       if (!graph.hasEdge(edgeId)) {
         const edge: GraphEdge = {
           id: edgeId,

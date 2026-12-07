@@ -34,7 +34,7 @@ Computed against the live graph at request time. No persistence; pure derivation
 
 | Type | Detection | Confidence |
 |---|---|---|
-| `missing-observed` | EXTRACTED edge exists; no OBSERVED edge for the same `(source, target, edgeType)` triple | weighted by the EXTRACTED edge's graded confidence (ADR-066) |
+| `missing-observed` | EXTRACTED edge exists; no live OBSERVED edge for the same `(source, target, edgeType)` triple — **or** its only twin has gone STALE (the STALE-at-onset locus, ADR-271, §5j), reported with the `stale` twin so "went quiet" reads apart from "never ran" | weighted by the EXTRACTED edge's graded confidence (ADR-066) |
 | `missing-extracted` | OBSERVED edge exists; no EXTRACTED edge for the same triple | cascaded from the OBSERVED edge's graded confidence (ADR-066) |
 | `version-mismatch` | ServiceNode has declared dependency version; OBSERVED edge to a DatabaseNode (or similar) with incompatible engineVersion per compat.json | `1.0` (compat rule definitive) |
 | `host-mismatch` | EXTRACTED CONFIGURED_BY edge points at a config declaring host X; OBSERVED CONNECTS_TO target's host is Y | cascaded from CONNECTS_TO confidence |
@@ -45,7 +45,7 @@ Computed against the live graph at request time. No persistence; pure derivation
 | `flag-mismatch` | A feature flag running in a state nobody committed (ADR-242, §5h): on a `flag-store` InfraNode's flag grain, the committed definition (EXTRACTED, from the flag file) differs from the one the store is serving (OBSERVED, from its sync reader), or, with no served definition, an untargeted evaluation resolved a variant other than the committed default. Lands on each service whose code reads the key, so that service's incident card names the flag | `0.9` (both sides exact facts) |
 | `config-mismatch` | Two configuration values that have to agree and don't (ADR-265, §5i): a Service selector covering more than one workload or none while workloads run, a caller's address config naming a port its callee does not expose, a Service targetPort no selected container declares. No verdict: every side is listed as evidence with its location and provenance | `0.8` address-port · `0.7` selector · `0.6` target-port |
 
-The five edge-grain types were the original locked set; `observed-symbol-mismatch` is the sixth, added at symbol/field grain by its successor ADR-215 (§5f); `observed-failing` is the seventh, added by ADR-220 (§5g) for a declared dependency observed failing; `deploy-mismatch` is the eighth, added by ADR-225 for the k8s deployment substrate — a node-local declared-vs-observed image compare on the service node, the stuck rollout an outage reader can't see, direction-aware per ADR-246 so it narrates a stuck rollout only when the running image is older than the manifest and dampens the cluster-ahead-of-manifest case; `flag-mismatch` is the ninth, added by ADR-242 at the flag grain (§5h); `config-mismatch` is the tenth, added by ADR-265 for two configuration values that have to agree (§5i). The taxonomy does not grow a new type for schema-grain drift (ADR-157 §4). `missing-observed` and `missing-extracted` gain a **column-grain locus** alongside their edge locus: for a `sql-table` node carrying both declared and observed columns, a declared-only column is `missing-observed` and an observed-only column is `missing-extracted`, reported at column grain (`orders.total`) through the same `get_divergences`. A column present on both sides is fused, not drift; a node with only one side present emits nothing — no drift claim without both a declared and an observed column on the table (the ADR-141 fusion discipline). This is the same semantics the edge-triple detectors run, computed over the declared and observed column sets on one node — so every surface that already renders these two reasons renders column drift with no new type.
+The five edge-grain types were the original locked set; `observed-symbol-mismatch` is the sixth, added at symbol/field grain by its successor ADR-215 (§5f); `observed-failing` is the seventh, added by ADR-220 (§5g) for a declared dependency observed failing; `deploy-mismatch` is the eighth, added by ADR-225 for the k8s deployment substrate — a node-local declared-vs-observed image compare on the service node, the stuck rollout an outage reader can't see, direction-aware per ADR-246 so it narrates a stuck rollout only when the running image is older than the manifest and dampens the cluster-ahead-of-manifest case; `flag-mismatch` is the ninth, added by ADR-242 at the flag grain (§5h); `config-mismatch` is the tenth, added by ADR-265 for two configuration values that have to agree (§5i). The taxonomy does not grow a new type for schema-grain drift (ADR-157 §4). `missing-observed` and `missing-extracted` gain a **column-grain locus** alongside their edge locus: for a `sql-table` node carrying both declared and observed columns, a declared-only column is `missing-observed` and an observed-only column is `missing-extracted`, reported at column grain (`orders.total`) through the same `get_divergences`. A column present on both sides is fused, not drift; a node with only one side present emits nothing — no drift claim without both a declared and an observed column on the table (the ADR-141 fusion discipline). This is the same semantics the edge-triple detectors run, computed over the declared and observed column sets on one node — so every surface that already renders these two reasons renders column drift with no new type. `missing-observed` also gains a **STALE-at-onset locus** (ADR-271, §5j): a declared edge whose only twin has gone quiet keeps its OBSERVED-format id, so it never read as a missing edge, yet "declared, was running, stopped" is a real declared-vs-observed divergence that was falling through — reported as `missing-observed` carrying the `stale` twin beside the `extracted` edge, again no new type.
 
 ## Result shape
 
@@ -54,12 +54,15 @@ DivergenceResult = {
   divergences: Divergence[]      // sorted by confidence desc
   totalAffected: number          // === divergences.length
   computedAt: string             // ISO8601
+  observedEdges?: number         // OBSERVED edges in the graph when computed (#1528)
 }
 
 Divergence = (one of seven variants, discriminated by `type`)
 ```
 
-Each `Divergence` carries `source`, `target`, `confidence`, `reason` (human-readable), `recommendation` (human-readable, what to do about it). The type-specific variants carry additional fields (`extracted` edge, `observed` edge, `extractedVersion`, etc.); at column grain (ADR-157 §4) the two `missing-*` variants carry `table` + `column` in place of the edge fields, with `source` and `target` both the `sql-table` node id so node scoping still resolves them, and consumers branch on which locus is present (`'column' in d`). At symbol/field grain (ADR-215 §5f) the `observed-symbol-mismatch` variant carries `mismatchKind`, the accessed `symbol`, the declaring `location` (`file:line`), a `provenance`, and the fused `incidentId` + `errorMessage`, with `source` and `target` both the code node. The `observed-failing` variant (ADR-220 §5g) carries a `failureKind`, a `provenance`, and one of two loci: the **edge locus** (`edgeType` + the `observed` edge + `spanCount`/`errorCount`/`errorRate`, `source`/`target` the edge endpoints) or the **incident locus** (`location`, `incidentId`, `errorMessage`, `incidentCount`, `httpStatusCode`, `source`/`target` both the code node); consumers branch on which is present (`'observed' in d`, or the presence of `edgeType`).
+On main, `DivergenceSchema` is a union of ten variants (`packages/types/src/divergence.ts:315`).
+
+Each `Divergence` carries `source`, `target`, `confidence`, `reason` (human-readable), `recommendation` (human-readable, what to do about it). The type-specific variants carry additional fields (`extracted` edge, `observed` edge, `extractedVersion`, etc.); at column grain (ADR-157 §4) the two `missing-*` variants carry `table` + `column` in place of the edge fields, with `source` and `target` both the `sql-table` node id so node scoping still resolves them, and consumers branch on which locus is present (`'column' in d`). At symbol/field grain (ADR-215 §5f) the `observed-symbol-mismatch` variant carries `mismatchKind`, the accessed `symbol`, the declaring `location` (`file:line`), a `provenance`, and the fused `incidentId` + `errorMessage`, with `source` and `target` both the code node. The `observed-failing` variant (ADR-220 §5g) carries a `failureKind`, a `provenance`, and one of two loci: the **edge locus** (`edgeType` + the `observed` edge + `spanCount`/`errorCount`/`errorRate`, `source`/`target` the edge endpoints) or the **incident locus** (`location`, `incidentId`, `errorMessage`, `incidentCount`, `httpStatusCode`, `source`/`target` both the code node); consumers branch on which is present (`'observed' in d`, or the presence of `edgeType`). On the STALE-at-onset locus (ADR-271 §5j) the `missing-observed` variant additionally carries the `stale` twin — the transitioned OBSERVED→STALE edge, keeping its `lastObserved` — beside the `extracted` edge; its presence distinguishes a went-quiet dependency from a never-run one (`'stale' in d`).
 
 ## Three surfaces, one query
 
@@ -79,6 +82,8 @@ Returns `DivergenceResult`. JSON error envelope per ADR-040.
 `get_divergences` — **tenth tool**, amends ADR-039's locked allowlist of nine. Tool description (binding documentation per ADR-039):
 
 > *"Returns places where what the code declares (EXTRACTED) doesn't match what production observed (OBSERVED). The single most NEAT-shaped query — the one that justifies the whole graph. Use when the user asks 'is anything weird?' or 'what does production do that the code doesn't?' or 'find me a bug' on an unfamiliar codebase. Returns divergences ranked by confidence × severity. Prefer this over `get_root_cause` when no specific node is failing."*
+
+On main, the tool is defined in `packages/mcp/src/tools/navigation.ts:868` with a different description: "Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node."
 
 Three-part response per ADR-039: NL summary + structured `DivergenceResult` + footer (`confidence: <max> · provenance: composite (EXTRACTED + OBSERVED)`).
 
@@ -122,7 +127,9 @@ The five divergence types are not symmetric peers. `missing-extracted` is the he
 
 ### 5b. Envelope (ADR-061)
 
-`/graph/divergences` is a structured-result endpoint per ADR-061 §2 b — it returns the documented `DivergenceResultSchema` shape (`{ divergences, totalAffected, computedAt }`) on snapshot-load, zero-result, and live-state paths at both mount points (default + project-scoped). No `null`, no bare values. The contract scan asserts the shape end-to-end.
+`/graph/divergences` is a structured-result endpoint per ADR-061 §2 b — it returns the documented `DivergenceResultSchema` shape (`{ divergences, totalAffected, computedAt, observedEdges }`) on snapshot-load, zero-result, and live-state paths at both mount points (default + project-scoped). No `null`, no bare values. The contract scan asserts the shape end-to-end.
+
+**No telemetry is said out loud (#1528).** `observedEdges` is the count of OBSERVED edges in the graph when the result was computed. At 0, NEAT has received no runtime telemetry for the project, so every `missing-observed` means "not seen yet", never "production never runs it". The CLI verb and the MCP tool then lead with that sentence, drop the "between code and production" framing, and give the footer provenance as `EXTRACTED only (0 OBSERVED edges)` instead of `composite (EXTRACTED + OBSERVED)`. An empty result at 0 says only the declared view was checked. A result from an older daemon (no `observedEdges`) reads as before.
 
 ### 5c. Route-grained comparison (ADR-119)
 
@@ -133,6 +140,8 @@ Static extraction now reaches route grain: the HTTP client↔route matcher mints
 `missing-extracted` fires when an OBSERVED edge has no EXTRACTED twin on the same `(source, target, type)`. That is the right signal for a CALLS-family edge whose target is a durably-declared artifact — a service, a route, a database — where a static twin *could* exist and its absence is the finding. It is the wrong signal when the **target node is OBSERVED-only by design**: a node that is minted from a span and has no static producer at all can never have an EXTRACTED twin, so flagging its edge as `missing-extracted` reports a gap that no code change could ever close — noise, not signal.
 
 `computeDivergences` therefore suppresses `missing-extracted` when the target is such a node. Two exclusions exist, both keyed on the target so the intent is legible at the point of decision:
+
+On main, the three cases listed below are all applied (`packages/core/src/divergences.ts:276`, `:280`, `:338`). `missing-observed` also skips FrontierNode and ServerActionNode targets and compares only `CALLS`, `CONNECTS_TO`, `PUBLISHES_TO` and `CONSUMES_FROM` edges (`packages/core/src/divergences.ts:259`).
 
 - **`CONTAINS` edge type** — structural ownership (service → file / operation / method), never a declared-vs-observed relationship (file-awareness.md §2).
 - **`WebSocketChannelNode` target** — a WebSocket channel is minted OBSERVED-only from the HTTP upgrade span (ADR-125, [otel-ingest.md](./otel-ingest.md)); its edge reuses `CONNECTS_TO`, which is in the observable allowlist, so without this exclusion an OBSERVED-only `service ──CONNECTS_TO──▶ ws-channel` would flag a spurious `missing-extracted`.
@@ -198,6 +207,21 @@ A fault can sit in one configuration value that has to agree with another on a d
 - **Locus.** `address-port`: `source` the caller, `target` the callee. Selector kinds: `source` the `k8s-service` node, `target` the service of the same name when there is one. `target-port`: `source` the Service, `target` the selected workload. Node scoping, and so the incident card's divergence field, resolves it from either end.
 - **Rendered once.** `configMismatchPhrase` (`incidents-render.ts`) is the line on the card, `neat divergences`, MCP `get_divergences` and the monitor stream.
 
+### 5j. STALE-at-onset locus and the silent-cause candidate (ADR-271)
+
+The edge-triple detectors read a present twin as fused, so a declared dependency that **was** observed and **went quiet** falls through: a STALE twin keeps its OBSERVED-format id, so `missing-observed` does not fire (the twin exists) and `observed-failing` ignores it (not live OBSERVED). "Declared, was running, stopped" is a real divergence. This does not grow a new type — `missing-observed` gains a **STALE-at-onset locus** beside its edge and column loci.
+
+- **The finding.** A declared edge (EXTRACTED) whose only twin is STALE is reported as `missing-observed` carrying both the declared `extracted` edge and the `stale` twin. The `stale` twin is what tells a reader "went quiet" (its `lastObserved` is when the edge last served) from "never ran" (the plain edge locus, no `stale`). Confidence is the EXTRACTED edge's graded confidence, as on the never-observed locus, and it is not dampened; FrontierNode / ServerActionNode targets are excluded, as there.
+- **Windowless, day-scale.** This surface has no incident window, so "went quiet" is the daemon's own STALE marking (ADR-033's staleness sweep). A severed path, a blocked network/DNS/policy change, or a dependency that stopped all surface here as a declared edge that quietly lost its traffic.
+
+**The silent-cause candidate (`incidentLead`, ADR-264's lead).** The lead ranks only nodes that *emit* incidents, so a cause that emits nothing at itself — blocked traffic, a dependency that went down — is absent from the candidate set and the card leads with a downstream victim. `incidentLead` gains a candidate source: a declared node that emits no incident of its own but on which the failing victims depend through declared `CALLS`/`CONNECTS_TO` topology, and whose runtime signal went quiet **at onset**. An `IncidentLeadRow` for such a node carries `silent: true` and `dependents` (how many ranked victims declare a path to it), with `count`/`windowCount` 0.
+
+- **Incident-grain clock.** The lead has a window, so "went quiet at onset" is the edge's `lastObserved` against that window, **not** the day-scale STALE marking — an edge blocked minutes ago during an incident is still OBSERVED with an old `lastObserved`, well short of the staleness threshold. A candidate has no live OBSERVED traffic in the window and last served within one window before it; a chronically-dead declared dependency does not lead.
+- **The precision gate.** A silent node is a candidate only when a failing victim declares a path to it — "expected X, saw nothing, and everything failing depends on X." A quiet-but-unreached node (a scaled-to-zero job, a healthy idle service) is never surfaced; the gate is structural declared reachability, never a name list.
+- **Ranked by the volume it explains.** Within ADR-264's onset classes, a silent candidate ranks by the summed in-window incident volume of the victims that depend on it, so it leads the symptoms it explains without leapfrogging unrelated faults — it interleaves by onset, it does not override the ranking.
+- **v1 scope.** Ships the went-quiet signal on service nodes. A never-observed declared node (too noisy on a partly-instrumented system), a database-dependency silence, and a k8s replica/pod shortfall are deferred to a successor.
+- **The number is the gate.** ADR-271 is Accepted only once the fix-set recall@3 / precision lift on the ABSENCE subset is reproduced; until then it stands Proposed, and this clause describes the shipped detector, not a settled verdict.
+
 ### 6. Allowlist amendments are explicit
 
 This contract amends ADR-039 (nine→ten MCP tools) and ADR-050 (nine→ten CLI verbs). The amendments are recorded in ADR-060's "Amendments to prior contracts" section. The original ADRs stay frozen; the contract test scans update to include `get_divergences` / `neat divergences` in the allowlist.
@@ -205,6 +229,8 @@ This contract amends ADR-039 (nine→ten MCP tools) and ADR-050 (nine→ten CLI 
 ### 7. Frontend integration is out of scope here
 
 The frontend surfaces for this query are real and several — `/divergences` page, GraphCanvas annotation, Rail entry, Inspector tab, StatusBar count — but they belong to Jed's v0.3.0 track. Captured separately at `docs/frontend-divergence-suggestions.md` as recommendations, not bindings.
+
+Superseded by ADR-289: there is no local dashboard, and `docs/frontend-divergence-suggestions.md` does not exist on main.
 
 ## Divergence is a built-in policy bundle (ADR-095)
 
@@ -214,12 +240,16 @@ Under the governance kernel, the divergence engine is expressed as a **standard,
 
 This is re-expression, not new mechanism: the kernel's flag path (ADR-093) already makes "a settled edge violating a policy" the divergence output, so divergence-as-bundle is the same checks spoken in the policy vocabulary. New divergence types still require a successor ADR; they now arrive as bundle policies.
 
+On main, divergences are computed only by `computeDivergences` (`packages/core/src/divergences.ts:1367`); `packages/core/src/policy.ts` holds no built-in divergence bundle.
+
 ## Authority
 
 - **Schema:** `packages/types/src/divergence.ts` — new file
 - **Computation:** `packages/core/src/divergences.ts` — new file, pure; the config-drift pass (§5i) in `packages/core/src/config-drift.ts`, same purity
 - **REST surface:** `packages/core/src/api.ts` — add `GET /graph/divergences`, dual-mounted per ADR-026
 - **MCP surface:** `packages/mcp/src/index.ts` — register tenth tool, route via REST client
+
+  On main, the MCP tool is registered through the per-family registry in `packages/mcp/src/tools/navigation.ts:868`.
 - **CLI surface:** `packages/core/src/cli.ts` + `packages/core/src/cli-client.ts` — register tenth verb, plumb through
 
 ## Enforcement (ADR-066 additions)
@@ -232,9 +262,13 @@ New live assertions in the `Divergence query (ADR-060)` describe block of `contr
 
 Initial entries are `it.todo` in the contract PR; they flip live in the v0.3.4 implementation PRs.
 
+On main, these assertions are live in the `Divergence query (ADR-060)` block (`packages/core/test/audits/contracts.test.ts:7938`).
+
 ## Enforcement (ADR-060 baseline)
 
 `it.todo` block in `contracts.test.ts` for ADR-060:
+
+On main, this block is live and asserts ten variants (`packages/core/test/audits/contracts.test.ts:7938`).
 
 - `DivergenceSchema` exists in `@neat.is/types` with the five-variant discriminated union; each variant parses cleanly with valid fixture data.
 - `DivergenceResultSchema` exists and validates the wrapped result shape.

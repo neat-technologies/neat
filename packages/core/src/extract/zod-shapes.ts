@@ -22,12 +22,13 @@ import {
   type SourceFile,
 } from './calls/shared.js'
 import { foldColumns } from '../columns.js'
+import { declared } from './declare.js'
 
 // Zod-as-contract declared-shape recognizer (ADR-170). For an app that treats
 // Zod as the source of truth, the declared shape is invisible to the graph — a
 // `const UserSchema` bound to a `z.object` shape is not even a SymbolNode
-// (`collectSymbolDefs` mints `const` only for arrow / function values, not call
-// expressions). This producer reads the top-level `z.object` / `z.enum` shape
+// (`collectSymbolDefs` mints a `const` only for a function value or a bare wrapper
+// handed one, never a method-call result). This producer reads the top-level `z.object` / `z.enum` shape
 // literals and mints each as an `InfraNode` of kind `zod-schema`, its fields
 // folded on as `ColumnAttr` — the same column grain a `sql-table` node carries
 // (ADR-157 §3), so a future declared-vs-observed field comparison has a static
@@ -184,6 +185,9 @@ function topLevelSchemas(root: Parser.SyntaxNode): { name: string; call: Parser.
 }
 
 export function zodShapesFromFile(file: SourceFile, serviceDir: string): ZodShape[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Any other file that mentions
+  // "zod" is not parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   if (!ZOD_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(parserForExt(path.extname(file.path)), file.content)
   const out: ZodShape[] = []
@@ -254,6 +258,7 @@ export async function addZodShapes(
         continue
       }
       for (const shape of shapes) {
+        declared(graph, 'node', shape.infraId)
         if (!graph.hasNode(shape.infraId)) {
           const node: InfraNode = {
             id: shape.infraId,
@@ -297,6 +302,7 @@ export async function addZodShapes(
         nodesAdded += n
         edgesAdded += e
         const edgeId = extractedEdgeId(fileNodeId, shape.infraId, EdgeType.CONTAINS)
+        declared(graph, 'edge', edgeId)
         if (!graph.hasEdge(edgeId)) {
           const edge: GraphEdge = {
             id: edgeId,

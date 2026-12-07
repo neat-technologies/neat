@@ -31,11 +31,14 @@ import {
   mergeObservedDeployContext,
   mergeObservedInfraSpec,
   reconcileObservedRelPath,
+  retireObservedInfraSpecs,
   upsertObservedEdge,
   type CallSite,
 } from '../ingest.js'
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
+import { observeK8sPoll } from '../healthy-baseline.js'
+import path from 'node:path'
 
 export type {
   ConnectorCallSite,
@@ -172,6 +175,13 @@ export async function runConnectorPoll(
   let unresolved = 0
 
   for (const signal of signals) {
+    // Inventory (#1484) — clear the spec off nodes whose object is gone. It names
+    // a kind, not a node, so it needs no target.
+    if (signal.infraInventory) {
+      retireObservedInfraSpecs(graph, signal.infraInventory)
+      continue
+    }
+
     const resolved = resolveTarget(signal, ctx)
     if (!resolved) {
       unresolved++
@@ -328,6 +338,13 @@ export async function runConnectorPoll(
     }
     if (created) edgesCreated++
     else edgesUpdated++
+  }
+
+  // The healthy baseline (ADR-270): after a poll that read live object specs,
+  // record what it read and roll the baseline while the system is healthy. Kept
+  // beside the incident ledger; a programmatic caller with no ledger opts out.
+  if (ctx.errorsPath && signals.some((s) => s.infraSpec !== undefined)) {
+    await observeK8sPoll(graph, signals, { dir: path.dirname(ctx.errorsPath), errorsPath: ctx.errorsPath })
   }
 
   return { signalCount: signals.length, edgesCreated, edgesUpdated, unresolved }

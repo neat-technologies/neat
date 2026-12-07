@@ -9,6 +9,7 @@
 // pure functions over a NeatGraph; no I/O, no mutation.
 
 import { z } from 'zod'
+import { RefBlockSchema } from './ref-view.js'
 import {
   EdgeErrorExemplarSchema,
   EdgeTypeSchema,
@@ -40,6 +41,13 @@ export const MissingObservedDivergenceSchema = z.object({
   ...commonFields,
   edgeType: EdgeTypeSchema.optional(),
   extracted: GraphEdgeSchema.optional(),
+  // STALE-at-onset locus (ADR-271): a declared edge whose observed twin was once
+  // live and has since gone quiet (its twin is STALE, not absent). When present,
+  // `stale` is that transitioned twin — it still carries the `lastObserved` time
+  // the edge last served, so a reader can tell "went quiet" from "never ran" (the
+  // latter has `extracted` but no `stale`). The edge locus still rides `edgeType`
+  // + `extracted`; `stale` is additive beside them.
+  stale: GraphEdgeSchema.optional(),
   // Column locus (ADR-157 §4): the `sql-table` node id and the declared-only column.
   table: z.string().optional(),
   column: z.string().optional(),
@@ -324,6 +332,13 @@ export const DivergenceResultSchema = z.object({
   // ISO8601 timestamp the result was computed at. Each call re-derives from
   // the live graph — there is no persisted divergence history.
   computedAt: z.string().datetime(),
+  // How many OBSERVED edges the graph held when this was computed (#1528). With
+  // none, NEAT has received no runtime telemetry for the project: a
+  // missing-observed then means "not seen yet", never "production never ran it",
+  // and the result is EXTRACTED-only evidence. Absent from an older daemon.
+  observedEdges: z.number().int().nonnegative().optional(),
+  // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
+  ref: RefBlockSchema.optional(),
 })
 export type DivergenceResult = z.infer<typeof DivergenceResultSchema>
 
