@@ -64,7 +64,6 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store: `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
 | `GET /policies` | parsed `policy.json` | `{ version, policies: Policy[] }` |
 | `GET /policies/violations?severity=X&policyId=X` | current violations, filterable. Under ADR-297 they are computed on the live graph, and `?history=1` returns the `policy-violations.ndjson` ledger instead; on main the route returns the ledger ([`policy-tools.md`](./policy-tools.md)) | `{ violations: PolicyViolation[] }` |
-| `GET /policies/status` | ADR-297, not on main: one row per policy with its pass or fail status, violation count, when it was evaluated, and the proof status from the latest stored gate run ([`policy-tools.md`](./policy-tools.md)) | `{ policies: PolicyStatus[] }` |
 | `GET /policies/applicable?node=X` | soft guardrail (ADR-108): policies that govern a node, matched by direct subject/region. Informs, never blocks | `{ node, applicable: ApplicablePolicy[] }` |
 | `GET /connectors` | the project's configured connectors from `~/.neat/connectors.json` (ADR-130), credentials redacted to the env-ref pointer (never resolved), each with its live poll health from the in-process status tracker (ADR-136, `connectors.md` §8) | `ConnectorsStatusResponse`: `{ connectors: ConnectorStatusEntry[] }` |
 | `POST /connectors/:id/poll` | run one poll of the named connector on demand and return the outcome (#871, `connectors.md` §8.1); reuses the background loop's `buildRegistration` + `runConnectorPoll` and records the tick in the same status tracker | `{ id, outcome: 'ok', signalsLastPoll, status }`; `404` unknown id, `409` push provider, `400` broken entry, `502 { id, outcome: 'error', error, status }` |
@@ -74,6 +73,8 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /api/config` | daemon auth-mode negotiation (ADR-073 §3a); always unauthenticated | `{ publicRead: boolean, authProxy: boolean }` |
 
 On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
+
+ADR-297 adds a GET route at `/policies/status`, which is not on main yet, so it stays out of the table above until `api.ts` registers it: one row per policy with its pass or fail status, violation count, when it was evaluated, and the proof status from the latest stored gate run ([`policy-tools.md`](./policy-tools.md)). It returns `{ policies: PolicyStatus[] }`.
 
 The hosted News page named in the `/feed` row: Superseded by ADR-289.
 
