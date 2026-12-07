@@ -44,7 +44,7 @@ export function parseN8nWorkflow(text: string): ParseOutcome {
   try {
     value = JSON.parse(text)
   } catch (err) {
-    return { kind: 'error', error: err instanceof Error ? err : new Error(String(err)) }
+    return { kind: 'error', error: new Error(jsonErrorWhere(text, err)) }
   }
   if (!looksLikeN8nWorkflow(value)) return { kind: 'not-a-workflow' }
   const parsed = N8nWorkflowSchema.safeParse(value)
@@ -55,4 +55,25 @@ export function parseN8nWorkflow(text: string): ParseOutcome {
     }
   }
   return { kind: 'workflow', workflow: parsed.data }
+}
+
+// The parser's own message can quote the text around the fault, which in an
+// export can be a parameter value (a password, a header). Only the position is
+// kept, when the parser reports one.
+function jsonErrorWhere(text: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : ''
+  const lineColumn = /line (\d+) column (\d+)/.exec(message)
+  if (lineColumn) return `not valid JSON at line ${lineColumn[1]} column ${lineColumn[2]}`
+  const at = /position (\d+)/.exec(message)
+  if (!at) return 'not valid JSON'
+  const index = Math.min(Number(at[1]), text.length)
+  let line = 1
+  let lineStart = 0
+  for (let i = 0; i < index; i++) {
+    if (text.charCodeAt(i) === 10) {
+      line++
+      lineStart = i + 1
+    }
+  }
+  return `not valid JSON at line ${line} column ${index - lineStart + 1}`
 }

@@ -121,10 +121,7 @@ export async function addN8nWorkflows(
         ...(workflow.active !== undefined ? { active: workflow.active } : {}),
         discoveredVia: 'static',
       }
-      if (!graph.hasNode(wid)) {
-        graph.addNode(wid, node)
-        nodesAdded++
-      }
+      nodesAdded += putNode(graph, wid, node, ['active'])
       edgesAdded += addEdge(graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
 
       // Steps: one SymbolNode per n8n node, qualified by its name.
@@ -138,25 +135,25 @@ export async function addN8nWorkflows(
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
         declared(graph, 'node', sid)
-        if (!graph.hasNode(sid)) {
-          const node: SymbolNode = {
-            id: sid,
-            type: NodeType.SymbolNode,
-            kind: 'workflow-step',
-            qualname: step.name,
-            span: { startLine: line, endLine: line },
-            service: owner.name,
-            relPath,
-            stepType: step.type,
-            typeVersion: step.typeVersion,
-            ...(step.disabled === true ? { disabled: true } : {}),
-            discoveredVia: 'static',
-          }
-          graph.addNode(sid, node)
-          nodesAdded++
+        const stepNode: SymbolNode = {
+          id: sid,
+          type: NodeType.SymbolNode,
+          kind: 'workflow-step',
+          qualname: step.name,
+          span: { startLine: line, endLine: line },
+          service: owner.name,
+          relPath,
+          stepType: step.type,
+          typeVersion: step.typeVersion,
+          ...(step.disabled === true ? { disabled: true } : {}),
+          discoveredVia: 'static',
         }
-        edgesAdded += addEdge(graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line)
-        edgesAdded += addEdge(graph, wid, sid, EdgeType.CONTAINS, relPath, line)
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled'])
+        // A disabled step's edges carry the marker too, the ones it receives
+        // included (static-extraction.md "n8n workflow extraction").
+        const mark = step.disabled === true ? { disabled: true } : {}
+        edgesAdded += addEdge(graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
+        edgesAdded += addEdge(graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
       }
 
       // Connections. A target that names no step in this workflow gets no edge.
@@ -277,7 +274,6 @@ function addEdge(
 ): number {
   const id = extractedEdgeId(source, target, type)
   declared(graph, 'edge', id)
-  if (graph.hasEdge(id)) return 0
   const edge: GraphEdge = {
     id,
     source,
@@ -288,6 +284,47 @@ function addEdge(
     evidence: { file, line },
     ...extra,
   }
+  if (graph.hasEdge(id)) {
+    // An edited export re-minted over the same graph: the attributes this pass
+    // computes replace the old ones, so a step that stops being disabled, or a
+    // connection that moves output, reads as the file says now.
+    const previous = graph.getEdgeAttributes(id) as GraphEdge
+    if (previous.provenance !== Provenance.EXTRACTED) return 0
+    const next: GraphEdge = { ...previous, ...edge }
+    for (const key of ['outputIndex', 'connectionType', 'disabled'] as const) {
+      if (!(key in extra)) delete next[key]
+    }
+    if (!sameAttributes(previous, next)) graph.replaceEdgeAttributes(id, next)
+    return 0
+  }
   graph.addEdgeWithKey(id, source, target, edge)
   return 1
+}
+
+// Write a workflow or step node, or refresh one an earlier pass wrote. Static
+// fields override on every pass, as for any other symbol (`addSymbols`);
+// `declaredBy` is carried by the declaring handle, and a node OTel has also seen
+// stays `merged`. `optional` names the fields this producer sets only sometimes,
+// so an export that drops one (a step re-enabled) drops it from the node too.
+function putNode<T extends WorkflowNode | SymbolNode>(
+  graph: NeatGraph,
+  id: string,
+  node: T,
+  optional: readonly string[],
+): number {
+  if (!graph.hasNode(id)) {
+    graph.addNode(id, node)
+    return 1
+  }
+  const previous = graph.getNodeAttributes(id) as T
+  const discoveredVia =
+    previous.discoveredVia === 'otel' || previous.discoveredVia === 'merged' ? 'merged' : 'static'
+  const next = { ...previous, ...node, discoveredVia } as Record<string, unknown>
+  for (const key of optional) if (!(key in node)) delete next[key]
+  if (!sameAttributes(previous, next)) graph.replaceNodeAttributes(id, next as T)
+  return 0
+}
+
+function sameAttributes(a: object, b: object): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
 }

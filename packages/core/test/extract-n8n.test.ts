@@ -5,6 +5,8 @@ import path from 'node:path'
 import { resetGraph, getGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { stepQualname } from '../src/extract/n8n/index.js'
+import { retireEdgesByFile } from '../src/extract/retire.js'
+import { classifyChange, runExtractPhases } from '../src/watch.js'
 import type { GraphEdge, SymbolNode, WorkflowNode } from '@neat.is/types'
 import {
   EdgeType,
@@ -213,6 +215,35 @@ const sharedA = {
 }
 const sharedB = { ...sharedA, name: 'Copy B' }
 
+// The intake flow after an edit: renamed, deactivated, a step inserted near the
+// top, the old notifier re-enabled and the reply step disabled.
+function editedIntake(opts: { dropNotifyEdge?: boolean } = {}): typeof intake {
+  const nodes = intake.nodes.map((n) => {
+    const copy: Record<string, unknown> = { ...n }
+    if (n.name === 'Old notifier') delete copy.disabled
+    if (n.name === 'Send reply') copy.disabled = true
+    return copy
+  })
+  nodes.splice(1, 0, {
+    name: 'Tag lead',
+    type: 'n8n-nodes-base.set',
+    typeVersion: 3,
+    position: [100, 0],
+    parameters: {},
+  })
+  const connections: Record<string, unknown> = { ...intake.connections }
+  if (opts.dropNotifyEdge) {
+    connections['Known lead?'] = { main: [[{ node: 'Send reply', type: 'main', index: 0 }]] }
+  }
+  return {
+    ...intake,
+    name: 'Lead intake v2',
+    active: false,
+    nodes,
+    connections,
+  } as unknown as typeof intake
+}
+
 async function writeJson(dir: string, rel: string, value: unknown): Promise<void> {
   const abs = path.join(dir, rel)
   await fs.mkdir(path.dirname(abs), { recursive: true })
@@ -309,6 +340,12 @@ describe('n8n workflow extraction, piece 1 (ADR-293)', () => {
     expect(toDisabled?.disabled).toBe(true)
     expect(calls('Normalise', 'Find row')?.disabled).toBeUndefined()
     expect((graph.getNodeAttributes(step(rel, 'Old notifier')) as SymbolNode).disabled).toBe(true)
+    const intoDisabled = extractedEdgeId(
+      workflowId('n8n', 'wfIntake0001'),
+      step(rel, 'Old notifier'),
+      EdgeType.CONTAINS,
+    )
+    expect((graph.getEdgeAttributes(intoDisabled) as GraphEdge).disabled).toBe(true)
   })
 
   it('reverses ai_* connections to the direction of use and records the connection type', async () => {
@@ -369,6 +406,19 @@ describe('n8n workflow extraction, piece 1 (ADR-293)', () => {
     expect(graph.hasNode(fileId(svc, 'config/settings.json'))).toBe(false)
   })
 
+  it('records a malformed export by position only, never quoting its text', async () => {
+    await fs.writeFile(
+      path.join(dir, 'workflows/leaky.json'),
+      `{"nodes":[{"name":"A","type":"n8n-nodes-base.set","typeVersion":1,\n"x": ${SECRET_PASSWORD}}],"connections":{}}`,
+    )
+    const graph = getGraph()
+    const result = await extractFromDirectory(graph, dir)
+    const leaky = result.errorEntries.find((e) => path.basename(e.file) === 'leaky.json')
+    expect(leaky).toBeDefined()
+    expect(JSON.stringify(leaky)).not.toContain('horse')
+    expect(leaky?.error).toMatch(/^not valid JSON( at line \d+ column \d+)?$/)
+  })
+
   it('stores no parameter value, credential name or pinned data', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, dir)
@@ -393,6 +443,74 @@ describe('n8n workflow extraction, piece 1 (ADR-293)', () => {
     await extractFromDirectory(graph, dir)
     expect(graph.nodes().sort()).toEqual(nodes)
     expect(graph.edges().sort()).toEqual(edges)
+  })
+
+  it('refreshes a workflow and its steps when the export is edited and extracted again', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    const rel = 'workflows/intake.json'
+    const wid = workflowId('n8n', 'wfIntake0001')
+    const before = (graph.getNodeAttributes(step(rel, 'Known lead?')) as SymbolNode).span.startLine
+
+    await writeJson(dir, rel, editedIntake())
+    await extractFromDirectory(graph, dir)
+
+    const wf = graph.getNodeAttributes(wid) as WorkflowNode
+    expect(wf.name).toBe('Lead intake v2')
+    expect(wf.active).toBe(false)
+    const oldNotifier = step(rel, 'Old notifier')
+    expect((graph.getNodeAttributes(oldNotifier) as SymbolNode).disabled).toBeUndefined()
+    expect(
+      (graph.getEdgeAttributes(
+        extractedEdgeId(step(rel, 'Normalise'), oldNotifier, EdgeType.CALLS),
+      ) as GraphEdge).disabled,
+    ).toBeUndefined()
+    expect(
+      (graph.getEdgeAttributes(extractedEdgeId(wid, oldNotifier, EdgeType.CONTAINS)) as GraphEdge)
+        .disabled,
+    ).toBeUndefined()
+    const sendReply = graph.getNodeAttributes(step(rel, 'Send reply')) as SymbolNode
+    expect(sendReply.disabled).toBe(true)
+    expect(
+      (graph.getEdgeAttributes(
+        extractedEdgeId(step(rel, 'Known lead?'), step(rel, 'Send reply'), EdgeType.CALLS),
+      ) as GraphEdge).disabled,
+    ).toBe(true)
+    // A step inserted above moves the ones below it down.
+    const after = (graph.getNodeAttributes(step(rel, 'Known lead?')) as SymbolNode).span.startLine
+    expect(after).toBeGreaterThan(before)
+    expect(graph.hasNode(step(rel, 'Tag lead'))).toBe(true)
+  })
+
+  it('keeps an edited export in the graph through a watch re-extract', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    const rel = 'workflows/intake.json'
+    const wid = workflowId('n8n', 'wfIntake0001')
+
+    await writeJson(dir, rel, editedIntake({ dropNotifyEdge: true }))
+    // The watch flush, as startWatch runs it for one changed path.
+    const phases = classifyChange(rel)
+    expect(phases.has('n8n')).toBe(true)
+    const retired = retireEdgesByFile(graph, rel)
+    expect(retired).toBeGreaterThan(0)
+    await runExtractPhases(graph, dir, phases)
+
+    expect((graph.getNodeAttributes(wid) as WorkflowNode).name).toBe('Lead intake v2')
+    expect(graph.hasNode(step(rel, 'Normalise'))).toBe(true)
+    expect(graph.hasNode(step(rel, 'Tag lead'))).toBe(true)
+    expect(graph.hasEdge(extractedEdgeId(fileId(svc, rel), wid, EdgeType.CONTAINS))).toBe(true)
+    expect(
+      graph.hasEdge(extractedEdgeId(step(rel, 'Normalise'), step(rel, 'Find row'), EdgeType.CALLS)),
+    ).toBe(true)
+    // The connection the edit removed is gone.
+    expect(
+      graph.hasEdge(
+        extractedEdgeId(step(rel, 'Known lead?'), step(rel, 'Notify CRM'), EdgeType.CALLS),
+      ),
+    ).toBe(false)
+    // Other exports were not touched.
+    expect(graph.hasNode(workflowId('n8n', 'wfAgent0001'))).toBe(true)
   })
 
   it('retires a deleted export: its edges, file, workflow and steps go', async () => {
