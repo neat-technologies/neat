@@ -6837,7 +6837,7 @@ Measured on 2026-11-30:
 
 ### Consequences
 
-- On a Linux box, a default `neat` run on a Go service yields spans with no source change. That is the path the fider and mattermost proof runs.
+- On a Linux box, a Go service yields spans with no source change, in two steps: the default `neat` run writes `.env.neat` and prints the command, and `sudo neat attach go --exe <binary>` attaches once the service runs. The bare run itself attaches nothing. That is the path the fider and mattermost proof runs.
 - On a Mac, Go gets static extraction only unless the user passes `--source-edit`, and NEAT says so.
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
