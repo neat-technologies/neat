@@ -62,7 +62,7 @@ ADR-297 adds two types. They land with the #1920 code PRs; until then the union 
 
 | Type | Asserts |
 |------|---------|
-| `openapi` | "this service implements its OpenAPI spec, and serves nothing the spec doesn't declare." Shape `{ type: 'openapi', spec?: string, service?: string, checks?: ('unimplemented' \| 'undeclared' \| 'violated')[] }`. `spec` is a repo-relative path and defaults to every spec the service owns; `service` defaults to the spec's owner; `checks` defaults to all three. Each check is the matching divergence type in [`divergence-query.md`](./divergence-query.md) §5k, turned into a violation. |
+| `openapi` | "this service implements its OpenAPI spec, and serves nothing the spec doesn't declare." Shape `{ type: 'openapi', spec: string, service?: string, checks?: ('unimplemented' \| 'undeclared' \| 'violated')[] }`. `spec` is a repo-relative path and is required: a spec counts only once a policy names it; `service` defaults to the spec's owner; `checks` defaults to all three. Each check is the matching divergence type in [`divergence-query.md`](./divergence-query.md) §5k, turned into a violation. |
 | `condition` | a standing condition in the `check_conditions` language: `{ type: 'condition', condition: StatedCondition }`, the same schema as a `.neat/conditions.json` element (`no-path`, `no-new-edge`, `keeps-edge`, `no-new-node-of-type`, and `no-path-avoiding`), with nodes named by id. The condition means what [`formal-proofs.md`](./formal-proofs.md) section 7 says it means. |
 
 Each type has its own `PolicyRule<type>` Zod sub-schema. Adding a new type requires an ADR amendment. `ApplicablePolicySchema.ruleType` follows the union rather than repeating the list.
@@ -77,7 +77,7 @@ An OpenAPI spec is a policy format, not a graph node. Deniz (ADR-297, Q2): "itll
 - **Owned by a service.** The nearest discovered service containing the file (ADR-200), unless an `openapi` rule names one.
 - **Kept beside `policy.json`.** The parsed operations are held in the project slot's state with the loaded policies, and rebuilt on each extraction pass and on change. No ApiOperationNode, no spec attribute on any node, nothing in the snapshot.
 - **An operation** is `(service, METHOD, template)` for each path item and HTTP method. The template is the path of the `servers[].url` in force (operation over path item over top level, variables at their `default`) joined to the path key. It keeps its `operationId`, file and line, declared response codes (exact codes, `1XX` to `5XX`, `default`) and references to its parameter and schema objects.
-- **Only opted-in specs count.** Deniz (ADR-297): "Only opted-in specs". A spec no `openapi` rule covers is read but produces nothing: no divergence, no violation, no gate condition. An `openapi` rule opts a service in: its spec divergences, violations, status and the gate.
+- **Only policy-named specs count.** Deniz (ADR-297, 2026-12-07): "Only policy-named specs feed `get_divergences`, not every discovered spec. A spec counts once a policy names it, and then its violations can be gated." A spec no `openapi` rule names by its path is read but produces nothing: no divergence, no violation, no gate condition. The rule that names it opts it in: its divergences, violations, status and the gate.
 
 On main, nothing reads OpenAPI files.
 
