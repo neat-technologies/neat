@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/extract/dependency-symbols/**"
   - "packages/types/src/nodes.ts"
   - "packages/types/src/identity.ts"
-adr: [ADR-274, ADR-028, ADR-030, ADR-032, ADR-158]
+adr: [ADR-274, ADR-028, ADR-030, ADR-032, ADR-158, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -20,6 +20,7 @@ A service runs third-party code, so the graph has to say which code. This contra
 
 - `ecosystem` uses OSV's ecosystem names verbatim: `npm`, `PyPI`, `Go`, and later others. It's the key the advisory cache matches on (advisory-cache.md §3), so there's no translation step between the graph and the cache.
 - `version` is the **resolved** version from a lockfile, or an exact pin. A declared range (`^4.17.0`) never becomes a node; guessing a version from a range would let NEAT report a CVE for code that isn't installed.
+- An `n8nio/n8n:<x.y.z>` or `docker.n8n.io/n8nio/n8n:<x.y.z>` image tag in a Dockerfile `FROM` or a compose `image:` is an exact pin for `dep:npm:n8n@x.y.z`, with the image line as its `manifest` (ADR-293). A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin. A lockfile that resolves `n8n` wins over an image tag. n8n community packages get a node only from a lockfile.
 - `id` is `dep:<ecosystem>:<name>@<version>`, built by `dependencyId(ecosystem, name, version)` in `@neat.is/types/identity`. Hand-rolled ids are a violation (identity.md).
 - Provenance is EXTRACTED. The node is shared across every service in the project that resolves the same version.
 

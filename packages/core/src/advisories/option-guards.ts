@@ -79,11 +79,18 @@ function literalOf(node: Parser.SyntaxNode | null): OptionLiteral | '?' {
       return null
     case 'undefined':
       return null
-    case 'number':
-      return Number(node.text)
+    case 'number': {
+      // A spelling Number() can't read (`1_000`, `10n`) is not a literal we can compare.
+      const n = Number(node.text)
+      return Number.isFinite(n) ? n : '?'
+    }
     case 'string': {
-      const frag = node.namedChildren.find((c) => c.type === 'string_fragment')
-      return frag ? frag.text : ''
+      // Only a plain string is a literal here. One with an escape sequence
+      // (`'te\x78tarea'`) has a value its fragments don't spell, so it isn't read:
+      // a guard on it would compare against the wrong text.
+      const parts = node.namedChildren.filter((c) => c.type !== 'comment')
+      if (parts.some((c) => c.type !== 'string_fragment') || parts.length > 1) return '?'
+      return parts[0]?.text ?? ''
     }
     default:
       return node.type === 'identifier' && node.text === 'undefined' ? null : '?'
@@ -127,10 +134,10 @@ function optionLocals(fn: Parser.SyntaxNode): Map<string, string> {
               const k = p.childForFieldName('key')
               const v = p.childForFieldName('value')
               if (k && v?.type === 'identifier') out.set(v.text, k.text)
-            } else if (p.type === 'object_assignment_pattern') {
-              const left = p.childForFieldName('left')
-              if (left?.type === 'shorthand_property_identifier_pattern') out.set(left.text, left.text)
             }
+            // A destructuring default (`const { k = true } = options`, or `{ k: local = d }`)
+            // is not mapped: the local holds the default when the caller leaves the option
+            // out, so a test on the local is not a test on the option.
           }
         } else if (name.type === 'identifier') {
           const key = optionKeyOf(value)
@@ -141,7 +148,69 @@ function optionLocals(fn: Parser.SyntaxNode): Map<string, string> {
     for (const c of n.namedChildren) visit(c)
   }
   visit(fn)
+  // A local stands for its option only while its declaration is its one binding in the
+  // function: one that is reassigned (`let comma = options.comma; if (x) comma = true`)
+  // or declared twice can hold something else where it is tested, so it isn't read.
+  for (const local of [...out.keys()]) if (bindingCount(fn, local) !== 1) out.delete(local)
   return out
+}
+
+// Whether an identifier sits where it writes or binds its name: an assignment's or
+// update's target (destructuring too), a declaration, a loop variable, a catch or
+// function parameter, or a function or class name.
+function writesOrBinds(id: Parser.SyntaxNode): boolean {
+  if (id.type === 'shorthand_property_identifier_pattern') return true
+  const p = id.parent
+  if (!p) return false
+  const within = (field: string) => {
+    const f = p.childForFieldName(field)
+    return !!f && id.startIndex >= f.startIndex && id.endIndex <= f.endIndex
+  }
+  switch (p.type) {
+    case 'assignment_expression':
+    case 'augmented_assignment_expression':
+      return within('left')
+    case 'update_expression':
+    case 'array_pattern':
+    case 'object_pattern':
+    case 'pair_pattern':
+    case 'rest_pattern':
+    case 'assignment_pattern':
+    case 'object_assignment_pattern':
+    case 'formal_parameters':
+    case 'required_parameter':
+    case 'optional_parameter':
+      return true
+    case 'variable_declarator':
+      return within('name')
+    case 'for_in_statement':
+      return within('left')
+    case 'catch_clause':
+      return within('parameter')
+    case 'arrow_function':
+      return within('parameter')
+    case 'function_declaration':
+    case 'function_expression':
+    case 'function':
+    case 'generator_function_declaration':
+    case 'class_declaration':
+    case 'class':
+      return within('name')
+    default:
+      return false
+  }
+}
+
+// How many places under `scope` bind or write `name`.
+function bindingCount(scope: Parser.SyntaxNode, name: string): number {
+  let count = 0
+  const stack = [scope]
+  while (stack.length) {
+    const n = stack.pop()!
+    if ((n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern') && n.text === name && writesOrBinds(n)) count++
+    for (const c of n.namedChildren) stack.push(c)
+  }
+  return count
 }
 
 // The guard one conjunct expresses, or null when it isn't about an option.
@@ -169,6 +238,16 @@ function guardOf(cond: Parser.SyntaxNode, locals: Map<string, string>): OptionGu
         lit = literalOf(l)
       }
       if (!key || lit === '?') return null
+      // Loose equality is read only against null, where `== null` means exactly "null or
+      // undefined" and the call-site check reads an absent option as null. Against any
+      // other literal it coerces (`1 == true`, `'1' == 1`), and a strict comparison at the
+      // call site would call a site unmet that runs the code, so it isn't read.
+      if ((op === '==' || op === '!=') && lit !== null) return null
+      // The other way round for null and undefined: both read as null here, and the
+      // call-site check reads an absent option as null too, so a strict `!== null` or
+      // `=== undefined` can't be told from its twin. Only the loose form, which treats
+      // them alike, is read.
+      if ((op === '===' || op === '!==') && lit === null) return null
       return { key, test: op.startsWith('!') ? { kind: 'notEquals', value: lit } : { kind: 'equals', value: lit } }
     }
     return null
