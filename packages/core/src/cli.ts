@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runGuarded } from './scan-supervisor.js'
 import { runProveCommand } from './prove-cli.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
@@ -353,7 +354,7 @@ export function usage(): void {
   console.log('  0  success')
   console.log('  1  server error (4xx/5xx body printed to stderr)')
   console.log('  2  misuse (missing args, bad flags) — handled before any network call')
-  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318 / 6328')
+  console.log('  3  environmental — daemon unreachable, or one of ports 8080 / 4318')
   console.log('     is held by another process when `neat <path>` tries to spawn the daemon')
   console.log('')
   console.log('environment:')
@@ -373,8 +374,6 @@ interface ParsedArgs {
   noInstall: boolean
   noInstrument: boolean
   sourceEdit: boolean
-  open: boolean
-  noOpen: boolean
   yes: boolean
   verbose: boolean
   printConfig: boolean
@@ -428,8 +427,6 @@ function parseArgs(rest: string[]): ParsedArgs {
     noInstall: false,
     noInstrument: false,
     sourceEdit: false,
-    open: false,
-    noOpen: false,
     yes: false,
     verbose: false,
     printConfig: false,
@@ -459,8 +456,6 @@ function parseArgs(rest: string[]): ParsedArgs {
     if (arg === '--no-install') { out.noInstall = true; continue }
     if (arg === '--no-instrument') { out.noInstrument = true; continue }
     if (arg === '--source-edit') { out.sourceEdit = true; continue }
-    if (arg === '--open') { out.open = true; continue }
-    if (arg === '--no-open') { out.noOpen = true; continue }
     if (arg === '--yes' || arg === '-y') { out.yes = true; continue }
     if (arg === '--verbose') { out.verbose = true; continue }
     if (arg === '--print-config') { out.printConfig = true; continue }
@@ -577,7 +572,7 @@ function renderMachineInventory(
     const d = found?.ports ? found : undefined
     const id = r.projectId ?? style.dim('(no .neat/project.json)')
     const state = d ? styleState(d.state) : styleState(r.status === 'broken' ? 'broken' : 'registered')
-    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp} web=${d.ports.web}`) : ''
+    const ports = d?.ports ? style.dim(`rest=${d.ports.rest} otlp=${d.ports.otlp}`) : ''
     const where = d?.pid !== undefined ? `${r.path}  ${style.dim(`pid=${d.pid}`)}` : r.path
     return [r.name, id, state, ports, where]
   }
@@ -1073,7 +1068,7 @@ export async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   // First token, for the help/version flag checks. The command dispatch below
   // keys off the first *positional* (flag-stripped) instead, so a bare
-  // `npx neat.is --no-open` still reaches the orchestrator.
+  // `npx neat.is --no-instrument` still reaches the orchestrator.
   const cmd0 = argv[0]
 
   // Internal Sniper confidence seam (docs/contracts/candidate-assessment.md).
@@ -1090,7 +1085,9 @@ export async function main(): Promise<void> {
   // before the help check. neat-action shells to its checkout form in CI. Exit 1
   // carries a failing verdict.
   if (cmd0 === 'gate') {
-    const code = await runGateCommand(argv.slice(1), { post: postGateRun })
+    // Under the scan guard (scan-supervisor.ts): a worker process that survives a
+    // native parser crash by skipping the file, inside a time budget.
+    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun }))
     if (code !== 0) process.exit(code)
     return
   }
@@ -1185,7 +1182,11 @@ export async function main(): Promise<void> {
   // so the neat-action gate runs self-contained on a fresh checkout. Results go to
   // stdout, diagnostics to stderr, exit 0 even with findings.
   if (cmd0 === 'security') {
-    const code = await runSecurityCommand(argv.slice(1))
+    // scan and diff run under the scan guard; fix writes files, so it isn't restarted.
+    const guarded = argv[1] === 'scan' || argv[1] === 'diff'
+    const code = guarded
+      ? await runGuarded(argv, () => runSecurityCommand(argv.slice(1)))
+      : await runSecurityCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
     return
   }
@@ -1296,7 +1297,7 @@ export async function main(): Promise<void> {
   }
 
   // No positional command — `npx neat.is` (optionally with flags like
-  // `--no-open`) run from inside a repo. This is the zero-to-graph path
+  // `--no-instrument`) run from inside a repo. This is the zero-to-graph path
   // (issue #483): run the orchestrator on the current working directory, the
   // same dispatch the explicit `neat <path>` form takes (project name =
   // basename of cwd). We detect "no command" by the absence of any
@@ -1618,9 +1619,6 @@ export async function main(): Promise<void> {
     console.log("For your application's deploy platform, set these env vars:")
     console.log(block.split('\n').map((l) => `  ${l}`).join('\n'))
     console.log()
-    console.log('Once NEAT is running, your dashboard will be at:')
-    console.log('  https://<host>:6328')
-    console.log()
     console.log('To start NEAT, run:')
     console.log(`  ${artifact.startCommand}`)
     return
@@ -1714,8 +1712,6 @@ async function tryOrchestrator(
     projectExplicit,
     noInstrument: parsed.noInstrument,
     sourceEdit: parsed.sourceEdit,
-    open: parsed.open,
-    noOpen: parsed.noOpen,
     yes: parsed.yes,
     ...(overrides.skipBanner ? { skipBanner: true } : {}),
   })
@@ -1725,7 +1721,7 @@ async function tryOrchestrator(
 // Wire the injectable welcome menu to the real login + orchestrator paths. The
 // login option takes the browser method by default; the self-hosted option runs
 // the same `tryOrchestrator(process.cwd(), …)` path a bare `neat` uses, so any
-// flags the user passed (e.g. `--no-open`) still apply. tryOrchestrator returns
+// flags the user passed (e.g. `--no-instrument`) still apply. tryOrchestrator returns
 // null only for a non-directory path, which process.cwd() never is, so `?? 0`
 // is just a total-function guard.
 async function runWelcomeFlow(parsed: ParsedArgs): Promise<number> {

@@ -11,7 +11,7 @@ governs:
   - "packages/core/src/extract/retire.ts"
   - "packages/core/src/traverse.ts"
   - "packages/core/src/divergences.ts"
-adr: [ADR-087, ADR-089, ADR-100, ADR-158]
+adr: [ADR-087, ADR-089, ADR-100, ADR-158, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -27,6 +27,8 @@ Symbols nest **under** the file (ADR-158). A `SymbolNode` — a function, method
 
 A Next.js Server Action nests under the file the same way (ADR-168). A `ServerActionNode` — an exported `"use server"` function, identified by `serverActionId(service, module, exportName)` → `action:<service>:<module>#<exportName>` — is owned by its declaring file through `file ──CONTAINS──▶ action`, the same containment level as `file ──CONTAINS──▶ symbol`. A client file that references the imported action lands a `file ──CALLS──▶ action` edge, so the client→action call path is a first-class relationship the file originates like any other. This is the same additive shape: an action is a node under the file, and the file stays primary.
 
+An automation workflow nests under its file the same way (ADR-293). A `WorkflowNode`, identified by `workflowId(platform, key)`, is owned by its workflow file through `file ──CONTAINS──▶ workflow`. The workflow's steps are the file's primitives: each is a `SymbolNode` of kind `workflow-step` under the file (`file ──CONTAINS──▶ symbol`), qualified by the step's name, and the workflow names them through `workflow ──CONTAINS──▶ step` so a surface can draw the workflow without the file losing its place as the primary node. A symbol defined inside a code step's body is a `SymbolNode` under that step, qualified `<step name>/<symbol>`; its `evidence.file` is the workflow file and its line span is the line offset within the step's code. Blast radius keeps `CONTAINS` inbound here as it does for symbols, so a changed step reaches its workflow, file and service.
+
 File-node existence is independent of edge-target precision, and symbols inherit that independence. A matched call site is a parsed fact: the `FileNode` and its owning `service ──CONTAINS──▶ file` edge materialize for every site, whatever the confidence in the resolved target; a statically-extracted symbol likewise exists whether or not any edge was ever observed on it (the denominator). The precision floor (ADR-066 §3) gates the file→target edge alone — a sub-floor target is recorded as a drop and the resolved relationship stays out of the graph, but the certain file fact still surfaces. A file that originates only low-confidence calls is present in the graph; what's withheld is the claim about what it calls, not the file itself.
 
 ## 2. A service is a grouping of files, not a layer above them
@@ -36,6 +38,8 @@ A service is a repo root dir / monorepo package, recovered by static analysis (t
 ## 3. No service rollup, no service view
 
 The graph, the queries, and the dashboard are file-first, symbol-deep where the query asks. File edges are never collapsed into service edges, and — the same rule one grain finer — symbol edges are never collapsed into file edges (ADR-158): a symbol relationship is reported at symbol grain, never rolled up into the file's. The default grain stays the file; symbols are the layer a query descends into. Service-level nodes and edges exist **only** as the honest fallback (§4), never as a summary of file edges. Consumers — traversal, divergence, the REST reads — walk the graph generically and return answers at whichever grain the nodes on the path carry.
+
+Superseded by ADR-289 for the dashboard: there is no local dashboard.
 
 Traversal walks file and symbol nodes as first-class members of the path: `getRootCause`, `getBlastRadius`, and `getTransitiveDependencies` neither filter to service nodes nor roll file edges up. A `SymbolNode` rides the same generic machinery a `FileNode` does — an OBSERVED edge that lands on a symbol (§4) puts that symbol on the path with no traversal-code change, exactly as the file was already first-class — and the no-rollup rule holds at symbol grain (a symbol edge is never collapsed into its owning file's edge). Where a root-cause shape needs the service that carries a compatibility property (declared dependencies, node engine), it resolves a `FileNode` on the path to its owning service through the inbound `CONTAINS` edge (§2) — the file stays on the traversal path, and the service is named as the carrier. A `FileNode` origin resolves the same way before the service shape runs. A `SymbolNode` resolves one containment level deeper, up the inbound chain `symbol ◀─CONTAINS─ file ◀─CONTAINS─ service` (ADR-158 §7) — the symbol stays on the path, the service is named as the carrier; the root-cause dispatch gains a `SymbolNode` shape that is the file shape one grain finer, and the cross-service failing-CALLS chain counts a file's owned symbols as call sources alongside the file so an observed symbol-grained call is found the same way. `getBlastRadius` keeps `CONTAINS` inbound at symbol grain too: `symbol ◀─CONTAINS─ file` means the file owns an affected symbol and is genuinely a dependent, so the owning file (and its service) stay in the radius — the same rule `file ◀─CONTAINS─ service` already follows. The result schemas accept file node ids, and MCP surfaces them verbatim, so an agent asking root-cause or blast-radius over a file-first graph gets file-grained answers. FrontierNode-skip and the `PROV_RANK` best-edge selection (provenance contract) are unchanged.
 
@@ -57,7 +61,11 @@ Ingest reads the call site through both OpenTelemetry attribute generations — 
 
 Ingest joins the runtime path against the service root, resolving `dist/...js` through the file's source map to the original `src/...ts` where applicable, to land the edge on a `FileNode`. The raw dist path is preserved as `code.original_filepath` for diagnostic. The injected template is version-stamped so a re-run upgrades an existing install onto the current layered mechanism.
 
+On main, the raw dist path is kept on the FileNode as `originalPath`, not as a `code.original_filepath` attribute (`packages/core/src/ingest/call-site.ts:341`, `packages/types/src/nodes.ts:346`).
+
 A NEAT-emitted span without `code.*` is a capture-mechanism bug; ingest surfaces it via a loud audit for diagnostic.
+
+On main, ingest has no audit for a span missing `code.*`; the only call-site warning is the once-per-service missing-source-map line (`warnNoSourceMaps`, `packages/core/src/ingest/call-site.ts:40`).
 
 ## 5. The mechanism is span-time capture across the three layers, not profiler correlation
 
@@ -84,6 +92,8 @@ Browser/client-tier file attribution — capturing the `.tsx` that issued a requ
 ## 10. The service `CONTAINS`-grouping renders as a collapsible compound container (ADR-100)
 
 This clause is **additive**. It blesses one canvas-rendering shape and reaffirms — does not rewrite — §3's hard lines. §3 stands exactly as written; nothing below loosens it.
+
+Superseded by ADR-289 for the local canvas: there is no local dashboard. The stored `grain` field below is on main (`packages/core/src/ingest/edges.ts:170`).
 
 A service renders on the canvas as a **collapsible compound container** that nests its files via the existing `service ──CONTAINS──▶ file` hierarchy (§2). This is grouping chrome over the hierarchy the graph already carries, not a rollup: files stay the primary visible nodes, and the service is a box drawn around them. Collapsed by default so the hairball stays dead; the selected service (and its one-hop neighbors) auto-expands so selection always reveals file-level context; tiny services (a handful of files) may render expanded.
 

@@ -192,6 +192,8 @@ interface EdgeRequest {
   wantKind: SymbolKind
   edgeType: typeof EdgeType.INHERITS | typeof EdgeType.IMPLEMENTS | typeof EdgeType.CALLS
   line: number
+  // A `new X(...)`: resolved to X's constructor (or the class), not to a function.
+  construct?: boolean
 }
 
 // How one file's edges are named and resolved. The per-file core below is pure
@@ -275,6 +277,26 @@ export async function symbolEdgesOfFile(
     return null
   }
 
+  // `new X(...)`: X resolved to exactly one class, the same way a call resolves a
+  // function. The edge goes to the class's own `constructor` symbol when it has one
+  // (that is the code `new` runs), else to the class symbol itself (#1839).
+  const resolveConstructed = (name: string): string | null => {
+    const local = uniqueByBareName.get(name)
+    if (local) {
+      if (local.kind !== 'class') return null
+      const ctor = ctx.idFor(relPath, `${local.qualname}.constructor`)
+      return ctx.kindOf(ctor) === 'constructor' ? ctor : local.sid
+    }
+    const imp = resolvedImports.get(name)
+    if (imp) {
+      const cls = ctx.idFor(imp.targetRelPath, imp.importedName)
+      if (ctx.kindOf(cls) !== 'class') return null
+      const ctor = ctx.idFor(imp.targetRelPath, `${imp.importedName}.constructor`)
+      return ctx.kindOf(ctor) === 'constructor' ? ctor : cls
+    }
+    return null
+  }
+
   // Innermost symbol whose span contains `line` — the enclosing caller of a
   // call site. Smallest containing span wins (a call inside a method belongs to
   // the method, not the class), matching ingest's observed-landing choice.
@@ -321,6 +343,24 @@ export async function symbolEdgesOfFile(
           }
         }
       }
+    } else if (node.type === 'new_expression') {
+      // `new X(...)` runs X's constructor. Only a bare identifier is resolvable
+      // without a value's type; `new ns.X()` and computed constructors are left out.
+      const ctor = node.childForFieldName('constructor')
+      if (ctor && ctor.type === 'identifier') {
+        const line = node.startPosition.row + 1
+        const caller = enclosingSymbol(line)
+        if (caller) {
+          requests.push({
+            sourceSid: caller.sid,
+            targetName: ctor.text,
+            wantKind: 'class',
+            edgeType: EdgeType.CALLS,
+            line,
+            construct: true,
+          })
+        }
+      }
     } else if (node.type === 'call_expression') {
       const fn = node.childForFieldName('function')
       // Only a bare identifier callee is resolvable without a receiver type —
@@ -350,7 +390,7 @@ export async function symbolEdgesOfFile(
   const edges: GraphEdge[] = []
   const seen = new Set<string>()
   for (const req of requests) {
-    const targetSid = resolveTarget(req.targetName, req.wantKind)
+    const targetSid = req.construct ? resolveConstructed(req.targetName) : resolveTarget(req.targetName, req.wantKind)
     if (!targetSid) continue
     if (targetSid === req.sourceSid) continue // no self-loop (recursion / self-reference)
 

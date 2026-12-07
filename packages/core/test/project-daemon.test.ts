@@ -23,7 +23,7 @@ import { promises as fs } from 'node:fs'
 //      daemon on a reused port is detected as not-mine).
 //
 // Isolation: every daemon binds ephemeral ports (restPort/otlpPort 0) under a
-// throwaway NEAT_HOME. The live daemon on 8080/4318/6328 and the real ~/.neat
+// throwaway NEAT_HOME. The live daemon on 8080/4318 and the real ~/.neat
 // are never touched, and only the handles spawned here are torn down.
 
 interface Sandbox {
@@ -45,7 +45,6 @@ async function setupSandbox(projectNames: string[]): Promise<Sandbox> {
     'NEAT_AUTH_TOKEN',
     'NEAT_PROJECT',
     'NEAT_PROJECT_PATH',
-    'NEAT_WEB_PORT',
   ]) {
     savedEnv.set(key, process.env[key])
   }
@@ -60,7 +59,6 @@ async function setupSandbox(projectNames: string[]): Promise<Sandbox> {
   delete process.env.OTEL_PORT
   delete process.env.NEAT_PROJECT
   delete process.env.NEAT_PROJECT_PATH
-  delete process.env.NEAT_WEB_PORT
 
   const { addProject } = await import('../src/registry.js')
   for (const name of projectNames) {
@@ -391,7 +389,6 @@ describe('per-project daemon — §1 spans land in the right graph, none drop (A
       projectPath,
       restPort: 18091,
       otlpPort: 14391,
-      webPort: 16391,
     })
     await first.initialBootstrap
     expect(first.daemonRecord!.ports.otlp).toBe(14391)
@@ -400,7 +397,7 @@ describe('per-project daemon — §1 spans land in the right graph, none drop (A
     // The orchestrator reads the persisted ports back for reuse.
     const { persistedPortsFor } = await import('../src/orchestrator.js')
     const reused = await persistedPortsFor(projectPath)
-    expect(reused).toEqual({ rest: 18091, otlp: 14391, web: 16391 })
+    expect(reused).toEqual({ rest: 18091, otlp: 14391 })
 
     // Second boot on the same ports — the app's exporter endpoint (port + scope)
     // is unchanged, which is the whole point of stable reuse (§3).
@@ -409,7 +406,6 @@ describe('per-project daemon — §1 spans land in the right graph, none drop (A
       projectPath,
       restPort: 18091,
       otlpPort: 14391,
-      webPort: 16391,
     })
     pending.push(second.stop)
     await second.initialBootstrap
@@ -454,7 +450,7 @@ describe('per-project daemon — §1 spans land in the right graph, none drop (A
     await fs.mkdir(path.join(dir, 'neat-out'), { recursive: true })
     await fs.writeFile(
       path.join(dir, 'neat-out', 'daemon.json'),
-      JSON.stringify({ project: 'p', ports: { rest: 8085, otlp: 4323, web: 6333 } }),
+      JSON.stringify({ project: 'p', ports: { rest: 8085, otlp: 4323 } }),
     )
     delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT
@@ -550,7 +546,6 @@ describe('per-project daemon — §1 spans land in the right graph, none drop (A
       projectPath,
       restPort: 18092,
       otlpPort: 14392,
-      webPort: 16392,
     })
     // stop() is idempotent; queue it so a failed assertion still tears down.
     pending.push(handle.stop)

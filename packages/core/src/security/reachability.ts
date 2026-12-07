@@ -28,8 +28,9 @@ export function dependsOnEdge(graph: NeatGraph, serviceId: string, depId: string
 }
 
 // First-party files of this service that import the package (non-test), one per
-// file, in file order.
-export function importersOf(graph: NeatGraph, serviceName: string, depId: string): Importer[] {
+// file, in file order. With `paths`, only files importing one of those import paths
+// count (the Go stdlib packages an advisory names).
+export function importersOf(graph: NeatGraph, serviceName: string, depId: string, paths?: ReadonlySet<string>): Importer[] {
   const prefix = fileId(serviceName, '')
   const out: Importer[] = []
   graph.forEachInEdge(depId, (_e, attrs, source) => {
@@ -38,6 +39,10 @@ export function importersOf(graph: NeatGraph, serviceName: string, depId: string
     if (!source.startsWith(prefix)) return
     const file = e.evidence?.file ?? source.slice(prefix.length)
     if (isTestPath(file)) return
+    if (paths) {
+      const specs = e.evidence?.specifiers ?? (e.evidence?.specifier ? [e.evidence.specifier] : [])
+      if (!specs.some((s) => paths.has(s))) return
+    }
     out.push({
       file,
       line: e.evidence?.line ?? 0,
@@ -82,7 +87,7 @@ export function instrumented(graph: NeatGraph, serviceId: string, serviceName: s
 }
 
 // The service's own code: one of its files, or a first-party symbol of it.
-function isServiceCode(id: string, serviceName: string): boolean {
+export function isServiceCode(id: string, serviceName: string): boolean {
   if (id.startsWith(fileId(serviceName, ''))) return true
   return !isDependencySymbolId(id) && parseSymbolId(id)?.service === serviceName
 }

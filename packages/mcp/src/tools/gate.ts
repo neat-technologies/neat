@@ -1,12 +1,24 @@
 // The gate family: the last `neat gate` run the daemon stored (ADR-282 decision 8,
-// GET /gate/verdict). Read-only. The gate itself runs in the CLI (`neat gate`), as a
-// GitHub check (neat-action) and as the ship-gate hook; this tool reads its result.
+// GET /gate/verdict), read-only, and `check_conditions`, which states the conditions a
+// change keeps true (ADR-281 target 4). The gate itself runs in the CLI (`neat gate`), as
+// a GitHub check (neat-action) and as the ship-gate hook.
 
-import type { GateRunRecord } from '@neat.is/types'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { z } from 'zod'
+import {
+  MAX_STATED_CONDITIONS,
+  StatedConditionSchema,
+  type ConditionPreview,
+  type ConditionsCheckResponse,
+  type GateRunRecord,
+  type StatedConditionInput,
+} from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import { HttpError, ProjectNotFoundError } from '../client.js'
 import { formatEmptyResponse, formatErrorResponse, formatToolResponse, type ToolResponse } from '../format.js'
-import { projectPath } from './shared.js'
+import { postJson, projectPath } from './shared.js'
 import { defineTool, projectField } from './registry.js'
 
 export interface GateVerdictInput {
@@ -45,6 +57,171 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   })
 }
 
+// ── check_conditions (ADR-281 target 4, mcp-tools.md, formal-proofs.md section 6) ──
+//
+// The agent's one call for stating what its change keeps true. The daemon parses,
+// resolves names to ids and previews each condition over its graph
+// (POST /gate/conditions/check). With `dir`, this server writes the resolved list to
+// `.neat/conditions.json` at the root of the git working tree holding `dir`, where
+// `neat gate` reads it. That local write is the documented exception to MCP tools
+// reaching state only over REST (ADR-281, amended 2026-12-04): the file is the agent's
+// statement about its change, not graph state, and the server never mutates the graph.
+
+export interface CheckConditionsInput {
+  conditions: unknown[]
+  dir?: string
+  project?: string
+}
+
+// The deps the file write goes through, injectable so tests drive it in a temp dir.
+export interface ConditionsFs {
+  lstat(p: string): Promise<{ isSymbolicLink(): boolean; isDirectory(): boolean } | null>
+  mkdir(p: string): Promise<void>
+  writeFile(p: string, data: string): Promise<void>
+  rename(from: string, to: string): Promise<void>
+  unlink(p: string): Promise<void>
+}
+
+const nodeConditionsFs: ConditionsFs = {
+  lstat: async (p) => {
+    try {
+      return await fs.lstat(p)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw err
+    }
+  },
+  mkdir: async (p) => {
+    await fs.mkdir(p)
+  },
+  writeFile: (p, data) => fs.writeFile(p, data, { encoding: 'utf8', flag: 'wx' }),
+  rename: (from, to) => fs.rename(from, to),
+  unlink: (p) => fs.unlink(p),
+}
+
+/** The root of the git working tree holding `dir`: the nearest ancestor with a `.git` entry. Null outside one. */
+export async function gitWorkingTreeRoot(dir: string, deps: ConditionsFs = nodeConditionsFs): Promise<string | null> {
+  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+    if (await deps.lstat(path.join(at, '.git'))) return at
+    if (path.dirname(at) === at) return null
+  }
+}
+
+/**
+ * Write the resolved conditions to `.neat/conditions.json` under `root`: never through a
+ * symbolic link, and atomically, to a temporary file in `.neat` renamed over the old one,
+ * so the gate never reads half a file. Returns the path written, or why it refused.
+ */
+export async function writeConditionsFile(
+  root: string,
+  conditions: StatedConditionInput[],
+  deps: ConditionsFs = nodeConditionsFs,
+): Promise<{ path: string } | { refused: string }> {
+  const neatDir = path.join(root, '.neat')
+  const target = path.join(neatDir, 'conditions.json')
+  const dirStat = await deps.lstat(neatDir)
+  if (dirStat?.isSymbolicLink()) return { refused: `${neatDir} is a symbolic link; not writing through it` }
+  if (dirStat && !dirStat.isDirectory()) return { refused: `${neatDir} exists and is not a directory` }
+  if (!dirStat) await deps.mkdir(neatDir)
+  const fileStat = await deps.lstat(target)
+  if (fileStat?.isSymbolicLink()) return { refused: `${target} is a symbolic link; not writing through it` }
+  const tmp = path.join(neatDir, `.conditions.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  await deps.writeFile(tmp, `${JSON.stringify(conditions, null, 2)}\n`)
+  try {
+    await deps.rename(tmp, target)
+  } catch (err) {
+    await deps.unlink(tmp).catch(() => {})
+    throw err
+  }
+  return { path: target }
+}
+
+function witnessLines(p: ConditionPreview): string[] {
+  if (!p.witness) return []
+  const at = (e: { file?: string; line?: number }) => (e.file ? ` (${e.file}${e.line !== undefined ? `:${e.line}` : ''})` : '')
+  if (p.witness.kind === 'path') return p.witness.edges.map((e) => `      ${e.from} -${e.edgeType}-> ${e.to}${at(e)}`)
+  const e = p.witness.edge
+  return [`      missing: ${e.from} -${e.edgeType}-> ${e.to}`]
+}
+
+const NEXT_STEP =
+  'Commit `.neat/conditions.json` with the change so the GitHub check applies it too. It applies whenever it is there, so rewrite or delete it for the next change. Next step: `neat gate`, which the ship hook runs before a push.'
+
+export async function checkConditions(
+  client: HttpClient,
+  input: CheckConditionsInput,
+  deps: ConditionsFs = nodeConditionsFs,
+): Promise<ToolResponse> {
+  if (input.dir !== undefined && !path.isAbsolute(input.dir)) {
+    return formatErrorResponse(`dir must be an absolute path inside your git working tree; got ${JSON.stringify(input.dir)}. Nothing was written.`)
+  }
+  let res: ConditionsCheckResponse
+  try {
+    res = await postJson<ConditionsCheckResponse>(client, projectPath(input.project, '/gate/conditions/check'), {
+      conditions: input.conditions,
+      ...(input.dir !== undefined ? { dir: input.dir } : {}),
+    })
+  } catch (err) {
+    if (err instanceof HttpError) return formatErrorResponse(`The daemon refused the conditions: ${err.message}. Nothing was written.`)
+    return formatErrorResponse(
+      `Could not reach the NEAT daemon (${(err as Error).message}), so nothing was resolved or written. Start it with \`neat up\` in the project, then call check_conditions again.`,
+    )
+  }
+
+  if (res.problems.length > 0 || !res.resolved) {
+    const lines = res.problems.map((p) => {
+      const cands = p.candidates?.length
+        ? `\n      candidates: ${p.candidates.map((c) => `${c.id} (${c.type}${c.file ? `, ${c.file}` : ''})`).join('; ')}`
+        : ''
+      return `  • condition ${p.index}: ${p.field}: ${p.message}${cands}`
+    })
+    return formatErrorResponse(
+      `${res.problems.length} problem(s) in the stated conditions, so nothing was written. Fix each one and call check_conditions again.\n${lines.join('\n')}`,
+    )
+  }
+
+  const previewLines = res.previews.flatMap((p) => [
+    `  • ${p.index}. ${p.status === 'gate' ? 'checked by neat gate' : p.status}: ${p.detail}`,
+    ...witnessLines(p),
+  ])
+  const failing = res.previews.filter((p) => p.status === 'fails').length
+  const preview = [
+    'Preview over the daemon\'s graph, which can lag your working tree; `neat gate` decides.',
+    ...previewLines,
+  ]
+  const contents = `${JSON.stringify(res.resolved, null, 2)}\n`
+
+  if (input.dir === undefined) {
+    return formatToolResponse({
+      summary: `${res.resolved.length} condition(s) resolved${failing ? `, ${failing} failing in the preview` : ''}. No dir was given, so nothing was written: put this in \`.neat/conditions.json\` at the root of your git working tree. ${NEXT_STEP}`,
+      block: [...preview, '', contents.trimEnd()].join('\n'),
+      provenance: 'POST /gate/conditions/check (no Lean; neat gate proves)',
+    })
+  }
+
+  if (res.dirInProject !== true) {
+    return formatErrorResponse(
+      res.dirInProject === false
+        ? `${input.dir} is outside the daemon's project, so nothing was written. Pass a dir inside the project this daemon serves.`
+        : `The daemon has no project directory to check ${input.dir} against, so nothing was written. Call without dir to get the file's contents.`,
+    )
+  }
+  const root = await gitWorkingTreeRoot(input.dir, deps)
+  if (!root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+  let written: { path: string } | { refused: string }
+  try {
+    written = await writeConditionsFile(root, res.resolved, deps)
+  } catch (err) {
+    return formatErrorResponse(`Could not write .neat/conditions.json under ${root}: ${(err as Error).message}`)
+  }
+  if ('refused' in written) return formatErrorResponse(`${written.refused}. Nothing was written.`)
+  return formatToolResponse({
+    summary: `Wrote ${res.resolved.length} condition(s) to ${written.path}${failing ? `; ${failing} fail in the preview and are written anyway, since neat gate decides` : ''}. ${NEXT_STEP}`,
+    block: preview.join('\n'),
+    provenance: 'POST /gate/conditions/check (no Lean; neat gate proves)',
+  })
+}
+
 export const gateTools = [
   defineTool({
     name: 'gate_verdict',
@@ -52,5 +229,24 @@ export const gateTools = [
       'Did this project\'s last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, and when it ran. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored.',
     schema: { project: projectField },
     build: (ctx) => async (input) => gateVerdict(ctx.client, { project: ctx.projectFor(input) }),
+  }),
+  defineTool({
+    name: 'check_conditions',
+    description:
+      "State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it.",
+    schema: {
+      conditions: z.array(StatedConditionSchema).min(1).max(MAX_STATED_CONDITIONS).describe('1 to 50 conditions in the --conditions shape.'),
+      dir: z
+        .string()
+        .optional()
+        .describe('Absolute path inside your git working tree. With it, the file is written at the tree root; without it, its contents are returned.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) =>
+      checkConditions(ctx.client, {
+        conditions: input.conditions,
+        ...(input.dir !== undefined ? { dir: input.dir } : {}),
+        project: ctx.projectFor(input),
+      }),
   }),
 ]

@@ -79,6 +79,18 @@ describe('runGateCommand usage', () => {
     ).toBe(2)
   })
 
+  it('exits 2 when --sandbox is combined with a reported test outcome, or given twice', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--sandbox', '--tests', 'pass'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--sandbox'])).toBe(2)
+  })
+
+  it('exits 2 on --steps without --sandbox, or with a file that cannot be read', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--steps', '/tmp/steps.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--steps', '/nonexistent/steps.json'])).toBe(2)
+  })
+
   it('exits 2 when a checkout is not a directory', async () => {
     expect(
       await runGateCommand([
@@ -98,7 +110,9 @@ describe('gateFromCheckouts (ADR-277, CI path)', () => {
     headDir = path.join(root, 'repo-head')
     await fs.mkdir(baseDir, { recursive: true })
     await fs.mkdir(headDir, { recursive: true })
-    await fs.writeFile(path.join(headDir, 'added.ts'), 'export const x = 1\n')
+    // A non-source file: the extraction here is stubbed empty, and a changed source
+    // file with no node would make blast radius unknown (#1855).
+    await fs.writeFile(path.join(headDir, 'notes.md'), 'added\n')
   })
 
   afterAll(async () => {
@@ -289,5 +303,102 @@ describe('runGateCommand, the ref form', () => {
     const out: string[] = []
     expect(await runGateCommand(['--help'], { out: (s) => out.push(s) })).toBe(0)
     expect(out.join('')).toMatch(/usage: neat gate/)
+  })
+})
+
+describe('neat gate --conditions / --proof (ADR-281)', () => {
+  let dir: string
+  let baseDir: string
+  let headDir: string
+  let conditions: string
+  let proof: string
+  const verdict = (): NoRegressionGateVerdict => ({ conditions: [], findings: [], passed: true })
+  const quiet = { out: () => undefined, err: () => undefined }
+  const checkout = (extra: string[]) => ['--base', baseDir, '--head', headDir, '--max-files', '5', '--max-services', '5', ...extra]
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-proof-flags-'))
+    baseDir = path.join(dir, 'base')
+    headDir = path.join(dir, 'head')
+    await fs.mkdir(baseDir)
+    await fs.mkdir(headDir)
+    conditions = path.join(dir, 'conditions.json')
+    proof = path.join(dir, 'proof.json')
+    await fs.writeFile(conditions, '[]')
+    await fs.writeFile(proof, '{}')
+  })
+
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('runs no proof provider without --conditions or a policy.json', async () => {
+    const names: string[][] = []
+    const code = await runGateCommand(checkout([]), {
+      ...quiet,
+      gate: async (input) => {
+        names.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(names).toEqual([[]])
+  })
+
+  it('registers stated-conditions, required, with --conditions and --proof', async () => {
+    const seen: Array<{ name: string; required: boolean }[]> = []
+    await runGateCommand(checkout(['--conditions', conditions, '--proof', proof]), {
+      ...quiet,
+      gate: async (input) => {
+        seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
+        return verdict()
+      },
+    })
+    expect(seen).toEqual([[{ name: 'stated-conditions', required: true }]])
+  })
+
+  it('runs the sandbox providers, then the proof providers, with --sandbox and --conditions', async () => {
+    const seen: string[][] = []
+    const code = await runGateCommand(checkout(['--sandbox', '--conditions', conditions]), {
+      ...quiet,
+      gate: async (input) => {
+        seen.push((input.providers ?? []).map((p) => p.name))
+        return verdict()
+      },
+    })
+    expect(code).toBe(0)
+    expect(seen).toEqual([['tests', 'routes', 'stated-conditions']])
+  })
+
+  it('registers proven-policies when the head has a policy.json', async () => {
+    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))
+    try {
+      const names: string[][] = []
+      await runGateCommand(checkout([]), {
+        ...quiet,
+        gate: async (input) => {
+          names.push((input.providers ?? []).map((p) => p.name))
+          return verdict()
+        },
+      })
+      expect(names).toEqual([['proven-policies']])
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+  })
+
+  it('exits 2 for --proof without --conditions', async () => {
+    expect(await runGateCommand(checkout(['--proof', proof]), { ...quiet, gate: async () => verdict() })).toBe(2)
+  })
+
+  it('exits 2 when the conditions file is missing', async () => {
+    const err: string[] = []
+    const code = await runGateCommand(checkout(['--conditions', path.join(dir, 'nope.json')]), {
+      out: () => undefined,
+      err: (s) => err.push(s),
+      gate: async () => verdict(),
+    })
+    expect(code).toBe(2)
+    expect(err.join('')).toContain('--conditions')
   })
 })

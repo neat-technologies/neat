@@ -2,15 +2,15 @@
 
 This is the direction of the product, written down so that every session, human or agent, builds toward the same thing. It is loaded with `CLAUDE.md`. It is not a contract and not an ADR: a direction becomes an ADR only after the research and the experiment behind it hold (ADR-212), and a contract only once the ADR is accepted. What this file does is name the destination, say what exists today, and name the gate each step has to pass. If you are about to build something that is not on this path, say so first.
 
-**v1 ships when every direction below is either built or explicitly cut.** Until then, work on NEAT is graded against this file the same way code is graded against the contracts.
+Work on NEAT is graded against this file the same way code is graded against the contracts.
 
 ## The purpose
 
-An agent must not be able to create a regression — in NEAT itself, or in the system of anyone using NEAT. Everything below serves that one sentence. Autonomy is the first number NEAT is measured on; regressions introduced per task is the second, and it is the one that quantifies the purpose.
+An agent must not be able to create a regression, either in NEAT itself or in the system of anyone using NEAT. Everything below serves that one sentence. Autonomy is the first number NEAT is measured on; regressions introduced per task is the second, and it is the one that quantifies the purpose.
 
 ## What NEAT is
 
-The canonical statement is the [README](../README.md). The short form: a live graph of a running software system, built for an agent to query instead of investigate. Every edge carries its provenance; fusion joins what the code declares, what the runtime did and what the system was given, at the same grain; every feature is a read of that one graph. No LLM anywhere in the product.
+Neat is the gate between your agents and your users that allows them to ship code autonomously without your review. The canonical statement is the [README](../README.md). The mechanism underneath it: a live graph of a running software system, built for an agent to query instead of investigate. Every edge carries its provenance; fusion joins what the code declares, what the runtime did and what the system was given, at the same grain; every feature, the gate included, is a read of that one graph. No LLM anywhere in the product.
 
 Features are products of the graph in the multiplying sense: graph × provenance × time × a question. Divergences, root cause, blast radius, dependencies, policies, incidents and grades are each a read of the same substrate. None of them is its own layer.
 
@@ -18,13 +18,13 @@ Features are products of the graph in the multiplying sense: graph × provenance
 
 These are binding today. Where a rule has no contract home yet, the home it moves into is named; until then this file is the authority.
 
-1. **NEAT is built like circuitry.** A feature is a module on the substrate with one entry point; it reads the graph through the query surface and never through another module's internals; a new capability is a new module plus additive schema, never a special-case branch in an existing one. Dependency direction runs one way: types → substrate (`graph`, `ingest`, `extract/*`, `persist`, `traverse`) → queries → surfaces (REST, MCP, CLI, web) → edges (installers, connectors, deploy). Home: the substrate contract and the layer lint under #1373.
+1. **NEAT is built like circuitry.** A feature is a module on the substrate with one entry point; it reads the graph through the query surface and never through another module's internals; a new capability is a new module plus additive schema, never a special-case branch in an existing one. Dependency direction runs one way: types → substrate (`graph`, `ingest`, `extract/*`, `persist`, `traverse`) → queries → surfaces (REST, MCP, CLI) → edges (installers, connectors, deploy). Home: the substrate contract and the layer lint under #1373.
 2. **Pull and push return the same answer.** An agent working on its own task queries the graph; it never fetches a card. NEAT pushes a composed incident when it detects something worth pushing. The card is the shape of the answer, not a layer (ADR-244, `incident-card.md`).
 3. **Ask NEAT every time.** Every agent-facing surface routes investigation through the graph before raw search, in order: incidents, divergences, root cause, blast radius, dependencies, then grep. In debugging mode the search hook is loud when NEAT was not consulted; the default and the detection are the maintainer's switch (`NEAT_SEARCH_DEBUG_LOUD`).
 4. **Enforcement lives in NEAT's own surfaces first.** A policy that blocks is refused by the daemon, the MCP tool and the CLI; hooks into an agent runtime are the ceiling on top of that floor, never the only gate.
 5. **The human stays where the grade puts them.** A composed incident whose grade bands `out` goes to a person, said plainly as "human needed". NEAT may merge a pull request only on a passing `neat gate`, by one of three routes: GitHub auto-merge, neat-action, or the agent. It never merges on a gate that failed or did not run (Deniz, 2026-11-29). On hosted, the user decides whether NEAT may. Home: the incident-card contract for the band, the no-regression-gate contract for merge on pass, the hosted-platform contract for the merge setting.
-6. **NEAT writes the rule, not the human.** When an incident resolves, the policy that stops it recurring is authored from the graph (root cause, blast radius, the incident as its evidence) and staged for acceptance the way a FrontierNode is — never typed by a person. A console view of those rules comes later.
-7. **What gets pushed is a policy.** The default set is regressions, CI failures and divergences — the regular things, not every small finding. The set is configurable in the project's policies.
+6. **NEAT writes the rule, not the human.** When an incident resolves, the policy that stops it recurring is authored from the graph (root cause, blast radius, the incident as its evidence) and staged for acceptance the way a FrontierNode is, never typed by a person. A console view of those rules comes later.
+7. **What gets pushed is a policy.** The default set is regressions, CI failures and divergences, the regular things, not every small finding. The set is configurable in the project's policies.
 8. **No absolute outcome claims.** Repo and public text never says NEAT makes something impossible, or that an agent cannot or will never do a thing. Say what the tooling does; let the reader draw the outcome (`comms-voice.md`).
 
 ## Directions
@@ -33,7 +33,7 @@ Each one names what exists today, the gate it must pass before it becomes an ADR
 
 ### 1. Policies bound to nodes, fired at the agent's hands
 
-**Direction.** A policy hangs on the nodes it protects. Blast radius says what those nodes reach. When an agent reads or edits anything in that radius, the policy fires — in the daemon, the MCP tool and the CLI first, in the agent's hook second — so the mistake is stopped before it lands, every time, deterministically.
+**Direction.** A policy hangs on the nodes it protects. Blast radius says what those nodes reach. When an agent reads or edits anything in that radius, the policy fires (in the daemon, the MCP tool and the CLI first, in the agent's hook second) so the mistake is stopped before it lands, every time, deterministically.
 
 **Today.** Six policy rule types evaluated over the graph (`policy-schema.md`); `blast-radius` is one of them; `block` applies to FrontierNode promotion only (`policy-actions.md`); the Claude Code plugin has a PreToolUse hook and mid-session monitors; the search hook nudges toward the graph. The pieces exist apart. The binding policy → nodes → surface does not.
 
@@ -61,7 +61,7 @@ Each one names what exists today, the gate it must pass before it becomes an ADR
 
 ### 4. Time as an axis
 
-**Direction.** The graph as a function of time. Snapshots taken at events — incidents, deploys, commits — plus the ledger give three things: a policy carries its birth time and lineage (policy ← incident ← root cause); a composed incident carries the state before and after (the edge was OBSERVED healthy until 14:02, then the env changed, then the errors); every query accepts `at:`.
+**Direction.** The graph as a function of time. Snapshots taken at events (incidents, deploys, commits) plus the ledger give three things: a policy carries its birth time and lineage (policy ← incident ← root cause); a composed incident carries the state before and after (the edge was OBSERVED healthy until 14:02, then the env changed, then the errors); every query accepts `at:`.
 
 **Today.** Time exists as stamps on the present: `lastObserved`, the STALE thresholds, the incident ledger, source baselines per commit (`source-baseline.md`), one `graph.json` with append-only sidecars (`persistence.md`).
 
@@ -106,10 +106,6 @@ Each one names what exists today, the gate it must pass before it becomes an ADR
 **Today.** ADR-242 is proposed, ADR-243 is on a branch pending the bench re-run; the Kubernetes connector already fuses substrate nodes.
 
 **Gate.** ADR-242's transport ruled; ADR-243 verified on scenario 414.
-
-## What v1 means
-
-v1 is the release where the purpose can be stated as shipped reality: an agent using NEAT queries the graph by default, is stopped by a policy before it edits inside a protected radius, is handed a composed incident with its before and after when something breaks, and the rule that stops the recurrence is written by NEAT. Each direction above is either on main or cut by then, and the two numbers are measured.
 
 ## How a direction graduates
 

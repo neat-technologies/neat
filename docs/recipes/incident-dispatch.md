@@ -1,7 +1,7 @@
 # Wire incidents into your agent
 
 `neat monitor --json` emits one line per new high-signal fact. Incident lines are
-the full work-order card (ADR-221) — the incident fused with its root-cause chain,
+the full work-order card (ADR-221), the incident fused with its root-cause chain
 blast radius, governing policies, and node divergence, each claim provenance-
 stamped. Filter to `"kind":"incident"` and hand the card to an agent as its task.
 
@@ -13,10 +13,10 @@ by its provenance (OBSERVED > INFERRED > STALE) and verify what it can't.
 
 The NEAT plugin already runs `neat monitor`; each stdout line reaches the agent as
 a mid-session notification, so an incident that lands while you work surfaces
-before your next edit. Nothing to wire — the incident line joins the divergence,
+before your next edit. Nothing to wire, the incident line joins the divergence
 stale, observed, and policy lines already on that stream.
 
-## Any agent — pipe the JSON
+## Any agent, pipe the JSON
 
 ```bash
 neat monitor --json | while IFS= read -r line; do

@@ -17,6 +17,9 @@ export interface AffectedPackage {
   versions?: string[]
   // Curated symbols where the source publishes them (vuln.go.dev).
   symbols?: string[]
+  // The import paths an entry names (OSV imports[].path), symbols or not: for the Go
+  // stdlib, the packages a service must import for the advisory to concern it.
+  importPaths?: string[]
 }
 
 export interface Advisory {
@@ -101,6 +104,7 @@ export function normalizeOsv(rec: OsvRecord): Advisory {
         const symbols = (a.ecosystem_specific?.imports ?? []).flatMap((imp) =>
           (imp.symbols ?? []).map((s) => (imp.path ? `${imp.path}.${s}` : s)),
         )
+        const importPaths = [...new Set((a.ecosystem_specific?.imports ?? []).flatMap((imp) => (imp.path ? [imp.path] : [])))].sort()
         return {
           ecosystem: a.package!.ecosystem!,
           name: a.package!.name!,
@@ -109,6 +113,7 @@ export function normalizeOsv(rec: OsvRecord): Advisory {
             .map((r) => ({ type: r.type as AffectedRange['type'], events: r.events })),
           ...(a.versions && a.versions.length > 0 ? { versions: a.versions } : {}),
           ...(symbols.length > 0 ? { symbols } : {}),
+          ...(importPaths.length > 0 ? { importPaths } : {}),
         }
       }),
     fixRefs: (rec.references ?? []).filter((r) => r.type === 'FIX' && r.url).map((r) => r.url!),

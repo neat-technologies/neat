@@ -28,6 +28,9 @@ function wrapFastifyInstance(kit: FacadeKit, instance: FastifyInstance | undefin
         // Keep the handler's own name: the fastify instrumentation names its
         // request-handler span after it.
         Object.defineProperty(neatHandler, 'name', { value: handler.name, configurable: true })
+        // Keep its arity too, so a framework that reads handler length (callback
+        // vs promise style, error-handler detection) sees the original (#1853).
+        Object.defineProperty(neatHandler, 'length', { value: handler.length, configurable: true })
         routeOptions.handler = neatHandler
       } catch {
         /* best-effort */

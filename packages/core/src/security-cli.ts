@@ -35,6 +35,7 @@ import { extractFromDirectory } from './extract.js'
 import { makeGraph } from './graph.js'
 import { scanProjectCves, type ScanOptions } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
+import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { applyFixes, type DepApplyResult } from './security-apply.js'
 import { advisoryDisclosure } from './advisories/source.js'
@@ -88,6 +89,8 @@ const USAGE = [
   '  --base <ref>       (diff) the ref or commit to compare against (required)',
   '  --head <ref>       (diff) the ref or commit to compare (default: the working tree)',
   '  --service <name>   scope to one service',
+  '  --budget <seconds>  (scan, diff) stop extracting after this long and report',
+  '                     partial coverage (default 900; 0 for none)',
   '',
   'Results go to stdout, diagnostics to stderr. Exit: 0 completed; 1 the engine',
   'could not produce a result (fix also exits 1 when advisories are disabled); 2 misuse.',
@@ -109,7 +112,7 @@ const realScan: SecurityScanFn = async (target, opts) => {
   // far as the daemon does (dependency-inventory.md §5).
   return scanProjectCves(graph, {
     ...toScanOpts(opts),
-    loadDependencyCode: (g, ids) => loadMatchedDependencyCode(g, target, ids, opts.env),
+    loadDependencyCode: (g, ids, callees) => loadMatchedDependencyCode(g, target, ids, opts.env, callees),
   })
 }
 const realDiff: SecurityDiffFn = (target, refs, opts) => scanDiffLocal(target, refs, toScanOpts(opts))
@@ -138,6 +141,8 @@ function parse(argv: string[]): ParsedArgs {
     else if (a.startsWith('--base=')) out.base = a.slice('--base='.length)
     else if (a === '--head') out.head = argv[++i]
     else if (a.startsWith('--head=')) out.head = a.slice('--head='.length)
+    else if (a === '--budget') i++ // read by the scan guard (scan-supervisor.ts)
+    else if (a.startsWith('--budget=')) continue
     else if (a === '--service') out.service = argv[++i]
     else if (a.startsWith('--service=')) out.service = a.slice('--service='.length)
     else if (!out.verb && !a.startsWith('-')) out.verb = a
@@ -238,6 +243,10 @@ export async function runSecurityCommand(argv: string[], deps: SecurityCliDeps =
       err(`neat security diff: ${(e as Error).message}`)
       return 1
     }
+    const diffCoverage = scanCoverage()
+    if (diffCoverage) result = { ...result, coverage: diffCoverage }
+    const diffNote = coverageNote(diffCoverage)
+    if (diffNote) err(`neat security diff: ${diffNote}`)
     if (args.json) out(JSON.stringify(result))
     else for (const l of humanDiff(result)) out(l)
     if (result.advisories === 'disabled') err(disabledNote('diff'))
@@ -298,6 +307,10 @@ export async function runSecurityCommand(argv: string[], deps: SecurityCliDeps =
     err(`neat security scan: ${(e as Error).message}`)
     return 1
   }
+  const scanCov = scanCoverage()
+  if (scanCov) result = { ...result, coverage: scanCov }
+  const scanNote = coverageNote(scanCov)
+  if (scanNote) err(`neat security scan: ${scanNote}`)
   if (args.json) out(JSON.stringify(result))
   else for (const l of humanScan(result)) out(l)
   if (result.advisories === 'disabled') err(disabledNote('scan'))
