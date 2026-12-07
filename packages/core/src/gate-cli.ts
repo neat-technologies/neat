@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import fsSync, { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
@@ -12,7 +12,7 @@ import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
-import { formalGateProviders } from './formal/gate-providers.js'
+import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
 
@@ -151,6 +151,33 @@ async function isDir(p: string): Promise<boolean> {
   return fs.stat(p).then((s) => s.isDirectory(), () => false)
 }
 
+/**
+ * The head's .neat/conditions.json in the ref form, always at the repository root
+ * (formal-proofs.md section 6). A ref head reads the committed blob into the run's temp
+ * directory. The working tree reads the file in place, marked uncommitted when it differs
+ * from the copy committed at HEAD or has none.
+ */
+async function refHeadConditions(repoRoot: string, headSha: string | undefined, tmp: string): Promise<HeadConditions | null> {
+  const blobAt = async (oid: string): Promise<Uint8Array | null> =>
+    git
+      .readBlob({ fs: fsSync, dir: repoRoot, oid, filepath: CONDITIONS_FILE.split(path.sep).join('/') })
+      .then((r) => r.blob, () => null)
+  if (headSha) {
+    const blob = await blobAt(headSha)
+    if (!blob) return null
+    const file = path.join(tmp, 'head-conditions.json')
+    await fs.writeFile(file, blob)
+    return { file }
+  }
+  const file = path.join(repoRoot, CONDITIONS_FILE)
+  if (!(await isFile(file))) return null
+  const head = await resolveRevision(repoRoot, 'HEAD').catch(() => null)
+  const committed = head ? await blobAt(head) : null
+  const current = await fs.readFile(file)
+  const uncommitted = !committed || Buffer.compare(Buffer.from(committed), current) !== 0
+  return uncommitted ? { file, uncommitted } : { file }
+}
+
 async function isFile(p: string): Promise<boolean> {
   return fs.stat(p).then((s) => s.isFile(), () => false)
 }
@@ -220,10 +247,13 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
   // One list for the run: the registry's providers (or the sandbox's, which include the
   // registry's, with --sandbox), then the proof conditions (ADR-281), each registered
   // only when it applies; see formal/gate-providers.ts.
-  const providersFor = async (baseDir: string, headDir: string): Promise<GateConditionProvider[]> => [
+  // `headConditions` is where the head's .neat/conditions.json is: the ref form works it
+  // out from the repository, and the checkout form leaves it to the git root above headDir.
+  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => [
     ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps) : gateProviders.list()),
     ...(await formalGateProviders({
       headDir,
+      ...(headConditions !== undefined ? { headConditions } : {}),
       ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
       ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
     })),
@@ -267,7 +297,7 @@ async function runRefForm(a: {
   json: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
-  providersFor: (baseDir: string, headDir: string) => Promise<GateConditionProvider[]>
+  providersFor: (baseDir: string, headDir: string, headConditions?: HeadConditions | null) => Promise<GateConditionProvider[]>
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
@@ -330,7 +360,8 @@ async function runRefForm(a: {
       headDir = path.join(tmp, 'head', name)
       await materializeRef(repoRoot, headSha, subdir, headDir)
     }
-    const providers = await a.providersFor(baseDir, headDir)
+    const headConditions = await refHeadConditions(repoRoot, headSha, tmp)
+    const providers = await a.providersFor(baseDir, headDir, headConditions)
     verdict = await silenced(() =>
       a.gate({ baseDir, headDir, gate: a.gateInput, providers, onEvaluated: (e) => void (evaluated = e) }),
     )
