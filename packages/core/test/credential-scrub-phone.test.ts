@@ -56,6 +56,29 @@ describe('redactPhoneNumbers: numbers it replaces', () => {
     ['in brackets', 'Bob (415-555-0123)', 'Bob ([phone])'],
     ['two numbers', '+1 415 555 0123 / 020 7946 0958', '[phone] / [phone]'],
     ['newline separated', 'a\n415-555-0123\nb', 'a\n[phone]\nb'],
+    // Separators beyond ASCII, and wider ones (#1929 review).
+    ['no-break space before the last group', '+1 415 555\u00A00123', '[phone]'],
+    ['no-break spaces in a UK number', '+44\u00A020\u00A07946\u00A00958', '[phone]'],
+    ['two ASCII spaces', '+44 20 7946  0958', '[phone]'],
+    ['no-break space after the bracket', '(415)\u00A0555-0123', '[phone]'],
+    ['French with no-break spaces', '01\u00A023\u00A045\u00A067\u00A089', '[phone]'],
+    ['French with narrow no-break spaces', '06\u202F12\u202F34\u202F56\u202F78', '[phone]'],
+    ['thin spaces', '020\u20097946\u20090958', '[phone]'],
+    ['figure spaces', '020\u20077946\u20070958', '[phone]'],
+    ['non-breaking hyphens', '415\u2011555\u20110123', '[phone]'],
+    ['en dashes', '415\u2013555\u20130123', '[phone]'],
+    ['minus signs', '415\u2212555\u22120123', '[phone]'],
+    ['spaced hyphens', '415 - 555 - 0123', '[phone]'],
+    ['two numbers joined by a spaced hyphen', '415-555-0123 - 020 7946 0958', '[phone] - [phone]'],
+    ['two numbers joined by two spaces', '+1 415 555 0123  020 7946 0958', '[phone]  [phone]'],
+    ['mixed NANP', '415 555-0123', '[phone]'],
+    ['mixed NANP with trunk 1', '1 415 555-0123', '[phone]'],
+    ['German slash', '030/1234567', '[phone]'],
+    ['German slash, international', '+49 30/1234567', '[phone]'],
+    ['German mobile slash', 'Handy: 0171/1234567', 'Handy: [phone]'],
+    // Redacted on purpose: a dotted figure of three or more groups can be a
+    // 9-digit number, and a missed number costs more than a lost amount.
+    ['dotted thousands', 'amount: 12.345.678', 'amount: [phone]'],
   ]
   for (const [name, input, expected] of cases) {
     it(name, () => {
@@ -149,6 +172,12 @@ describe('redactPhoneNumbers: things that are not phone numbers', () => {
     ['function call', 'f(415) 555-0123'],
     ['already redacted', 'call [phone] now'],
     ['plain text', 'Refactor the token refresh loop'],
+    ['two slashes', '030/123/4567'],
+    ['slash after a non-zero head', '30/1234567'],
+    ['short slash', '0800/12'],
+    ['dates joined by a spaced hyphen', '01/15/2024 - 02/15/2024'],
+    ['coordinates with a spaced minus', '37.7749 \u2212122.4194'],
+    ['user_id', 'user_id: 415-555-0123'],
   ]
   for (const [name, input] of cases) {
     it(name, () => {

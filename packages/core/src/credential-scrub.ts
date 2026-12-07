@@ -343,8 +343,11 @@ export function scrubLedgerRow<T>(row: T): T {
 // a credential, and the ledgers and edge snippets that value scrub serves keep
 // their text as it is. Idempotent: the placeholder holds no digit.
 //
-// The rule, exactly. A candidate is a run of digit groups joined by single
-// separators (space, `-` or `.`), optionally led by `+`, where a group may hold
+// The rule, exactly. Separators are read after normalising: a no-break, figure,
+// thin or narrow no-break space is a space, and U+2010 to U+2013 and U+2212 are a
+// hyphen. A candidate is a run of digit groups joined by separators (one or two
+// spaces, a hyphen with or without a space either side, `.`, or one `/` closing an
+// area code), optionally led by `+`, where a group may hold
 // one parenthesised part (`(415)`, `(0)20`), optionally followed by an extension
 // (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The run must not touch a
 // word character or `+#$@%` on its left, a letter followed by `./-` on its left
@@ -352,11 +355,16 @@ export function scrubLedgerRow<T>(row: T): T {
 // digit joined by `.:/,-` on either side (an IP's port, a time, a longer run). The
 // candidate is taken whole and then judged, never trimmed into a smaller match,
 // except that an unpaired bracket at either end (`Bob (415-555-0123)`) is handed
-// back to the prose around it:
+// back to the prose around it, and a run that is no number as a whole is judged
+// again in pieces split at its wide separators (` - `, two spaces), so two
+// numbers joined that way are both caught:
 //   - Brackets: at most one `(...)`, holding 1 to 5 digits, never ending the run.
 //   - Dots: if any separator is `.`, all are, there are no brackets, there are at
 //     least 3 groups of at least 2 digits each, and it is not an IPv4 address
 //     (4 groups of at most 3 digits, each at most 255).
+//   - Slash: at most one, right after a 0-led national area code (`030/1234567`)
+//     or after the country code and area code (`+49 30/1234567`), with no dots or
+//     brackets in the run.
 //   - Dates: groups shaped 4-2-2 led by a 19xx/20xx year, or 2-2-4 ending in one,
 //     are a date, not a phone.
 //   - International (`+`): the first digit is 1 to 9 (no country code starts with
@@ -368,23 +376,39 @@ export function scrubLedgerRow<T>(row: T): T {
 //     exit code plus a 1 to 3 digit country code, as in `0044 20 7946 0958`),
 //     2 to 6 groups counting a bracket as a break, each of 2 to 8 digits except a
 //     leading NANP `1`, and at least one of: a bracketed area code, a leading 0
-//     trunk prefix, dots, three or more hyphen groups, exactly `ddd-dddd`, or the
-//     spaced NANP shapes `ddd ddd dddd` / `1 ddd ddd dddd`.
+//     trunk prefix, dots, three or more hyphen groups, exactly `ddd-dddd`, the
+//     spaced NANP shapes `ddd ddd dddd` / `1 ddd ddd dddd`, or the mixed
+//     `ddd ddd-dddd` / `1 ddd ddd-dddd`.
 //   - Context: a run right after an id label (order, invoice, ticket, ref, case,
 //     account, sku, serial, tracking, transaction, confirmation, receipt, booking,
 //     batch, lot, part, model, build, version, issue, job, run, id, with an
-//     optional `no.`/`number`/`#` and `:`/`=`) is that id, not a phone.
+//     optional `no.`/`number`/`#` and `:`/`=`, and read inside a snake_case key
+//     like `user_id`) is that id, not a phone.
 // What it deliberately leaves alone: a bare digit run with no `+` and no
 // separator (a long id, a timestamp, a 10-digit number written without spaces),
 // version strings, ports, hex, UUIDs, money with spaced thousands, and number
 // lists like `8080 8081`. The price is that an unseparated national number
 // (`4155552671`) and a spaced number with no trunk 0 outside the NANP shape
-// (`6123 4567`) are missed.
+// (`6123 4567`) are missed, so a connector also redacts phone-typed fields by
+// name. The other way, a dotted figure of three or more groups (`12.345.678`)
+// reads as a number and is redacted: a 9-digit dotted number can be a phone.
 const PHONE_CANDIDATE =
-  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)(\(?\d[\d()]*(?:[ .-]\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\w]|[.:/,-]\d)/gi
+  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)(\(?\d[\d()]*(?:(?: ?- ?| {1,2}|[./])\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\w]|[.:/,-]\d)/gi
+
+// Separators the rule reads the same as an ASCII space or hyphen. A no-break
+// space is what an HTML `&nbsp;` decodes to, and some locales group a number with
+// a figure, thin or narrow no-break space or a typographic hyphen or dash. Each is
+// one UTF-16 unit, so the normalised text keeps every offset of the original.
+const PHONE_SPACE_LIKE = /[\u00A0\u2007\u2009\u202F]/g
+const PHONE_HYPHEN_LIKE = /[\u2010-\u2013\u2212]/g
+
+// A wide separator: a spaced hyphen or two spaces. A run that reads as no number
+// as a whole is judged again piece by piece at these, so two numbers joined by
+// ` - ` are both caught.
+const PHONE_WIDE_SEPARATOR = / - | -|- | {2}/g
 
 const PHONE_ID_LABEL =
-  /\b(?:order|invoice|inv|po|ticket|ref|reference|case|account|acct|id|sku|serial|tracking|transaction|txn|confirmation|receipt|booking|reservation|batch|lot|part|model|build|version|ver|issue|job|run)\b\.?\s*(?:no\.?|nr\.?|num(?:ber)?\.?|#|id)?\s*[:#=]?\s*$/i
+  /(?<![A-Za-z])(?:order|invoice|inv|po|ticket|ref|reference|case|account|acct|id|sku|serial|tracking|transaction|txn|confirmation|receipt|booking|reservation|batch|lot|part|model|build|version|ver|issue|job|run)\b\.?\s*(?:no\.?|nr\.?|num(?:ber)?\.?|#|id)?\s*[:#=]?\s*$/i
 
 function isDateShape(groups: string[]): boolean {
   if (groups.length !== 3) return false
@@ -403,11 +427,20 @@ function looksLikePhone(plus: boolean, body: string, before: string): boolean {
   }
 
   const digits = body.replace(/\D/g, '')
-  const groups = body.split(/[ .-]/)
-  const parts = body.split(/[ .()-]/).filter((p) => p.length > 0)
+  const groups = body.split(/[ ./-]/)
+  const parts = body.split(/[ .()/-]/).filter((p) => p.length > 0)
+
+  // A slash only closes an area code: `030/1234567` (0-led, national) or
+  // `+49 30/1234567` (after the country code and area code). One slash, no dots
+  // or brackets, so a date or a path never reads as a number.
+  if (body.includes('/')) {
+    if (body.split('/').length !== 2 || /[.()]/.test(body)) return false
+    const head = body.slice(0, body.indexOf('/'))
+    if (plus ? !/^\d{1,3}[ -]\d{1,4}$/.test(head) : !/^0\d{1,4}$/.test(head)) return false
+  }
 
   if (body.includes('.')) {
-    if (/[ ()-]/.test(body)) return false
+    if (/[ ()/-]/.test(body)) return false
     if (groups.length < 3 || groups.some((g, i) => g.length < 2 && !(plus && i === 0))) return false
     if (groups.length === 4 && groups.every((g) => g.length <= 3 && Number(g) <= 255)) return false
   }
@@ -432,29 +465,89 @@ function looksLikePhone(plus: boolean, body: string, before: string): boolean {
     body.includes('.') ||
     hyphenGroups >= 3 ||
     /^\d{3}-\d{4}$/.test(body) ||
+    /^(?:1 )?\d{3} \d{3}-\d{4}$/.test(body) ||
     (/^[\d ]+$/.test(body) && (lens === '3-3-4' || (lens === '1-3-3-4' && parts[0] === '1')))
   )
 }
 
-/** A string with every phone number in it replaced by `[phone]`. */
+// One form for every separator the candidate rule accepts: a spaced hyphen reads
+// as a hyphen, two spaces as one.
+function canonicalPhoneBody(body: string): string {
+  return body.replace(/ ?- ?/g, '-').replace(/ {2}/g, ' ')
+}
+
+/** A string with the phone numbers the rule above recognises replaced by `[phone]`. */
 export function redactPhoneNumbers(text: string): string {
-  return text.replace(PHONE_CANDIDATE, (match: string, plus: string, body: string, ext: string | undefined, offset: number) => {
-    // A bracket that wraps the number rather than its area code, as in
-    // `Bob (415-555-0123)` or `(call +1 415 555 0123)`, belongs to the prose.
-    let lead = ''
-    let trail = ''
-    const count = (c: string): number => body.split(c).length - 1
-    const wrapped = body.startsWith('(') && body.indexOf(')') === body.length - 1
-    if (!plus && body.startsWith('(') && (count('(') > count(')') || wrapped)) {
-      lead = '('
-      body = body.slice(1)
+  const norm = text.replace(PHONE_SPACE_LIKE, ' ').replace(PHONE_HYPHEN_LIKE, '-')
+  let out = ''
+  let last = 0
+  for (const m of norm.matchAll(PHONE_CANDIDATE)) {
+    const offset = m.index ?? 0
+    const replacement = judgePhoneCandidate(text, norm, m, offset)
+    if (replacement === null) continue
+    out += text.slice(last, offset) + replacement
+    last = offset + m[0].length
+  }
+  return out + text.slice(last)
+}
+
+// The replacement for one candidate, or null to leave it as written. `norm` is
+// `text` with its separators normalised, at the same offsets.
+function judgePhoneCandidate(
+  text: string,
+  norm: string,
+  m: RegExpMatchArray,
+  offset: number,
+): string | null {
+  const plus = m[1] ?? ''
+  let body = m[2] ?? ''
+  const ext = m[3]
+  // A bracket that wraps the number rather than its area code, as in
+  // `Bob (415-555-0123)` or `(call +1 415 555 0123)`, belongs to the prose.
+  let lead = ''
+  let trail = ''
+  const count = (c: string): number => body.split(c).length - 1
+  const wrapped = body.startsWith('(') && body.indexOf(')') === body.length - 1
+  if (!plus && body.startsWith('(') && (count('(') > count(')') || wrapped)) {
+    lead = '('
+    body = body.slice(1)
+  }
+  if (body.endsWith(')') && count(')') > count('(')) {
+    if (ext) return null
+    trail = ')'
+    body = body.slice(0, -1)
+  }
+  const before = norm.slice(Math.max(0, offset - 40), offset) + lead
+  if (looksLikePhone(plus === '+', canonicalPhoneBody(body), before)) {
+    return `${lead}[phone]${trail}`
+  }
+  if (ext) return null
+
+  // Two numbers joined by a wide separator read as no number together; judge
+  // each piece on its own, keeping the text between them as written.
+  const bodyStart = offset + plus.length + lead.length
+  const pieces: Array<[number, number]> = []
+  let from = 0
+  for (const sep of body.matchAll(PHONE_WIDE_SEPARATOR)) {
+    const at = sep.index ?? 0
+    pieces.push([from, at])
+    from = at + sep[0].length
+  }
+  pieces.push([from, body.length])
+  if (pieces.length < 2) return null
+  let result = lead
+  let any = false
+  pieces.forEach(([ps, pe], i) => {
+    const piece = body.slice(ps, pe)
+    const pieceBefore = i === 0 ? before : norm.slice(Math.max(0, bodyStart + ps - 40), bodyStart + ps)
+    const piecePlus = i === 0 && plus === '+'
+    if (i > 0) result += text.slice(bodyStart + pieces[i - 1]![1], bodyStart + ps)
+    if (piece.length > 0 && !/[()]/.test(piece) && looksLikePhone(piecePlus, canonicalPhoneBody(piece), pieceBefore)) {
+      result += '[phone]'
+      any = true
+    } else {
+      result += (i === 0 ? plus : '') + text.slice(bodyStart + ps, bodyStart + pe)
     }
-    if (body.endsWith(')') && count(')') > count('(')) {
-      if (ext) return match
-      trail = ')'
-      body = body.slice(0, -1)
-    }
-    const before = text.slice(Math.max(0, offset - 40), offset) + lead
-    return looksLikePhone(plus === '+', body, before) ? `${lead}[phone]${trail}` : match
   })
+  return any ? result + trail : null
 }
