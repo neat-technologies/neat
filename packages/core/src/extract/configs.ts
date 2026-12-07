@@ -17,6 +17,7 @@ import {
   type DiscoveredService,
 } from './shared.js'
 import { ensureFileNode, toPosix } from './calls/shared.js'
+import { declared } from './declare.js'
 
 // Walk a service directory and collect every config file path
 // (yaml/yml + .env-shaped). We deliberately stop at file paths here so nothing
@@ -36,7 +37,7 @@ export async function walkConfigFiles(dir: string, excludeDirs: string[] = []): 
         if (excluded.has(path.resolve(full))) continue
         if (await isPythonVenvDir(full)) continue
         await walk(full)
-      } else if (entry.isFile() && isConfigFile(entry.name).match) {
+      } else if (entry.isFile() && isConfigFile(entry.name).match && !excluded.has(path.resolve(full))) {
         out.push(full)
       }
     }
@@ -57,7 +58,7 @@ export async function addConfigNodes(
   for (const service of services) {
     const configFiles = await walkConfigFiles(service.dir, service.excludeDirs)
     for (const file of configFiles) {
-      const relPath = path.relative(scanPath, file)
+      const relPath = toPosix(path.relative(scanPath, file))
       const node: ConfigNode = {
         id: configId(relPath),
         type: NodeType.ConfigNode,
@@ -65,6 +66,7 @@ export async function addConfigNodes(
         path: relPath,
         fileType: isConfigFile(path.basename(file)).fileType,
       }
+      declared(graph, 'node', node.id)
       if (!graph.hasNode(node.id)) {
         graph.addNode(node.id, node)
         nodesAdded++
@@ -90,6 +92,7 @@ export async function addConfigNodes(
         confidence: confidenceForExtracted('structural'),
         evidence: { file: relPath.split(path.sep).join('/') },
       }
+      declared(graph, 'edge', edge.id)
       if (!graph.hasEdge(edge.id)) {
         graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
         edgesAdded++

@@ -1,10 +1,10 @@
 ---
 name: sdk-install
-description: Per-language installer modules. Plan/apply decoupled. Manifests touched, lockfiles never. Idempotent. Composable with init. Delivery is by attachment (ADR-232) — NODE_OPTIONS/register for Node, PyPI bootstrap for Python, a generated file for Go, editing no source; source-edit injection (generated otel-init + entry-point require) is a --source-edit fallback.
+description: Per-language installer modules. Plan/apply decoupled. Manifests touched, lockfiles never. Idempotent. Composable with init. Delivery is by attachment (ADR-232): NODE_OPTIONS/register for Node, PyPI bootstrap for Python, eBPF automatic instrumentation for Go (Linux, ADR-290), editing no source; source-edit injection (generated otel-init + entry-point require) is a --source-edit fallback.
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
-adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232]
+adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290]
 enforcement: [lint, review]
 ---
 
@@ -14,7 +14,9 @@ The second of four v0.2.5 distribution-layer contracts. Sibling contracts: [`ini
 
 NEAT's MVP success criterion (ADR-027) requires runtime telemetry. Pre-v1, NEAT installs the OTel SDK across the user's codebase via `neat init`. eBPF and service-mesh capture out of MVP.
 
-**Delivery is by attachment (ADR-232).** The default runs the SDK setup — including NEAT's call-site span processor — by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** gets a generated additive `neat_otel.go` (`runtime.Callers`), a file NEAT adds rather than an edit to the user's own code. Dependencies still install so the app boots (Node drives `<pm> install`; Python and Go name the follow-up install), but no source file is edited. The source-edit apply this contract describes below — the generated `otel-init` plus the injected entry-point require/import — is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198).
+On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/installers/go-attach.ts), and attachment is the default delivery for every runtime (ADR-232, below).
+
+**Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
 
 ## Installer module interface
 
@@ -27,50 +29,59 @@ NEAT's MVP success criterion (ADR-027) requires runtime telemetry. Pre-v1, NEAT 
 }
 ```
 
-`plan` and `apply` decoupled — patch can be saved, reviewed, re-applied later.
+`plan` and `apply` decoupled: patch can be saved, reviewed, re-applied later.
 
 ## In-scope language installers
 
 | Language | Manifest edits | Generated files | Entrypoint edits | Service-name config |
 |----------|----------------|-----------------|------------------|---------------------|
 | Node | `@opentelemetry/api`, `sdk-node`, `auto-instrumentations-node`, `dotenv` → `package.json` deps (ADR-069 §5) | `otel-init.{js,ts}` adjacent to resolved entry, loads `.env.neat` via `dotenv`, registers `@opentelemetry/auto-instrumentations-node/register` (ADR-069 §1) | First non-shebang line of resolved entry becomes `require('./otel-init.js')` or `import './otel-init.js'` (ADR-069 §3) | `<package-dir>/.env.neat` carrying `OTEL_SERVICE_NAME=<pkg.name>` (scope-preserved) + `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` (ADR-069 §4) |
-| Python | `opentelemetry-distro`, `opentelemetry-exporter-otlp` → `requirements.txt` or `pyproject.toml` | `neat_otel.py` — the call-site span processor (ADR-151), stamping `code.file.path` / `code.line.number` / `code.function.name` on CLIENT/PRODUCER spans; degrades to a no-op when OpenTelemetry is absent | `import neat_otel` injected at the resolved entry point (after a shebang / `from __future__`), plus the `opentelemetry-instrument` prefix on the Procfile command | `OTEL_EXPORTER_OTLP_ENDPOINT` set in orchestration layer |
-| Go | OTel API, SDK, and OTLP/HTTP exporter requirements → `go.mod`; `go.sum` is never written | `neat_otel.go` beside the resolved `main.go`; `sdktrace.SpanProcessor.OnStart` + `runtime.Callers` stamps stable `code.*` attributes | None: the same-package generated file participates in compilation and registers through `init()` | Standard OTel env vars; optional `NEAT_SERVICE_ROOT` override |
-| Ruby | `opentelemetry-sdk`, `opentelemetry-exporter-otlp`, `opentelemetry-instrumentation-all` → `Gemfile`; `Gemfile.lock` is never written (ADR-186) | `config/initializers/neat_otel.rb` for a Rails app — `OpenTelemetry::SDK.configure` with `use_all`, plus a `caller_locations` span processor stamping `code.file.path` / `code.line.number` / `code.function.name` on CLIENT/PRODUCER spans; degrades to a no-op when the gems are absent | None: Rails convention-loads `config/initializers/*` at boot | Project-scoped OTLP path baked in the initializer, overridable via the standard OTel env vars |
-| PHP | `open-telemetry/sdk`, `open-telemetry/exporter-otlp`, `php-http/guzzle7-adapter`, and `open-telemetry/opentelemetry-auto-laravel` (Laravel) → `composer.json` `require`; `composer.lock` is never written (ADR-186) | `neat_otel.php` bootstrap — points the exporter at the project-scoped path and turns on `OTEL_PHP_AUTOLOAD_ENABLED`; degrades to a no-op when the `opentelemetry` extension is absent | None: wired via `auto_prepend_file` or a top-of-`index.php` require | Project-scoped OTLP path + service name baked in the bootstrap. **Requires the `opentelemetry` PECL extension** — a system install composer cannot do; the plan surfaces it as a required user step. File grain deferred (ADR-186) |
+| Python | `opentelemetry-distro`, `opentelemetry-exporter-otlp` → `requirements.txt` or `pyproject.toml` | `neat_otel.py`: the call-site span processor (ADR-151), stamping `code.file.path` / `code.line.number` / `code.function.name` on CLIENT/PRODUCER spans; degrades to a no-op when OpenTelemetry is absent | `import neat_otel` injected at the resolved entry point (after a shebang / `from __future__`), plus the `opentelemetry-instrument` prefix on the Procfile command | `OTEL_EXPORTER_OTLP_ENDPOINT` set in orchestration layer |
+| Go | Default (eBPF): none. `--source-edit`: OTel API, SDK, OTLP/HTTP exporter, `otelhttp` and `otelsql` requirements → `go.mod`; `go.sum` is never written | Default: none. `--source-edit`: `neat_otel.go` beside each `cmd/*/main.go` and a root `main.go`; `sdktrace.SpanProcessor.OnStart` + `runtime.Callers` stamps stable `code.*` attributes on SERVER, CLIENT and PRODUCER spans | Default: none. `--source-edit` only: `net/http` handlers wrapped with `otelhttp` and `database/sql` opens with `otelsql`, each edit (and each import line added or removed) listed in the plan, idempotent, never on a name a local shadows, and restored by the rollback if the apply fails (ADR-290) | `.env.neat` carrying `OTEL_SERVICE_NAME=<service>` + `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (the project's path on the daemon); optional `NEAT_SERVICE_ROOT` override |
+| Ruby | `opentelemetry-sdk`, `opentelemetry-exporter-otlp`, `opentelemetry-instrumentation-all` → `Gemfile`; `Gemfile.lock` is never written (ADR-186) | `config/initializers/neat_otel.rb` for a Rails app: `OpenTelemetry::SDK.configure` with `use_all`, plus a `caller_locations` span processor stamping `code.file.path` / `code.line.number` / `code.function.name` on CLIENT/PRODUCER spans; degrades to a no-op when the gems are absent | None: Rails convention-loads `config/initializers/*` at boot | Project-scoped OTLP path baked in the initializer, overridable via the standard OTel env vars |
+| PHP | `open-telemetry/sdk`, `open-telemetry/exporter-otlp`, `php-http/guzzle7-adapter`, and `open-telemetry/opentelemetry-auto-laravel` (Laravel) → `composer.json` `require`; `composer.lock` is never written (ADR-186) | `neat_otel.php` bootstrap: points the exporter at the project-scoped path and turns on `OTEL_PHP_AUTOLOAD_ENABLED`; degrades to a no-op when the `opentelemetry` extension is absent | None: wired via `auto_prepend_file` or a top-of-`index.php` require | Project-scoped OTLP path + service name baked in the bootstrap. **Requires the `opentelemetry` PECL extension**: a system install composer cannot do; the plan surfaces it as a required user step. File grain deferred (ADR-186) |
 
-**Java, .NET, Rust** — out of MVP. Each requires a successor ADR. Ruby (Rails) and PHP (Laravel) joined the in-scope set in ADR-186 — Ruby reaching file grain through its call-site processor, PHP landing route/table/service grain with the PECL requirement surfaced and file grain a documented follow-up. Python reaches apply-side parity with the Node generated-file pattern through the `neat_otel.py` call-site processor (ADR-151): the entry point is resolved from the Procfile run command (`uvicorn`/`gunicorn`/`python`/`fastapi run`) or the conventional entry-point names, the processor is written and its import injected idempotently, and the SERVER span stays route/service-grained (it is created before the handler runs) while CLIENT/PRODUCER DB and HTTP spans reach file grain.
+On main, the Node default is attachment: `planAttachment` adds `@neat.is/otel-node` (plus instrumentations outside the auto bundle) and writes `.env.neat` with `OTEL_SERVICE_NAME`, `NEAT_PROJECT` and `NODE_OPTIONS`, editing no source (packages/core/src/installers/javascript.ts:1381, packages/core/src/installers/templates.ts:648). Under `--source-edit` the dependency set is three packages, `dotenv` dropped in #369 (packages/core/src/installers/javascript.ts:78), and the generated file constructs a `NodeSDK` and reads `<project>/neat-out/daemon.json` at boot.
+
+On main, the Python processor stamps CLIENT, PRODUCER and SERVER spans (packages/core/src/installers/python.ts:59), and attachment adds the `neat-otel` PyPI package instead of writing `neat_otel.py` (packages/core/src/installers/python.ts:43).
+
+**Java, .NET, Rust**: out of MVP. Each requires a successor ADR. Ruby (Rails) and PHP (Laravel) joined the in-scope set in ADR-186: Ruby reaching file grain through its call-site processor, PHP landing route/table/service grain with the PECL requirement surfaced and file grain a documented follow-up. Python reaches apply-side parity with the Node generated-file pattern through the `neat_otel.py` call-site processor (ADR-151): the entry point is resolved from the Procfile run command (`uvicorn`/`gunicorn`/`python`/`fastapi run`) or the conventional entry-point names, the processor is written and its import injected idempotently, and the SERVER span stays route/service-grained (it is created before the handler runs) while CLIENT/PRODUCER DB and HTTP spans reach file grain.
 
 ## Node entry-point resolution (ADR-069 §2 + ADR-070)
 
 The Node installer resolves a service's entry point in this order:
 
-1. **`pkg.main`** — when present **and the file exists on disk**. A `main` pointing at a missing build output (e.g. `dist/index.js` pre-build) falls through to the next step rather than marking the package lib-only (ADR-070).
-2. **`pkg.bin[<pkg.name>]`** — when `pkg.bin` is a string, treat as the entry; when `pkg.bin` is a map, prefer the entry keyed on the package name. Resolved when the path exists.
-3. **Entry parsed from `pkg.scripts.start`** (ADR-070) — tokenise the script, skip recognised launchers (`node`, `ts-node`, `tsx`, `ts-node-dev`, `nodemon`, `npx`, `pnpm`, `yarn`, `npm`, `cross-env`, `dotenv`, `--`) and flag tokens (start with `-`) and env-var assignments (`FOO=bar`), then return the first remaining token that names a file inside the package. Chained shells (`a && b`) or pipes cause the tokeniser to bail and the heuristic falls through.
-4. **Entry parsed from `pkg.scripts.dev`** (ADR-070) — same tokeniser. Captures `tsx watch src/index.ts`, `ts-node-dev src/server.ts`, etc.
-5. **`src/index.{ts,tsx,js,mjs,cjs}`** (ADR-070) — first match, in that extension order.
-6. **`src/server.{...}` / `src/main.{...}` / `src/app.{...}` / `src/worker.{...}`** (ADR-070 + #570) — each pattern probed in turn, same extension order. Covers conventional Node web-service and background-worker layouts.
-7. **`server.{...}` / `app.{...}` / `main.{...}` / `worker.{...}`** at the package root (#545 + #570) — a runnable app or queue worker commonly keeps its entry at the repo root under a conventional name with no `scripts.start` and a stale `pkg.main`. Probed just before the root-`index` fallback so it's the last resort after the manifest/script/src signals but still keeps the app from silently dropping out of instrumentation.
-8. **`index.{ts,tsx,js,mjs,cjs}`** at the package root — the original ADR-069 §3 fallback.
+1. **`pkg.main`**: when present **and the file exists on disk**. A `main` pointing at a missing build output (e.g. `dist/index.js` pre-build) falls through to the next step rather than marking the package lib-only (ADR-070).
+2. **`pkg.bin[<pkg.name>]`**: when `pkg.bin` is a string, treat as the entry; when `pkg.bin` is a map, prefer the entry keyed on the package name. Resolved when the path exists.
+3. **Entry parsed from `pkg.scripts.start`** (ADR-070): tokenise the script, skip recognised launchers (`node`, `ts-node`, `tsx`, `ts-node-dev`, `nodemon`, `npx`, `pnpm`, `yarn`, `npm`, `cross-env`, `dotenv`, `--`) and flag tokens (start with `-`) and env-var assignments (`FOO=bar`), then return the first remaining token that names a file inside the package. Chained shells (`a && b`) or pipes cause the tokeniser to bail and the heuristic falls through.
+4. **Entry parsed from `pkg.scripts.dev`** (ADR-070): same tokeniser. Captures `tsx watch src/index.ts`, `ts-node-dev src/server.ts`, etc.
+5. **`src/index.{ts,tsx,js,mjs,cjs}`** (ADR-070): first match, in that extension order.
+6. **`src/server.{...}` / `src/main.{...}` / `src/app.{...}` / `src/worker.{...}`** (ADR-070 + #570): each pattern probed in turn, same extension order. Covers conventional Node web-service and background-worker layouts.
+7. **`server.{...}` / `app.{...}` / `main.{...}` / `worker.{...}`** at the package root (#545 + #570): a runnable app or queue worker commonly keeps its entry at the repo root under a conventional name with no `scripts.start` and a stale `pkg.main`. Probed just before the root-`index` fallback so it's the last resort after the manifest/script/src signals but still keeps the app from silently dropping out of instrumentation.
+8. **`index.{ts,tsx,js,mjs,cjs}`** at the package root: the original ADR-069 §3 fallback.
 
-Packages with no resolvable entry across all eight steps are **lib-only** and skipped. The apply summary logs each skip with reason `lib-only` so the user can see coverage. A lib-only package that nonetheless declares a web-framework or background-worker dependency (`appFrameworkDependencies`) is almost certainly a missed app entry, not a real library — the orchestrator names the matched dependency and the recovery path loudly (#545 #570) instead of folding it into the silent `lib-only N` tally.
+Packages with no resolvable entry across all eight steps are **lib-only** and skipped. The apply summary logs each skip with reason `lib-only` so the user can see coverage. A lib-only package that nonetheless declares a web-framework or background-worker dependency (`appFrameworkDependencies`) is almost certainly a missed app entry, not a real library: the orchestrator names the matched dependency and the recovery path loudly (#545 #570) instead of folding it into the silent `lib-only N` tally.
 
 ## ESM/CJS + TS/JS dispatch (ADR-069 §1, §3)
 
 - **ESM** when `pkg.type === 'module'` OR the entry extension is `.mjs`/`.ts`/`.tsx`. Inserted line is `import './otel-init.js'` (or extensionless form for TS).
 - **CJS** otherwise. Inserted line is `require('./otel-init.js')`.
 - **TS template** when the entry ends in `.ts`/`.tsx`. The generated `otel-init.ts` compiles through whatever TS pipeline the host package already uses.
+  On main, `dispatchEntry` picks one of four flavors: `.mjs`, or `.js` with `pkg.type === 'module'`, generates `otel-init.mjs`; `.cjs`, or `.js` otherwise, generates `otel-init.cjs`; `.ts`/`.tsx` generate `otel-init.ts`, ESM or CJS by `pkg.type`, imported without the extension (packages/core/src/installers/javascript.ts:681).
 
 The relative path is computed against the entry's directory so the injection works regardless of the entry's depth inside the package.
 
 ## Per-project `OTEL_SERVICE_NAME` (ADR-069 §4, amended v0.4.1 — refs #339)
 
-`.env.neat` lives at the package root and carries `OTEL_SERVICE_NAME=<project>` — the registered project name the orchestrator just wrote to `~/.neat/projects.json`. Every package the installer touches in a single `neat init <path>` (or `neat <path>`) run shares the same value because the daemon routes spans by registered project name (see [`daemon.md`](./daemon.md) §routeSpanToProject). Threading the project through `plan(serviceDir, { project })` keeps the OTLP wire identity and the registry key aligned end-to-end; any divergence drops spans silently on nested-app / monorepo shapes where the inner package name doesn't equal the outer directory.
+`.env.neat` lives at the package root and carries `OTEL_SERVICE_NAME=<project>`: the registered project name the orchestrator just wrote to `~/.neat/projects.json`. Every package the installer touches in a single `neat init <path>` (or `neat <path>`) run shares the same value because the daemon routes spans by registered project name (see [`daemon.md`](./daemon.md) §routeSpanToProject). Threading the project through `plan(serviceDir, { project })` keeps the OTLP wire identity and the registry key aligned end-to-end; any divergence drops spans silently on nested-app / monorepo shapes where the inner package name doesn't equal the outer directory.
 
-Ad-hoc / test callers may invoke `plan(serviceDir)` without threading a project — the installer falls back to the package's own `pkg.name` (scope-preserved) so the generated `.env.neat` stays well-formed and ad-hoc fixtures don't need to fabricate a registry entry. Production paths (`neat init`, the bare-`neat <path>` orchestrator, `neat sync`) always pass the project.
+On main, `OTEL_SERVICE_NAME` is the package's own `pkg.name`, the ServiceNode name (packages/core/src/installers/javascript.ts:185). The project travels in the OTLP route instead: the advisory `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/projects/<project>/v1/traces` under source-edit, `NEAT_PROJECT=<project>` under attachment (packages/core/src/installers/templates.ts:648), #367.
+
+Ad-hoc / test callers may invoke `plan(serviceDir)` without threading a project: the installer falls back to the package's own `pkg.name` (scope-preserved) so the generated `.env.neat` stays well-formed and ad-hoc fixtures don't need to fabricate a registry entry. Production paths (`neat init`, the bare-`neat <path>` orchestrator, `neat sync`) always pass the project.
 
 The generated `otel-init` file loads `.env.neat` via `dotenv` so the service name is in scope before the auto-instrumentation hook runs. This is why `dotenv` joins the Node dependency list as the fourth package.
+
+On main, the generated `otel-init` no longer loads `.env.neat` and `dotenv` is not added (#369, packages/core/src/installers/javascript.ts:74).
 
 ## Patch shape
 
@@ -84,25 +95,30 @@ InstallPlan = {
 }
 ```
 
-The plan is what `init` writes to `neat.patch`. The dry-run rendering names every file the apply phase would write, with the exact lines that would land — diff-shaped, reviewable byte-for-byte (ADR-069 §8).
+On main, `InstallPlan` also carries `serviceDir`, `libOnly?`, `entryFile?` and `framework?`, and a dependency edit's `kind` includes `'upgrade'` (packages/core/src/installers/shared.ts:19, :52).
+
+The plan is what `init` writes to `neat.patch`. The dry-run rendering names every file the apply phase would write, with the exact lines that would land: diff-shaped, reviewable byte-for-byte (ADR-069 §8).
 
 ## Lockfiles never touched
 
-Installers update **manifests** only. NEAT never writes lockfile bytes directly — the `FORBIDDEN_LOCKFILES` set in `installers/index.ts` is the regression scan.
+Installers update **manifests** only. NEAT never writes lockfile bytes directly: the `FORBIDDEN_LOCKFILES` set in `installers/index.ts` is the regression scan.
 
 After `--apply` mutates `package.json`, the orchestrator runs the project's own package manager (`npm install` / `pnpm install` / `yarn install` / `bun install`) so the lockfile updates as a normal side effect of the package manager's own resolution pass (issue #381). Detection picks the manager by walking up from the service directory for the first matching lockfile (priority: `bun.lockb` → `pnpm-lock.yaml` → `yarn.lock` → `package-lock.json`); no lockfile anywhere defaults to `npm install` at the service root. Install failures surface in the orchestrator summary and the orchestrator exits non-zero so the operator never sees a `Cannot find module '@opentelemetry/sdk-node'` on first boot.
 
-**The post-apply install is language-aware (ADR-186).** That automatic package-manager run fires only for a `package.json` edit. The orchestrator keys on the manifest basename of the dependency edits: `package.json` → the JS package manager above; `Gemfile` → `bundle install`; `composer.json` → `composer install`; `go.mod` → `go mod download`. For the non-JS manifests NEAT does **not** run the command — it can't guarantee bundler / composer / the Go toolchain is on PATH, and defaulting to `npm install` there would walk up to an unrelated ancestor `package.json` and resolve the wrong dependencies while the real ones stayed uninstalled. Instead NEAT stages the manifest edit and surfaces the native command in the apply summary (the `dependencyInstructions` tally) for the operator to run — the same instruct-don't-execute pattern the PHP PECL step uses. Only the JavaScript case spawns a process.
+**The post-apply install is language-aware (ADR-186).** That automatic package-manager run fires only for a `package.json` edit. The orchestrator keys on the manifest basename of the dependency edits: `package.json` → the JS package manager above; `Gemfile` → `bundle install`; `composer.json` → `composer install`; `go.mod` → `go mod download`. For the non-JS manifests NEAT does **not** run the command: it can't guarantee bundler / composer / the Go toolchain is on PATH, and defaulting to `npm install` there would walk up to an unrelated ancestor `package.json` and resolve the wrong dependencies while the real ones stayed uninstalled. Instead NEAT stages the manifest edit and surfaces the native command in the apply summary (the `dependencyInstructions` tally) for the operator to run: the same instruct-don't-execute pattern the PHP PECL step uses. Only the JavaScript case spawns a process.
 
-ADR-046's "lockfiles never touched" rule remains the binding contract — it forbids NEAT editing lockfile contents. The user's own package manager updating the lockfile as a side effect of installing the manifest edits is consistent with that rule.
+On main, the Go follow-up command is `go mod tidy` (packages/core/src/installers/go.ts:330).
+
+ADR-046's "lockfiles never touched" rule remains the binding contract: it forbids NEAT editing lockfile contents. The user's own package manager updating the lockfile as a side effect of installing the manifest edits is consistent with that rule.
 
 ## Allowed write paths (ADR-069 §7)
 
 The Node installer's apply phase may write only to:
 
-- `<package-dir>/package.json` — dependency additions, no version bumps on existing entries.
-- `<package-dir>/otel-init.{js,ts}` — generated SDK setup.
-- `<package-dir>/.env.neat` — `OTEL_SERVICE_NAME` + `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- `<package-dir>/package.json`: dependency additions, no version bumps on existing entries.
+  On main, the Node installer emits a `kind: 'upgrade'` edit when an existing entry's range doesn't intersect the expected one (`needsVersionUpgrade`, packages/core/src/installers/javascript.ts:792), and source-edit writes `otel-init.{cjs,mjs,ts}`.
+- `<package-dir>/otel-init.{js,ts}`: generated SDK setup.
+- `<package-dir>/.env.neat`: `OTEL_SERVICE_NAME` + `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 Any other write from an installer module is a contract violation. The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
 
@@ -116,6 +132,7 @@ Per-write idempotency (ADR-069 §6):
 - Entry's first non-shebang line already matches the injection pattern → skip the injection (covers cases where the user pre-instrumented).
 - `.env.neat` already present → preserve it; never overwrite.
 - Dep already in `package.json` at any version → no-op.
+  On main, see the `'upgrade'` edit above (packages/core/src/installers/javascript.ts:792).
 
 ## Patch is deterministic
 
@@ -133,16 +150,21 @@ The apply phase returns a per-package summary the CLI logs at the end of `neat i
 instrumented N, already-instrumented M, lib-only K
 ```
 
+On main, the line reads `apply: instrumented N, already-instrumented M, lib-only K`, with `browser-bundle`, `react-native` and `go-attach` counts appended when non-zero (packages/core/src/cli.ts:808).
+
 The structured shape lives in `installers/shared.ts` so successor language installers return the same.
 
 ## Composability
 
-- `neat init --no-install` — graph + registry without SDK install.
-- `neat install <path>` — alias for `init --skip-discovery --skip-registry`.
+- `neat init --no-install`: graph + registry without SDK install.
+- `neat install <path>`: alias for `init --skip-discovery --skip-registry`.
+  On main, `cli.ts` has no `install` verb and no `--skip-discovery` or `--skip-registry` flag.
 
 ## Authority
 
-`packages/core/src/installers/`. One file per language. Common patch-application in `installers/shared.ts`. Generated-file templates for the Node installer live in `installers/templates/` (or as inline constants in `javascript.ts` — the location is implementation, not contract; ADR-069 #1).
+`packages/core/src/installers/`. One file per language. Common patch-application in `installers/shared.ts`. Generated-file templates for the Node installer live in `installers/templates/` (or as inline constants in `javascript.ts`: the location is implementation, not contract; ADR-069 #1).
+
+On main, the templates are `installers/templates.ts`, and Go spans `go.ts`, `go-source-edit.ts`, `go-ebpf.ts` and `go-attach.ts`.
 
 ## Enforcement
 

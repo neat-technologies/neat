@@ -1,0 +1,5 @@
+[
+  { "kind": "no-path", "from": "file:service-b:index.js", "to": "service:service-a" },
+  { "kind": "keeps-edge", "from": "file:service-a:index.js", "to": "service:service-b", "edgeType": "CALLS" },
+  { "kind": "no-new-node-of-type", "nodeType": "DatabaseNode" }
+]

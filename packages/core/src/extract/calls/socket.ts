@@ -82,6 +82,8 @@ export function socketEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // Python only. Another language parsed as Python is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.py') return []
   if (!SOCKET_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(makePyParser(), file.content)
   if (!hasSocketConstructor(tree.rootNode)) return []

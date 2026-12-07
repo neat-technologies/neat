@@ -11,16 +11,21 @@ import {
   serviceId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { isTestPath, makeEdgeId, urlMatchesHost, type DiscoveredService } from '../shared.js'
+import { isTestPath, makeEdgeId, type DiscoveredService } from '../shared.js'
 import { recordExtractionError, noteExtractedDropped } from '../errors.js'
 import { normalizePathTemplate } from '../routes.js'
 import {
   buildServiceHostIndex,
   ensureFileNode,
   loadSourceFiles,
-  snippet,
   toPosix,
 } from './shared.js'
+import { declared } from '../declare.js'
+import { clientCallSite, type ClientCallSite } from './client-site.js'
+import { makeGoParser } from './go-ast.js'
+import { goClientCallSitesFromSource } from './go-http.js'
+
+export type { ClientCallSite } from './client-site.js'
 
 // Cross-service contract matching (ADR-119). This is the bridge between the two
 // static islands: a client call site names a URL (host + method + path); a
@@ -35,8 +40,8 @@ import {
 // RouteNode (#576), giving get_divergences a file-precise, two-sided comparison
 // at route grain instead of only at service grain.
 //
-// Mainstream clients only: `fetch`, `axios` (default instance + method calls),
-// and node `http`/`https` `.request`/`.get`. The host and path must sit in the
+// Mainstream clients only. JS/TS: `fetch`, `axios` (default instance + method calls),
+// and node `http`/`https` `.request`/`.get`. Go: `net/http` and resty (go-http.ts). The host and path must sit in the
 // same URL literal (or template literal) for a match — split base-URL + path
 // across variables is out of scope for this slice.
 
@@ -56,22 +61,6 @@ function makeJsParser(): Parser {
 
 const JS_CLIENT_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'])
 const AXIOS_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'])
-
-export interface ClientCallSite {
-  // The known host the URL named (basename or pkg name), or null when the base
-  // URL was an interpolation we couldn't resolve — an approximate call site with
-  // no resolvable target (ADR-219).
-  host: string | null
-  method?: string // upper-cased; undefined when not statically determinable
-  pathTemplate: string // the URL path, with `:param` for unresolved interpolations; '' when the host is unresolved
-  line: number
-  snippet: string
-  // Reconstruction fidelity (ADR-219). True when a load-bearing interpolation in
-  // the URL couldn't be resolved statically, so any match rests on shape rather
-  // than literal evidence.
-  approximate: boolean
-  reason?: string // why the reconstruction was approximated (diagnostic)
-}
 
 // ── AST helpers ─────────────────────────────────────────────────────────────
 
@@ -223,47 +212,6 @@ function urlNodeFromConfig(objNode: Parser.SyntaxNode): Parser.SyntaxNode | null
   return null
 }
 
-// Parse the path out of a reconstructed URL string. Returns null when the string
-// isn't URL-shaped (no scheme + host). `:param` in the path survives parsing.
-function pathOf(urlStr: string): string | null {
-  try {
-    const candidate = urlStr.startsWith('//') ? `http:${urlStr}` : urlStr
-    const parsed = new URL(candidate)
-    return parsed.pathname || '/'
-  } catch {
-    return null
-  }
-}
-
-// Resolve which known host a reconstructed URL names (ADR-065 #5 — scheme +
-// exact hostname). Returns the host token or null.
-function matchHost(urlStr: string, knownHosts: Set<string>): string | null {
-  for (const host of knownHosts) {
-    if (urlMatchesHost(urlStr, host)) return host
-  }
-  return null
-}
-
-// Whether the authority (host[:port]) slot of a reconstructed URL is an
-// unresolved interpolation rather than a literal host. Distinguishes a base URL
-// that couldn't be resolved (`:param/charges`, `${base}` unresolved) — which we
-// surface as an approximate diagnostic — from a literal external host that
-// simply isn't one of our services (`https://stripe.com/${id}`), which stays a
-// silent skip (ADR-219).
-function hostSlotUnresolved(url: string): boolean {
-  const schemeRel = url.indexOf('//')
-  let authority: string
-  if (schemeRel >= 0) {
-    const rest = url.slice(schemeRel + 2)
-    const slash = rest.indexOf('/')
-    authority = slash >= 0 ? rest.slice(0, slash) : rest
-  } else {
-    const slash = url.indexOf('/')
-    authority = slash >= 0 ? url.slice(0, slash) : url
-  }
-  return authority.length === 0 || authority.includes(':param')
-}
-
 // Whether a reconstructed path carries at least one literal segment to anchor
 // which route it names. A path that is entirely dynamic once normalised — a lone
 // `/:param` from a computed first segment — matches any same-arity `/:id` route
@@ -300,39 +248,8 @@ export function clientCallSitesFromSource(
   ): void => {
     const rec = reconstructUrl(urlNode, constMap)
     if (!rec) return
-    const line = callNode.startPosition.row + 1
-    const host = matchHost(rec.url, knownHosts)
-    if (host === null) {
-      // No known host resolved. When the authority itself was an unresolved
-      // interpolation, surface it as an approximate call site — never a silent
-      // drop (ADR-219). A literal external host that just isn't one of our
-      // services stays a silent skip.
-      if (rec.approximate && hostSlotUnresolved(rec.url)) {
-        out.push({
-          host: null,
-          method,
-          pathTemplate: '',
-          line,
-          snippet: snippet(source, line),
-          approximate: true,
-          reason: 'base URL interpolation could not be resolved statically',
-        })
-      }
-      return
-    }
-    const p = pathOf(rec.url)
-    if (p === null) return
-    out.push({
-      host,
-      method,
-      pathTemplate: p,
-      line,
-      snippet: snippet(source, line),
-      approximate: rec.approximate,
-      reason: rec.approximate
-        ? 'path segment interpolation could not be resolved statically'
-        : undefined,
-    })
+    const site = clientCallSite(rec, method, callNode.startPosition.row + 1, source, knownHosts)
+    if (site) out.push(site)
   }
 
   walk(tree.rootNode, (node) => {
@@ -452,6 +369,7 @@ export async function addRouteCallEdges(
   services: DiscoveredService[],
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
   const jsParser = makeJsParser()
+  const goParser = makeGoParser()
   const { knownHosts, hostToNodeId } = buildServiceHostIndex(services)
   const routeIndex = buildRouteIndex(graph)
   if (routeIndex.size === 0) return { nodesAdded: 0, edgesAdded: 0 }
@@ -467,11 +385,15 @@ export async function addRouteCallEdges(
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion.
       if (isTestPath(file.path)) continue
-      if (!JS_CLIENT_EXTENSIONS.has(path.extname(file.path))) continue
+      const ext = path.extname(file.path)
+      const isGo = ext === '.go'
+      if (!isGo && !JS_CLIENT_EXTENSIONS.has(ext)) continue
 
       let sites: ClientCallSite[]
       try {
-        sites = clientCallSitesFromSource(file.content, jsParser, knownHosts)
+        sites = isGo
+          ? goClientCallSitesFromSource(file.content, goParser, knownHosts)
+          : clientCallSitesFromSource(file.content, jsParser, knownHosts)
       } catch (err) {
         recordExtractionError('route-match call extraction', file.path, err)
         continue
@@ -575,6 +497,7 @@ export async function addRouteCallEdges(
           continue
         }
         const edgeId = makeEdgeId(fileNodeId, match.routeNodeId, EdgeType.CALLS)
+        declared(graph, 'edge', edgeId)
         if (!graph.hasEdge(edgeId)) {
           const edge: GraphEdge = {
             id: edgeId,

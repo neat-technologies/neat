@@ -50,6 +50,7 @@ import {
 } from '../src/ingest.js'
 import { classifyNode, getRootCause, nodeContext } from '../src/traverse.js'
 import type { ParsedSpan } from '../src/otel.js'
+import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
 import { SCHEMA_VERSION, type PersistedGraph } from '../src/persist.js'
 
@@ -67,8 +68,8 @@ function newGraph(): NeatGraph {
     name: 'service-b',
     language: 'javascript',
   })
-  g.addNode('database:payments-db', {
-    id: 'database:payments-db',
+  g.addNode('database:postgresql:payments-db', {
+    id: 'database:postgresql:payments-db',
     type: NodeType.DatabaseNode,
     name: 'neatdemo',
     engine: 'postgresql',
@@ -92,13 +93,13 @@ function addExtractedEdges(g: NeatGraph): void {
     },
   )
   g.addEdgeWithKey(
-    'CONNECTS_TO:service:service-b->database:payments-db',
+    'CONNECTS_TO:service:service-b->database:postgresql:payments-db',
     'service:service-b',
-    'database:payments-db',
+    'database:postgresql:payments-db',
     {
-      id: 'CONNECTS_TO:service:service-b->database:payments-db',
+      id: 'CONNECTS_TO:service:service-b->database:postgresql:payments-db',
       source: 'service:service-b',
-      target: 'database:payments-db',
+      target: 'database:postgresql:payments-db',
       type: EdgeType.CONNECTS_TO,
       provenance: Provenance.EXTRACTED,
     },
@@ -613,7 +614,7 @@ describe('handleSpan', () => {
       g,
       EdgeType.CONNECTS_TO,
       'file:service-a:index.js',
-      'database:payments-db',
+      'database:postgresql:payments-db',
       ts,
     )
     expect(file?.edge.grain).toBe('file')
@@ -640,7 +641,7 @@ describe('handleSpan', () => {
     await handleSpan(ctx, stableSpan)
     // Both call sites resolve to the same source file, so both land on one
     // file-grained edge — the stable-name span is not dropped to service grain.
-    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:${fileId('service-b', 'src/db.py')}->database:payments-db`
+    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:${fileId('service-b', 'src/db.py')}->database:postgresql:payments-db`
     expect(ctx.graph.hasEdge(id)).toBe(true)
     const edge = ctx.graph.getEdgeAttributes(id) as GraphEdge
     expect(edge.grain).toBe('file')
@@ -685,7 +686,7 @@ describe('handleSpan', () => {
     expect((ctx.graph.getEdgeAttributes(edgeId) as GraphEdge).provenance).toBe(Provenance.OBSERVED)
   })
 
-  it('mints no route edge for an http.route with no declared RouteNode (#576, honest)', async () => {
+  it('mints an observed-first route for an http.route with no declared RouteNode (ADR-275)', async () => {
     ctx.graph.addNode(serviceId('api'), {
       id: serviceId('api'),
       type: NodeType.ServiceNode,
@@ -711,7 +712,7 @@ describe('handleSpan', () => {
       .edges()
       .map((e) => ctx.graph.getEdgeAttributes(e) as GraphEdge)
       .filter((e) => e.type === EdgeType.CONTAINS && e.provenance === Provenance.OBSERVED)
-    expect(observedContains).toHaveLength(0)
+    expect(observedContains.map((e) => e.target)).toEqual([routeId('api', 'GET', '/undeclared')])
   })
 
   it('populates edge.signal with span and error counts', async () => {
@@ -789,11 +790,59 @@ describe('handleSpan', () => {
 
   it('upserts an OBSERVED CONNECTS_TO edge for a database span', async () => {
     await handleSpan(ctx, dbSpan())
-    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:payments-db`
+    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:postgresql:payments-db`
     expect(ctx.graph.hasEdge(id)).toBe(true)
     const edge = ctx.graph.getEdgeAttributes(id) as GraphEdge
     expect(edge.provenance).toBe(Provenance.OBSERVED)
     expect(edge.callCount).toBe(1)
+  })
+
+  it('resolves an opentracing datastore client (peer.service engine + peer.hostname, no db.system) to a DatabaseNode (#1415)', async () => {
+    await handleSpan(ctx, {
+      service: 'service-a',
+      traceId: 'trace-ds',
+      spanId: 'span-ds',
+      name: 'memcached_get_profile',
+      kind: 3, // CLIENT
+      startTimeUnixNano: '0',
+      endTimeUnixNano: '0',
+      durationNanos: 0n,
+      env: 'unknown',
+      attributes: {},
+      peerService: 'memcached',
+      peerHostname: 'memcached-profile',
+      statusCode: 0,
+    })
+    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:service:service-a->database:memcached:memcached-profile`
+    expect(ctx.graph.hasEdge(id)).toBe(true)
+    expect(ctx.graph.getEdgeAttributes(id).provenance).toBe(Provenance.OBSERVED)
+    expect(ctx.graph.hasNode('database:memcached:memcached-profile')).toBe(true)
+  })
+
+  it('mints nothing when peer.service is not a known datastore engine (#1415)', async () => {
+    await handleSpan(ctx, {
+      service: 'service-a',
+      traceId: 'trace-ds2',
+      spanId: 'span-ds2',
+      name: 'rpc-to-user',
+      kind: 3, // CLIENT
+      startTimeUnixNano: '0',
+      endTimeUnixNano: '0',
+      durationNanos: 0n,
+      env: 'unknown',
+      attributes: {},
+      peerService: 'user-service', // a service name, not a datastore engine
+      peerHostname: 'user-service-host',
+      statusCode: 0,
+    })
+    // No bogus datastore, no service node for the peer, no frontier from peer.*.
+    expect(ctx.graph.hasNode('database:user-service-host')).toBe(false)
+    expect(ctx.graph.hasNode('service:user-service')).toBe(false)
+    let frontiers = 0
+    ctx.graph.forEachNode((_id, a) => {
+      if ((a as { type: string }).type === NodeType.FrontierNode) frontiers++
+    })
+    expect(frontiers).toBe(0)
   })
 
   it('falls back to net.peer.name when server.address is missing', async () => {
@@ -806,7 +855,7 @@ describe('handleSpan', () => {
     })
     await handleSpan(ctx, span)
     expect(
-      ctx.graph.hasEdge(`${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:payments-db`),
+      ctx.graph.hasEdge(`${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:postgresql:payments-db`),
     ).toBe(true)
   })
 
@@ -1544,13 +1593,13 @@ describe('markStaleEdges', () => {
       },
     )
     graph.addEdgeWithKey(
-      'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+      'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
       'service:service-b',
-      'database:payments-db',
+      'database:postgresql:payments-db',
       {
-        id: 'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+        id: 'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
         source: 'service:service-b',
-        target: 'database:payments-db',
+        target: 'database:postgresql:payments-db',
         type: EdgeType.CONNECTS_TO,
         provenance: Provenance.OBSERVED,
         lastObserved: fresh.toISOString(),
@@ -1570,7 +1619,7 @@ describe('markStaleEdges', () => {
     expect(stale.provenance).toBe(Provenance.STALE)
     expect(stale.confidence).toBe(0.3)
     const still = graph.getEdgeAttributes(
-      'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+      'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
     ) as GraphEdge
     expect(still.provenance).toBe(Provenance.OBSERVED)
   })
@@ -1612,13 +1661,13 @@ describe('markStaleEdges', () => {
       },
     )
     graph.addEdgeWithKey(
-      'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+      'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
       'service:service-b',
-      'database:payments-db',
+      'database:postgresql:payments-db',
       {
-        id: 'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+        id: 'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
         source: 'service:service-b',
-        target: 'database:payments-db',
+        target: 'database:postgresql:payments-db',
         type: EdgeType.CONNECTS_TO,
         provenance: Provenance.OBSERVED,
         lastObserved: ninetyMinAgo,
@@ -1635,7 +1684,7 @@ describe('markStaleEdges', () => {
     // CONNECTS_TO threshold is 4h by default — 90 min isn't long enough.
     expect(
       (graph.getEdgeAttributes(
-        'CONNECTS_TO:OBSERVED:service:service-b->database:payments-db',
+        'CONNECTS_TO:OBSERVED:service:service-b->database:postgresql:payments-db',
       ) as GraphEdge).provenance,
     ).toBe(Provenance.OBSERVED)
   })
@@ -1713,7 +1762,7 @@ describe('stitchTrace', () => {
     stitchTrace(graph, 'service:service-a', '2026-05-01T00:00:00.000Z')
 
     const callsId = `${EdgeType.CALLS}:INFERRED:service:service-a->service:service-b`
-    const connectsId = `${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:payments-db`
+    const connectsId = `${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:postgresql:payments-db`
     expect(graph.hasEdge(callsId)).toBe(true)
     expect(graph.hasEdge(connectsId)).toBe(true)
 
@@ -1731,7 +1780,7 @@ describe('stitchTrace', () => {
     stitchTrace(graph, 'service:service-b', '2026-05-01T00:00:00.000Z')
     stitchTrace(graph, 'service:service-b', '2026-05-01T01:00:00.000Z')
 
-    const id = `${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:payments-db`
+    const id = `${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:postgresql:payments-db`
     const edge = graph.getEdgeAttributes(id) as GraphEdge
     expect(edge.lastObserved).toBe('2026-05-01T01:00:00.000Z')
 
@@ -1799,7 +1848,7 @@ describe('stitchTrace', () => {
       graph.hasEdge(`${EdgeType.CALLS}:INFERRED:service:service-b->service:service-c`),
     ).toBe(true)
     expect(
-      graph.hasEdge(`${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:payments-db`),
+      graph.hasEdge(`${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:postgresql:payments-db`),
     ).toBe(true)
   })
 
@@ -1904,10 +1953,10 @@ describe('stitchTrace', () => {
     // per ADR-034. So the OBSERVED edge is present and no INFERRED twin was
     // created — that's the proof both halves of the integration ran correctly.
     expect(
-      graph.hasEdge(`${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:payments-db`),
+      graph.hasEdge(`${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:postgresql:payments-db`),
     ).toBe(true)
     expect(
-      graph.hasEdge(`${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:payments-db`),
+      graph.hasEdge(`${EdgeType.CONNECTS_TO}:INFERRED:service:service-b->database:postgresql:payments-db`),
     ).toBe(false)
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
@@ -2161,7 +2210,7 @@ describe('handleSpan code.* evidence (issue #395)', () => {
     const fileNodeId = 'file:service-b:src/repo.ts'
     expect(ctx.graph.hasNode(fileNodeId)).toBe(true)
 
-    const edgeId = `${EdgeType.CONNECTS_TO}:OBSERVED:${fileNodeId}->database:payments-db`
+    const edgeId = `${EdgeType.CONNECTS_TO}:OBSERVED:${fileNodeId}->database:postgresql:payments-db`
     expect(ctx.graph.hasEdge(edgeId)).toBe(true)
     const edge = ctx.graph.getEdgeAttributes(edgeId) as GraphEdge
     expect(edge.evidence).toBeDefined()
@@ -2691,7 +2740,7 @@ describe('handleSpan in-process database spans (#576 / #546)', () => {
     // Regression guard — a DB span that DOES carry a peer address still keys on
     // databaseId(host), never the local identity.
     await handleSpan(ctx, dbSpan())
-    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:payments-db`
+    const id = `${EdgeType.CONNECTS_TO}:OBSERVED:service:service-b->database:postgresql:payments-db`
     expect(ctx.graph.hasEdge(id)).toBe(true)
     // No local-identity node was minted for the networked DB.
     expect(ctx.graph.hasNode(localDatabaseId('service-b', 'neatdemo'))).toBe(false)
@@ -3211,13 +3260,51 @@ describe('handleSpan gRPC method spans (#616)', () => {
     expect(edge.evidence).toBeUndefined()
   })
 
-  it('mints no method node from the CLIENT side — client-side attribution is deferred', async () => {
-    await handleSpan(ctx, grpcSpan({ kind: 3 })) // CLIENT
-    let methodNodes = 0
-    ctx.graph.forEachNode((_id, a) => {
-      if ((a as { type: string }).type === NodeType.GrpcMethodNode) methodNodes++
+  it('fuses the CLIENT side onto the method node via an OBSERVED CALLS edge, not a ClusterIP frontier (#1413)', async () => {
+    // A gRPC CLIENT span names the method it invoked, so it resolves to the same
+    // grpc:<service>/<method> node the serving side and the .proto key on, and mints
+    // the invocation dual (CALLS) of the serving side's ownership (CONTAINS). The
+    // in-cluster ClusterIP on server.address no longer mints a bare-host FrontierNode.
+    ensureFileNode(ctx.graph, 'service-a', 'service:service-a', 'src/handlers/order.ts')
+    await handleSpan(
+      ctx,
+      grpcSpan({
+        kind: 3, // CLIENT
+        attributes: {
+          'rpc.system': 'grpc',
+          'rpc.service': 'orders.OrderService',
+          'rpc.method': 'GetOrder',
+          'server.address': '10.96.24.162', // a ClusterIP — what in-cluster gRPC carries
+          'code.filepath': '/var/task/src/handlers/order.ts',
+          'code.lineno': 17,
+          'code.function': 'getOrder',
+        },
+      }),
+    )
+
+    const methodId = grpcMethodId('orders.OrderService', 'GetOrder')
+    expect(ctx.graph.hasNode(methodId)).toBe(true)
+
+    // Exactly one OBSERVED CALLS edge, targeting the method node (the caller→callee
+    // invocation), minted file-grained from the caller's call site.
+    let callsToMethod = 0
+    let callEdge: GraphEdge | undefined
+    ctx.graph.forEachEdge((_id, a) => {
+      const e = a as GraphEdge
+      if (e.type === EdgeType.CALLS && e.target === methodId && e.provenance === Provenance.OBSERVED) {
+        callsToMethod++
+        callEdge = e
+      }
     })
-    expect(methodNodes).toBe(0)
+    expect(callsToMethod).toBe(1)
+    expect(callEdge?.provenance).toBe(Provenance.OBSERVED)
+
+    // The ClusterIP no longer lands on a bare-host FrontierNode.
+    let frontierNodes = 0
+    ctx.graph.forEachNode((_id, a) => {
+      if ((a as { type: string }).type === NodeType.FrontierNode) frontierNodes++
+    })
+    expect(frontierNodes).toBe(0)
   })
 
   it('mints no method node when the span is not a gRPC RPC', async () => {
@@ -3238,6 +3325,47 @@ describe('handleSpan gRPC method spans (#616)', () => {
       if ((a as { type: string }).type === NodeType.GrpcMethodNode) methodNodes++
     })
     expect(methodNodes).toBe(0)
+  })
+
+  it('fuses a Jaeger-shaped gRPC CLIENT span (name only, no rpc.*) onto the method node (#1427)', async () => {
+    // Opentracing / Jaeger gRPC carries the method only in the operation name
+    // (/pkg.Service/Method) with a `component=gRPC` tag and no rpc.* attributes.
+    // otel.ts recovers the method identity from the name, so the #1413 client tier
+    // fuses it onto the same grpc:<service>/<method> node an OTel-native span would.
+    const spans = parseOtlpRequest({
+      resourceSpans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'frontend' } }] },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: 't',
+                  spanId: 's',
+                  name: '/geo.Geo/Nearby',
+                  kind: 3, // CLIENT
+                  startTimeUnixNano: '0',
+                  endTimeUnixNano: '0',
+                  attributes: [{ key: 'component', value: { stringValue: 'gRPC' } }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    for (const s of spans) await handleSpan(ctx, s)
+
+    const methodId = grpcMethodId('geo.Geo', 'Nearby')
+    expect(ctx.graph.hasNode(methodId)).toBe(true)
+    let calls = 0
+    ctx.graph.forEachEdge((_id, a) => {
+      const e = a as GraphEdge
+      if (e.type === EdgeType.CALLS && e.target === methodId && e.provenance === Provenance.OBSERVED) {
+        calls++
+      }
+    })
+    expect(calls).toBe(1)
   })
 })
 

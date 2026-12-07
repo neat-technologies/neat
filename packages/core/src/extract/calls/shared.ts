@@ -1,3 +1,4 @@
+import { admitSourceFile, budgetSpent, contentHash, markFileInHand, progressWatched } from '../scan-guard.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EdgeEvidence, ExtractedConfidenceKind, FileNode, GraphEdge } from '@neat.is/types'
@@ -10,6 +11,7 @@ import {
   fileId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
+import { redactAndClip } from '../../credential-scrub.js'
 import { noteSkippedFile } from '../errors.js'
 import { loadIgnoreChain, extendIgnoreChain, isIgnored, decide, type IgnoreChain } from '../gitignore.js'
 import {
@@ -19,6 +21,7 @@ import {
   isPythonVenvDir,
   type DiscoveredService,
 } from '../shared.js'
+import { declared } from '../declare.js'
 
 // Host → owning ServiceNode id, the cross-service resolution the HTTP call-site
 // producers share (ADR-065 #5, ADR-119). A service is reachable by either its
@@ -101,9 +104,12 @@ export interface TableReference {
 // runs over it. Directory-level pruning is how git thinks about it and the
 // cheaper shape — skipping `dist/` at its root costs one test, not one per file
 // underneath.
+// `extensions` defaults to the source languages; the flag-file walk (ADR-242)
+// passes `.json` to reuse the same gitignore-aware traversal.
 export async function walkSourceFiles(
   dir: string,
   excludeDirs: string[] = [],
+  extensions: ReadonlySet<string> = SERVICE_FILE_EXTENSIONS,
 ): Promise<string[]> {
   const excluded = new Set(excludeDirs.map((d) => path.resolve(d)))
   const out: string[] = []
@@ -133,10 +139,11 @@ export async function walkSourceFiles(
         await walk(full, verdict.subtree)
       } else if (
         entry.isFile() &&
-        SERVICE_FILE_EXTENSIONS.has(path.extname(entry.name)) &&
+        extensions.has(path.extname(entry.name)) &&
         // Skip NEAT's own generated `otel-init.*` bootstrap — extracting it
         // would attribute our instrumentation imports to the user's service.
         !isNeatAuthoredSourceFile(entry.name) &&
+        !excluded.has(path.resolve(full)) &&
         !isIgnored(chain, full, false)
       ) {
         out.push(full)
@@ -201,8 +208,14 @@ export async function loadSourceFiles(
   dir: string,
   excludeDirs: string[] = [],
 ): Promise<SourceFile[]> {
+  // The scan guard (scan-guard.ts): past the time budget, no producer reads any more
+  // files; a file that crashed a native parser on an earlier attempt is left out; and
+  // under a supervisor, each file is marked as the one in hand when a producer reads
+  // its content, just before it can reach a parser.
+  if (budgetSpent()) return []
   const paths = await walkSourceFiles(dir, excludeDirs)
   const out: SourceFile[] = []
+  const watched = progressWatched()
   for (const p of paths) {
     try {
       const content = await fs.readFile(p, 'utf8')
@@ -211,7 +224,21 @@ export async function loadSourceFiles(
         noteSkippedFile({ path: p, reason: 'minified', detail: verdict.detail })
         continue
       }
-      out.push({ path: p, content })
+      if (!admitSourceFile(p, content)) continue
+      if (!watched) {
+        out.push({ path: p, content })
+        continue
+      }
+      const hash = contentHash(content)
+      const file = { path: p } as SourceFile
+      Object.defineProperty(file, 'content', {
+        enumerable: true,
+        get() {
+          markFileInHand(p, hash)
+          return content
+        },
+      })
+      out.push(file)
     } catch {
       // unreadable, skip
     }
@@ -238,13 +265,28 @@ export function lineOf(text: string, needle: string): number {
 // of edges that way and the snapshot could not be written at all (#1254).
 const SNIPPET_MAX_CHARS = 120
 
+// The line also goes through the credential scrub (#1759), the same value
+// redaction every ledger row gets: a literal key or a connection string with a
+// password in the source line is redacted before it becomes evidence, so the
+// graph never holds a copy of it. The scrub runs before the cap, so a secret
+// that straddles the cut is redacted rather than half kept.
 export function snippet(text: string, line: number): string {
   const lines = text.split('\n')
-  const raw = (lines[line - 1] ?? '').trim()
-  if (raw.length <= SNIPPET_MAX_CHARS) return raw
+  return clipEvidence((lines[line - 1] ?? '').trim())
+}
+
+/**
+ * A source fragment made safe to keep as evidence: credential-shaped values
+ * redacted and the result capped at SNIPPET_MAX_CHARS. The one place both rules
+ * live; snippet() and every producer that takes its fragment from somewhere
+ * other than a line number go through it.
+ */
+export function clipEvidence(raw: string): string {
+  const { text, cut } = redactAndClip(raw, SNIPPET_MAX_CHARS)
+  if (cut === 0) return text
   // Say it was cut and by how much, so a reader can tell a truncated fragment
   // from a genuinely short line — and spot a minified file for what it is.
-  return `${raw.slice(0, SNIPPET_MAX_CHARS)}… (+${raw.length - SNIPPET_MAX_CHARS} chars)`
+  return `${text}… (+${cut} chars)`
 }
 
 // Forward-slash a path so a FileNode id is byte-stable across platforms (the
@@ -331,6 +373,7 @@ export function ensureFileNode(
   let nodesAdded = 0
   let edgesAdded = 0
   const fileNodeId = fileId(serviceName, relPath)
+  declared(graph, 'node', fileNodeId)
   if (!graph.hasNode(fileNodeId)) {
     const language = languageForPath(relPath)
     const node: FileNode = {
@@ -355,6 +398,7 @@ export function ensureFileNode(
     }
   }
   const containsId = extractedEdgeId(serviceNodeId, fileNodeId, EdgeType.CONTAINS)
+  declared(graph, 'edge', containsId)
   if (!graph.hasEdge(containsId)) {
     const edge: GraphEdge = {
       id: containsId,

@@ -18,6 +18,9 @@ enforcement: [lint, review]
 Refs #1309. Remediation needs evidence that the graph's extracted source matches
 its pinned checkout. Runtime observation does not establish a source revision.
 
+`GET /source-baselines` serves the same `sourceBaselines` on its own, for a
+reader that needs only the commit and not the graph.
+
 `GET /graph` adds `sourceBaselines` beside the unchanged `nodes` and `edges`,
 one entry per bound repository the daemon holds evidence for, sorted by
 repository:
@@ -36,6 +39,9 @@ reads the entry for the repository it was dispatched for and requires `ready`
 and an exact commit match before model spend. A missing entry, an empty list,
 or an older daemon without the field is unverified. One repository's status
 never stands in for another's.
+
+On main, a `ready` entry on a ref view's own entry may also carry `state`
+(`commit` or `worktree`) and `dirtyDigest` (packages/types/src/responses.ts:201).
 
 Evidence lives in memory per graph, outside node/edge attributes and snapshots.
 Restarted or loaded graphs begin with an empty list. Clone URLs, credentials,

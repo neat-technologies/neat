@@ -12,15 +12,16 @@ import {
   NodeType,
   Provenance,
   configId,
-  databaseId,
   confidenceForExtracted,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
+import { databaseIdentity } from '../../identity/database.js'
 import {
   checkCompatibility,
   checkDeprecatedApi,
   checkNodeEngineConstraint,
   checkPackageConflict,
+  canonicalEngine,
   compatPairs,
   deprecatedApis,
   nodeEngineConstraints,
@@ -42,8 +43,10 @@ import { ormconfigParser } from './ormconfig.js'
 import { typeormParser } from './typeorm.js'
 import { sequelizeParser } from './sequelize.js'
 import { csharpParser } from './csharp.js'
+import { springDatasourceParser } from './spring.js'
 import { dockerComposeParser } from './docker-compose.js'
 import type { DbConfig } from './shared.js'
+import { declared } from '../declare.js'
 
 export type { DbConfig } from './shared.js'
 
@@ -65,6 +68,7 @@ export const DB_PARSERS: DbParser[] = [
   typeormParser,
   sequelizeParser,
   csharpParser,
+  springDatasourceParser,
   dockerComposeParser,
 ]
 
@@ -74,12 +78,15 @@ function compatibleDriversFor(engine: string): CompatibleDriver[] {
     .map((p) => ({ name: p.driver, minVersion: p.minDriverVersion }))
 }
 
+// Keyed on (engine, host) (ADR-276), the engine canonicalized through the compat
+// matrix so the id equals the one OTel ingest computes for the same store.
 function toDatabaseNode(config: DbConfig): DatabaseNode {
+  const { id, engine } = databaseIdentity(config.engine, config.host)
   return {
-    id: databaseId(config.host),
+    id,
     type: NodeType.DatabaseNode,
     name: config.database || config.host,
-    engine: config.engine,
+    engine,
     engineVersion: config.engineVersion,
     compatibleDrivers: compatibleDriversFor(config.engine),
     host: config.host,
@@ -189,8 +196,8 @@ export function attachIncompatibilities(
 }
 
 // Phase 2 — for each service, run every parser and merge their DbConfigs by
-// host. Each unique host produces one DatabaseNode + CONNECTS_TO edge from the
-// service. The parser registry decides priority on tie; the demo's
+// (engine, host), the DatabaseNode key (ADR-276). Each unique pair produces one
+// DatabaseNode + CONNECTS_TO edge from the service. The parser registry decides priority on tie; the demo's
 // db-config.yaml stays first so its `engineVersion: 15` continues to win.
 export async function addDatabasesAndCompat(
   graph: NeatGraph,
@@ -214,13 +221,15 @@ export async function addDatabasesAndCompat(
       }
       for (const config of configs) {
         if (!config.host) continue
-        if (!merged.has(config.host)) merged.set(config.host, config)
+        const key = `${canonicalEngine(config.engine)}\0${config.host}`
+        if (!merged.has(key)) merged.set(key, config)
       }
     }
 
     const allConfigs = [...merged.values()]
     for (const config of allConfigs) {
       const dbNode = toDatabaseNode(config)
+      declared(graph, 'node', dbNode.id)
       if (!graph.hasNode(dbNode.id)) {
         graph.addNode(dbNode.id, { ...dbNode, discoveredVia: 'static' })
         nodesAdded++
@@ -264,6 +273,7 @@ export async function addDatabasesAndCompat(
           ? { file: evidenceFile, hostSource: config.hostSource }
           : { file: evidenceFile },
       }
+      declared(graph, 'edge', edge.id)
       if (!graph.hasEdge(edge.id)) {
         graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
         edgesAdded++
@@ -294,8 +304,9 @@ export async function addDatabasesAndCompat(
       // ConfigNode id (Phase 3 runs after this and is idempotent on the node);
       // the CONFIGURED_BY edge is service-grained here, matching the grain of
       // the declared target it backs.
-      const relPath = path.relative(scanPath, primary.sourceFile)
+      const relPath = toPosix(path.relative(scanPath, primary.sourceFile))
       const cfgId = configId(relPath)
+      declared(graph, 'node', cfgId)
       if (!graph.hasNode(cfgId)) {
         const cfgNode: ConfigNode = {
           id: cfgId,
@@ -316,6 +327,7 @@ export async function addDatabasesAndCompat(
         confidence: confidenceForExtracted('structural'),
         evidence: { file: toPosix(relPath) },
       }
+      declared(graph, 'edge', cfgEdge.id)
       if (!graph.hasEdge(cfgEdge.id)) {
         graph.addEdgeWithKey(cfgEdge.id, cfgEdge.source, cfgEdge.target, cfgEdge)
         edgesAdded++

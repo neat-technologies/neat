@@ -44,11 +44,30 @@ export interface DeprecatedApi {
   reason: string
 }
 
+// A feature-flag store provider (ADR-242). The flag grain is provider-neutral; a
+// provider's name is data, read here, and never a branch in the reasoning core.
+// `schemaPattern` is the substring of a flag file's `$schema` that names it.
+export interface FlagStoreProvider {
+  provider: string
+  schemaPattern: string
+  reason?: string
+}
+
+// Another spelling of a datastore engine, mapped to the one name both static
+// extraction and OTel ingest key a DatabaseNode on (ADR-276).
+export interface EngineAlias {
+  alias: string
+  engine: string
+  reason: string
+}
+
 export interface CompatMatrix {
   pairs: CompatPair[]
   nodeEngineConstraints?: NodeEngineConstraint[]
   packageConflicts?: PackageConflict[]
   deprecatedApis?: DeprecatedApi[]
+  flagStores?: FlagStoreProvider[]
+  engineAliases?: EngineAlias[]
 }
 
 const bundledMatrix = compatData as CompatMatrix
@@ -224,6 +243,8 @@ function mergeMatrices(a: CompatMatrix, b: CompatMatrix): CompatMatrix {
     ],
     packageConflicts: [...(a.packageConflicts ?? []), ...(b.packageConflicts ?? [])],
     deprecatedApis: [...(a.deprecatedApis ?? []), ...(b.deprecatedApis ?? [])],
+    flagStores: [...(a.flagStores ?? []), ...(b.flagStores ?? [])],
+    engineAliases: [...(a.engineAliases ?? []), ...(b.engineAliases ?? [])],
   }
 }
 
@@ -320,4 +341,22 @@ export function packageConflicts(): readonly PackageConflict[] {
 
 export function deprecatedApis(): readonly DeprecatedApi[] {
   return currentMatrix().deprecatedApis ?? []
+}
+
+export function flagStoreProviders(): readonly FlagStoreProvider[] {
+  return currentMatrix().flagStores ?? []
+}
+
+/**
+ * The canonical name of a datastore engine: lower-cased, with any alias in the
+ * matrix's `engineAliases` resolved (`postgres` → `postgresql`, `mariadb` →
+ * `mysql`). Both sides of a DatabaseNode's identity go through this, so a
+ * static config and an OTel span name one engine the same way (ADR-276). An
+ * empty engine reads as `unknown`.
+ */
+export function canonicalEngine(engine: string | undefined): string {
+  const e = (engine ?? '').trim().toLowerCase()
+  if (e.length === 0) return 'unknown'
+  const hit = (currentMatrix().engineAliases ?? []).find((a) => a.alias === e)
+  return hit ? hit.engine : e
 }

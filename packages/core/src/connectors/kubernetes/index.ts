@@ -1,123 +1,16 @@
-// The Kubernetes deploy-state connector (ADR-224, #1124) — the second
-// incident-emitting connector (connectors.md §10) after EAS.
-//
-// poll() resolves the cluster transport from the credential (a token +
-// apiServerUrl, or a kubeconfig), reads Deployments + Pods in one namespace
-// (client.ts), and maps each *unhealthy* workload to an incident-bearing
-// ObservedSignal (map.ts): a bad image, zero replicas, a crashloop. Target
-// resolution — the workload's service node via the shared fused-service lookup —
-// lives in resolve.ts. Everything downstream (writing the incident to the
-// ledger) is the shared connectors/index.ts pipeline; this module never touches
-// the graph or the ledger directly (ADR-030).
-//
-// Why this connector exists: a workload down for a deployment reason emits no
-// spans (the pod never starts, or is gone), so the graph is blind to it. Pulling
-// cluster state turns that blind spot into a first-class OBSERVED incident on the
-// service node, fused with the code deps and the observed connection-refused
-// edges already there (#1124).
-
-import type { NeatGraph } from '../../graph.js'
-import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
-import type { ResolveConnectorTarget } from '../index.js'
-import type { ResolvedK8sTransport } from './kubeconfig.js'
-import { fetchDeployments, fetchPodProcessLog, fetchPods } from './client.js'
-import { resolveK8sTransport } from './kubeconfig.js'
-import { faultedPods, mapWorkloadsToSignals, podLogKey, type K8sPodLogs } from './map.js'
-import { createK8sResolveTarget } from './resolve.js'
-import { readK8sCredentials, type Deployment, type K8sConnectorConfig, type Pod } from './types.js'
-
-// How many lines of a faulted pod's stdout to pull (ADR-237). A traceback /
-// panic / OOM line sits at the tail, so a bounded tail carries the cause;
-// process-context.ts caps it further by lines and bytes before it reaches the
-// incident ledger.
-const PROCESS_LOG_TAIL_LINES = 200
-// …and a byte ceiling on the read itself, so one enormous line (a minified
-// stack, a dumped payload) can't pull an unbounded body before the caps apply.
-const PROCESS_LOG_LIMIT_BYTES = 64 * 1024
+// Barrel for the Kubernetes deploy-state connector (ADR-224, #1124). The connector
+// itself lives in connector.ts so substrate.ts can import createKubernetesConnector
+// without this barrel cycling back through substrate (#1373); everything the module
+// offers is re-exported here, so importers of ./kubernetes are unaffected.
 
 export * from './client.js'
+export * from './connector.js'
 export * from './kubeconfig.js'
 export * from './map.js'
+export * from './objects.js'
+export * from './env-hash.js'
+export * from './pod-template.js'
 export * from './resolve.js'
+export * from './spec.js'
 export * from './substrate.js'
 export * from './types.js'
-
-export class KubernetesConnector implements ObservedConnector {
-  readonly provider = 'kubernetes'
-
-  constructor(
-    private readonly config: K8sConnectorConfig,
-    // Test seam — a fake `fetch` stands in for the live k8s API so poll() never
-    // needs a real cluster. Production leaves it undefined and the client builds
-    // the TLS-configured https adapter from the transport.
-    private readonly fetchImpl?: typeof fetch,
-  ) {}
-
-  async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
-    const creds = readK8sCredentials(ctx.credentials)
-    const transport = resolveK8sTransport(creds, this.config)
-    const namespace = this.config.namespace
-    const opts = {
-      ...(this.config.apiUrl ? { apiUrl: this.config.apiUrl } : {}),
-      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
-    }
-    // Two read-only list calls; a deployment fault is a current-state fact, so
-    // there is no watermark to honour (unlike the request-log / build connectors)
-    // — each poll reads the whole namespace's current state.
-    const [deployments, pods] = await Promise.all([
-      fetchDeployments(transport, namespace, opts),
-      fetchPods(transport, namespace, opts),
-    ])
-    // Pull process logs ONLY for the pods of faulted workloads (ADR-237) — a
-    // handful of unhealthy pods, never the whole namespace — so the extra read
-    // stays cheap and the `pods/log` RBAC stays minimal. A missing grant degrades
-    // to no log, never a failed poll (fetchPodLog swallows it to undefined).
-    const logs = await this.fetchFaultedPodLogs(transport, namespace, deployments, pods, opts)
-    return mapWorkloadsToSignals(deployments, pods, this.config, logs)
-  }
-
-  private async fetchFaultedPodLogs(
-    transport: ResolvedK8sTransport,
-    namespace: string,
-    deployments: Deployment[],
-    pods: Pod[],
-    opts: { apiUrl?: string; fetchImpl?: typeof fetch },
-  ): Promise<K8sPodLogs> {
-    const logs: K8sPodLogs = new Map()
-    const targets = faultedPods(deployments, pods, this.config)
-    await Promise.all(
-      targets.map(async (t) => {
-        // Prefer the LAST terminated instance's stdout (previous=true) — the
-        // traceback a crash-looped container left behind — but fall back to the
-        // current instance when that read is empty: a runtime that doesn't serve
-        // the previous log (containerd under kind), or a bootstrap livelock that
-        // never terminates, both leave the cause in the running instance (ADR-239).
-        const text = await fetchPodProcessLog(transport, namespace, t.podName, {
-          ...(t.container ? { container: t.container } : {}),
-          tailLines: PROCESS_LOG_TAIL_LINES,
-          limitBytes: PROCESS_LOG_LIMIT_BYTES,
-          ...opts,
-        })
-        if (typeof text === 'string' && text.length > 0) logs.set(podLogKey(t.podName, t.container), text)
-      }),
-    )
-    return logs
-  }
-}
-
-/**
- * Wires up a ready-to-register k8s connector: the `ObservedConnector` plus the
- * `resolveTarget` callback the shared pipeline needs alongside it. Both are built
- * together because `resolveTarget` closes over `graph` — the shared scaffold's
- * `ResolveConnectorTarget` signature never receives it directly.
- */
-export function createKubernetesConnector(
-  graph: NeatGraph,
-  config: K8sConnectorConfig,
-  fetchImpl?: typeof fetch,
-): { connector: ObservedConnector; resolveTarget: ResolveConnectorTarget } {
-  return {
-    connector: new KubernetesConnector(config, fetchImpl),
-    resolveTarget: createK8sResolveTarget(graph),
-  }
-}

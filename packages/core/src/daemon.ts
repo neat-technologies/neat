@@ -26,6 +26,7 @@
  *  - Auto-restart on crash. PID file is the supervisor handoff.
  */
 
+import { projectIdentityAtRoot } from './project-resolve.js'
 import {
   promises as fs,
   watch,
@@ -42,15 +43,25 @@ import { extractFromDirectory } from './extract.js'
 import { loadGraphFromDisk, saveGraphToDisk, startPersistLoop } from './persist.js'
 import { Projects, pathsForProject, type ProjectPaths } from './projects.js'
 import { buildApi } from './api.js'
+import { resolveDaemonBindingLine } from './daemon-binding.js'
 import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
+import { scrubLedgerAtRest, scrubLedgerThroughSidecar } from './ledger-scrub.js'
 import { attachGraphToEventBus } from './events.js'
 import { handleSpan, makeErrorSpanWriter, startStalenessLoop } from './ingest.js'
+import { incidentRetry } from './incident-retry.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
 import type { ConnectorRegistration } from './connectors/index.js'
-import { startConnectorPolling } from './connectors/registry.js'
-import { maybeStartHostedConnectors } from './connectors/hosted.js'
 import { maybeStartRepoSync, type RepoSyncRequestResult } from './connectors/hosted-repos.js'
-import { startK8sSubstratePolling } from './connectors/kubernetes/index.js'
+import {
+  declaredNamespacesByProject,
+  namespaceAllowed,
+  readK8sSubstrateConfig,
+} from './connectors/kubernetes/substrate.js'
+import { startDependencyCodeLoop } from './dependency-code-loop.js'
+import { startFindingsLoop } from './findings-ledger.js'
+import { startExtractionLedger } from './extraction-ledger.js'
+import { startProjectConnectorsPlane } from './daemon-project-plane.js'
+import { startMachinePlane } from './daemon-machine-plane.js'
 import {
   listProjects,
   pruneRegistry,
@@ -83,11 +94,12 @@ import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
 export interface DaemonPorts {
   rest: number
   otlp: number
-  web: number
 }
 
 export interface DaemonRecord {
   project: string
+  // .neat/project.json's id (ADR-273), when the project has one.
+  projectId?: string
   projectPath: string
   pid: number
   status: 'running' | 'stopped'
@@ -115,6 +127,12 @@ export function daemonDiscoveryPath(project: string, home?: string): string {
   return path.join(daemonsDiscoveryDir(home), `${sanitizeDiscoveryName(project)}.json`)
 }
 
+// The discovery copy is filed under the project's id when it has one (ADR-273,
+// daemon.md), else under its name, so a legacy project keeps its record.
+export function discoveryKey(record: DaemonRecord): string {
+  return record.projectId ?? record.project
+}
+
 // Keep the discovery filename to a safe single path segment. Project names are
 // basenames in practice, but a name carrying a separator must never escape the
 // daemons/ directory.
@@ -140,8 +158,7 @@ export async function readDaemonRecord(scanPath: string): Promise<DaemonRecord |
       typeof parsed.project === 'string' &&
       parsed.ports &&
       typeof parsed.ports.rest === 'number' &&
-      typeof parsed.ports.otlp === 'number' &&
-      typeof parsed.ports.web === 'number'
+      typeof parsed.ports.otlp === 'number'
     ) {
       return parsed as DaemonRecord
     }
@@ -175,7 +192,7 @@ export async function writeDaemonRecord(record: DaemonRecord, home?: string): Pr
   const body = JSON.stringify(record, null, 2) + '\n'
   await writeAtomically(daemonJsonPath(record.projectPath), body)
   try {
-    await writeAtomically(daemonDiscoveryPath(record.project, home), body)
+    await writeAtomically(daemonDiscoveryPath(discoveryKey(record), home), body)
   } catch (err) {
     console.warn(
       `neatd: could not write discovery copy for "${record.project}" — ${(err as Error).message}`,
@@ -196,7 +213,7 @@ export async function clearDaemonRecord(record: DaemonRecord, home?: string): Pr
     // best-effort
   }
   try {
-    await fs.unlink(daemonDiscoveryPath(record.project, home))
+    await fs.unlink(daemonDiscoveryPath(discoveryKey(record), home))
   } catch {
     // best-effort — already gone is fine.
   }
@@ -221,7 +238,7 @@ export function reconcileDaemonRecordSync(record: DaemonRecord, home?: string): 
     // best-effort
   }
   try {
-    unlinkSync(daemonDiscoveryPath(record.project, home))
+    unlinkSync(daemonDiscoveryPath(discoveryKey(record), home))
   } catch {
     // best-effort — already gone is fine.
   }
@@ -239,10 +256,6 @@ export interface DaemonOptions {
   // multi-project daemon behaviour.
   project?: string
   projectPath?: string
-  // Dashboard/web port to record in daemon.json. The daemon doesn't bind this
-  // itself (neatd spawns the web UI), but it owns the record, so it stamps the
-  // allocated value the orchestrator passed through.
-  webPort?: number
   // ADR-063 — bind targets. Defaults to PORT (8080) / OTEL_PORT (4318) env
   // vars, matching server.ts. Tests pass 0 to get ephemeral ports.
   restPort?: number
@@ -291,6 +304,12 @@ export interface ProjectSlot {
   // the observed cluster-state reader, enabled off `~/.neat/k8s.json` rather than
   // the `neat connector` vendor surface. Same lifecycle as stopConnectors.
   stopK8sSubstrate: () => void
+  stopFlagStores: () => void
+  stopDependencyCode: () => void
+  // Stops the findings evaluation for this slot (findings-ledger.ts, ADR-279):
+  // its bus listener and any evaluation waiting on the debounce. An evaluation
+  // already running writes and emits nothing more once this is called.
+  stopFindings: () => void
   // Stops the hosted repo-sync loop for this slot (connectors/hosted-repos.ts,
   // INFRA-ADR-011 / #19) — the GitHub repos the control plane says are bound to
   // this project, cloned + extracted into the graph. No-op on a local daemon.
@@ -334,6 +353,13 @@ function teardownSlot(slot: ProjectSlot): void {
   }
   try {
     slot.stopK8sSubstrate()
+    slot.stopFlagStores()
+    slot.stopDependencyCode()
+  } catch {
+    // best-effort
+  }
+  try {
+    slot.stopFindings()
   } catch {
     // best-effort
   }
@@ -564,6 +590,9 @@ async function bootstrapProject(
       stopConnectors: () => {},
       stopHostedConnectors: () => {},
       stopK8sSubstrate: () => {},
+      stopFlagStores: () => {},
+      stopDependencyCode: () => {},
+      stopFindings: () => {},
       stopRepoSync: () => {},
       detachEvents: () => {},
       status: 'broken',
@@ -578,6 +607,33 @@ async function bootstrapProject(
   const graph = getGraph(entry.name)
   const outPath = paths.snapshotPath
 
+  // Scrub the incident ledger at rest once (ledger-scrub.ts), before extract,
+  // connectors, or OTLP routing can write to it for this slot. On a hosted
+  // tenant the durable sidecar owns the ledger and its archive, so the rewrite
+  // goes to the sidecar's verified replace instead of a rename (neat-infra
+  // #273). A failure is logged and never blocks the slot.
+  {
+    const durableToken = process.env.NEAT_INCIDENT_DURABLE_TOKEN
+    try {
+      const scrub = durableToken === undefined
+        ? await scrubLedgerAtRest(paths.errorsPath)
+        : await scrubLedgerThroughSidecar(paths.errorsPath, entry.name, { token: durableToken })
+      if (scrub.status === 'rewritten') {
+        console.log(
+          `neatd: removed credentials from ${scrub.scrubbed} of ${scrub.records} stored record(s) for project "${entry.name}"`,
+        )
+      } else if (scrub.status === 'skipped-busy') {
+        console.warn(`neatd: incident ledger for project "${entry.name}" changed during the credential scrub; retrying on next start`)
+      } else if (scrub.status === 'too-large') {
+        console.warn(
+          `neatd: incident ledger for project "${entry.name}" is too large to rewrite; ${scrub.scrubbed} of ${scrub.records} stored record(s) still hold credentials`,
+        )
+      }
+    } catch (err) {
+      console.warn(`neatd: credential scrub of the incident ledger for project "${entry.name}" failed: ${(err as Error).message}`)
+    }
+  }
+
   await loadGraphFromDisk(graph, outPath)
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
@@ -585,6 +641,9 @@ async function bootstrapProject(
   // nothing else: handleSse subscribes to a bus no producer feeds, and the
   // dashboard only catches up on a manual refresh.
   const detachEvents = attachGraphToEventBus(graph, { project: entry.name })
+  // Set once the findings loop is running, so a bootstrap that dies after that
+  // point takes its bus listener down with it.
+  let stopFindings: () => void = () => {}
   try {
     // The boot pass names the project as its source (ADR-233). On a hosted
     // tenant `entry.path` holds no code — the source lives in bound repos that
@@ -610,60 +669,73 @@ async function bootstrapProject(
       // where OBSERVED state has settled and the errors ledger is current.
       onReconcile: (g) => reconcileFrontierSurfaces(g, paths.errorsPath),
     })
-    // Connectors plane (docs/contracts/connectors.md, ADR-124; on-ramp
-    // ADR-130) — every project-matched entry in `~/.neat/connectors.json`
-    // becomes a registration here, resolved through
-    // the dispatch table so no provider specifics leak into this file. The
-    // env-ref credential resolves now, into memory only, and never reaches
-    // the snapshot (connector-config.md §6). A bad entry is skipped with a
-    // log, never fatal to the slot; these merge with any registrations a
-    // programmatic caller passed in `opts.connectors`.
-    // One poll loop per registered connector (file-configured + any passed in
-    // opts.connectors), torn down alongside the staleness loop (teardownSlot).
-    // `connectorId` lands each tick in the status tracker the connector-status
-    // endpoint reads (ADR-136); the shared helper is the same path `neat watch`
-    // uses so both serve connectors identically (#871).
-    const stopConnectors = await startConnectorPolling({
+    // Two planes, each in its own module (#1373), started in the order the loops
+    // had: the per-project plane (connectors + hosted connectors), which resolves
+    // the binding at the project root once and feeds the connector loops, then the
+    // machine-home plane (k8s substrate + flag store), enabled off this machine's
+    // ~/.neat. Same cadence, same skip logs as before; teardownSlot stops each
+    // handle the same way.
+    const connectorsPlane = await startProjectConnectorsPlane({
       project: entry.name,
       graph,
       projectDir: entry.path,
-      // The slot's incident ledger, so an incident-emitting connector (ADR-185)
-      // writes a build-failure incident onto the same errors.ndjson OTLP-derived
-      // incidents land in.
       errorsPath: paths.errorsPath,
-      ...(neatHome ? { home: neatHome } : {}),
       extra: connectors,
-      onSkip: (skipped, reason) =>
-        console.warn(
-          `neatd: connector "${skipped.id}" (${skipped.provider}) skipped for project "${entry.name}" — ${reason}`,
-        ),
     })
-    // Hosted-profile connectors (connectors/hosted.ts, INFRA-ADR-011) — the
-    // providers the control plane brokers on the customer's behalf. Active only
-    // when the hosted env is present (NEAT_CP_URL + NEAT_CP_PROJECT_ID +
-    // NEAT_AUTH_TOKEN, injected by the provisioner); a no-op on a local daemon,
-    // so this line is additive and the local path is unchanged. Each discovered
-    // connection runs the SAME poll loop as a file-configured one, differing only
-    // in where the credential comes from — the CP, pulled fresh per tick.
-    const stopHostedConnectors = await maybeStartHostedConnectors({
+    const machinePlane = await startMachinePlane({
       project: entry.name,
       graph,
       projectDir: entry.path,
       errorsPath: paths.errorsPath,
-      onSkip: (provider, reason) =>
-        console.warn(`neatd: hosted connector "${provider}" skipped for project "${entry.name}" — ${reason}`),
+      ...(neatHome ? { neatHome } : {}),
     })
-    // The k8s deployment substrate (ADR-224) — the observed cluster-state reader,
-    // enabled off `~/.neat/k8s.json` rather than the `neat connector` vendor
-    // surface, run through the same poll/incident plumbing as the connectors.
-    const stopK8sSubstrate = await startK8sSubstratePolling({
+    // The dependency-code loop (ADR-274): keeps the code of every dependency version
+    // that matches a known advisory in this slot's graph, so security cards can walk
+    // a call path into the package. Its own cadence, like the loops above, because it
+    // needs the advisory match; NEAT_ADVISORIES=off makes it a no-op.
+    //
+    // The findings loop (ADR-279, finding-triggers.md §4) starts first so the
+    // dependency loop's tick can ask it for an evaluation. It records the first
+    // time a divergence or a reachable vulnerability is present at a commit, in
+    // this slot's findings.ndjson, and emits each as a `finding` event. It wakes
+    // on this project's extraction-complete, stale-transition and OBSERVED
+    // edge-added events, on each dependency-loop tick and on each repo-sync
+    // extraction, debounced. It reads the graph and never writes to it.
+    let warnedFindings = false
+    const findings = startFindingsLoop({
+      project: entry.name,
+      graph,
+      findingsPath: paths.findingsPath ?? path.join(entry.path, 'neat-out', 'findings.ndjson'),
+      // The same incident ledger the REST divergences route reads for this project.
+      errorsPath: paths.errorsPath,
+      onError: (err) => {
+        // Said once per slot: a hosted sink that is down fails every evaluation the same way.
+        if (warnedFindings) return
+        warnedFindings = true
+        console.warn(`neatd: findings for project "${entry.name}" not recorded: ${err.message}`)
+      },
+    })
+    // The extractions ledger (persistence.md): one row per extraction pass of this
+    // slot, so the project feed has pass history on a cold load.
+    let warnedExtractions = false
+    const extractionLedger = startExtractionLedger({
+      project: entry.name,
+      ledgerPath: paths.extractionsPath ?? path.join(entry.path, 'neat-out', 'extractions.ndjson'),
+      onError: (err) => {
+        if (warnedExtractions) return
+        warnedExtractions = true
+        console.warn(`neatd: extraction passes for project "${entry.name}" not recorded: ${err.message}`)
+      },
+    })
+    stopFindings = () => {
+      findings.stop()
+      extractionLedger.stop()
+    }
+    const stopDependencyCode = startDependencyCodeLoop({
       project: entry.name,
       graph,
       projectDir: entry.path,
-      errorsPath: paths.errorsPath,
-      ...(neatHome ? { home: neatHome } : {}),
-      onSkip: (skipped, reason) =>
-        console.warn(`neatd: k8s substrate "${skipped.id}" skipped for project "${entry.name}" — ${reason}`),
+      onTick: () => findings.schedule(),
     })
     // Hosted repo source (connectors/hosted-repos.ts, INFRA-ADR-011 / #19) — the
     // GitHub repos the control plane says are bound to this project. Active only
@@ -678,6 +750,9 @@ async function bootstrapProject(
         console.warn(`neatd: repo-sync "${repo}" skipped for project "${entry.name}" — ${reason}`),
       onError: (repo, err) =>
         console.warn(`neatd: repo-sync "${repo}" failed for project "${entry.name}" — ${err.message}`),
+      // A repo-sync pass announces its extraction under no project name, so the
+      // findings loop is told here that a repository's baseline may have moved.
+      onExtracted: () => findings.schedule(),
     })
     await touchLastSeen(entry.name).catch(() => {})
 
@@ -688,9 +763,12 @@ async function bootstrapProject(
       paths,
       stopPersist,
       stopStaleness,
-      stopConnectors,
-      stopHostedConnectors,
-      stopK8sSubstrate,
+      stopConnectors: connectorsPlane.stopConnectors,
+      stopHostedConnectors: connectorsPlane.stopHostedConnectors,
+      stopK8sSubstrate: machinePlane.stopK8sSubstrate,
+      stopFlagStores: machinePlane.stopFlagStores,
+      stopDependencyCode,
+      stopFindings,
       stopRepoSync,
       ...(stopRepoSync.syncNow ? { syncRepos: stopRepoSync.syncNow } : {}),
       detachEvents,
@@ -700,6 +778,7 @@ async function bootstrapProject(
     // Bootstrap died after the attach — detach before surfacing so a failed
     // slot can't leave listeners behind on its orphaned graph.
     detachEvents()
+    stopFindings()
     throw err
   }
 }
@@ -722,18 +801,6 @@ function resolveOtlpPort(opts: DaemonOptions): number {
     if (Number.isFinite(n)) return n
   }
   return 4318
-}
-
-// The web/dashboard port the daemon records in daemon.json. The daemon never
-// binds it (neatd spawns the web child), but it owns the self-description, so
-// it stamps the resolved value. NEAT_WEB_PORT overrides the canonical 6328.
-function resolveWebPort(): number {
-  const env = process.env.NEAT_WEB_PORT
-  if (env && env.length > 0) {
-    const n = Number.parseInt(env, 10)
-    if (Number.isFinite(n)) return n
-  }
-  return 6328
 }
 
 // Read the real bound port off a Fastify listen address (`http://host:port`).
@@ -834,6 +901,39 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
   // is sitting in the registry.
   const DROP_WARN_INTERVAL_MS = 60_000
   const lastDropWarnAt = new Map<string, number>()
+
+  // #1485 — scope OTel ingest to each project's declared k8s namespaces (from
+  // k8s.json). On a collector shared by several apps (the SREGym bench runs all ten
+  // through one), a span whose resource names a namespace outside the routed
+  // project's declared set is a neighbour app's span; dropping it keeps one app's
+  // errors out of another's incident cards. A project with no declared namespace, or
+  // a span with no `k8s.namespace.name`, is unaffected. Built once at start from
+  // k8s.json; a config change is picked up on daemon restart.
+  const declaredNsByProject = declaredNamespacesByProject(
+    await readK8sSubstrateConfig(home),
+    singleProject ?? undefined,
+  )
+  const namespaceDropCounts = new Map<string, number>()
+  const lastNsDropWarnAt = new Map<string, number>()
+  function recordNamespaceDrop(project: string, namespace: string): void {
+    const n = (namespaceDropCounts.get(project) ?? 0) + 1
+    namespaceDropCounts.set(project, n)
+    const now = Date.now()
+    const prev = lastNsDropWarnAt.get(project) ?? 0
+    if (now - prev < DROP_WARN_INTERVAL_MS) return
+    lastNsDropWarnAt.set(project, now)
+    console.warn(
+      `[neatd] dropping span — k8s.namespace.name "${namespace}" is outside project "${project}"'s declared namespaces (${n} dropped so far). A neighbour app on a shared collector; declare the namespace in k8s.json to ingest it.`,
+    )
+  }
+  // A span may be ingested into `project` unless it names a namespace outside that
+  // project's declared set. Records + logs the drop for visibility when it doesn't.
+  function spanAllowedInProjectNamespace(project: string, k8sNamespace: string | undefined): boolean {
+    if (namespaceAllowed(declaredNsByProject.get(project), k8sNamespace)) return true
+    recordNamespaceDrop(project, k8sNamespace!)
+    return false
+  }
+
   function warnDroppedSpan(project: string, reason: string): void {
     const now = Date.now()
     const prev = lastDropWarnAt.get(project) ?? 0
@@ -1038,11 +1138,20 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     assertBindAuthority(host, auth.authToken)
 
     try {
+      // §6 — resolve this daemon's binding line once, from the identity it was
+      // started with (hosted env or the committed .neat/ of its project), so
+      // every REST response below carries the `neat-binding` header.
+      const bindingHeader = await resolveDaemonBindingLine({
+        singleProject,
+        singleProjectPath,
+        daemonAddr: `pid:${process.pid}:${restPort}`,
+      })
       restApp = await buildApi({
         projects: registry,
         authToken: auth.authToken,
         trustProxy: auth.trustProxy,
         publicRead: auth.publicRead,
+        bindingHeader,
         bootstrap: {
           status: (name) => bootstrapStatus.get(name),
           list: () => {
@@ -1063,11 +1172,6 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           singleProject && singleProjectPath
             ? { name: singleProject, path: singleProjectPath }
             : undefined,
-        // ADR-136 — the connector-status endpoint reads ~/.neat/connectors.json
-        // through the same resolved home the slot bootstrap read it from, so a
-        // daemon given an explicit NEAT_HOME serves status for the same file it
-        // polls.
-        connectorsHome: home,
         // #1293 — "sync this project's repos now". Looked up per request: the
         // slot, and with it the trigger, appears once bootstrap has run.
         repoSync: (name) => slots.get(name)?.syncRepos,
@@ -1261,6 +1365,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           // <NEAT_HOME>/errors.ndjson (refs #339).
           const slot = await resolveTargetSlot(span.service, span.traceId)
           if (!slot) return
+          if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
           await handleSpan(
             {
               graph: slot.graph,
@@ -1276,6 +1381,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
         onErrorSpanSync: async (span) => {
           const slot = await resolveTargetSlot(span.service, span.traceId)
           if (!slot) return
+          // Namespace-foreign error spans are dropped too, silently — the async
+          // onSpan path records the drop so the count isn't doubled (#1485).
+          if (!namespaceAllowed(declaredNsByProject.get(slot.entry.name), span.k8sNamespace)) return
           await makeErrorSpanWriter(
             slot.paths.errorsPath,
             slot.graph,
@@ -1290,6 +1398,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
         onProjectSpan: async (project, span) => {
           const slot = await resolveSlotByName(project, span.service, span.traceId)
           if (!slot) return
+          if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
           await handleSpan(
             {
               graph: slot.graph,
@@ -1375,13 +1484,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       const ports: DaemonPorts = {
         rest: portFromListenAddress(restAddress, restPort),
         otlp: portFromListenAddress(otlpAddress, otlpPort),
-        // The daemon doesn't bind the web port itself (neatd spawns the web
-        // child); it records the allocated value passed through so the
-        // dashboard and `neat ps` agree on where to look.
-        web: typeof opts.webPort === 'number' ? opts.webPort : resolveWebPort(),
       }
+      const projectIdentity = await projectIdentityAtRoot(singleProjectPath)
       daemonRecord = {
         project: singleProject,
+        ...(projectIdentity ? { projectId: projectIdentity.projectId } : {}),
         projectPath: singleProjectPath,
         pid: process.pid,
         status: 'running',
@@ -1392,7 +1499,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       try {
         await writeDaemonRecord(daemonRecord, home)
         console.log(
-          `neatd: project "${singleProject}" → REST ${ports.rest} / OTLP ${ports.otlp} / web ${ports.web} (daemon.json written)`,
+          `neatd: project "${singleProject}" → REST ${ports.rest} / OTLP ${ports.otlp} (daemon.json written)`,
         )
       } catch (err) {
         // The neat-out/ record is load-bearing — without it the instrumented
@@ -1513,6 +1620,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     }
     if (otlpApp) await otlpApp.close().catch(() => {})
     if (restApp) await restApp.close().catch(() => {})
+    // Incidents still held for retry can't outlive the process: log them as lost (#1678).
+    incidentRetry.shutdown()
     // Listeners are down, so the graph is now at its final state. Flush each
     // active slot once before tearing its persist loop down — the loops run
     // with `exitOnSignal: false`, so this is where the shutdown save lives now.

@@ -4,6 +4,7 @@
 // `/events` bus is the trigger, the REST reads are the context. The bus grew to
 // nine types when ADR-221 added `incident` — the one append-only fact it must
 // push rather than recompute; everything else here stays a computed read.
+// ADR-279 added the tenth, `finding`, which the monitor does not read yet.
 //
 // What it emits, and where each fact comes from:
 //   • a fresh divergence — read from `GET /graph/divergences` (the graph's own
@@ -37,6 +38,7 @@ import type {
   PolicyViolation,
 } from '@neat.is/types'
 import { EdgeType, parseEdgeId, Provenance } from '@neat.is/types'
+import { configMismatchPhrase, flagMismatchPhrase } from './incidents-render.js'
 import { createHttpClient, type HttpClient, TransportError } from './cli-client.js'
 
 // The edge types that represent runtime dependencies — the CALLS family plus
@@ -135,6 +137,13 @@ export function formatDivergenceLine(d: Divergence): string {
         return `⚠ divergence [deploy-mismatch] ${d.source} declares image ${d.declaredImage ?? 'unknown'}, running ${d.observedImage ?? 'unknown'}`
       }
       return `⚠ divergence [deploy-mismatch] ${d.source} declares ${d.declaredReplicas ?? 'unknown'} replicas, ${d.observedReplicas ?? 'unknown'} ready`
+    case 'flag-mismatch':
+      // Flag grain (ADR-242): a flag running in a state nobody committed.
+      return `⚠ divergence [flag-mismatch] ${d.source} — ${flagMismatchPhrase(d)}`
+    case 'config-mismatch':
+      // Config drift (ADR-265): often no incident behind it, so this line is the
+      // whole signal. Both sides, no verdict.
+      return `⚠ divergence [config-mismatch] ${d.source} → ${d.target} — ${configMismatchPhrase(d)}`
     default: {
       // A type added to the union but not here still reaches the stream named.
       const other = d as Divergence
@@ -144,7 +153,7 @@ export function formatDivergenceLine(d: Divergence): string {
 }
 
 // A stale-transition SSE payload carries only the edge id. The OBSERVED edge id
-// encodes `${type}:OBSERVED:${source}->${target}` (identity.ts), so parseEdgeId
+// encodes `${type}:OBSERVED[@env]:${source}->${target}` (identity.ts), so parseEdgeId
 // — the graph's own decoder — recovers source/target. Falls back to the raw id
 // when the shape is unexpected, so the line always renders something truthful.
 export function formatStaleLine(edgeId: string): string {

@@ -51,6 +51,12 @@ export const EdgeType = {
   // minted only when the parent resolves to a real declared table without
   // guessing; a computed/unresolved reference emits no edge.
   REFERENCES: 'REFERENCES',
+  // An agent session touched a file (ADR-287, docs/contracts/agent-sessions.md):
+  // `session ──TOUCHED──▶ file`, EXTRACTED from a local session transcript. The
+  // per-file action breakdown (read / edited / wrote, with counts) rides in the
+  // edge's `evidence.agentActions`. Only ever on a session→file edge, which sits
+  // in the skipped session layer, so no first-party query sees it.
+  TOUCHED: 'TOUCHED',
 } as const
 
 export type EdgeTypeValue = (typeof EdgeType)[keyof typeof EdgeType]
@@ -130,6 +136,20 @@ export const NodeType = {
   // same posture GraphQLOperationNode took before its static extractor. See
   // docs/contracts/static-extraction.md and docs/contracts/file-awareness.md.
   ServerActionNode: 'ServerActionNode',
+  // A resolved third-party package version (ADR-274, dependency-inventory.md):
+  // `dep:<ecosystem>:<name>@<version>`, EXTRACTED from a lockfile. One node per
+  // version, shared across the project's services; per-service facts ride on the
+  // service's DEPENDS_ON edge. Dependency nodes sit outside every first-party
+  // query (traversal, divergences, policies), so adding them changes none of them.
+  DependencyNode: 'DependencyNode',
+  // An agent coding session recorded as a graph source (ADR-287,
+  // docs/contracts/agent-sessions.md): `session:<agent>:<sessionId>`, EXTRACTED
+  // from a local session transcript (Claude Code, Codex, or any agent over MCP).
+  // The node links to the files it touched via `session ──TOUCHED──▶ file`.
+  // Like DependencyNode, it sits outside every first-party query (traversal,
+  // divergences, policies, incidents), so adding it changes none of them. The
+  // whole session layer is opt-in, scrubbed and local only.
+  AgentSessionNode: 'AgentSessionNode',
 } as const
 
 export type NodeTypeValue = (typeof NodeType)[keyof typeof NodeType]
@@ -152,4 +172,6 @@ export const NodeTypeSchema = z.enum([
   NodeType.WebSocketChannelNode,
   NodeType.SymbolNode,
   NodeType.ServerActionNode,
+  NodeType.DependencyNode,
+  NodeType.AgentSessionNode,
 ])

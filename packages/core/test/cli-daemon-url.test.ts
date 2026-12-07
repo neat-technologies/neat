@@ -11,6 +11,12 @@ import {
 } from '../src/cli.js'
 import { upsertProfile } from '../src/profiles.js'
 
+// These cases pin the pre-ADR-273 resolution chain (client-profiles.md §3): the
+// active profile above local discovery, the sole-daemon shortcut, the loopback
+// default. ADR-273 replaces it (project-identity.md §3–§4, covered in
+// project-resolve.test.ts); the old chain stays reachable through
+// NEAT_LEGACY_ROUTING=1 for one minor release, so it runs here under that switch.
+//
 // Issue #579 — a query verb with --project <name> has to reach that project's
 // own daemon. Under one-daemon-per-project the REST port lives in the discovery
 // record at ~/.neat/daemons/<name>.json; resolveDaemonUrl reads it there instead
@@ -21,6 +27,8 @@ let prevHome: string | undefined
 let prevApi: string | undefined
 let prevCore: string | undefined
 let prevProfile: string | undefined
+let prevLegacy: string | undefined
+let prevStderr: typeof process.stderr.write
 
 beforeEach(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-cli-url-home-'))
@@ -29,12 +37,18 @@ beforeEach(async () => {
   prevCore = process.env.NEAT_CORE_URL
   prevProfile = process.env.NEAT_PROFILE
   process.env.NEAT_HOME = home
+  prevLegacy = process.env.NEAT_LEGACY_ROUTING
+  process.env.NEAT_LEGACY_ROUTING = '1'
+  prevStderr = process.stderr.write.bind(process.stderr)
+  process.stderr.write = (() => true) as typeof process.stderr.write
   delete process.env.NEAT_API_URL
   delete process.env.NEAT_CORE_URL
   delete process.env.NEAT_PROFILE
 })
 
 afterEach(async () => {
+  process.stderr.write = prevStderr
+  restore('NEAT_LEGACY_ROUTING', prevLegacy)
   restore('NEAT_HOME', prevHome)
   restore('NEAT_API_URL', prevApi)
   restore('NEAT_CORE_URL', prevCore)
@@ -47,13 +61,18 @@ function restore(key: string, val: string | undefined): void {
   else process.env[key] = val
 }
 
+// A pid no process can hold (above every platform's pid ceiling), so a record written with it is
+// never live. A small literal like 4242 is a real process on a busy CI runner often enough to turn
+// "no live daemon" cases into the sole-daemon shortcut.
+const DEAD_PID = 2_147_483_646
+
 async function writeDaemonRecord(over: Partial<DaemonRecord> = {}): Promise<void> {
   const record: DaemonRecord = {
     project: 'harvest',
     projectPath: '/tmp/harvest',
-    pid: 4242,
+    pid: DEAD_PID,
     status: 'running',
-    ports: { rest: 8123, otlp: 4319, web: 6329 },
+    ports: { rest: 8123, otlp: 4319 },
     startedAt: '2026-06-27T00:00:00.000Z',
     neatVersion: '0.4.19',
     ...over,
@@ -142,7 +161,7 @@ describe('resolveClientTarget — profile precedence (client-profiles.md §3)', 
 
 describe('resolveClientTarget — sole-daemon shortcut for a bare verb (#1381)', () => {
   it('resolves the one running daemon when the cwd names no project', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     expect(await resolveClientTarget({})).toEqual({
       endpoint: 'http://localhost:8098',
       source: 'sole-daemon',
@@ -150,18 +169,18 @@ describe('resolveClientTarget — sole-daemon shortcut for a bare verb (#1381)',
   })
 
   it('does not fire for a non-live daemon record — falls to loopback', async () => {
-    await writeDaemonRecord({ project: 'dead', pid: 4242, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'dead', pid: DEAD_PID, ports: { rest: 8098, otlp: 4318 } })
     expect((await resolveClientTarget({})).source).toBe('default')
   })
 
   it('falls to loopback when several daemons are running (ambiguous)', async () => {
-    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
-    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320, web: 6330 } })
+    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
+    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320 } })
     expect(await resolveClientTarget({})).toEqual({ endpoint: 'http://localhost:8080', source: 'default' })
   })
 
   it('an env pin still wins over the sole-daemon shortcut', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     process.env.NEAT_API_URL = 'http://pin.example:9000'
     expect((await resolveClientTarget({})).source).toBe('env')
   })
@@ -173,8 +192,8 @@ describe('loopbackResolutionHint (#1381)', () => {
   })
 
   it('names the running daemons and the fixes when several are up', async () => {
-    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
-    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320, web: 6330 } })
+    await writeDaemonRecord({ project: 'alpha', projectPath: '/tmp/alpha', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
+    await writeDaemonRecord({ project: 'beta', projectPath: '/tmp/beta', pid: process.pid, ports: { rest: 8099, otlp: 4320 } })
     const hint = await loopbackResolutionHint()
     expect(hint).toMatch(/several daemons are running/)
     expect(hint).toContain('http://localhost:8098')
@@ -183,7 +202,7 @@ describe('loopbackResolutionHint (#1381)', () => {
   })
 
   it('returns nothing when exactly one is running (the shortcut handles it)', async () => {
-    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318, web: 6328 } })
+    await writeDaemonRecord({ project: 'only', pid: process.pid, ports: { rest: 8098, otlp: 4318 } })
     expect(await loopbackResolutionHint()).toBeUndefined()
   })
 })

@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/claude-skill",
-  "version": "0.10.6",
+  "version": "0.12.0",
   "description": "Claude Code skill drop-in for NEAT — wires the @neat.is/mcp server into Claude's MCP config",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -20,7 +20,8 @@
     "SKILL.md",
     "GRAPH_FIRST.md",
     "claude_code_config.json",
-    "hooks/neat-search-nudge.mjs"
+    "hooks/neat-search-nudge.mjs",
+    "hooks/neat-ship-gate.mjs"
   ],
   "scripts": {
     "test": "vitest run --passWithNoTests",

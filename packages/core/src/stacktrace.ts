@@ -34,6 +34,9 @@ interface FrameShape {
   file: number // capture-group index of the file path
   line: number // capture-group index of the line number
   fn?: number // capture-group index of the function name, when the shape carries one
+  // For a shape that puts the function on the line before the file line: read the
+  // function name off that previous line with this pattern's first capture group.
+  fnOnPreviousLine?: RegExp
   deepest: 'first' | 'last'
 }
 
@@ -46,7 +49,25 @@ const FRAME_SHAPES: readonly FrameShape[] = [
   { re: /\bat\s+(.+?):(\d+):\d+/, file: 1, line: 2, deepest: 'first' },
   // `at <qualified.method>(<File.ext>:<line>)` — JVM-style, most recent first.
   { re: /\bat\s+(.+?)\((\S+\.\w+):(\d+)\)/, file: 2, line: 3, fn: 1, deepest: 'first' },
+  // A two-line frame, most recent first: `<func>(<args>)` on one line, then an
+  // indented `<path>:<line>` with an optional ` +0x<offset>` on the next.
+  {
+    re: /^\s+(\S+\.\w+):(\d+)(?: \+0x[0-9a-f]+)?\s*$/,
+    file: 1,
+    line: 2,
+    fnOnPreviousLine: /^(\S.*)\([^()]*\)\s*$/,
+    deepest: 'first',
+  },
 ]
+
+// The top-level directories of the toolchain's standard library source tree.
+const TOOLCHAIN_SRC_DIRS = [
+  'archive', 'arena', 'bufio', 'builtin', 'bytes', 'cmd', 'cmp', 'compress', 'container', 'context', 'crypto',
+  'database', 'debug', 'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go', 'hash', 'html', 'image',
+  'index', 'internal', 'io', 'iter', 'log', 'maps', 'math', 'mime', 'net', 'os', 'path', 'plugin', 'reflect',
+  'regexp', 'runtime', 'slices', 'sort', 'strconv', 'strings', 'structs', 'sync', 'syscall', 'testing', 'text',
+  'time', 'unicode', 'unique', 'unsafe', 'vendor', 'weak',
+].join('|')
 
 // Generic markers for a non-application (runtime / vendor / dependency) frame —
 // directory conventions and synthetic-frame forms, no language or provider name.
@@ -55,11 +76,24 @@ const FRAME_SHAPES: readonly FrameShape[] = [
 // a frame slips through, incident localization attributes to a code node ONLY
 // when the frame resolves to a FileNode the graph carries — so this list picks
 // the right application frame, it does not gate honesty.
-const VENDOR_MARKERS: readonly string[] = [
+const VENDOR_MARKERS: readonly (string | RegExp)[] = [
   'node_modules', // dependency root
   'site-packages', // installed-package root
   'dist-packages', // distro-packaged root
   'node:', // runtime-internal module scheme (a stdlib/runtime-root frame)
+  '/pkg/mod/', // module-cache root
+  // A toolchain's own source tree. Its standard library sits directly under `src/`,
+  // in a fixed set of top-level directories, beneath a root named `go`, `golang`
+  // or `libexec`. Application code laid out under the same root
+  // (`/go/src/app/…`, `/go/src/github.com/…`) starts with some other segment and
+  // is left alone.
+  new RegExp(`/(?:go|golang|libexec)[\\d.]*/src/(?:${TOOLCHAIN_SRC_DIRS})/`),
+  // The same tree with its build path trimmed: the frame's path starts at the
+  // standard-library directory. A module with no dot in its path that is named
+  // like one of those directories prints the same path, and nothing in the frame
+  // tells the two apart. Such a frame is left unattributed, which costs a locus
+  // and never claims a wrong one.
+  new RegExp(`^(?:${TOOLCHAIN_SRC_DIRS})/[^:]*\\.go$`),
 ]
 
 interface OrientedFrame {
@@ -67,14 +101,19 @@ interface OrientedFrame {
   deepest: 'first' | 'last'
 }
 
-function matchFrame(line: string): OrientedFrame | null {
+function matchFrame(line: string, previous: string | undefined): OrientedFrame | null {
   for (const shape of FRAME_SHAPES) {
     const m = shape.re.exec(line)
     if (!m) continue
     const file = m[shape.file]
     const lineNo = Number(m[shape.line])
     if (!file || !Number.isFinite(lineNo)) continue
-    const fn = shape.fn !== undefined ? m[shape.fn] : undefined
+    const fn =
+      shape.fn !== undefined
+        ? m[shape.fn]
+        : shape.fnOnPreviousLine && previous !== undefined
+          ? shape.fnOnPreviousLine.exec(previous)?.[1]
+          : undefined
     return { frame: { file, line: lineNo, ...(fn ? { fn } : {}) }, deepest: shape.deepest }
   }
   return null
@@ -86,7 +125,7 @@ function isApplicationFrame(file: string): boolean {
   if (file.startsWith('<')) return false
   const norm = file.split('\\').join('/')
   for (const marker of VENDOR_MARKERS) {
-    if (norm.includes(marker)) return false
+    if (typeof marker === 'string' ? norm.includes(marker) : marker.test(norm)) return false
   }
   return true
 }
@@ -99,8 +138,9 @@ export function deepestApplicationFrame(stacktrace: string | undefined): StackFr
   if (!stacktrace) return null
 
   const appFrames: OrientedFrame[] = []
-  for (const raw of stacktrace.split('\n')) {
-    const matched = matchFrame(raw)
+  const lines = stacktrace.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const matched = matchFrame(lines[i]!, lines[i - 1])
     if (!matched) continue
     if (!isApplicationFrame(matched.frame.file)) continue
     appFrames.push(matched)
