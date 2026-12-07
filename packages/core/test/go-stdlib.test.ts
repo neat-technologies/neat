@@ -321,6 +321,21 @@ describe('an advisory limited to some operating systems (security-card.md §2e)'
     expect(card.reachability.limits.join(' ')).toContain('could not tell which OS shop builds for')
   })
 
+  it('reads a final stage that names an earlier one as that stage\'s image', async () => {
+    // The Visual Studio template's shape: the final stage starts from the `base` alias.
+    const g = await shop({
+      Dockerfile:
+        'FROM mcr.microsoft.com/windows/nanoserver:ltsc2022 AS base\nFROM golang:1.22-windowsservercore-ltsc2022 AS build\nRUN go build -o /app\nFROM base AS final\nCOPY --from=build /app /app\n',
+    })
+    const card = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
+    expect(card.reachability.platform).toEqual({
+      goos: ['windows'],
+      target: { os: 'windows', image: 'mcr.microsoft.com/windows/nanoserver:ltsc2022' },
+      applies: true,
+    })
+    expect(vulnerabilityCandidates({ findings: [card] })).toHaveLength(1)
+  })
+
   it("counts when the Dockerfile's image is a build arg NEAT can't read", async () => {
     const g = await shop({ Dockerfile: 'ARG BASE=mcr.microsoft.com/windows/nanoserver:ltsc2022\nFROM ${BASE}\n' })
     const card = buildSecurityCard(g, match, stdlibSnapshot(named, undefined, ['windows']), serviceId('shop'))!
