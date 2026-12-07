@@ -13,10 +13,7 @@
  *      legacy injection.
  *   4. Daemon spawn — `neatd start --detach` if no daemon is running.
  *      Polls `/health` up to 15s for readiness.
- *   5. Browser open against the web UI on port 6328 (T9 NEAT) — opt-in
- *      only. `--open` launches it; the default (and `--no-open`, and
- *      headless runs) stays in the terminal. Local NEAT is CLI-first.
- *   6. Summary block — value-forward findings + OTel env-vars block.
+ *   5. Summary block — value-forward findings + OTel env-vars block.
  *
  * `neat init` retains its patch-by-default contract (ADR-046 §5). The
  * orchestrator instruments unconditionally because the bare-`<path>` shape's
@@ -69,18 +66,9 @@ export interface OrchestratorOptions {
   // ADR-232 — opt into source-edit injection instead of attachment. Never set
   // on the front-door path.
   sourceEdit?: boolean
-  // Opt in to step 5 (browser open). The dashboard is NOT auto-opened —
-  // local NEAT is CLI-first — so a bare run stays in the terminal unless
-  // the caller passes `--open`.
-  open?: boolean
-  // Force step 5 skipped even when `open` is set. Kept so `--no-open`
-  // still reads as an explicit "don't launch a browser".
-  noOpen: boolean
   // Skip the interactive prompt (CI invocation flag — implied when
   // stdin/stdout aren't a TTY).
   yes: boolean
-  // Dashboard URL — defaults to http://localhost:6328 (T9 NEAT, ADR-059).
-  dashboardUrl?: string
   // Health-check timeout in ms. Default 15s.
   daemonReadyTimeoutMs?: number
   // Something upstream already introduced the product — the front door prints
@@ -113,7 +101,6 @@ export interface OrchestratorResult {
       attached?: boolean
     }
     daemon: 'spawned' | 'already-running' | 'timed-out' | 'skipped'
-    browser: 'opened' | 'skipped' | 'failed'
     // ADR-273 — the project's identity: the id in .neat/project.json, and whether
     // this run minted it.
     identity?: { projectId: string; created: boolean }
@@ -634,14 +621,14 @@ async function waitForDaemonReady(
 
 // Port-availability probe (#377 / ADR-079 §2).
 //
-// The orchestrator's daemon-spawn step assumes `:8080` (REST), `:4318` (OTLP
-// HTTP), and `:6328` (web UI) are free. When a sibling daemon from another
+// The orchestrator's daemon-spawn step assumes `:8080` (REST) and `:4318` (OTLP
+// HTTP) are free. When a sibling daemon from another
 // terminal session — or any unrelated listener — is holding one of them, the
 // spawn exits 1 with no actionable message. The probe runs before
 // `spawnDaemonDetached()` and surfaces the named port plus recovery commands
 // on collision, exiting with code 3 (environmental) per the CLI exit-code
 // surface.
-export const NEAT_PORTS = [8080, 4318, 6328] as const
+export const NEAT_PORTS = [8080, 4318] as const
 
 // Probe `host` so the availability answer reflects the interface the daemon
 // will actually bind. The daemon binds 0.0.0.0 on the authenticated path
@@ -723,50 +710,49 @@ export function formatPortCollisionMessage(port: number): string[] {
 // ── Per-project port allocation (ADR-096 §3 / project-daemon contract) ──────
 //
 // One daemon per project means a second project's daemon must coexist with the
-// first rather than fight for one binding. The canonical triple
-// (8080/4318/6328) stays the first choice; when any of it is taken, allocation
-// steps to the next free triple. Each project's ports are persisted (in its
+// first rather than fight for one binding. The canonical pair
+// (8080/4318) stays the first choice; when any of it is taken, allocation
+// steps to the next free pair. Each project's ports are persisted (in its
 // daemon.json, written by the daemon) and reused across restarts, so the
 // instrumented app's endpoint stays constant — critical, because the generated
 // otel-init reads `ports.otlp` back and a drifting port would silently dark the
 // OBSERVED layer (§1).
 
-// How far to step before giving up. 8 triples (8080→8101 etc.) is far more
+// How far to step before giving up. 8 pairs (8080→8101 etc.) is far more
 // concurrent projects than a laptop ever runs; past it the environment is
 // genuinely saturated and the operator wants the collision message, not an
 // ever-climbing search.
 const PORT_ALLOCATION_ATTEMPTS = 8
-// Stride between candidate triples. Keeping rest/otlp/web on the same offset
-// keeps each project's three ports visually grouped (8080/4318/6328 →
-// 8081/4319/6329 …) so `neat ps` output reads cleanly.
+// Stride between candidate port pairs. Keeping rest/otlp on the same offset
+// keeps each project's ports visually grouped (8080/4318 → 8081/4319 …) so
+// `neat ps` output reads cleanly.
 const PORT_STRIDE = 1
 
 export interface AllocatedPorts extends DaemonPorts {}
 
-// True when all three ports of a candidate triple are free on `host` — the
-// interface the daemon will bind (see isPortFree).
-async function tripleFree(ports: AllocatedPorts, host = '127.0.0.1'): Promise<boolean> {
-  for (const p of [ports.rest, ports.otlp, ports.web]) {
+// True when both ports of a candidate pair are free on `host` — the interface
+// the daemon will bind (see isPortFree).
+async function portsFree(ports: AllocatedPorts, host = '127.0.0.1'): Promise<boolean> {
+  for (const p of [ports.rest, ports.otlp]) {
     if (!(await isPortFree(p, host))) return false
   }
   return true
 }
 
-// Allocate a free port triple, canonical 8080/4318/6328 first, stepping by
-// PORT_STRIDE to the next free triple when the canonical set is taken (a
+// Allocate a free port pair, canonical 8080/4318 first, stepping by
+// PORT_STRIDE to the next free pair when the canonical set is taken (a
 // sibling project's daemon already holds it). Returns null when nothing in the
 // search window is free — a genuinely saturated environment. Reuse of a
 // project's persisted ports is the caller's decision (it has the /health
 // identity result); this only finds fresh free ports.
 export async function allocatePorts(host = '127.0.0.1'): Promise<AllocatedPorts | null> {
-  const [baseRest, baseOtlp, baseWeb] = NEAT_PORTS
+  const [baseRest, baseOtlp] = NEAT_PORTS
   for (let i = 0; i < PORT_ALLOCATION_ATTEMPTS; i++) {
     const candidate: AllocatedPorts = {
       rest: baseRest + i * PORT_STRIDE,
       otlp: baseOtlp + i * PORT_STRIDE,
-      web: baseWeb + i * PORT_STRIDE,
     }
-    if (await tripleFree(candidate, host)) return candidate
+    if (await portsFree(candidate, host)) return candidate
   }
   return null
 }
@@ -777,12 +763,12 @@ export async function allocatePorts(host = '127.0.0.1'): Promise<AllocatedPorts 
 export async function persistedPortsFor(scanPath: string): Promise<AllocatedPorts | null> {
   const record = await readDaemonRecord(scanPath)
   if (!record) return null
-  return { rest: record.ports.rest, otlp: record.ports.otlp, web: record.ports.web }
+  return { rest: record.ports.rest, otlp: record.ports.otlp }
 }
 
 // Project-local concurrent-spawn guard (contract §1 "exactly one daemon").
 // Two `neat init` on the same project in the same instant would each find no
-// healthy daemon, allocate the same canonical triple, and the second daemon's
+// healthy daemon, allocate the same canonical pair, and the second daemon's
 // bind would crash on the conflict. A best-effort lockfile under the project's
 // own neat-out/ serialises them: the loser waits for the winner's daemon to
 // answer /health rather than racing it to the bind. It's project-local — no
@@ -975,15 +961,14 @@ function spawnDaemonDetached(
   }
 
   // ADR-096 — scope the spawned daemon to one project on the allocated ports.
-  // neatd reads NEAT_PROJECT/NEAT_PROJECT_PATH and PORT/OTEL_PORT/NEAT_WEB_PORT
-  // and threads them into startDaemon, which serves only this project and
-  // writes its daemon.json self-description with these ports.
+  // neatd reads NEAT_PROJECT/NEAT_PROJECT_PATH and PORT/OTEL_PORT and threads
+  // them into startDaemon, which serves only this project and writes its
+  // daemon.json self-description with these ports.
   if (spec) {
     env.NEAT_PROJECT = spec.project
     env.NEAT_PROJECT_PATH = spec.projectPath
     env.PORT = String(spec.ports.rest)
     env.OTEL_PORT = String(spec.ports.otlp)
-    env.NEAT_WEB_PORT = String(spec.ports.web)
   }
 
   // Redirect the daemon's output to a log file rather than inheriting the
@@ -1060,15 +1045,15 @@ export async function ensureProjectDaemon(opts: EnsureDaemonOptions): Promise<En
     return { status: 'already-running', ports: persistedPorts }
   }
 
-  // Decide the ports to bind. Reuse the persisted triple when its REST port
+  // Decide the ports to bind. Reuse the persisted pair when its REST port
   // is free (the prior daemon is gone, so we take its ports back and the
-  // app's endpoint stays put); otherwise allocate a fresh free triple,
+  // app's endpoint stays put); otherwise allocate a fresh free pair,
   // stepping past the canonical set when a sibling project holds it.
   let allocated: AllocatedPorts | null
   if (
     persistedPorts &&
     (await isPortFree(persistedPorts.rest, bindHost)) &&
-    (await tripleFree(persistedPorts, bindHost))
+    (await portsFree(persistedPorts, bindHost))
   ) {
     allocated = persistedPorts
   } else {
@@ -1143,26 +1128,6 @@ export async function describeDaemonTimeout(
   return lines
 }
 
-function openBrowser(url: string): 'opened' | 'failed' {
-  // Skip when running headlessly; we don't want CI invocations to fail
-  // because xdg-open isn't installed.
-  if (!process.stdout.isTTY) return 'failed'
-  const platform = process.platform
-  const cmd =
-    platform === 'darwin' ? 'open' :
-    platform === 'win32' ? 'cmd' :
-    'xdg-open'
-  const args = platform === 'win32' ? ['/c', 'start', '', url] : [url]
-  try {
-    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
-    child.on('error', () => {})
-    child.unref()
-    return 'opened'
-  } catch {
-    return 'failed'
-  }
-}
-
 export async function runOrchestrator(opts: OrchestratorOptions): Promise<OrchestratorResult> {
   const result: OrchestratorResult = {
     exitCode: 0,
@@ -1172,7 +1137,6 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
       gitignore: 'unchanged',
       apply: { instrumented: 0, alreadyInstrumented: 0, libOnly: 0, skipped: false },
       daemon: 'skipped',
-      browser: 'skipped',
     },
   }
 
@@ -1329,7 +1293,6 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     timeoutMs,
     onProgress: (event) => console.log(`neat: ${daemonProgressLine(currentProjectName, event)}`),
   })
-  const allocated: AllocatedPorts | null = 'ports' in outcome ? outcome.ports : null
   switch (outcome.status) {
     case 'already-running':
       result.steps.daemon = 'already-running'
@@ -1367,23 +1330,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
       return result
   }
 
-  // ── Step 5: browser open (opt-in) ────────────────────────────────────
-  // The local dashboard is NOT auto-opened. A bare `neat <path>` / `npx
-  // neat.is` stays in the terminal: local NEAT is CLI-first, and the visual
-  // dashboard is the hosted experience. The web listener still binds — it's
-  // reachable by choice — but we only launch a browser into it when the
-  // caller explicitly passes `--open` (and never with `--no-open` or on a
-  // headless run). The dashboard lives on the daemon's allocated web port,
-  // not a fixed 6328 — a second project's daemon serves its one port over.
-  const webPort = allocated?.web ?? NEAT_PORTS[2]
-  const dashboardUrl = opts.dashboardUrl ?? `http://localhost:${webPort}`
-  if (opts.open === true && !opts.noOpen && process.stdout.isTTY) {
-    result.steps.browser = openBrowser(dashboardUrl)
-  } else {
-    result.steps.browser = 'skipped'
-  }
-
-  // ── Step 6: summary + onboarding signpost ────────────────────────────
+  // ── Step 5: summary + onboarding signpost ────────────────────────────
   // The daemon runs in the background writing to its own log; point the
   // operator at it and at the honest next step (run their own app/tests).
   const daemonRunning =
