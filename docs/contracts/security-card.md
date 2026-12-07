@@ -16,6 +16,8 @@ The incident card says "this broke, here is where and why". The security card sa
 
 `buildSecurityCard(graph, match, snapshot)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3) and the advisory snapshot: no I/O, no mutation, no clock. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
 
+On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:40).
+
 ## 2. The reachability ladder
 
 Each card has exactly one `level`, the highest step its evidence supports:
@@ -89,6 +91,8 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 }
 ```
 
+On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :139).
+
 Every claim on the card carries its provenance.
 - `coverage.instrumented` is per service. When it isn't `'yes'`, the absence of `reachable-observed` is never presented as "not running". The headline says the service isn't instrumented.
 - `dev: true` is shown on the card. A dev-only dependency is context unless it is `reachable-observed`.
@@ -105,3 +109,5 @@ A list surface orders cards by:
 A scan or diff run by the CLI carries `coverage` (`ScanCoverage`): whether every source file was read, which were skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). A card's grade is only as complete as that coverage. A daemon's live-graph answer isn't an extraction run, and leaves `coverage` absent.
 
 The MCP and REST surfaces that return cards (`get_cves`, `get_reachable_cves`, `is_reachable`, `scan_diff`, with REST parity) return this shape. Their names and parameters are set by the surface PR under mcp-tools.md and rest-api.md, against this card.
+
+On main, there is no `get_cves` tool; the security tools are `get_reachable_cves`, `is_reachable`, `scan_diff` and `security_fix_plan` (packages/mcp/src/session-surface.ts:51).

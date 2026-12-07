@@ -31,6 +31,8 @@ enforcement: [lint, review]
 - Each result is `proven`, `refuted` (Lean showed the property false and checked the counterexample) or `unproven` (Lean unavailable, timed out, or rejected the proof). `unproven` fails closed wherever it is a required condition.
 - An agent-supplied proof is a Lean term placed under NEAT's own theorem statement. Terms using `sorry`, `admit`, `axiom`, `native_decide`, attributes, `#` commands, `import`, `namespace`, `set_option` or macros are refused before Lean runs. The axiom rule above still decides.
 
+  On main, the refused words also include `implemented_by`, `extern`, `unsafe`, `opaque`, `ofReduceBool`, `ofReduceNat`, `end`, `syntax` and `elab`, and the `#` commands refused are `#eval` and `#exit` (`FORBIDDEN_IN_AGENT_PROOF`, `packages/core/src/formal/proofs.ts:352`).
+
 ## 3. The four properties
 
 | Property | Lean | Proven statement | Counterexample on failure |
