@@ -12,9 +12,10 @@
 //      durability sidecar answers on 127.0.0.1:8081, see below).
 //   3. Runs the shop in Docker (postgres:15-alpine plus the two services, built
 //      from the repo) and drives real HTTP traffic at it.
-//   4. Injects a real fault: a commit pins service-b's pg driver to 7.4.0, which
-//      can't authenticate against PostgreSQL 15, and service-b is redeployed
-//      from that commit under the same traffic.
+//   4. Injects a real fault: a commit pins service-b's pg driver to 7.4.0, below
+//      compat.json's pg >= 8.0.0 floor for PostgreSQL 14+ (on the image's Node
+//      it never completes a connection), and service-b is redeployed from that
+//      commit under the same traffic.
 //   5. Checks what NEAT saw, over REST and over MCP (the built stdio server):
 //      OBSERVED edges, incidents, divergences, the incident card (locus, root
 //      cause chain, blast radius, provenance), and the incident and finding
@@ -28,7 +29,8 @@
 //   7. Deploys the candidate and checks the traffic recovers.
 //
 // Everything Docker creates is removed at the end (containers, network, volume,
-// built images), and the daemon is stopped, even on failure or Ctrl-C.
+// and every image the compose project built, tagged or not), and the daemon is
+// stopped, even on failure or Ctrl-C.
 //
 //   npx turbo build --filter=@neat.is/core... --filter=@neat.is/mcp... --filter=@neat.is/otel-node
 //   node e2e/incidents/run.mjs            # exit code = number of failed checks
@@ -288,10 +290,24 @@ function cleanup() {
     const r = compose(['down', '-v', '--rmi', 'local', '--remove-orphans', '--timeout', '5'], { check: false, timeout: 180_000 })
     console.log(`docker compose down -v --rmi local: exit ${r.status}`)
   }
-  const left = run('docker', ['ps', '-a', '--filter', `label=com.docker.compose.project=${COMPOSE_PROJECT}`, '--format', '{{.Names}}'], { check: false, cwd: T }).stdout.trim()
-  const nets = run('docker', ['network', 'ls', '--filter', `label=com.docker.compose.project=${COMPOSE_PROJECT}`, '--format', '{{.Name}}'], { check: false, cwd: T }).stdout.trim()
-  const vols = run('docker', ['volume', 'ls', '--filter', `label=com.docker.compose.project=${COMPOSE_PROJECT}`, '--format', '{{.Name}}'], { check: false, cwd: T }).stdout.trim()
-  const imgs = run('docker', ['images', '--filter', `reference=${COMPOSE_PROJECT}*`, '--format', '{{.Repository}}'], { check: false, cwd: T }).stdout.trim()
+  // Each rebuild of service-b moves its tag, so the earlier builds are untagged
+  // and `--rmi local` skips them. Compose labels every image it builds, so
+  // remove them by that label, untagged ones included.
+  const projectLabel = `label=com.docker.compose.project=${COMPOSE_PROJECT}`
+  const listing = (args) => {
+    const r = run('docker', args, { check: false, cwd: T })
+    if (r.status !== 0) return `(docker ${args[0]} listing failed: exit ${r.status})`
+    return (r.stdout ?? '').trim().split(/\s+/).filter(Boolean).join(' ')
+  }
+  const built = listing(['image', 'ls', '-a', '-q', '--filter', projectLabel])
+  if (built && !built.startsWith('(')) {
+    const rm = run('docker', ['image', 'rm', '-f', ...new Set(built.split(' '))], { check: false, cwd: T })
+    console.log(`docker image rm -f (${built.split(' ').length} built image(s)): exit ${rm.status}`)
+  }
+  const left = listing(['ps', '-a', '--filter', projectLabel, '--format', '{{.Names}}'])
+  const nets = listing(['network', 'ls', '--filter', projectLabel, '--format', '{{.Name}}'])
+  const vols = listing(['volume', 'ls', '--filter', projectLabel, '--format', '{{.Name}}'])
+  const imgs = listing(['image', 'ls', '-a', '--filter', projectLabel, '--format', '{{.ID}}'])
   console.log(`left behind: containers [${left}] networks [${nets}] volumes [${vols}] images [${imgs}]`)
   if (daemonPid) {
     try {
@@ -560,7 +576,7 @@ async function main() {
   await sleep(3000)
   const faulty = await drive(40, 5)
   console.log(`traffic after the fault: ${fmtTally(faulty)}`)
-  check((faulty['500'] ?? 0) >= 30, 'service-a now answers 500 (service-b cannot authenticate to PostgreSQL 15)')
+  check((faulty['500'] ?? 0) >= 30, `service-a now answers 500 (service-b on pg ${FAULT_PG} never gets a working PostgreSQL 15 connection)`)
 
   // A local daemon doesn't watch the working tree (only a hosted daemon syncs
   // bound repos on push), so the commit reaches the graph the way a local user
@@ -625,12 +641,19 @@ async function main() {
   show(`divergences after the fault: ${after.length}`, after.map((d) => `${d.type} ${d.source ?? ''} -> ${d.target ?? ''} (${d.severity ?? ''}, conf ${d.confidence ?? ''})${d.reason ? `\n    ${d.reason}` : ''}`).join('\n') || '(none)')
   check(after.length > before.length, `new divergence(s) after the fault (${before.length} -> ${after.length})`)
   const newTypes = [...new Set(after.map((d) => d.type))]
-  if (!newTypes.includes('compat-violation')) {
-    // detectCompatDivergences (packages/core/src/divergences.ts:422) walks OBSERVED
-    // CONNECTS_TO out of the ServiceNode; the OBSERVED edge to payments-db starts
-    // at file:service-b:index.js (file-first, ADR-089), so the rule never runs.
-    const obsDb = edgesOf(await getJson('/graph')).filter((e) => e.type === 'CONNECTS_TO' && e.provenance === 'OBSERVED')
-    gap(`no compat-violation divergence for pg ${FAULT_PG} against PostgreSQL 15: the check walks OBSERVED CONNECTS_TO out of the service node, and the only OBSERVED CONNECTS_TO here is ${obsDb.map((e) => `${e.source} -> ${e.target}`).join(', ') || 'none'}`)
+  // The driver-engine rule emits `version-mismatch` (divergence-query.md). It is
+  // a gap only while every OBSERVED CONNECTS_TO to the database starts at a
+  // file: detectCompatDivergences (packages/core/src/divergences.ts) walks
+  // CONNECTS_TO out of the ServiceNode, and the file-first edge (ADR-089) never
+  // reaches it. A service-anchored edge with no version-mismatch is a failure.
+  const dbMismatch = after.find((d) => d.type === 'version-mismatch' && String(d.target ?? '').includes('payments-db'))
+  if (dbMismatch) pass(`version-mismatch ${dbMismatch.source} -> ${dbMismatch.target} for pg ${FAULT_PG} against PostgreSQL 15`)
+  else {
+    const obsDb = edgesOf(await getJson('/graph')).filter((e) => e.type === 'CONNECTS_TO' && e.provenance === 'OBSERVED' && String(e.target).includes('payments-db'))
+    const fromService = obsDb.filter((e) => e.source === 'service:service-b')
+    if (fromService.length === 0 && obsDb.some((e) => String(e.source).startsWith('file:service-b:'))) {
+      gap(`no version-mismatch divergence for pg ${FAULT_PG} against PostgreSQL 15: the check walks OBSERVED CONNECTS_TO out of the service node, and every OBSERVED CONNECTS_TO to payments-db here starts at a file (${obsDb.map((e) => `${e.source} -> ${e.target}`).join(', ')})`)
+    } else fail(`a version-mismatch divergence for pg ${FAULT_PG} against payments-db (OBSERVED CONNECTS_TO: ${obsDb.map((e) => `${e.source} -> ${e.target}`).join(', ') || 'none'})`)
   }
 
   const findFrames = findStream.status !== 200 ? null
@@ -725,7 +748,7 @@ async function main() {
     gap('the card gives no machine-usable fix for the pg pin, so the stand-in Sniper patched from the commit history, not from NEAT')
   }
   writeFileSync(cPkgPath, JSON.stringify(cPkg, null, 2) + '\n')
-  git(['commit', '-q', '-am', `Raise service-b's pg driver to ${cPkg.dependencies.pg}\n\npg ${FAULT_PG} can't authenticate against PostgreSQL 15 (SCRAM-SHA-256).\nNEAT incident: ${card.id}`], { cwd: CANDIDATE })
+  git(['commit', '-q', '-am', `Raise service-b's pg driver to ${cPkg.dependencies.pg}\n\npg ${FAULT_PG} is below compat.json's pg >= 8.0.0 floor for PostgreSQL 14+, and service-b can't reach PostgreSQL 15 on it.\nNEAT incident: ${card.id}`], { cwd: CANDIDATE })
   console.log(`stand-in Sniper wrote the candidate on ${branch}, from ${derivedFrom}`)
 
   // 3. `neat assess`: the core verdict a Sniper run requires before it ships.
@@ -739,7 +762,7 @@ async function main() {
   show(`neat assess on ${branch} (exit ${assess.status})`, verdict ? JSON.stringify(verdict, null, 2) : assess.stdout + assess.stderr, 40)
   check(assess.status === 0 && verdict?.passed === true, `neat assess passes the candidate (reason ${verdict?.reason})`)
 
-  // Negative control: a "fix" that stays on a pre-SCRAM driver.
+  // Negative control: a "fix" that stays below compat.json's pg >= 8.0.0 floor.
   const BAD = path.join(T, 'bad-candidate')
   cpSync(CANDIDATE, BAD, { recursive: true })
   const badPkg = JSON.parse(readFileSync(path.join(BAD, 'service-b', 'package.json'), 'utf8'))
@@ -749,7 +772,7 @@ async function main() {
   let badVerdict = null
   try { badVerdict = JSON.parse(badAssess.stdout) } catch { /* shown below */ }
   show(`neat assess on a bad candidate, pg 7.18.2 (exit ${badAssess.status})`, badVerdict ? JSON.stringify({ passed: badVerdict.passed, reason: badVerdict.reason, violations: badVerdict.violations }, null, 2) : badAssess.stdout + badAssess.stderr, 20)
-  if (badAssess.status === 1 && badVerdict?.passed === false && badVerdict?.reason === 'policy-block') pass('neat assess refuses a candidate that keeps a pre-SCRAM driver (policy-block)')
+  if (badAssess.status === 1 && badVerdict?.passed === false && badVerdict?.reason === 'policy-block') pass('neat assess refuses a candidate below the pg >= 8.0.0 floor (policy-block)')
   else {
     // evaluateCompatibility (packages/core/src/policy.ts) walks CONNECTS_TO edges
     // out of the ServiceNode itself; here every CONNECTS_TO to payments-db starts
@@ -758,8 +781,8 @@ async function main() {
     const svcAnchored = edgesOf(baseline).filter((e) => e.type === 'CONNECTS_TO' && e.source === 'service:service-b')
     const fileAnchored = edgesOf(baseline).filter((e) => e.type === 'CONNECTS_TO' && e.source.startsWith('file:service-b:'))
     if (badVerdict?.passed === true && svcAnchored.length === 0 && fileAnchored.length > 0) {
-      gap(`neat assess passes a candidate on pg 7.18.2 (still pre-SCRAM): the driver-engine policy walks CONNECTS_TO out of service:service-b, and every CONNECTS_TO here starts at a file (${fileAnchored.map((e) => `${e.source}[${e.provenance}]`).join(', ')}), so the policy never sees payments-db`)
-    } else fail(`neat assess refuses a candidate that keeps a pre-SCRAM driver (reason ${badVerdict?.reason})`)
+      gap(`neat assess passes a candidate on pg 7.18.2 (below compat.json's pg >= 8.0.0 floor): the driver-engine policy walks CONNECTS_TO out of service:service-b, and every CONNECTS_TO here starts at a file (${fileAnchored.map((e) => `${e.source}[${e.provenance}]`).join(', ')}), so the policy never sees payments-db`)
+    } else fail(`neat assess refuses a candidate below the pg >= 8.0.0 floor (reason ${badVerdict?.reason})`)
   }
 
   // 4. The stand-in control plane: push the branch to the bare origin, write the PR.

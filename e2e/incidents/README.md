@@ -17,7 +17,7 @@ The daemon is the one `neat up` starts, in a throwaway `NEAT_HOME`, with the Sni
 
 ## The fault
 
-Healthy first: 60 requests, all 200, with pg 8.11.3. Then a commit pins service-b's `pg` to 7.4.0, which has no SCRAM-SHA-256 and so can't log in to PostgreSQL 15, and service-b is redeployed from that commit under more traffic. That's the breaking dependency change the demo was built around.
+Healthy first: 60 requests, all 200, with pg 8.11.3. Then a commit pins service-b's `pg` to 7.4.0, below `compat.json`'s pg >= 8.0.0 floor for PostgreSQL 14+, and service-b is redeployed from that commit under more traffic. On the image's Node 20 that driver never completes a connection (pg before 8.0.3 breaks on Node 14 and later), so service-b times out and every request turns 500. That's the breaking dependency change the demo was built around.
 
 A local daemon doesn't watch commits (only a hosted daemon syncs bound repositories), so the script runs `neat sync` after the commit, the way a local user would. If the live graph still shows the old pin after that, it falls back to `POST /graph/scan`, the local re-extract route, and records a `KNOWN` gap.
 
@@ -47,7 +47,7 @@ What core does own on that path, and what this script runs for real:
 
 1. **The trigger.** The incident stream ([`incident-trigger-stream.md`](../../docs/contracts/incident-trigger-stream.md)) and the finding stream ([`finding-triggers.md`](../../docs/contracts/finding-triggers.md)), under their own token.
 2. **The work order.** The incident card ([`incident-card.md`](../../docs/contracts/incident-card.md)), which a run reads.
-3. **The verdict on a candidate.** `neat assess` ([`candidate-assessment.md`](../../docs/contracts/candidate-assessment.md)), the hidden verb Sniper runs in its sandbox. The script runs it on the candidate (it should pass) and on a bad candidate that moves to pg 7.18.2, still pre-SCRAM (it should be refused with `policy-block` by the shop's `driver-engine-compat` policy).
+3. **The verdict on a candidate.** `neat assess` ([`candidate-assessment.md`](../../docs/contracts/candidate-assessment.md)), the hidden verb Sniper runs in its sandbox. The script runs it on the candidate (it should pass) and on a bad candidate that moves to pg 7.18.2, still below the pg >= 8.0.0 floor (it should be refused with `policy-block` by the shop's `driver-engine-compat` policy).
 
 Two things are stood in, and the output labels both:
 
@@ -64,7 +64,7 @@ The stand-in also creates the empty incident ledger before the daemon starts, st
 
 These print as `KNOWN` on main today (cf65dd4e):
 
-- **The driver-engine compatibility check can't see this database.** `detectCompatDivergences` (`packages/core/src/divergences.ts:422`) and the `compatibility` policy evaluator (`packages/core/src/policy.ts:232`) both walk `CONNECTS_TO` edges out of the ServiceNode. Every `CONNECTS_TO` to payments-db here starts at a file (`file:service-b:db-config.yaml` EXTRACTED, `file:service-b:index.js` OBSERVED), the file-first shape of ADR-089. So no `compat-violation` divergence shows up, and `neat assess` passes a candidate that stays on a pre-SCRAM driver (pg 7.18.2). divergence-query.md says the rule fires "against an OBSERVED edge", not only a service's own.
+- **The driver-engine compatibility check can't see this database.** `detectCompatDivergences` (`packages/core/src/divergences.ts:422`) and the `compatibility` policy evaluator (`packages/core/src/policy.ts:232`) both walk `CONNECTS_TO` edges out of the ServiceNode. Every `CONNECTS_TO` to payments-db here starts at a file (`file:service-b:db-config.yaml` EXTRACTED, `file:service-b:index.js` OBSERVED), the file-first shape of ADR-089. So no `version-mismatch` divergence (the type the driver-engine rule emits) shows up, and `neat assess` passes a candidate that stays below the floor (pg 7.18.2). divergence-query.md says the rule fires "against an OBSERVED edge", not only a service's own.
 - **The card names the symptom, not the cause.** The card is for `file:service-b:index.js`: root cause the file itself, "unknown error", fix "Inspect /app/index.js:18". The pg 7.4.0 / PostgreSQL 15 cause isn't on it, so the stand-in Sniper can't patch from NEAT's answer.
 - **A service's policies don't reach an incident on one of its files.** `selectApplicablePolicies` gives a compatibility policy to a ServiceNode or a DatabaseNode only (`packages/core/src/policy.ts:706`), so the file card lists no policies and its blocking-policy gate reads clear.
 - **`neat sync` doesn't move a changed dependency on a running daemon.** `mergeSnapshot` skips a node it already has and retires nothing (`packages/core/src/ingest.ts:974`), so after the fault commit service-b still declares pg 8.11.3 until `POST /graph/scan`. Even then `dep:npm:pg@8.11.3` stays in the graph.
@@ -74,4 +74,4 @@ Two more things show in the output without a check of their own. While the shop 
 
 ## Cleanup
 
-On exit, including Ctrl-C and failures, the script runs `docker compose down -v --rmi local --remove-orphans`, lists anything left with the compose project label (it should be empty), stops the daemon and deletes the temp folder. The `postgres:15-alpine` and `node:20-bookworm-slim` base images are pulled once and kept, the way any compose run keeps them.
+On exit, including Ctrl-C and failures, the script runs `docker compose down -v --rmi local --remove-orphans`, then removes every image carrying the compose project label (service-b is built three times, and `--rmi local` skips the two builds whose tag moved on), lists anything left with that label, untagged images included (it should be empty, and a failed listing says so rather than reading as empty), stops the daemon and deletes the temp folder. The `postgres:15-alpine` and `node:20-bookworm-slim` base images are pulled once and kept, the way any compose run keeps them.
