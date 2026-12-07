@@ -10,12 +10,14 @@ import {
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
-  removeImage,
+  labelStages,
+  removeBuild,
   removeNetwork,
   type Exec,
   type SandboxLimits,
 } from './docker.js'
-import { copyBuildContext } from './context.js'
+import { holdResources, type SandboxResources } from './cleanup.js'
+import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
 
@@ -56,6 +58,7 @@ export type BootFailure =
   | 'bad-qa-config'
   | 'no-plan'
   | 'no-start-command'
+  | 'context-failed'
   | 'build-failed'
   | 'build-timed-out'
   | 'start-failed'
@@ -165,10 +168,13 @@ export async function withSandboxedApp<T>(
   const network = `neat-sandbox-net-${id}`
   const appName = `neat-sandbox-app-${id}`
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+  const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], labels: [id], dirs: [scratch] }
+  const release = holdResources(resources)
   let driverRuns = 0
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
+    resources.containers.push(name)
     try {
       const result = await exec(
         'docker',
@@ -223,11 +229,16 @@ export async function withSandboxedApp<T>(
     // The build reads a filtered copy of the checkout, never the checkout (context.ts). The
     // Dockerfile sits outside that copy, the repo's own included.
     const contextDir = path.join(scratch, 'context')
-    await copyBuildContext(dir, contextDir)
+    try {
+      await copyBuildContext(dir, contextDir)
+    } catch (err) {
+      if (err instanceof BuildContextError) return fail('context-failed', err.message)
+      throw err
+    }
     const dockerfile = path.join(scratch, 'Dockerfile')
-    if (useRepoDockerfile) await fs.copyFile(repoDockerfile, dockerfile)
-    else if (planned.ok) await fs.writeFile(dockerfile, planned.plan.dockerfile)
-    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, timeoutMs: limits.buildTimeoutMs })
+    const source = useRepoDockerfile ? await fs.readFile(repoDockerfile, 'utf8') : planned.ok ? planned.plan.dockerfile : null
+    if (source !== null) await fs.writeFile(dockerfile, labelStages(source, id))
+    const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
@@ -266,7 +277,8 @@ export async function withSandboxedApp<T>(
   } finally {
     await removeContainer(exec, appName)
     await removeNetwork(exec, network)
-    await removeImage(exec, image)
+    await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })
+    release()
   }
 }

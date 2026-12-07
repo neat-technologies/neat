@@ -1,8 +1,8 @@
-# Runbook — publishing to npm
+# Runbook, publishing to npm
 
 Seven packages ship to the npm registry. Six move in version lockstep on every release: `@neat.is/types`, `@neat.is/core`, `@neat.is/mcp`, `@neat.is/claude-skill`, the `neat.is` umbrella, and `@neat.is/otel-node` (the Node attachment package, ADR-232). The seventh, `@neat.is/instrumentation-registry`, ships alongside them on its own independent version line.
 
-Before tagging, `e2e/release/run.sh` packs all seven from the build, installs them fresh on each Node you give it, and runs `e2e/phase0` against the installed bins ([`e2e/release/README.md`](../e2e/release/README.md)). They publish in dependency order — npm rejects the umbrella if its deps aren't already on the registry.
+Before tagging, `e2e/release/run.sh` packs all seven from the build, installs them fresh on each Node you give it, and runs `e2e/phase0` against the installed bins ([`e2e/release/README.md`](../e2e/release/README.md)). They publish in dependency order, npm rejects the umbrella if its deps aren't already on the registry.
 
 The preferred path is **CI on tag push**. Local publish is a fallback for when CI isn't an option.
 
@@ -19,7 +19,7 @@ Create at https://www.npmjs.com/settings/denizdogan-neat/tokens with these setti
 - **Type:** Granular access token
 - **Expiration:** 1 year (or longer; rotate on calendar)
 - **Packages and scopes:** read+write to the `@neat.is` scope and to the unscoped `neat.is` package
-- **Organizations:** read+write to `neat.is` (if the org exists; otherwise leave blank — scope-level write is sufficient)
+- **Organizations:** read+write to `neat.is` (if the org exists; otherwise leave blank, scope-level write is sufficient)
 
 Copy the token. It's shown once.
 
@@ -40,9 +40,9 @@ The publish workflow at `.github/workflows/publish.yml` references this secret a
 
 A successful `vX.Y.Z` push lights up three publish surfaces in one workflow run:
 
-1. **npm** — six lockstep packages (`@neat.is/{types,core,mcp,claude-skill,otel-node}` plus the `neat.is` umbrella), plus the independently-versioned `@neat.is/instrumentation-registry`.
-2. **ghcr.io** — the generic `neat` container image, tagged `vX.Y.Z` and `latest`.
-3. **GitHub Release** — auto-created via `gh release create --generate-notes --latest`. The default body lists merged PRs since the previous tag; the maintainer edits it afterwards with curated forward-looking prose (comms-voice rules apply).
+1. **npm**: six lockstep packages (`@neat.is/{types,core,mcp,claude-skill,otel-node}` plus the `neat.is` umbrella), plus the independently-versioned `@neat.is/instrumentation-registry`.
+2. **ghcr.io**: the generic `neat` container image, tagged `vX.Y.Z` and `latest`.
+3. **GitHub Release**: auto-created via `gh release create --generate-notes --latest`. The default body lists merged PRs since the previous tag; the maintainer edits it afterwards with curated forward-looking prose (comms-voice rules apply).
 
 The README's release badge and the GitHub repo header reflect the new tag the moment all three land.
 
@@ -52,17 +52,17 @@ They land in that order, as separate jobs: `publish` (npm), then `image` (the re
 
 The `manifest` job in `container-image.yml` merges the pushed per-arch digests into the tagged manifest and then runs an auth smoke against it: `docker run -e NEAT_AUTH_TOKEN=test image` and a 30-second wait loop on `/health`, followed by 401-without-bearer and 200-with-bearer checks on `/graph`. Two facts about that budget worth knowing:
 
-- **Cold-boot wall-clock is around 2 seconds** on the GitHub Actions runner against the locally-built image — well inside the 30s budget. Fastify's listen plus the default project's empty-`/workspace` extraction is what dominates; nothing in the image pulls or builds at runtime.
-- **The image ships an active `default` project pointed at `/workspace`.** `neatd start` refuses to boot without a registry per ADR-049 #6 — the laptop CLI's "you forgot `neat init`" guardrail. The container's complementary shape is `docker run image` as the "bring up the daemon" command, so the Dockerfile pre-seeds `/root/.neat/projects.json` and `/workspace` to satisfy the same guardrail in this surface. An operator's `-v $(pwd):/workspace` mount turns their repo into the default project on next extract.
+- **Cold-boot wall-clock is around 2 seconds** on the GitHub Actions runner against the locally-built image, well inside the 30s budget. Fastify's listen plus the default project's empty-`/workspace` extraction is what dominates; nothing in the image pulls or builds at runtime.
+- **The image ships an active `default` project pointed at `/workspace`.** `neatd start` refuses to boot without a registry per ADR-049 #6, the laptop CLI's "you forgot `neat init`" guardrail. The container's complementary shape is `docker run image` as the "bring up the daemon" command, so the Dockerfile pre-seeds `/root/.neat/projects.json` and `/workspace` to satisfy the same guardrail in this surface. An operator's `-v $(pwd):/workspace` mount turns their repo into the default project on next extract.
 
-If a future container smoke regresses past 30 seconds, the dominant step won't be Fastify or the auth wiring — it'll be something new the image started pulling at boot. Check `docker logs` against a locally-built image first.
+If a future container smoke regresses past 30 seconds, the dominant step won't be Fastify or the auth wiring, it'll be something new the image started pulling at boot. Check `docker logs` against a locally-built image first.
 
 ## Nightly channel (`@nightly`)
 
-A daily build of `main` ships to npm under the `nightly` dist-tag — the same shape
+A daily build of `main` ships to npm under the `nightly` dist-tag, the same shape
 TypeScript uses for `@next`. `.github/workflows/nightly.yml` runs on a UTC cron (and
 `workflow_dispatch`): it stamps an ephemeral `<next-patch>-dev.<YYYYMMDD>` version across the
-six version-locked packages (`scripts/set-nightly-version.mjs`, never committed — only npm
+six version-locked packages (`scripts/set-nightly-version.mjs`, never committed, only npm
 carries the `-dev` versions), runs `build`/`test`/`lint`, and publishes each in dependency order
 with `npm publish --tag nightly`.
 
@@ -83,7 +83,7 @@ npm i -g neat.is@nightly
 npm view neat.is@nightly gitHead    # the exact commit it was built from
 ```
 
-`@nightly` is bleeding-edge and build-gated only — the flow-harness validates each nightly
+`@nightly` is bleeding-edge and build-gated only, the flow-harness validates each nightly
 downstream and promotes a green one to `@next`; releases to `@latest` are cut from a
 `@next`-validated commit.
 
@@ -132,7 +132,7 @@ The workflow:
 1. Checks out the tagged commit.
 2. Runs `npm ci` + `npx turbo build test lint` (gates the publish on green).
 3. Verifies all six lockstep package versions match (catches a half-bumped state).
-4. Publishes in dependency order — the six lockstep packages plus `@neat.is/instrumentation-registry` on its own version line. Skips any package whose target version is already on the registry — re-runs after partial failure are safe.
+4. Publishes in dependency order, the six lockstep packages plus `@neat.is/instrumentation-registry` on its own version line. Skips any package whose target version is already on the registry, re-runs after partial failure are safe.
 
 A successful run produces six new lockstep package versions visible at https://www.npmjs.com/package/neat.is and the five scoped packages (`@neat.is/types`, `@neat.is/core`, `@neat.is/mcp`, `@neat.is/claude-skill`, `@neat.is/otel-node`), plus a new `@neat.is/instrumentation-registry` version whenever its independent line is bumped.
 
@@ -173,37 +173,37 @@ The script preflights aggressively:
 | npm error | Cause | Fix |
 |---|---|---|
 | `E401 Unauthorized` from `npm whoami` or publish | Local auth token expired or revoked. | `npm login` to refresh. Verify with `npm whoami`. |
-| `E404 Not Found - PUT https://registry.npmjs.org/...` | Misleading error — usually means **auth failure** for an existing scoped package. npm hides 401/403 as 404 for some publish operations. | Same fix as 401. Run `npm whoami` first; re-login if needed. Verify scope membership: `npm access list packages` should include `@neat.is/*`. |
+| `E404 Not Found - PUT https://registry.npmjs.org/...` | Misleading error, usually means **auth failure** for an existing scoped package. npm hides 401/403 as 404 for some publish operations. | Same fix as 401. Run `npm whoami` first; re-login if needed. Verify scope membership: `npm access list packages` should include `@neat.is/*`. |
 | `E403 Forbidden` | Token doesn't have publish scope on `@neat.is/*`, or 2FA `--otp` was required and not provided. | Recreate the granular token with the right scope, or pass `--otp=<code>` on a publish that requires it. |
 | `E409 Conflict — version already published` | Trying to republish an existing immutable version. | Bump the version in all six lockstep package.jsons; tag a new vX.Y.Z. The local script auto-skips this case; you'd only see it in the CI workflow if version-sync check passed but a previous run already shipped this version. |
 | Workflow runs but no packages publish | The version-sync check found mismatched versions, OR every package was already at the target version (no-op publish). | Look at the workflow log for the "Verify versions are in lockstep" step output. |
 | `gyp ERR! find Python` or similar build errors during `prepublishOnly` | C toolchain missing on the runner. | CI runners come with build tools; locally install Xcode CLT (macOS), `build-essential` (Ubuntu), or MSVS Build Tools (Windows). |
-| `E403 ... You cannot publish over the previously published versions` on a **re-run** | npm accepted the publish and is still processing it, so `npm view` can't see the version yet. The workflow's idempotency check reads `npm view`, concludes "not published", and publishes again — the write side then correctly refuses. | Nothing. The workflow treats this exact message as "already published" and continues (#1270). If you see it in a local publish, the version is on its way; wait and check `npm view <pkg>@<version>`. |
+| `E403 ... You cannot publish over the previously published versions` on a **re-run** | npm accepted the publish and is still processing it, so `npm view` can't see the version yet. The workflow's idempotency check reads `npm view`, concludes "not published", and publishes again, the write side then correctly refuses. | Nothing. The workflow treats this exact message as "already published" and continues (#1270). If you see it in a local publish, the version is on its way; wait and check `npm view <pkg>@<version>`. |
 
 ## npm's asynchronous processing
 
-A publish no longer means the version is immediately visible. npm answers with `npm notice Your package is being processed…` and surfaces it some time later — usually within a minute, but **0.10.2 took about fifty**, while 0.10.0 and 0.10.1 took about one. Nothing is wrong when this happens; the delay is npm's and there is no way to hurry it.
+A publish no longer means the version is immediately visible. npm answers with `npm notice Your package is being processed…` and surfaces it some time later, usually within a minute, but **0.10.2 took about fifty**, while 0.10.0 and 0.10.1 took about one. Nothing is wrong when this happens; the delay is npm's and there is no way to hurry it.
 
 Two consequences, both handled in `publish.yml` as of #1270:
 
-- **The idempotency check is blind during the window.** `publish_one` asks `npm view` whether the version exists; during processing it doesn't, so the workflow publishes again and npm answers `E403 … cannot publish over the previously published versions`. That 403 is agreement, not failure, and is now treated as "already published, continue". A 403 with any *other* message — a token without publish scope, a missing `--otp` — is still fatal, because the match is on npm's wording rather than on the status code.
+- **The idempotency check is blind during the window.** `publish_one` asks `npm view` whether the version exists; during processing it doesn't, so the workflow publishes again and npm answers `E403 … cannot publish over the previously published versions`. That 403 is agreement, not failure, and is now treated as "already published, continue". A 403 with any *other* message (a token without publish scope, a missing `--otp`) is still fatal, because the match is on npm's wording rather than on the status code.
 - **The smoke gate waits for visibility.** The per-package wait is ~30 minutes (15 s polls, elapsed time logged). It breaks the instant a version appears, so a normal publish still costs seconds; the budget is a ceiling for the slow case, not a delay added to the fast one. Past the window it still fails hard, and the message still says the publish itself likely succeeded and the workflow should be re-run.
 
 If a release is stranded past thirty minutes: check the version really is live (`npm view neat.is version`), then re-run the workflow. The publish step will skip everything already on the registry and the smoke will proceed.
 
 ## What ships and what doesn't
 
-**Published:** `@neat.is/types`, `@neat.is/core`, `@neat.is/mcp`, `@neat.is/claude-skill`, `neat.is`, `@neat.is/otel-node` — the six version-locked packages — plus `@neat.is/instrumentation-registry`, which ships on its own independent version line (see "Nightly channel" above).
+**Published:** `@neat.is/types`, `@neat.is/core`, `@neat.is/mcp`, `@neat.is/claude-skill`, `neat.is`, `@neat.is/otel-node` (the six version-locked packages) plus `@neat.is/instrumentation-registry`, which ships on its own independent version line (see "Nightly channel" above).
 
-**Not in the umbrella:** anything outside the `core`/`mcp`/`claude-skill` runtime deps. The `neat.is` umbrella's job is to put `neat`, `neatd`, and `neat-mcp` on PATH — nothing else.
+**Not in the umbrella:** anything outside the `core`/`mcp`/`claude-skill` runtime deps. The `neat.is` umbrella's job is to put `neat`, `neatd`, and `neat-mcp` on PATH, nothing else.
 
 ## VS Code extension (`packages/vscode`)
 
-The editor extension ships on its **own** tag, `vscode-vX.Y.Z`, independent of the npm `vX.Y.Z` train (ADR-171). It is `private` and not in the six-package lockstep — bumping it never touches the npm release, and vice-versa. The workflow is `.github/workflows/publish-vscode.yml`: it packages the `.vsix` once and pushes that single file to both Open VSX and the VS Code Marketplace.
+The editor extension ships on its **own** tag, `vscode-vX.Y.Z`, independent of the npm `vX.Y.Z` train (ADR-171). It is `private` and not in the six-package lockstep, bumping it never touches the npm release, and vice-versa. The workflow is `.github/workflows/publish-vscode.yml`: it packages the `.vsix` once and pushes that single file to both Open VSX and the VS Code Marketplace.
 
 ### One-time setup
 
-Two publisher credentials and one namespace claim. The extension's `publisher` is `neat` — claim that name on **both** registries and keep them identical.
+Two publisher credentials and one namespace claim. The extension's `publisher` is `neat`, claim that name on **both** registries and keep them identical.
 
 1. **VS Code Marketplace token → `VSCE_PAT`.**
    - Create (or reuse) an Azure DevOps organization and, under Marketplace → Publishers, create the `neat` publisher.
@@ -215,7 +215,7 @@ Two publisher credentials and one namespace claim. The extension's `publisher` i
    - Generate an access token (Settings → Access Tokens) and add it as the GitHub Actions secret `OVSX_PAT`.
    - Claim the namespace once: `npx ovsx create-namespace neat -p $OVSX_PAT`.
 
-Until both secrets exist and a `vscode-v*` tag is pushed, the workflow simply doesn't run — the same gating shape as the npm publish.
+Until both secrets exist and a `vscode-v*` tag is pushed, the workflow simply doesn't run, the same gating shape as the npm publish.
 
 ### Routine publish
 
@@ -251,6 +251,6 @@ gh release create vX.Y.Z -R neat-technologies/neat \
 
 ## When this runbook is wrong
 
-- npm changes their token UI or 2FA flow — update the "One-time setup" section.
-- Provenance attestations get added (`npm publish --provenance`) — update the workflow + setup section.
-- A successor scope or org structure replaces `@neat.is` — update everywhere, including the publish workflow's idempotency check (`npm view <pkg>@<version>`).
+- npm changes their token UI or 2FA flow, update the "One-time setup" section.
+- Provenance attestations get added (`npm publish --provenance`), update the workflow + setup section.
+- A successor scope or org structure replaces `@neat.is`, update everywhere, including the publish workflow's idempotency check (`npm view <pkg>@<version>`).

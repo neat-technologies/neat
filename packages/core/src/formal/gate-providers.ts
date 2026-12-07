@@ -16,7 +16,9 @@ function statusOf(r: ProofResult): GateStatus {
 
 function toCondition(r: ProofResult): Omit<GateProviderResult, 'name'> {
   // The detail is posted on public pull requests: node ids and counts, never source.
-  return { status: statusOf(r), detail: r.claim, evidence: r }
+  // A missing toolchain says so, so it reads apart from a claim Lean rejected.
+  const detail = r.leanUnavailable !== undefined ? `Lean toolchain unavailable: ${r.leanUnavailable}` : r.claim
+  return { status: statusOf(r), detail, evidence: r }
 }
 
 export interface FormalProviderOptions {

@@ -33,8 +33,6 @@ interface GuardState {
   deadline: number | null
   limitMs: number | null
   budgetStoppedInPhase: string | null | undefined
-  // Every phase that asked for files after the budget ran out, and so read nothing.
-  budgetCutPhases: Set<string | null>
   skipped: SkippedByGuard[]
   lastWritten: string | null
 }
@@ -46,7 +44,6 @@ const state: GuardState = {
   deadline: null,
   limitMs: null,
   budgetStoppedInPhase: undefined,
-  budgetCutPhases: new Set(),
   skipped: [],
   lastWritten: null,
 }
@@ -75,7 +72,6 @@ export function configureScanGuard(config: ScanGuardConfig): void {
   state.deadline = config.deadline ?? null
   state.limitMs = config.limitMs ?? null
   state.budgetStoppedInPhase = undefined
-  state.budgetCutPhases = new Set()
   state.skipped = []
   for (const e of entries) {
     if (e.path && !state.skipped.some((x) => x.path === e.path)) state.skipped.push({ path: e.path, reason: 'native-abort' })
@@ -170,18 +166,7 @@ export function budgetSpent(): boolean {
   if (state.deadline === null || Date.now() < state.deadline) return false
   const phase = callingPhase()
   if (state.budgetStoppedInPhase === undefined) state.budgetStoppedInPhase = phase
-  state.budgetCutPhases.add(phase)
   return true
-}
-
-/**
- * Whether the budget left a phase outside `ignored` reading nothing. A phase that can't
- * be named counts. The gate's security condition uses this with the phases the
- * security engine never reads (ADR-282 decision 3, as ruled 2026-12-01).
- */
-export function budgetCutAny(ignored: ReadonlySet<string>): boolean {
-  for (const p of state.budgetCutPhases) if (p === null || !ignored.has(p)) return true
-  return false
 }
 
 /**
