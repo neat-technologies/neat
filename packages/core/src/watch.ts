@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { readProjectIdentity } from './project-identity.js'
+import { projectIdentityAtRoot } from './project-resolve.js'
 import path from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
 import type { FastifyInstance } from 'fastify'
@@ -12,6 +12,8 @@ import { addServiceAliases } from './extract/aliases.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addImports } from './extract/imports.js'
+import { extractFromDirectory } from './extract/index.js'
+import { addDependencies } from './extract/dependencies/index.js'
 import { addDependencyImports } from './extract/dependencies/imports-to-deps.js'
 import { addDatabasesAndCompat } from './extract/databases/index.js'
 import { addConfigNodes } from './extract/configs.js'
@@ -21,6 +23,7 @@ import { addRoutes } from './extract/routes.js'
 import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
+import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
   makeSpanHandler,
@@ -38,6 +41,7 @@ import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
 import { startConnectorPolling } from './connectors/registry.js'
 import { startK8sSubstratePolling } from './connectors/kubernetes/index.js'
 import { startFlagStorePolling } from './flag-stores/index.js'
+import { startDependencyCodeLoop } from './dependency-code-loop.js'
 import {
   clearDaemonRecord,
   portFromListenAddress,
@@ -51,6 +55,7 @@ import { buildSearchIndex, searchProviderFromEnv, type SearchIndex } from './sea
 import { DEFAULT_PROJECT } from './graph.js'
 import { Projects, pathsForProject } from './projects.js'
 import { attachGraphToEventBus, emitNeatEvent } from './events.js'
+import { incidentRetry } from './incident-retry.js'
 
 export type ExtractPhase =
   | 'services'
@@ -64,6 +69,7 @@ export type ExtractPhase =
   | 'routes'
   | 'calls'
   | 'infra'
+  | 'dependencies'
 
 // Phase order mirrors extractFromDirectory (extract/index.ts). Load-bearing
 // ordering: symbols runs after files (the FileNodes it hangs SymbolNodes off
@@ -82,6 +88,7 @@ const ALL_PHASES: ExtractPhase[] = [
   'routes',
   'calls',
   'infra',
+  'dependencies',
 ]
 
 // Map a changed path to the phases that need re-running. Anything not matched
@@ -91,6 +98,9 @@ const ALL_PHASES: ExtractPhase[] = [
 // Mapping:
 //   package.json / requirements.txt / pyproject.toml → services + aliases + databases
 //     (deps drive compat; aliases pull from manifest fields)
+//   a manifest or lockfile the dependency inventory reads (package.json and the
+//     JS lockfiles, requirements.txt / pyproject.toml / uv.lock / poetry.lock,
+//     go.mod / go.sum) → dependencies
 //   .env / *.env.* / prisma / knex / ormconfig → databases + configs
 //   docker-compose / Dockerfile / *.tf / k8s yaml → infra + aliases
 //     (compose labels and Dockerfile labels feed alias discovery)
@@ -110,6 +120,21 @@ const ALL_PHASES: ExtractPhase[] = [
 //   *.yaml / *.yml that isn't compose → databases + configs (ORM yaml fallbacks)
 //   *.json / any source file → flags (ADR-242: a flag file's definitions, and a
 //     source edit can add or drop a literal that reads a flag key)
+// The manifests and lockfiles the dependency inventory resolves from
+// (extract/dependencies/index.ts). A change to one re-runs that phase.
+const DEPENDENCY_INVENTORY_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'requirements.txt',
+  'pyproject.toml',
+  'uv.lock',
+  'poetry.lock',
+  'go.mod',
+  'go.sum',
+])
+
 export function classifyChange(relPath: string): Set<ExtractPhase> {
   const phases = new Set<ExtractPhase>()
   const base = path.basename(relPath).toLowerCase()
@@ -125,6 +150,8 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
     phases.add('aliases')
     phases.add('databases')
   }
+
+  if (DEPENDENCY_INVENTORY_FILES.has(base)) phases.add('dependencies')
 
   if (
     base === '.env' ||
@@ -274,6 +301,15 @@ export async function runExtractPhases(
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }
+  // Dependency inventory (ADR-274), after infra as in extractFromDirectory. The
+  // package imports are re-matched against the DependencyNodes it just wrote: a
+  // version bump mints a new node, and the imports of that package move to it.
+  if (phases.has('dependencies')) {
+    const r = await addDependencies(graph, services, scanPath)
+    nodesAdded += r.nodesAdded
+    edgesAdded += r.edgesAdded
+    edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+  }
   const frontiersPromoted = promoteFrontierNodes(graph)
 
   return {
@@ -284,12 +320,6 @@ export async function runExtractPhases(
     durationMs: Date.now() - started,
   }
 }
-
-// The canonical dashboard port recorded in daemon.json. `neat watch` binds no
-// dashboard of its own, but the DaemonRecord shape requires a web port; only
-// ports.otlp is load-bearing for the OBSERVED endpoint resolution this record
-// exists to serve. Mirrors DEFAULT_WEB_PORT in web-spawn.ts.
-const DEFAULT_WATCH_WEB_PORT = 6328
 
 export interface WatchOptions {
   scanPath: string
@@ -463,34 +493,20 @@ export async function startWatch(
     }
   }
 
-  // The post-extract trigger fires from extractFromDirectory via opts.
-  // For the initial extract here we run it inline so violations land on
-  // startup before the receiver opens. Subsequent watch-driven re-extract
-  // passes go through runExtractPhases which doesn't take the hook directly
-  // — we run it after each flush() instead.
-  const initial = await runExtractPhases(
-    graph,
-    opts.scanPath,
-    new Set(ALL_PHASES),
-    projectName,
-  )
+  // The initial pass is the full pipeline, the one `neat init` and the daemon
+  // run, so a watch daemon's graph holds every layer they build, the dependency
+  // inventory among them (#1725). It writes the coverage sidecar /health reads,
+  // emits extraction-complete, and fires the policy trigger, so violations land
+  // on startup before the receiver opens. Watch-driven re-extracts go through
+  // runExtractPhases, which re-runs only the phases a changed path maps to.
+  const initial = await extractFromDirectory(graph, opts.scanPath, {
+    project: projectName,
+    errorsPath: opts.errorsPath,
+    onPolicyTrigger,
+  })
   console.log(
     `extract: ${initial.nodesAdded} new nodes, ${initial.edgesAdded} new edges (graph total ${graph.order}/${graph.size})`,
   )
-  // extraction-complete for the initial pass (ADR-051). runExtractPhases
-  // doesn't emit on its own — the event lives at the watch / orchestrator
-  // boundary so the daemon can swap in its own emission shape.
-  emitNeatEvent({
-    type: 'extraction-complete',
-    project: projectName,
-    payload: {
-      project: projectName,
-      fileCount: 0,
-      nodesAdded: initial.nodesAdded,
-      edgesAdded: initial.edgesAdded,
-    },
-  })
-  await onPolicyTrigger(graph)
 
   const stopPersist = startPersistLoop(graph, opts.outPath)
   const stopStaleness = startStalenessLoop(graph, {
@@ -545,6 +561,9 @@ export async function startWatch(
     onSkip: (skipped, reason) =>
       console.warn(`neat watch: flag store "${skipped.id}" skipped for project "${projectName}" — ${reason}`),
   })
+
+  // The dependency-code loop (ADR-274), same as the daemon slot.
+  const stopDependencyCode = startDependencyCodeLoop({ project: projectName, graph, projectDir: opts.scanPath })
 
   // ADR-073 §3/§4 + issue #341 — `neat watch` follows the same bind discipline
   // as the daemon: an explicit host wins; otherwise loopback-only without a
@@ -621,7 +640,7 @@ export async function startWatch(
   // against a watch bound to a non-default (or stepped) OTLP port would fall
   // back to `:4318` and dark OBSERVED without this record.
   const boundRestPort = portFromListenAddress(restAddress, port)
-  const projectIdentity = await readProjectIdentity(opts.scanPath).catch(() => undefined)
+  const projectIdentity = await projectIdentityAtRoot(opts.scanPath)
   const daemonRecord: DaemonRecord = {
     project: projectName,
     ...(projectIdentity ? { projectId: projectIdentity.projectId } : {}),
@@ -631,9 +650,6 @@ export async function startWatch(
     ports: {
       rest: boundRestPort,
       otlp: boundOtelPort,
-      // watch serves no dashboard of its own; record the canonical web port so
-      // the record shape is valid. Only ports.otlp is load-bearing here.
-      web: DEFAULT_WATCH_WEB_PORT,
     },
     startedAt: new Date().toISOString(),
     neatVersion: resolveNeatVersion(),
@@ -691,9 +707,16 @@ export async function startWatch(
       // idempotent re-extract recreates only the edges that still apply.
       // Without this, edges from deleted code would survive forever
       // (docs/contracts/static-extraction.md §Ghost-edge cleanup).
+      const drops = countGraphDrops(graph)
       let retired = 0
-      for (const p of paths) retired += retireEdgesByFile(graph, p)
-      const result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      let result: Awaited<ReturnType<typeof runExtractPhases>>
+      try {
+        for (const p of paths) retired += retireEdgesByFile(graph, p)
+        result = await runExtractPhases(graph, opts.scanPath, phases, projectName)
+      } finally {
+        drops.stop()
+      }
+      const removed = drops.stop()
       console.log(
         `[watch] re-extract phases=${result.phases.join(',')} retired=${retired} +${result.nodesAdded}n/+${result.edgesAdded}e in ${result.durationMs}ms`,
       )
@@ -708,6 +731,8 @@ export async function startWatch(
           fileCount: paths.size,
           nodesAdded: result.nodesAdded,
           edgesAdded: result.edgesAdded,
+          nodesRemoved: removed.nodesRemoved,
+          edgesRemoved: removed.edgesRemoved,
         },
       })
       if (searchIndex) {
@@ -794,12 +819,15 @@ export async function startWatch(
     stopConnectors()
     stopK8sSubstrate()
     stopFlagStores()
+    stopDependencyCode()
     stopStaleness()
     stopPersist()
     detachEventBus()
     await api.close()
     await otelHttp.close()
     if (grpcReceiver) await grpcReceiver.stop()
+    // Incidents still held for retry can't outlive the process: log them as lost (#1678).
+    incidentRetry.shutdown()
     // Reconcile the self-description on shutdown (project-daemon §2) so a
     // stopped watch never leaves a `running` record pointing an app at a
     // receiver nothing is listening on.

@@ -17,6 +17,7 @@ import type { NeatGraph } from '../graph.js'
 import { DEFAULT_PROJECT } from '../graph.js'
 import { promoteFrontierNodes } from '../ingest.js'
 import { ensureCompatLoaded } from '../compat.js'
+import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
 import { addServiceNodes, discoverServices } from './services.js'
 import { addServiceAliases } from './aliases.js'
@@ -59,6 +60,7 @@ import {
 import path from 'node:path'
 import { retireExtractedEdgesByMissingFile } from './retire.js'
 import { setExtractionSource } from './calls/shared.js'
+import { declaringGraph } from './declare.js'
 import {
   beginSourceExtraction,
   finishSourceExtraction,
@@ -126,6 +128,12 @@ export interface ExtractOptions {
   // scratch graph that belongs to no project (pr-verdict.ts) turns it off, so
   // subscribers don't see a completed extraction for a project that didn't have one.
   announce?: boolean
+  // What the pass extracts. 'full' (the default) runs every phase. 'security'
+  // runs only what the security engine reads (security-card.md): services, files,
+  // symbols, imports, symbol edges, dependencies and dependency imports. It skips
+  // routes, call edges, data axes, configs, infra and the rest, which a security
+  // scan never consults and which are most of a large repo's parsing (#1822).
+  scope?: 'full' | 'security'
 }
 
 // Extraction passes run one at a time, process-wide. A pass's working state is
@@ -162,11 +170,35 @@ export function extractFromDirectory(
   return pass
 }
 
+// What a skipped phase contributes to the pass's counts.
+const SKIPPED = { nodesAdded: 0, edgesAdded: 0 } as const
+
 async function runExtractionPass(
-  graph: NeatGraph,
+  liveGraph: NeatGraph,
   scanPath: string,
   opts: ExtractOptions,
 ): Promise<ExtractResult> {
+  // What this pass removes, for extraction-complete. Counted on the live graph,
+  // where every write lands, and always detached, even when the pass throws.
+  const drops = countGraphDrops(liveGraph)
+  try {
+    return await runCountedExtractionPass(liveGraph, scanPath, opts, drops)
+  } finally {
+    drops.stop()
+  }
+}
+
+async function runCountedExtractionPass(
+  liveGraph: NeatGraph,
+  scanPath: string,
+  opts: ExtractOptions,
+  drops: DropCounter,
+): Promise<ExtractResult> {
+  // Every producer writes through the pass's declaring handle, so whatever it
+  // declares is stamped with this pass's source before the sweep reads it
+  // (#1698 slice zero, #1729). Concurrent ingest writes the live graph directly.
+  const declaring = declaringGraph(liveGraph, opts.source)
+  const graph = declaring.graph
   await ensureCompatLoaded()
   // Clear any stale entries from a prior pass (the producer-side sink is
   // process-local). Per ADR-065, every pass collects its own errors; we drain
@@ -178,6 +210,8 @@ async function runExtractionPass(
   // later pass that names no source can't inherit this one's (ADR-233).
   setExtractionSource(opts.source)
 
+  // A security-scoped pass skips the phases the security engine never reads (#1822).
+  const securityOnly = opts.scope === 'security'
   const services = await discoverServices(scanPath)
 
   const phase1Nodes = addServiceNodes(graph, services)
@@ -204,38 +238,38 @@ async function runExtractionPass(
   // ServerActionNode per exported `"use server"` function (owned by its file via
   // CONTAINS) and a `file ──CALLS──▶ action` edge on any client reference. Gated
   // on the `next` dependency; a no-op for every other service.
-  const actionPhase = await addServerActions(graph, services)
-  const phase2 = await addDatabasesAndCompat(graph, services, scanPath)
-  const phase3 = await addConfigNodes(graph, services, scanPath)
+  const actionPhase = securityOnly ? SKIPPED : await addServerActions(graph, services)
+  const phase2 = securityOnly ? SKIPPED : await addDatabasesAndCompat(graph, services, scanPath)
+  const phase3 = securityOnly ? SKIPPED : await addConfigNodes(graph, services, scanPath)
   // Flag grain (ADR-242): the committed flag definitions and the code that reads
   // each key, onto one flag-store node per provider.
-  const flagPhase = await addFlagStores(graph, services, scanPath)
+  const flagPhase = securityOnly ? SKIPPED : await addFlagStores(graph, services, scanPath)
   // Route extraction (ADR-119) runs before calls so the RouteNodes exist when
   // addCallEdges' cross-service matcher (route-match.ts) looks them up.
-  const routePhase = await addRoutes(graph, services)
+  const routePhase = securityOnly ? SKIPPED : await addRoutes(graph, services)
   // Spring MVC routes (Java), the same RouteNode shape from annotations; before
   // calls for the same reason.
-  const javaRoutePhase = await addJavaRoutes(graph, services)
+  const javaRoutePhase = securityOnly ? SKIPPED : await addJavaRoutes(graph, services)
   // Tornado's literal handler table (Python), same RouteNode shape.
-  const tornadoRoutePhase = await addTornadoRoutes(graph, services)
+  const tornadoRoutePhase = securityOnly ? SKIPPED : await addTornadoRoutes(graph, services)
   // Spring Cloud Gateway's routing table (config as a source): gateway routes and
   // the config file's CALLS to each routed service.
-  const gatewayPhase = await addGatewayRoutes(graph, services)
+  const gatewayPhase = securityOnly ? SKIPPED : await addGatewayRoutes(graph, services)
   // gRPC `.proto` service/method extraction (ADR-123). Independent of the call
   // phase — it reads the proto contract surface, not JS/TS call sites — and mints
   // the same method nodes an OBSERVED gRPC span lands on, so declared and observed
   // methods fuse.
-  const grpcPhase = await addGrpcMethods(graph, services, scanPath)
-  const phase4 = await addCallEdges(graph, services)
+  const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
+  const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
   // RouteNode it names.
-  const javaCallPhase = await addJavaCallEdges(graph, services)
+  const javaCallPhase = securityOnly ? SKIPPED : await addJavaCallEdges(graph, services)
   // Foreign-key table→table edges (ADR-161). Runs after addCallEdges so the
   // column/table read has already minted both endpoints' `infra:sql-table:<name>`
   // InfraNodes; it mints the `child ──REFERENCES──▶ parent` edges the data-axis
   // traversal walks. The data-axis sibling of symbol-edges (ADR-158 §3).
-  const tableEdges = await addTableEdges(graph, services)
-  const phase5 = await addInfra(graph, scanPath, services)
+  const tableEdges = securityOnly ? SKIPPED : await addTableEdges(graph, services)
+  const phase5 = securityOnly ? SKIPPED : await addInfra(graph, scanPath, services)
   // Zod declared shapes (ADR-170). A standalone, self-contained phase (it reads
   // its own files, gated per service on the `zod` dep) minting an
   // `infra:zod-schema:<name>` InfraNode + EXTRACTED columns per top-level
@@ -243,7 +277,7 @@ async function runExtractionPass(
   // reads nor mutates their nodes — so order is not load-bearing; it runs here,
   // after infra, before the ghost-retire sweep so its file-relative edges are
   // dropped like any other producer's when their source disappears.
-  const zodPhase = await addZodShapes(graph, services)
+  const zodPhase = securityOnly ? SKIPPED : await addZodShapes(graph, services)
   // Dependency inventory (ADR-274): each service's lockfile becomes DependencyNodes
   // and service→dep DEPENDS_ON edges. Self-contained: it reads only lockfiles and
   // manifests, and every first-party query skips the layer it builds.
@@ -257,7 +291,7 @@ async function runExtractionPass(
   // (ADR-167) mints in the calls phase, so it must run after addCallEdges. It
   // adds no nodes or edges (it only enriches existing nodes), and is inert until
   // firestore-collection nodes exist.
-  const firestoreRulesPhase = await addFirestoreRules(graph, services)
+  const firestoreRulesPhase = securityOnly ? SKIPPED : await addFirestoreRules(graph, services)
   // #140 — drop EXTRACTED edges whose evidence.file no longer exists on disk.
   // Catches the deleted-file ghost case for the full-pass entry point
   // (init / daemon bootstrap). The edited-file case is handled per-mtime by
@@ -272,21 +306,22 @@ async function runExtractionPass(
   // synced, a checkout that isn't mounted yet — says nothing about the files a
   // loaded snapshot describes, and sweeping against it would empty the graph's
   // whole EXTRACTED layer.
+  declaring.finish()
   const ghostsRetired =
     services.length === 0
       ? 0
       : retireExtractedEdgesByMissingFile(
-          graph,
+          liveGraph,
           scanPath,
           services.map((s) => s.dir),
           opts.source,
         )
-  const frontiersPromoted = promoteFrontierNodes(graph)
+  const frontiersPromoted = promoteFrontierNodes(liveGraph)
 
   // Post-extract policy trigger (ADR-043). Fires after frontier promotion so
   // policies see the post-pass graph (including any FRONTIER → OBSERVED edge
   // upgrades that just landed).
-  if (opts.onPolicyTrigger) await opts.onPolicyTrigger(graph)
+  if (opts.onPolicyTrigger) await opts.onPolicyTrigger(liveGraph)
 
   // ADR-065 — drain the per-file extraction errors collected during the pass.
   // If a sidecar path was supplied, append the entries; otherwise return them
@@ -404,6 +439,7 @@ async function runExtractionPass(
   // extraction-complete (ADR-051). fileCount is the number of services
   // discovered — the closest proxy we have for "how much source did this
   // pass touch" without a per-phase file accountant.
+  const removed = drops.stop()
   if (opts.announce !== false) emitNeatEvent({
     type: 'extraction-complete',
     project: opts.project ?? DEFAULT_PROJECT,
@@ -412,6 +448,8 @@ async function runExtractionPass(
       fileCount: services.length,
       nodesAdded: result.nodesAdded,
       edgesAdded: result.edgesAdded,
+      nodesRemoved: removed.nodesRemoved,
+      edgesRemoved: removed.edgesRemoved,
     },
   })
 

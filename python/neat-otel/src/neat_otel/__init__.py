@@ -48,7 +48,9 @@ _NEAT_HANDLER_PATCHED = False
 
 
 if _NEAT_OTEL:
-    _NEAT_SELF = os.path.abspath(__file__)
+    # NEAT's own package directory: a frame in any of its modules is never the
+    # app's call site, even in an editable install outside site-packages.
+    _NEAT_PKG_DIR = os.path.dirname(os.path.abspath(__file__))
     _NEAT_PREFIXES = tuple(
         os.path.abspath(p) + os.sep
         for p in {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
@@ -61,7 +63,7 @@ if _NEAT_OTEL:
         if filename.startswith("<") and filename.endswith(">"):
             return False
         abs_name = os.path.abspath(filename)
-        if abs_name == _NEAT_SELF:
+        if os.path.dirname(abs_name) == _NEAT_PKG_DIR:
             return False
         parts = abs_name.split(os.sep)
         if "opentelemetry" in parts or "site-packages" in parts:
@@ -190,39 +192,21 @@ if _NEAT_OTEL:
             return True
         except Exception:
             return False
-    def _neat_stamp_server(filepath: str, lineno: int, name: str) -> None:
-        """Stamp the active SERVER span with a handler's own code location.
 
-        The CLIENT/PRODUCER stack walk can't reach the inbound handler: the
-        framework opens the SERVER span in ASGI/WSGI middleware before the
-        handler runs, so there is no application frame on the stack yet. The
-        handler-entry wrap calls this once the handler is actually running, when
-        that span is the current one.
-        """
-        try:
-            span = _neat_trace.get_current_span()
-            if getattr(span, "kind", None) is not _NeatSpanKind.SERVER:
-                return
-            if not span.is_recording():
-                return
-            span.set_attribute("code.file.path", filepath)
-            span.set_attribute("code.line.number", lineno)
-            span.set_attribute("code.function.name", name)
-        except Exception:
-            pass  # never break the host application
-
-    def _neat_endpoint_location(endpoint):
-        try:
-            import inspect
-
-            fn = inspect.unwrap(endpoint)
-            code = getattr(fn, "__code__", None)
-            if code is None:
-                return None
-            name = getattr(endpoint, "__name__", None) or code.co_name
-            return (os.path.abspath(code.co_filename), code.co_firstlineno, name)
-        except Exception:
-            return None
+    # Handler-entry patches that live in their own modules. Re-exported so
+    # ``neat_otel.<name>`` resolves as it always has.
+    from ._handler import _neat_endpoint_location, _neat_stamp_server
+    from ._django import _neat_django_location, _neat_patch_django, _neat_wrap_django_view
+    from ._celery import (
+        _neat_celery_after_publish,
+        _neat_celery_before_publish,
+        _neat_celery_messaging,
+        _neat_celery_postrun,
+        _neat_celery_prerun,
+        _neat_celery_publish_span,
+        _neat_celery_task_location,
+        _neat_patch_celery,
+    )
 
     def _neat_wrap_endpoint(endpoint):
         """Wrap a route handler so it stamps the SERVER span when it runs.
@@ -294,11 +278,13 @@ if _NEAT_OTEL:
         Flask.add_url_rule = add_url_rule
 
     def _neat_install_handler_entry() -> None:
-        """Patch FastAPI/Flask route registration so a handler stamps its own
+        """Patch FastAPI/Flask/Django route registration so a handler stamps its own
         SERVER span. Patched once, on the classes, before the app module is
         imported under ``opentelemetry-instrument`` — so routes defined later are
         covered. Each framework is independent and guarded; a missing one is a
-        silent skip. Django is a follow-up.
+        silent skip. Django is patched where a URL pattern takes its view
+        (``URLPattern``), which ``path()``, ``re_path()`` and DRF routers all
+        build.
         """
         global _NEAT_HANDLER_PATCHED
         if _NEAT_HANDLER_PATCHED:
@@ -306,6 +292,8 @@ if _NEAT_OTEL:
         _NEAT_HANDLER_PATCHED = True
         _neat_patch_fastapi()
         _neat_patch_flask()
+        _neat_patch_django()
+        _neat_patch_celery()
 
     def register() -> bool:
         """Add the call-site processor to the active tracer provider, once, and

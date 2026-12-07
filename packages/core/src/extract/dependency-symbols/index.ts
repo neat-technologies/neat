@@ -8,10 +8,17 @@ import { dependencySymbolEdges, dependencySymbolGraph } from './extract.js'
 import { locateInstalledSource } from './locate.js'
 import { PackageExports } from './exports.js'
 import { writeCallsIntoPackages, type PackageScope } from './calls-into.js'
+import { optionParamIndexAt } from './call-options.js'
+import { symbolEdgeParserFor } from '../symbol-edges.js'
+import { parseSource } from '../symbols.js'
+import { pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
+import { goModuleScope, type GoModuleScope } from './go-calls-into.js'
+import { GO_STDLIB } from '../dependencies/go-mod.js'
 
 export { dependencySymbolEdges, dependencySymbolGraph, resolveInPackage, type DependencyRef } from './extract.js'
 export { DEFAULT_EXPORT, PackageExports, moduleExports, packageEntry, type ExportTarget } from './exports.js'
 export { writeCallsIntoPackages, callsIntoPackages, collectPackageBindings, type PackageScope } from './calls-into.js'
+export { pythonCallsIntoPackages, pythonPackageScope, type PythonPackageScope } from './python-calls-into.js'
 export {
   findPythonDistribution,
   locateInstalledSource,
@@ -50,16 +57,29 @@ export async function extractDependencyCode(
   scanPath: string,
   dependencyIds: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
+  // Stdlib functions the matched Go advisories name, `crypto/x509.ParseCertificate`
+  // (ADR-290 decision 6). Only calls to these get an edge.
+  goStdlibCallees: ReadonlySet<string> = new Set(),
 ): Promise<DependencySymbolsResult> {
   const result: DependencySymbolsResult = { nodesAdded: 0, nodesRemoved: 0, edgesAdded: 0, edgesRemoved: 0, notLocated: [] }
   // npm packages whose code is now in the graph, for the first-party calls into them.
   const scopes = new Map<string, PackageScope>()
+  // PyPI packages, keyed by import root (yaml -> PyYAML), for the same.
+  const pyScopes = new Map<string, PythonPackageScope>()
+  // Go modules, keyed by module path, for the same (ADR-290).
+  const goScopes = new Map<string, GoModuleScope>()
+  let goStdlibId: string | null = null
   const dirOf = new Map(services.map((s) => [s.node.id, s.dir]))
 
   for (const depId of [...new Set(dependencyIds)].sort()) {
     if (!graph.hasNode(depId)) continue
     const dep = graph.getNodeAttributes(depId) as DependencyNode
     if (dep.type !== NodeType.DependencyNode) continue
+    // The Go stdlib's source is never loaded: calls into it are resolved below.
+    if (dep.ecosystem === 'Go' && dep.name === GO_STDLIB) {
+      goStdlibId = depId
+      continue
+    }
 
     // Search from every service that depends on this version.
     const searchFrom: string[] = []
@@ -135,17 +155,70 @@ export async function extractDependencyCode(
     }
     if (dep.ecosystem === 'npm') {
       const kinds = new Map(built.nodes.map((n) => [n.id, n.kind]))
+      const byId = new Map(built.nodes.map((n) => [n.id, n]))
+      const files = located.files
+      const roots = new Map<string, ReturnType<typeof parseSource>['rootNode'] | null>()
+      const optionsIndex = new Map<string, number | null>()
       scopes.set(dep.name, {
         dep,
-        exports: new PackageExports(located.manifest as never, located.files),
+        exports: new PackageExports(located.manifest as never, files),
         kindOf: (sid) => kinds.get(sid) ?? null,
+        // Read on demand, only for the symbols first-party code calls (ADR-292).
+        optionsParamOf: (sid) => {
+          if (optionsIndex.has(sid)) return optionsIndex.get(sid)!
+          let at: number | null = null
+          const node = byId.get(sid)
+          const rel = node?.relPath
+          if (node && rel && files.has(rel)) {
+            if (!roots.has(rel)) {
+              const parser = symbolEdgeParserFor(path.extname(rel))
+              let root = null
+              try {
+                root = parser ? parseSource(parser, files.get(rel)!).rootNode : null
+              } catch {
+                root = null
+              }
+              roots.set(rel, root)
+            }
+            const root = roots.get(rel)
+            if (root) at = optionParamIndexAt(root, node.span.startLine)
+          }
+          optionsIndex.set(sid, at)
+          return at
+        },
       })
+    } else if (dep.ecosystem === 'PyPI') {
+      const { scope, topLevels } = pythonPackageScope(dep, built.nodes, located.files)
+      for (const top of topLevels) pyScopes.set(top, scope)
+    } else if (dep.ecosystem === 'Go') {
+      goScopes.set(dep.name, goModuleScope(dep, located.files))
     }
   }
 
   // First-party code calling into those packages' exports.
-  const into = await writeCallsIntoPackages(graph, services, scopes)
+  const into = await writeCallsIntoPackages(
+    graph,
+    services,
+    scopes,
+    pyScopes,
+    goScopes,
+    goStdlibId ? { depId: goStdlibId, callees: goStdlibCallees } : null,
+  )
   result.edgesAdded += into.edgesAdded
   result.edgesRemoved += into.edgesRemoved
   return result
+}
+
+/**
+ * Remove a dependency version's extracted code: its SymbolNodes, and with them
+ * every edge into or out of them (its CONTAINS and CALLS, and first-party calls
+ * into it). The DependencyNode stays; only the code goes. For a version that no
+ * longer matches an advisory, since code is extracted only for matched versions
+ * (dependency-inventory.md §5). Returns the number of symbols removed.
+ */
+export function dropDependencyCode(graph: NeatGraph, depId: string): number {
+  if (!graph.hasNode(depId)) return 0
+  const symbols = graph.outNeighbors(depId).filter(isDependencySymbolId)
+  for (const id of symbols) graph.dropNode(id)
+  return symbols.length
 }

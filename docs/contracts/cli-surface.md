@@ -9,6 +9,8 @@ governs:
   - "packages/core/src/editors-cli.ts"
   - "packages/core/src/doctor-cli.ts"
   - "packages/core/src/welcome.ts"
+  - "packages/claude-skill/hooks/neat-ship-gate.mjs"
+  - "packages/core/test/hook-ship-gate.test.ts"
 adr: [ADR-050, ADR-039, ADR-026, ADR-060, ADR-102, ADR-130, ADR-132, ADR-159, ADR-162, ADR-163, ADR-164, ADR-172, ADR-176, ADR-198, ADR-261]
 enforcement: [lint, review]
 ---
@@ -46,7 +48,18 @@ neat ask "<question>"                                 ← ask
 
 ## `neat claude <install|uninstall|print>` — the always-on query-first directive (ADR-198)
 
-A config command family (alongside `neat hooks` / `neat codex`), **not** a query verb, so it stays off the locked allowlist above and parses its own argv. `install` writes a `## neat` section carrying the query-first directive into the project's local `CLAUDE.md` (which loads every session, so the directive is always in front of the agent with no manual trigger); `uninstall` removes it; `print` emits the block for a manual paste. The write is **idempotent**: `install` appends the section or replaces the one already there — never a duplicate — preserving the user's own content around it, and a re-run writes byte-identical bytes. The target file is overridable via `NEAT_CLAUDE_MD` so tests never touch a real one. This complements `neat skill` (which wires the MCP server) and `neat hooks` (the Claude-Code search-nudge): `neat claude` is the always-on directive that steers the agent to `neat ask` before Read/Grep/Bash.
+A config command family (alongside `neat hooks` / `neat codex`), **not** a query verb, so it stays off the locked allowlist above and parses its own argv. `install` writes a `## neat` section carrying the query-first directive into the project's local `CLAUDE.md` (which loads every session, so the directive is always in front of the agent with no manual trigger); `uninstall` removes it; `print` emits the block for a manual paste. The write is **idempotent**: `install` appends the section or replaces the one already there — never a duplicate — preserving the user's own content around it, and a re-run writes byte-identical bytes. The target file is overridable via `NEAT_CLAUDE_MD` so tests never touch a real one. `neat claude` installs the directive on its own, for an agent that wants it without the MCP server or the hook; `neat skill --apply` installs the same directive alongside the server and the hook by default (below).
+
+## `neat skill [--apply [--block-ship] | --mcp-only | --print-config]`: wire NEAT into Claude Code (ADR-145, ADR-259)
+
+A config command family alongside `neat claude` / `neat hooks`, **not** a query verb, so it stays off the locked allowlist above and parses its own argv. It is the one-step install. `--apply` writes all four legs of the Claude Code integration, each idempotent and each merging into the user's own files without overwriting them:
+
+1. `mcpServers.neat` in `~/.claude.json` (the MCP server, at the daemon address this directory resolves to per [`client-profiles.md`](./client-profiles.md) ADR-259),
+2. the `## neat` graph-first directive in the project's `CLAUDE.md` (the same section `neat claude install` writes, ADR-198), and
+3. the PreToolUse search-nudge hook in `~/.claude/settings.json`, with its script and guidance under `~/.neat/` (the same hook `neat hooks --apply` installs), and
+4. the PreToolUse ship-gate hook in `~/.claude/settings.json` (matcher `Bash`, a 600-second timeout), with its script and the path of the `neat` CLI that installed it under `~/.neat/hooks/`.
+
+The directive and the hook are installed **by default** so the push to the graph does not depend on a second command (the ruling behind #1705). The hook is a **nudge, never a gate**: `neat skill --apply` never installs the hard-gate mode; that stays opt-in behind `neat hooks --apply --gate`. **`--mcp-only`** (with `--apply`) writes only leg 1, for a user who wants the server without the directive or the hook. **`--print-config`** prints the MCP JSON snippet and writes nothing. With no flag, `neat skill` is **plan-only**: it prints the three targets it would write and changes nothing, matching the `neat init` plan-by-default discipline (ADR-046). A re-run of `--apply` is byte-stable on the directive and refreshes its own hook entry in place rather than duplicating it. The writers behind each leg (`applyDirective`, `applyHooks`) are shared with `neat claude` and `neat hooks`, so the three commands can never diverge on what they write. All three target files are overridable (`NEAT_CLAUDE_CONFIG`, `NEAT_CLAUDE_MD`, `NEAT_CLAUDE_SETTINGS`) so tests never touch a real one.
 
 ## Naming convention
 
@@ -119,7 +132,7 @@ It resolves the daemon exactly like a query verb (profile / `NEAT_CORE_URL` → 
 - a freshly-tripped **policy violation** (`⚠ policy [<severity>] <policyName> — <message>  (<subject>)`, read from `GET /policies/violations` on a `policy-violation` trigger). This is the soft-guardrail "before you edit" fact (ADR-108) made ambient — deduped on the violation's deterministic id (ADR-043), read authoritatively from the query rather than the event payload;
 - a fresh **incident** (`✖ incident [<kind>] …`, and the full work-order card under `--json`, read from `GET /graph/incident-card/:nodeId` on the `incident` trigger). The push side of the pull `get_incident_card` tool: an agent wired to `neat monitor --json` wakes on every production failure with the composed card — root cause and its per-hop-stamped chain, blast radius, governing policies, node divergence, recovered locus — deduped on the incident id (ADR-221).
 
-A seen-set keeps each fact to one line, so the stream stays **silent when nothing is new**. It never fabricates — only facts the graph already computed reach stdout — and an unreachable daemon means a clean exit (code 0) with no output and no stack trace, so the plugin's `monitors/` mechanism reads nothing and the agent hears nothing. `--json` emits one JSON object per line for non-Claude consumers; stdout carries facts, stderr carries diagnostics, never mixed. The SSE taxonomy grew once — to nine types — when ADR-221 added `incident`, the one append-only fact the bus must push rather than recompute; divergence and policy stay computed queries the monitor reads, not persisted events. The monitor's one new REST dependency is the composed incident-card route (`GET /graph/incident-card/:nodeId`, ADR-221); it remains a read-only REST client alongside the existing divergence and policy endpoints. Observed-only symbols (ADR-158 §5) are held back until a query surfaces them — the divergence detector excludes symbol-grained buckets by design, so there is no computed set for the monitor to render yet.
+A seen-set keeps each fact to one line, so the stream stays **silent when nothing is new**. It never fabricates — only facts the graph already computed reach stdout — and an unreachable daemon means a clean exit (code 0) with no output and no stack trace, so the plugin's `monitors/` mechanism reads nothing and the agent hears nothing. `--json` emits one JSON object per line for non-Claude consumers; stdout carries facts, stderr carries diagnostics, never mixed. The SSE taxonomy grew twice: to nine types when ADR-221 added `incident`, the one append-only fact the bus must push rather than recompute, and to ten when ADR-279 added `finding`; divergence and policy stay computed queries the monitor reads, not persisted events. The monitor's one new REST dependency is the composed incident-card route (`GET /graph/incident-card/:nodeId`, ADR-221); it remains a read-only REST client alongside the existing divergence and policy endpoints. Observed-only symbols (ADR-158 §5) are held back until a query surfaces them — the divergence detector excludes symbol-grained buckets by design, so there is no computed set for the monitor to render yet.
 
 ## `neat doctor` — the setup preflight
 
@@ -141,7 +154,7 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 `NEAT_LEGACY_ROUTING=1` keeps the pre-ADR-273 probe (env pin → the directory's recorded REST port → loopback), as for every command (§7 of the identity contract).
 
-The dashboard/web-port probe and an index-readiness line are held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
+An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
 
 ## `neat up` — start or recover this project's daemon
 
@@ -238,7 +251,7 @@ In **every other case** the pre-existing behaviour is unchanged: a non-interacti
 
 The menu itself is dependency-injected (the login fn, the orchestrator fn, an output sink, a line reader, a **key reader**, and the cursor move the repaint uses), matching the `neat login` testing seam, so the whole flow — the arrow menu included — is unit-tested without a real TTY, login round-trip, or orchestration. The gate's registry read and snapshot check are injected the same way. No new runtime dependency: the line reader is `node:readline/promises`, keys come from `node`'s own raw mode, and the wordmark is hand-written block glyphs.
 
-**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** auto-open one — the local dashboard is opt-in via `--open`. Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost and the step-5 opt-in are specified in [`one-command-cli.md`](./one-command-cli.md) §1.
+**The bare-`neat` orchestrator is CLI-first.** When the orchestrator runs (a returning user, or the self-hosted branch above), its end-of-run summary leads with how to read the graph **locally**: query it from the operator's coding agent over the MCP server (`neat skill --apply`), or straight from this CLI (`neat ask …`). It does **not** advertise a local web-dashboard URL, and the run does **not** open one: the local dashboard was removed (ADR-289). Local NEAT is CLI-first, and a visual dashboard is the **hosted** experience, surfaced as a single `neat login` pointer. The summary's closing signpost is specified in [`one-command-cli.md`](./one-command-cli.md) §1.
 
 ## `neat codex` — install NEAT into the OpenAI Codex CLI (ADR-163)
 
@@ -250,6 +263,17 @@ Plan by default: with no flag it prints what it would change and writes nothing;
 - Writes NEAT's agent-agnostic graph-first block (`packages/claude-skill/GRAPH_FIRST.md`, verbatim — the same one `neat hooks --print-guide` emits) into `AGENTS.md` at the project root, delimited by stable `<!-- neat:graph-first -->` … `<!-- /neat:graph-first -->` markers so a re-run replaces only NEAT's block and leaves the user's own instructions intact.
 
 Codex has no equivalent of the Claude Code PreToolUse hook, so the search-nudge is not part of this command; the guidance block is how a Codex agent learns to reach for the graph first. `--print-config` / `--print-guide` print the two artifacts for a manual install.
+
+### The ship gate (`neat skill --apply`)
+
+The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local command, a GitHub check and an agent hook). When the agent runs a Bash command that contains `git push` or `gh pr merge`, the hook runs `neat gate --json` in the agent's working directory. That is the fork point against the working tree, as the `neat gate` section defines it.
+
+- **A pass** gets a one-line note that the gate passed, and the command runs.
+- **Anything else, including a gate that could not run or gave no readable verdict** (fail-closed), gets the default: a nudge, and a strong one (Deniz, 2026-11-29: "for hook default YES and REALLY STRONG"). The note leads with `NEAT GATE DID NOT PASS. Do not push this change.` (or `merge`, or `COULD NOT RUN`). It lists each condition that is not passing (`not run` for `unknown`) with its detail, tells the agent to ship only when `neat gate` says passed, and names the opt-in that turns the nudge into a block. The command still runs.
+- **Block (opt-in).** `neat skill --apply --block-ship` writes `~/.neat/hooks/ship-block-enabled`, and the same note then denies the push or merge. A plain `--apply` removes the flag. `NEAT_SHIP_BLOCK=1` or `0` overrides it at run time, and `NEAT_SHIP_GATE=0` turns the hook off.
+- **A refuted stated condition** (from the #1885 code PR) is spelled out under the failing list: the condition as stated, its witness (the path, the missing edge, or the new edges or nodes, with file and line), and what to change ([`formal-proofs.md`](./formal-proofs.md) section 6). The witness is read from the run's `proofs` evidence.
+- **Which `neat`.** `NEAT_GATE_CLI` first, then the CLI path `neat skill --apply` recorded in `~/.neat/hooks/ship-gate.json`, then `neat` on PATH.
+- Silent on every other command and tool. The hook only reads: the gate it runs writes nothing.
 
 ### The search hook (`neat hooks`, the plugin)
 
@@ -265,6 +289,7 @@ The PreToolUse hook (`neat-search-nudge.mjs`, matcher `Grep|Glob|Bash|mcp__neat_
 - **Nudge (default otherwise).** The graph-first note, which always lets the call run.
 - **Debug-loud** (opt-in, `NEAT_SEARCH_DEBUG_LOUD=1`, `=block`, or `~/.neat/hooks/debug-loud`): a text search after an incident or root-cause query gets the stay-in-the-graph note.
 - **Gate** (opt-in, `neat hooks --apply --gate` or `NEAT_SEARCH_GATE=1`): denies a text search until the graph has been consulted. Ops probes are never gated.
+- **Nudge once** (opt-in, #1610; `NEAT_SEARCH_NUDGE_ONCE=1` or `~/.neat/hooks/nudge-once`, with `=0` forcing it off): the graph-first nudge speaks on the first text search or ops probe of a session and stays silent after that. Incident-loud, debug-loud and the gate are unaffected. Whether this becomes the default waits on bench evidence (neat-bench#23).
 ## `neat cursor` / `neat devin` — install into the VS Code MCP family (ADR-164)
 
 `neat cursor` and `neat devin` are config commands, alongside `skill` / `hooks` / `connector` — **not** query verbs, so they stay off the locked allowlist above and each parses its own argv. Each wires NEAT into one VS Code-family MCP client the way `neat skill` wires it into Claude Code: it writes NEAT's stdio MCP server (`{ "command": "npx", "args": ["-y", "@neat.is/mcp"] }`) into the client's `mcpServers` config, and NEAT's graph-first guidance (`packages/claude-skill/GRAPH_FIRST.md`, the same block `neat hooks` hands out) into the client's rules file. The destinations, verified against each client's docs:
@@ -297,13 +322,14 @@ Two more config commands in the same family, reaching the terminal agents that k
 
 The single new seam is that per-client server entry on the descriptor; the merge is otherwise the same clobber-never merge — spread the existing config and the existing `mcp` container, set only `mcp.neat`, no-op when it already matches — it just reads the entry off the descriptor instead of a module constant, so the seven shipped verbs inherit the default and are untouched. Each verb keeps a `NEAT_OPENCODE_CONFIG` / `NEAT_CRUSH_CONFIG` env override so tests never touch a real file. Continue.dev keeps a YAML config written by dropping a file into a directory rather than an in-place merge — a different write mode that rides its own later increment; the honesty line above stands, and the GUI-only / no-MCP-client clients ADR-172 named stay out.
 
-## `neat security <scan|diff>` — the daemon-less security surface (ADR-274)
+## `neat security <scan|diff|fix>` — the daemon-less security surface (ADR-274)
 
-`neat security scan [path]` and `neat security diff [path] --base <ref> [--head <ref>]` are a config-style command family alongside `neat doctor` / `neat connector` — **not** query verbs, so they stay off the locked allowlist above and parse their own argv. They are the one surface that runs the security engine ([`security-card.md`](./security-card.md)) **in-process**: no daemon, no REST round-trip, so the neat-action PR gate and any CI run it self-contained on a fresh checkout.
+`neat security scan [path]`, `neat security diff [path] --base <ref> [--head <ref>]` and `neat security fix [path]` are a config-style command family alongside `neat doctor` / `neat connector` — **not** query verbs, so they stay off the locked allowlist above and parse their own argv. They are the one surface that runs the security engine ([`security-card.md`](./security-card.md)) **in-process**: no daemon, no REST round-trip, so the neat-action PR gate and any CI run it self-contained on a fresh checkout. `scan` and `diff` are read-only; `fix` is the one verb that writes (the ADR-047 remediation exception, [`dependency-inventory.md`](./dependency-inventory.md) §3).
 
-- **`scan`** extracts `path` into a scratch graph (the checkout root, or a subdirectory of it; default the cwd) and composes its security cards, emitting a `SecurityScanResult` — `findings` (cards at `imported` or above) and `context` (`present` cards), with the advisory source and `asOf`.
-- **`diff`** compares `base` against `head` (a ref or commit each; `head` defaults to the working tree) and emits a `SecurityDiff` — `introduced`, `removed`, `stillPresent`, and `context`. The gate reads `introduced`: a finding the change added.
-- Both are the shapes `security-card.md` §4/§6 defines, carried verbatim; the MCP and REST surfaces return the same shapes.
+- **`scan`** extracts `path` into a scratch graph (the checkout root, or a subdirectory of it; default the cwd), loads the code of the advisory-matched dependency versions from their installed copies (dependency-inventory.md §5, the same step the daemon's dependency-code loop runs, so the CLI grades as far as the daemon does), and composes its security cards, emitting a `SecurityScanResult`: `findings` (cards at `imported` or above) and `context` (`present` cards), with the advisory source and `asOf`.
+- **`diff`** compares `base` against `head` (a ref or commit each; `head` defaults to the working tree), loading matched dependency code on each side the same way (a side materialized from git has no installed packages, so its cards say so), and emits a `SecurityDiff`: `introduced`, `removed`, `stillPresent`, and `context`. The gate reads `introduced`: a finding the change added.
+- **`fix`** remediates: it plans by default (the deterministic bumps it would make, and the findings it cannot auto-fix), and `--apply` edits the manifest and regenerates the lockfile (`security-apply.ts`), then re-verifies with `scan_diff` that the fixes cleared the vulnerabilities and introduced none. It applies one bump per dependency; `remove-or-replace` and non-npm dependencies are reported, never guessed.
+- `scan` and `diff` are the shapes `security-card.md` §4/§6 defines, carried verbatim; the MCP and REST surfaces return the same shapes.
 
 **Two output modes, stdout/stderr split.** `--json` prints the result object on stdout and nothing else; without it, a short human summary. Progress and diagnostics always go to stderr, so a consumer parses stdout as one JSON value. `--service <name>` scopes to one service. `NEAT_ADVISORIES` / `NEAT_HOME` and a test `fetchImpl` reach the engine the same way they do elsewhere.
 
@@ -311,15 +337,78 @@ The single new seam is that per-client server entry on the descriptor; the merge
 
 | Code | Meaning |
 |---|---|
-| `0` | the scan or diff completed, including when advisories are disabled (`NEAT_ADVISORIES=off`): the result reports `advisories: 'disabled'`, which a surface renders as "not checked" and never as "no vulnerabilities". Findings never change the code; the gate decides pass/fail from the JSON (`introduced`) |
-| `1` | the engine could not produce a result — an error during extraction or the scan |
+| `0` | the verb completed. For `scan` / `diff`, advisories disabled (`NEAT_ADVISORIES=off`) still completes: the result reports `advisories: 'disabled'`, which a surface renders as "not checked" and never as "no vulnerabilities"; findings never change the code, and the gate decides pass/fail from the JSON (`introduced`) |
+| `1` | the engine could not produce a result (an error during extraction, the scan, or the apply); `fix` also exits `1` when advisories are disabled, since it cannot remediate without them |
 | `2` | misuse — an unknown subcommand, a missing `--base`, an unexpected argument, or a `path` that isn't a directory |
 
 The locked query allowlist is unchanged — `security` grows the config-command family, not the query surface. Reaching a running daemon's graph stays the REST-only query path above; this is the CI-time, daemon-less complement.
 
+## `neat gate`: one verdict for a change (ADR-277)
+
+`neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]] [--max-files <N>] [--max-services <N>] [--conditions <file> [--proof <file>]] [--json]` is the no-regression gate as one pass or fail verdict with one exit code (Deniz, 2026-11-29). Like `security`, it is a config-style command, not a query verb: it parses its own argv, stays off the locked allowlist, and runs in-process, with no daemon and no REST round-trip. [`no-regression-gate.md`](./no-regression-gate.md) governs the verdict, the conditions and the CI seam.
+
+- **The base** defaults to the fork point: the merge base of the head and the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that resolves. **The head** defaults to the working tree, uncommitted changes included, so an agent can gate what it is about to commit. Both take a ref name, a sha, or either with `~N` / `^`.
+- **Fail-closed.** A condition that could not be evaluated fails the gate, and so does a verdict that could not be built. With nothing supplying a test outcome, the tests condition is `unknown` and the gate fails.
+- **`--tests` is an attestation.** It is the CI path, where neat-action passes the real outcome of a workflow's test job. An outcome from the flag is the caller's claim, not a test run NEAT made, so the condition's detail says `(attested by caller, not run by NEAT)` and `--json` carries `testsSource: 'attested'`. When a `tests` gate provider runs the suite ([`no-regression-gate.md`](./no-regression-gate.md) section 5), its outcome replaces the built-in condition, so the flag cannot override it, and `testsSource` is `'provider'`.
+- **`--sandbox` runs the checks in Docker** (ADR-286, [`sandbox-qa.md`](./sandbox-qa.md)): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, and a replay of `.neat/traffic.json`. The tests it runs take the place of the tests condition (`testsSource: 'provider'`), so `--tests` with `--sandbox` is a usage error. `--steps <file>` adds QA steps from a JSON file, and is a usage error without `--sandbox` or when the file cannot be read. Both flags work in both forms. Without Docker, each sandboxed condition is `unknown` and the gate fails.
+- **Proofs** ([`formal-proofs.md`](./formal-proofs.md), ADR-281). `--conditions <file>` is a JSON array of conditions the change states it meets (no-path, no-new-edge, keeps-edge, no-new-node-of-type). It adds the `stated-conditions` condition. With the #1885 code PR, so does a `.neat/conditions.json` at the root of the head's working tree, with no flag, the two sources' conditions are joined when both apply, an empty list is refused rather than passed (the condition is `unknown` and its detail says what to fix), and an uncommitted file applies locally, with the output saying to commit it for the GitHub check ([`formal-proofs.md`](./formal-proofs.md) section 6). `--proof <file>` maps a condition's index to a Lean proof, tried only where NEAT's own proof fails, and needs `--conditions`. When the head has a `policy.json`, the gate adds `proven-policies` with no flag. Both are added only when they apply, are required once added, and are `unknown` (so the gate fails) when the proof can't run. When that is because Lean is missing, the detail reads `Lean toolchain unavailable: <reason>`. A missing `--conditions` or `--proof` file is a usage error. Both flags work in the ref form and the checkout form.
+- **Output.** Without `--json`: a short human summary on stdout, one line per condition, then `passed.` or `did not pass`. With `--json`: one JSON object, the `GateRunRecord` `{ verdict, baseSha, headSha?, computedAt, sandbox?, proofs?, sessions?, testsSource? }`. `headSha` is absent when the head is the working tree, and the evidence sections carry what gate providers returned. Diagnostics go to stderr.
+- **The run is stored** (ADR-282 decision 8). After printing, the ref form posts the run to the daemon this directory resolves to (`POST /gate/runs`, with the bearer that endpoint was resolved with), so `GET /gate/verdict` and the `gate_verdict` MCP tool can serve it. Posting is best-effort with a three-second timeout. A directory with no project, a daemon that isn't running, or a refusal prints one `run not stored` line on stderr and changes neither the output nor the exit code. The checkout form, the CI seam, posts nothing.
+- **The checkout form.** When `--base` and `--head` name directories, the verb is neat-action's CI seam ([`no-regression-gate.md`](./no-regression-gate.md) section 1): both ceilings required, the bare verdict printed as JSON.
+
+**Exit codes are its own.** It reaches no daemon, so it never exits `3`:
+
+| Code | Meaning |
+|---|---|
+| `0` | the gate passed |
+| `1` | the gate did not pass, including when the verdict could not be built |
+| `2` | misuse: an unknown or repeated flag, a malformed value, a ref that does not resolve, no git repository, no default branch to fork from, or a checkout directory mixed with a ref |
+
+
+### The scan guard: crash isolation, the time budget and `coverage` (#1821, #1822)
+
+`neat security scan`, `neat security diff` and `neat gate` run under the scan guard. `neat security fix` doesn't, because it writes files.
+
+- **Crash isolation.** The command runs as a worker process under a supervisor (`scan-supervisor.ts`). A native parser can abort the whole process with an assert in its C scanner, and no `try/catch` can catch that. Before a producer can hand a file to a parser, the worker records the file's content hash and path, synchronously (`scan-guard.ts`, through `loadSourceFiles`). If the worker dies on a signal (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE), the supervisor adds the last recorded file's content hash to a skip list and starts the worker again, up to 5 restarts.
+  - A file is skipped by its content, so the same file in a diff's base and head, or in a fresh temp checkout, is skipped too.
+  - The worker's stdout is passed through only from an attempt that exited normally. A worker killed by any other signal (SIGKILL, SIGTERM, an OOM kill) passes nothing through and exits `1`.
+  - SIGTERM and SIGINT sent to the supervisor are forwarded to the worker, and the supervisor's temp directory is removed before it exits on them.
+  - A worker that crashes with no file recorded, crashes again on a file already skipped, or passes the restart limit fails closed: stderr names what happened, and the exit code is `1`.
+  - `NEAT_SCAN_SUPERVISE=0` runs the command in-process, without isolation.
+  - The worker's `TMPDIR`, and `TEMP` and `TMP` for Windows, point inside the supervisor's temp directory, so the temp checkouts a crashed attempt leaves behind (its own cleanup never ran) are swept before the next attempt and when the supervisor finishes.
+  - Dependency code loaded from installed packages isn't read through `loadSourceFiles`, so a crash there isn't isolated yet.
+- **The time budget.** `--budget <seconds>` (`0` for none), else `NEAT_SCAN_BUDGET_SECONDS`, else **900 seconds (15 minutes)**, the default Deniz ruled on 2026-11-30.
+  - The deadline is fixed once, when the command starts, so restarts share it.
+  - Past it, `loadSourceFiles` hands the remaining phases no files, so the command finishes with what it has rather than running unbounded. The first phase cut short is recorded.
+  - Phases that don't read source through `loadSourceFiles` (the dependency inventory among them) still run.
+  - A malformed `--budget`, or one with no value (a trailing `--budget`, `--budget` followed by another flag, an empty `--budget=`), is a usage error, exit `2`. `--budget N` and `--budget=N` are both accepted, by every guarded command.
+- **`coverage`** (`ScanCoverage`, `@neat.is/types` `coverage.ts`) is on the scan result, the diff result and the gate verdict: `{ complete, skippedFiles?: [{ path, reason: 'native-abort' }], budget?: { limitMs, stoppedInPhase } }`.
+  - `complete` is false when a file was skipped or the budget ran out.
+  - A path is relative to the repository the file sits in (the nearest `.git`), never the cwd. A file in a diff's or gate's temp checkout is reported under the subdirectory the checkout came from, so it reads the same as the working tree's copy. With no repository, it falls back to the cwd, then to the absolute path.
+  - A file skipped on a restart stays listed even when the budget stops the walk before that file comes round again.
+  - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
+  - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: whenever the budget ran out, a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
+
+## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
+
+`neat attach go (--exe <path> | --pid <n>) [--service <dir>]` runs OpenTelemetry Go automatic instrumentation (eBPF) against a Go service's built binary, so its HTTP and `database/sql` traffic reaches the daemon with no change to the source. Like `security` and `gate`, it is a config-style command: it parses its own argv and stays off the locked allowlist.
+
+- **The target.** `--exe` names the binary the service runs as. The instrumenter waits for a process running it and attaches when one starts. `--pid` attaches to one running process instead. Exactly one of the two is given.
+- **The service.** `--service` is the Go service's directory, by default the working directory. The service name and the endpoint come from that directory's `.env.neat`, which the bare run writes (`sdk-install.md`), so spans arrive under the extracted service's name. A directory with no `.env.neat` is a usage error that names the bare run.
+- **The binary.** The pinned `otel-go-instrumentation` release is fetched by digest on first use, sha256-checked and kept under `NEAT_HOME`. A one-line notice with the download size goes to stderr before it downloads.
+- **Privilege.** eBPF needs root. Without it the verb attaches nothing and prints the same command prefixed with `sudo`. On anything but Linux it attaches nothing and says Go runtime attach needs Linux, naming `neat --source-edit` as the in-source alternative.
+- **Lifetime.** It runs in the foreground until the target exits or the verb is interrupted, and passes the instrumenter's own diagnostics through on stderr.
+
+| Code | Meaning |
+|---|---|
+| `0` | the target exited, or the verb was interrupted, after attaching |
+| `1` | the instrumenter could not be fetched or exited with an error |
+| `2` | misuse: neither or both of `--exe` and `--pid`, a missing `.env.neat`, an unknown flag |
+| `4` | not attachable here: not Linux, or not root |
+
 ## No demo-name hardcoding
 
-Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape ids (`service:<name>`, `database:<host>`) without committing to specific demo names.
+Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape ids (`service:<name>`, `database:<engine>:<host>`) without committing to specific demo names.
 
 ## `--help` is binding documentation
 

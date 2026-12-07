@@ -5,7 +5,8 @@ import type { ErrorEvent } from '@neat.is/types'
 // every runtime incident goes through: OTel spans and connector incidents
 // alike) and again where one is read, so neither a new producer nor a record
 // written before the scrub existed can put a credential header into
-// errors.ndjson or in front of an agent.
+// errors.ndjson or in front of an agent. The same value redaction covers the
+// free text on graph edges, evidence snippets and last-error messages (#1759).
 
 // Header attributes that carry credentials. Some auto-instrumentation copies
 // request/response headers into span attributes wholesale — a `...req.headers`
@@ -69,6 +70,19 @@ export function sanitizeAttributes(
 // one that needs rewriting.
 export const REDACTED = '[REDACTED]'
 
+// A credential name in any case and style: password, dbPassword, DB_PASSWORD,
+// apiKey, api_key, SECRET_KEY, secretAccessKey, authToken. The name must end in
+// the credential word (with an optional `key` after `secret`), so `tokenizer`
+// or `password_reset_url` is not a credential name.
+const CRED_NAME =
+  '[A-Za-z0-9_$]*?(?:password|passwd|pwd|secret(?:_?key)?|token|api_?key|access_?key|client_?secret|private_?key|auth_?token|credentials?)'
+
+// A non-empty quoted literal whose opening quote is capture group `n`, so the
+// replacement can reuse it. Already redacted values and template interpolations
+// are skipped, which keeps every pattern that uses it idempotent.
+const quotedLiteral = (n: number): string =>
+  `(["'\`])(?!\\[REDACTED\\]\\${n})(?!\\$\\{)(?:(?!\\${n})[^\\\\\\n]|\\\\.)+\\${n}`
+
 const VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // PEM private key blocks, through the END line or the end of a truncated log.
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, REDACTED],
@@ -95,11 +109,50 @@ const VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
     /("(?:password|passwd|secret|token|access_token|refresh_token|id_token|api_key|apiKey|client_secret|clientSecret|private_key|privateKey)"\s*:\s*")(?:[^"\\]|\\.)*"/gi,
     `$1${REDACTED}"`,
   ],
+  // npm config credentials, as npm prints them in an install error or a config
+  // dump: //registry.npmjs.org/:_authToken=..., _auth=..., _password=...
+  [/\b(_(?:authToken|auth|password)\s*=\s*)[^\s"']+/g, `$1${REDACTED}`],
   // Env-style assignments of upper-case credential names, as a build log prints
-  // them: NPM_TOKEN=..., AWS_SECRET_ACCESS_KEY=...
+  // them: NPM_TOKEN=..., AWS_SECRET_ACCESS_KEY=... A value that goes on into a
+  // call, an index or a member (`API_TOKEN = os.environ.get("API_TOKEN", "...")`,
+  // `SECRET_KEY = os.environ["SECRET_KEY"]`) is an expression, not the secret, so
+  // it is left for the patterns below that read the literal inside it.
   [
-    /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*=\s*)(["']?)[^\s"']+\3/g,
+    /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)(\s*=\s*)(["']?)[^\s"'([{]+\3(?![\w$.([{"'])/g,
     `$1$2$3${REDACTED}$3`,
+  ],
+  // A credential name given a quoted literal in source, as an evidence snippet
+  // carries it: an object key (`password: "..."`, `"apiKey": '...'`) or an
+  // assignment (`const apiKey = "..."`, Python `api_key = "..."`), in any case.
+  // Only a literal is replaced: `password: string` and `token: req.headers.x`
+  // carry no value, and `==`, `===` and `=>` never match.
+  [
+    new RegExp(`(?<![A-Za-z0-9_$])(["']?)(${CRED_NAME})\\1(\\s*[:=]\\s*)${quotedLiteral(4)}`, 'gi'),
+    `$1$2$1$3$4${REDACTED}$4`,
+  ],
+  // A literal fallback after an env read of a credential name:
+  // `process.env.DB_PASSWORD || "..."`, `process.env["API_KEY"] ?? '...'`.
+  [
+    new RegExp(
+      `(process\\.env(?:\\.${CRED_NAME}|\\[\\s*["'\`]${CRED_NAME}["'\`]\\s*\\])\\s*(?:\\|\\||\\?\\?)\\s*)${quotedLiteral(2)}`,
+      'gi',
+    ),
+    `$1$2${REDACTED}$2`,
+  ],
+  // The Python form: `os.environ.get("SECRET", "...")`, `os.getenv('API_KEY', '...')`.
+  [
+    new RegExp(`(os\\.(?:environ\\.get|getenv)\\(\\s*(["'])${CRED_NAME}\\2\\s*,\\s*)${quotedLiteral(3)}`, 'gi'),
+    `$1$3${REDACTED}$3`,
+  ],
+  // An unquoted `password=value` with nothing around the `=`, as a log line or a
+  // connection-option string prints it, in any case. Spaced code assignments are
+  // left to the literal pattern above.
+  [new RegExp(`(?<![A-Za-z0-9_$])(${CRED_NAME}=)(?!\\[REDACTED\\])[^\\s"'\`&,;)\\]}]+`, 'gi'), `$1${REDACTED}`],
+  // A password named in error prose: "... with password hunter2". Words that
+  // describe the method ("with password authentication") are left alone.
+  [
+    /\b((?:with|using)\s+(?:the\s+)?password\s+)(["']?)(?!\[REDACTED\])(?!(?:authentication|auth|reset|login|hash|hashing|protection|policy|prompt|change|grant|flow|based|only|enabled|disabled|and|or|for|from|to|in|on|of)\b)[^\s"']+\2/gi,
+    `$1$2${REDACTED}$2`,
   ],
 ]
 
@@ -108,6 +161,46 @@ export function redactSecretValues(text: string): string {
   let out = text
   for (const [pattern, replacement] of VALUE_PATTERNS) out = out.replace(pattern, replacement)
   return out
+}
+
+// Home-directory path prefixes rewritten to `~`, so a stored string that embeds an
+// absolute home path does not carry the machine's username. Covers the Unix
+// `/Users/<user>/` and `/home/<user>/` forms, `/root/`, and the Windows
+// `<drive>:\Users\<user>\` form. Only the user-identifying prefix is dropped; the
+// path tail is kept. Used on free text a session carries (a title), where a plain
+// path is not a credential the value scrub would catch (#1182, ADR-287).
+const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\/(?:Users|home)\/[^/\s"']+\//g, '~/'],
+  [/\/root\//g, '~/'],
+  [/[A-Za-z]:\\Users\\[^\\\s"']+\\/g, '~\\'],
+]
+
+/** A string with any absolute home-directory path prefix inside it rewritten to `~`. */
+export function relativizeHomePaths(text: string): string {
+  let out = text
+  for (const [pattern, replacement] of HOME_PATH_PATTERNS) out = out.replace(pattern, replacement)
+  return out
+}
+
+// How far past a clip point the scrub still reads. A credential that starts
+// inside the kept text but ends after the cut must still be seen whole, or the
+// clip would keep its first characters unredacted (a URL cut before its `@`).
+// Bounded so a 200 KB minified line costs a 1 KB scan, not a full one.
+const CLIP_LOOKAHEAD = 1024
+
+/**
+ * Redact credential-shaped values, then keep at most `max` characters. The scrub
+ * runs before the clip (on a bounded window past it), so a secret straddling the
+ * cut is redacted rather than half kept. `cut` is how many characters were
+ * dropped, counted after redaction; 0 when the text fit.
+ */
+export function redactAndClip(text: string, max: number): { text: string; cut: number } {
+  const window = text.length > max + CLIP_LOOKAHEAD ? text.slice(0, max + CLIP_LOOKAHEAD) : text
+  const red = redactSecretValues(window)
+  const total = red.length + (text.length - window.length)
+  if (total > max) return { text: red.slice(0, max), cut: total - max }
+  // Redaction shrank the window enough that the whole text fits: scrub it all.
+  return { text: window === text ? red : redactSecretValues(text), cut: 0 }
 }
 
 type AttrValue = ReturnType<typeof sanitizeAttributes>[string]
@@ -160,4 +253,85 @@ export function scrubIncidentEvent<T extends ErrorEvent>(ev: T): T {
   }
 
   return changed ? out : ev
+}
+
+/**
+ * Any JSON-shaped value with every credential-shaped string inside it redacted,
+ * at any depth, using the same patterns as redactSecretValues. For ledger rows
+ * that are not incident records: an extraction error whose parser quoted the
+ * offending source line, an install's stderr, a source snippet. Returns the value
+ * itself when there is nothing to change.
+ */
+export function scrubRecord<T>(value: T): T {
+  if (typeof value === 'string') return redactSecretValues(value) as T
+  if (Array.isArray(value)) {
+    let changed = false
+    const out = value.map((v) => {
+      const s = scrubRecord(v)
+      if (s !== v) changed = true
+      return s
+    })
+    return (changed ? out : value) as T
+  }
+  if (value !== null && typeof value === 'object') {
+    let changed = false
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const s = scrubRecord(v)
+      if (s !== v) changed = true
+      out[k] = s
+    }
+    return (changed ? out : value) as T
+  }
+  return value
+}
+
+/**
+ * A graph edge's attributes with the credential scrub applied to the two pieces
+ * of free text an edge carries: `evidence.snippet` (a source line, from static
+ * extraction) and `signal.lastError.message` (a span's exception or HTTP failure
+ * message, ADR-236). Everything else on an edge is an identifier, a count or a
+ * path and is left alone. The producers scrub as they write (snippet(),
+ * buildEdgeErrorExemplar); this is the snapshot-load pass for edges written
+ * before they did. Returns the attributes themselves when there is nothing to
+ * change, so a clean edge costs no copy.
+ */
+export function scrubEdgeText<T>(attrs: T): T {
+  if (attrs === null || typeof attrs !== 'object') return attrs
+  const edge = attrs as Record<string, unknown>
+  let out: Record<string, unknown> | undefined
+
+  const evidence = edge.evidence as Record<string, unknown> | undefined
+  if (evidence && typeof evidence === 'object' && typeof evidence.snippet === 'string') {
+    const red = redactSecretValues(evidence.snippet)
+    if (red !== evidence.snippet) {
+      out = { ...edge, evidence: { ...evidence, snippet: red } }
+    }
+  }
+
+  const signal = edge.signal as Record<string, unknown> | undefined
+  const lastError = signal?.lastError as Record<string, unknown> | undefined
+  if (signal && lastError && typeof lastError === 'object' && typeof lastError.message === 'string') {
+    const red = redactSecretValues(lastError.message)
+    if (red !== lastError.message) {
+      out = { ...(out ?? edge), signal: { ...signal, lastError: { ...lastError, message: red } } }
+    }
+  }
+
+  return (out ?? attrs) as T
+}
+
+function isIncidentRecord(row: unknown): row is ErrorEvent {
+  return row !== null && typeof row === 'object' && !Array.isArray(row)
+    && typeof (row as { errorMessage?: unknown }).errorMessage === 'string'
+}
+
+/**
+ * One ledger row, scrubbed. An incident record loses its credential headers
+ * (scrubIncidentEvent) and every row, incident or not, has credential-shaped
+ * values redacted wherever they sit (scrubRecord). The one scrub every ledger
+ * writer and the at-rest rewrite apply.
+ */
+export function scrubLedgerRow<T>(row: T): T {
+  return scrubRecord(isIncidentRecord(row) ? (scrubIncidentEvent(row) as T) : row)
 }

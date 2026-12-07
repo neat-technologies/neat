@@ -22,6 +22,7 @@ import {
   type SourceFile,
 } from './calls/shared.js'
 import { foldColumns } from '../columns.js'
+import { declared } from './declare.js'
 
 // Zod-as-contract declared-shape recognizer (ADR-170). For an app that treats
 // Zod as the source of truth, the declared shape is invisible to the graph — a
@@ -184,6 +185,9 @@ function topLevelSchemas(root: Parser.SyntaxNode): { name: string; call: Parser.
 }
 
 export function zodShapesFromFile(file: SourceFile, serviceDir: string): ZodShape[] {
+  // JS/TS only (the grammars GRAMMAR_BY_EXT maps). Any other file that mentions
+  // "zod" is not parsed as JavaScript (#1821).
+  if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) return []
   if (!ZOD_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(parserForExt(path.extname(file.path)), file.content)
   const out: ZodShape[] = []
@@ -254,6 +258,7 @@ export async function addZodShapes(
         continue
       }
       for (const shape of shapes) {
+        declared(graph, 'node', shape.infraId)
         if (!graph.hasNode(shape.infraId)) {
           const node: InfraNode = {
             id: shape.infraId,
@@ -297,6 +302,7 @@ export async function addZodShapes(
         nodesAdded += n
         edgesAdded += e
         const edgeId = extractedEdgeId(fileNodeId, shape.infraId, EdgeType.CONTAINS)
+        declared(graph, 'edge', edgeId)
         if (!graph.hasEdge(edgeId)) {
           const edge: GraphEdge = {
             id: edgeId,

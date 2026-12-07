@@ -1,4 +1,5 @@
 import { readGoModule } from './go.js'
+import { GRAMMAR_BY_EXT } from './symbols.js'
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import Parser from 'tree-sitter'
@@ -16,7 +17,9 @@ import {
 import type { NeatGraph } from '../graph.js'
 import { isTestPath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
+import { redactAndClip } from '../credential-scrub.js'
 import { loadSourceFiles, toPosix } from './calls/shared.js'
+import { declared } from './declare.js'
 
 // Phase 2 — import graph extraction (ADR-092, file-awareness.md §10). Walks
 // every source file's AST for import / require statements and emits IMPORTS
@@ -69,9 +72,11 @@ function stringLiteralText(node: Parser.SyntaxNode): string | null {
   return raw.length === 0 ? null : ''
 }
 
+// The import statement's first line, credential-scrubbed and capped, the same
+// rules snippet() applies (#1759).
 function clipSnippet(text: string): string {
   const oneLine = text.split('\n')[0] ?? text
-  return oneLine.length > 120 ? oneLine.slice(0, 120) : oneLine
+  return redactAndClip(oneLine, 120).text
 }
 
 // ── JS / TS import collection ──────────────────────────────────────────────
@@ -610,6 +615,7 @@ function emitImportEdge(
   if (importerFileId === importeeFileId) return 0
 
   const edgeId = extractedEdgeId(importerFileId, importeeFileId, EdgeType.IMPORTS)
+  declared(graph, 'edge', edgeId)
   if (graph.hasEdge(edgeId)) return 0
 
   const edge: GraphEdge = {
@@ -713,6 +719,9 @@ export async function addImports(
         continue
       }
 
+      // JS/TS only. C#, Java, Kotlin, Rust and C++ files read their imports
+      // elsewhere and are not parsed as JavaScript (#1821).
+      if (!(path.extname(file.path) in GRAMMAR_BY_EXT)) continue
       let jsImports: RawImport[] = []
       try {
         const tree = parseSource(jsParser, file.content)

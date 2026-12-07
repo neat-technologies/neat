@@ -107,7 +107,7 @@ describe('the machine index (registry.json v2)', () => {
       projectPath: svc,
       pid: DEAD_PID,
       status: 'running',
-      ports: { rest: 8090, otlp: 4320, web: 6330 },
+      ports: { rest: 8090, otlp: 4320 },
       startedAt: '2026-10-22T00:00:00.000Z',
       neatVersion: '0.10.9',
     }
@@ -126,7 +126,7 @@ describe('the machine index (registry.json v2)', () => {
       projectPath: gone,
       pid: DEAD_PID,
       status: 'running',
-      ports: { rest: 8091, otlp: 4321, web: 6331 },
+      ports: { rest: 8091, otlp: 4321 },
       startedAt: '2026-10-22T00:00:00.000Z',
       neatVersion: '0.10.9',
     }

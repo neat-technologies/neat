@@ -38,6 +38,9 @@ describe('source and cache', () => {
           JSON.stringify({ results: body.queries.map((q) => ({ vulns: (byName[q.package.name] ?? []).map((id) => ({ id })) })) }),
         )
       }
+      // Anything else (a registry or a fix-commit URL) is a plain miss: a 404 is a
+      // final answer, so it doesn't make the cache rebuild fix-diffs next read.
+      if (!url.includes('/v1/vulns/')) return new Response('not found', { status: 404 })
       const id = decodeURIComponent(url.split('/v1/vulns/')[1] ?? '')
       return new Response(JSON.stringify(rec(id)))
     }) as typeof fetch
@@ -84,6 +87,34 @@ describe('source and cache', () => {
     expect(advisorySource({ NEAT_ADVISORIES: 'off', NEAT_ADVISORIES_URL: 'https://x' })).toEqual({ source: 'disabled', baseUrl: null })
     const off = await loadAdvisorySnapshot([item('npm', 'qs', '6.11.0')], { fetchImpl: osv.fetchImpl, env: await env({ NEAT_ADVISORIES: 'off' }) })
     expect(off).toEqual({ source: 'disabled', snapshot: null, stale: 0, errors: [] })
+  })
+
+  it('builds fix-diffs only for the items fixDiffFor picks, and fills them in later without re-querying', async () => {
+    const e = await env()
+    const osv = fakeOsv({ lodash: ['GHSA-35jh-r3h4-6jhm'] })
+    const inv = [item('npm', 'lodash', '4.17.15')]
+    const now = () => Date.parse('2026-11-05T12:00:00Z')
+    const registry = () => osv.calls.filter((u) => !u.includes('api.osv.dev'))
+    const entry = async () =>
+      JSON.parse(await fs.readFile(path.join(e.NEAT_HOME!, 'advisories/npm/lodash@4.17.15.json'), 'utf8')) as { fixDiffsSkipped?: true }
+
+    // Not imported: the advisory is cached, no release is fetched.
+    const lean = await loadAdvisorySnapshot(inv, { fetchImpl: osv.fetchImpl, env: e, now, fixDiffFor: () => false })
+    expect(lean.snapshot!.advisories.map((a) => a.id)).toEqual(['GHSA-35jh-r3h4-6jhm'])
+    expect(registry()).toEqual([])
+    expect((await entry()).fixDiffsSkipped).toBe(true)
+
+    // Imported now: the fix-diff is built from the cached advisory; OSV isn't asked again.
+    const queries = osv.calls.filter((u) => u.includes('api.osv.dev')).length
+    await loadAdvisorySnapshot(inv, { fetchImpl: osv.fetchImpl, env: e, now, fixDiffFor: () => true })
+    expect(osv.calls.filter((u) => u.includes('api.osv.dev')).length).toBe(queries)
+    expect(registry().length).toBeGreaterThan(0)
+    expect((await entry()).fixDiffsSkipped).toBeUndefined()
+
+    // And from then on it's a plain cache hit.
+    const calls = osv.calls.length
+    await loadAdvisorySnapshot(inv, { fetchImpl: osv.fetchImpl, env: e, now, fixDiffFor: () => true })
+    expect(osv.calls.length).toBe(calls)
   })
 
   it('follows querybatch pagination, so a package with many advisories is not cut off', async () => {

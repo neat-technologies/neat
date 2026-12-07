@@ -1,9 +1,23 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { NodeType, Provenance, observedEdgeId } from '@neat.is/types'
+import {
+  ENV_UNKNOWN,
+  NodeType,
+  Provenance,
+  databaseId,
+  inferredEdgeId,
+  legacyDatabaseId,
+  normalizeEnv,
+  observedEdgeId,
+  parseEdgeId,
+  parseServiceId,
+  serviceId,
+} from '@neat.is/types'
+import { canonicalEngine } from './compat.js'
+import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 12
 
 export interface PersistedGraph {
   schemaVersion: number
@@ -102,6 +116,217 @@ function migrateV6ToV7(payload: PersistedGraph): PersistedGraph {
 // the same shape as v6 → v7. Idempotent.
 function migrateV7ToV8(payload: PersistedGraph): PersistedGraph {
   return { ...payload, schemaVersion: 8 }
+}
+
+// v8 → v9: a networked DatabaseNode is keyed on (engine, host), not host alone
+// (ADR-276): `database:<host>` becomes `database:<engine>:<host>`. Every such
+// node carries its engine as an attribute, so the rewrite is deterministic: the
+// node is re-keyed, and every edge into or out of it is re-pointed and re-keyed
+// (an edge id ends in `<source>-><target>`). A node already at the new id, a
+// service-local `database:<service>/<name>` node, and a node with no host are
+// left alone. A host that held two engines before v9 was one node with the last
+// engine written; it migrates as that engine, and the next observation of the
+// other engine mints its own node. Idempotent.
+function migrateV8ToV9(payload: PersistedGraph): PersistedGraph {
+  const g = payload.graph as {
+    nodes?: Array<{ key: string; attributes?: Record<string, unknown> }>
+    edges?: Array<{ key?: string; source: string; target: string; attributes?: Record<string, unknown> }>
+  }
+  const nodes = Array.isArray(g.nodes) ? g.nodes : []
+  const taken = new Set(nodes.map((n) => n.key))
+  const renamed = new Map<string, string>()
+  for (const node of nodes) {
+    const a = node.attributes
+    if (!a || a.type !== NodeType.DatabaseNode) continue
+    const host = typeof a.host === 'string' ? a.host : undefined
+    if (!host || node.key !== legacyDatabaseId(host)) continue
+    const engine = canonicalEngine(typeof a.engine === 'string' ? a.engine : undefined)
+    const next = databaseId(engine, host)
+    if (taken.has(next)) continue
+    renamed.set(node.key, next)
+    taken.add(next)
+    node.key = next
+    a.id = next
+    a.engine = engine
+  }
+  if (renamed.size > 0 && Array.isArray(g.edges)) {
+    for (const edge of g.edges) {
+      const source = renamed.get(edge.source) ?? edge.source
+      const target = renamed.get(edge.target) ?? edge.target
+      if (source === edge.source && target === edge.target) continue
+      const tail = `${edge.source}->${edge.target}`
+      const a = edge.attributes
+      const oldId = typeof a?.id === 'string' ? a.id : edge.key
+      const newId = oldId?.endsWith(tail) ? oldId.slice(0, -tail.length) + `${source}->${target}` : oldId
+      edge.source = source
+      edge.target = target
+      if (a) {
+        a.source = source
+        a.target = target
+        if (newId !== undefined) a.id = newId
+      }
+      if (edge.key !== undefined && newId !== undefined) edge.key = newId
+    }
+  }
+  return { ...payload, schemaVersion: 9 }
+}
+
+// v9 → v10: a static node and an EXTRACTED edge record the repositories whose
+// extraction pass declared them, `declaredBy` (#1698 slice zero, #1729). The one
+// owner a v9 snapshot already records is a FileNode's `source` (ADR-233), so each
+// FileNode with one is seeded `declaredBy: [source]`. Nothing else is inferred:
+// every other element's declarers are absent, read as unknown, and stamped by the
+// next pass that names a source. A node already carrying `declaredBy` is left
+// alone. Idempotent.
+function migrateV9ToV10(payload: PersistedGraph): PersistedGraph {
+  const nodes = (payload.graph as { nodes?: Array<{ attributes?: Record<string, unknown> }> }).nodes
+  if (Array.isArray(nodes)) {
+    for (const node of nodes) {
+      const a = node.attributes
+      if (!a || a.type !== NodeType.FileNode || a.declaredBy !== undefined) continue
+      if (typeof a.source === 'string' && a.source.length > 0) a.declaredBy = [a.source]
+    }
+  }
+  return { ...payload, schemaVersion: 10 }
+}
+
+// v10 → v11: environment is a dimension of runtime evidence, not part of a code
+// node's identity (ADR-280 decision 10). Runtime edge ids now carry their
+// environment, and `unknown` keeps the env-less form, so every OBSERVED, INFERRED
+// and STALE edge already on disk is the `unknown` edge under its existing id and
+// needs no rewrite. Two things do change:
+//
+// - An env-tagged service twin (`service:<name>:<env>`) that an older daemon
+//   minted beside a statically extracted service of the same name (compared
+//   without case) is folded into the extracted node. Its edges move onto the
+//   extracted node, and its runtime edges are re-keyed to the twin's environment,
+//   which is where that evidence came from. An edge that lands on an id already
+//   present is merged into it: counts are added and the later `lastObserved` kept.
+//   The twin's own attributes go with it.
+// - An OTel-only service whose id carries an environment that normalisation now
+//   changes (`service:checkout:Prod`) moves to the normalised id, so the next span
+//   from that environment lands on the same node.
+//
+// Past incidents with no `env` read as `unknown`; they live in the incident ledger,
+// not the snapshot, and nothing is rewritten for them. Idempotent.
+type SerializedNode = { key: string; attributes?: Record<string, unknown> }
+type SerializedEdge = { key?: string; source: string; target: string; attributes?: Record<string, unknown> }
+
+function mergeEdgeAttributes(into: Record<string, unknown>, from: Record<string, unknown>): void {
+  const num = (v: unknown): number => (typeof v === 'number' ? v : 0)
+  if (into.callCount !== undefined || from.callCount !== undefined) into.callCount = num(into.callCount) + num(from.callCount)
+  const a = into.signal as Record<string, unknown> | undefined
+  const b = from.signal as Record<string, unknown> | undefined
+  if (a && b) {
+    a.spanCount = num(a.spanCount) + num(b.spanCount)
+    a.errorCount = num(a.errorCount) + num(b.errorCount)
+  } else if (!a && b) {
+    into.signal = b
+  }
+  const la = typeof into.lastObserved === 'string' ? into.lastObserved : undefined
+  const lb = typeof from.lastObserved === 'string' ? from.lastObserved : undefined
+  if (lb && (!la || lb > la)) into.lastObserved = lb
+}
+
+function migrateV10ToV11(payload: PersistedGraph): PersistedGraph {
+  const g = payload.graph as { nodes?: SerializedNode[]; edges?: SerializedEdge[] }
+  const nodes = Array.isArray(g.nodes) ? g.nodes : []
+  const edges = Array.isArray(g.edges) ? g.edges : []
+
+  // Statically extracted services by lower-cased name. Two with one name is an
+  // ambiguity the fold does not resolve: neither is used.
+  const extractedByName = new Map<string, string | null>()
+  for (const n of nodes) {
+    const a = n.attributes
+    if (!a || a.type !== NodeType.ServiceNode || a.discoveredVia === 'otel') continue
+    if (typeof a.name !== 'string') continue
+    const k = a.name.toLowerCase()
+    extractedByName.set(k, extractedByName.has(k) ? null : n.key)
+  }
+  const taken = new Set(nodes.map((n) => n.key))
+
+  // old node id → { id it moves to, environment its runtime edges carry }
+  const moves = new Map<string, { to: string; env: string }>()
+  const dropped = new Set<string>()
+  for (const n of nodes) {
+    const a = n.attributes
+    if (!a || a.type !== NodeType.ServiceNode) continue
+    const parsed = parseServiceId(n.key)
+    if (!parsed || parsed.env === ENV_UNKNOWN) continue
+    const name = typeof a.name === 'string' ? a.name : parsed.name
+    const extracted = extractedByName.get(name.toLowerCase())
+    if (extracted && extracted !== n.key && a.discoveredVia === 'otel') {
+      moves.set(n.key, { to: extracted, env: normalizeEnv(parsed.env) })
+      dropped.add(n.key)
+      continue
+    }
+    const env = normalizeEnv(parsed.env)
+    const next = serviceId(parsed.name, env)
+    if (next === n.key) continue
+    if (taken.has(next)) {
+      moves.set(n.key, { to: next, env: ENV_UNKNOWN })
+      dropped.add(n.key)
+      continue
+    }
+    moves.set(n.key, { to: next, env: ENV_UNKNOWN })
+    taken.add(next)
+    n.key = next
+    a.id = next
+    if (env === ENV_UNKNOWN) delete a.env
+    else a.env = env
+  }
+  if (moves.size === 0) return { ...payload, schemaVersion: 11 }
+
+  const keptNodes = nodes.filter((n) => !dropped.has(n.key))
+  const byId = new Map<string, SerializedEdge>()
+  for (const e of edges) {
+    const id = typeof e.attributes?.id === 'string' ? e.attributes.id : e.key
+    if (id) byId.set(id, e)
+  }
+  const keptEdges: SerializedEdge[] = []
+  for (const e of edges) {
+    const a = e.attributes ?? {}
+    const oldId = typeof a.id === 'string' ? a.id : e.key
+    const sm = moves.get(e.source)
+    const tm = moves.get(e.target)
+    if (!sm && !tm) {
+      keptEdges.push(e)
+      continue
+    }
+    const source = sm?.to ?? e.source
+    const target = tm?.to ?? e.target
+    const env = sm?.env !== undefined && sm.env !== ENV_UNKNOWN ? sm.env : tm?.env ?? ENV_UNKNOWN
+    const parsed = oldId ? parseEdgeId(oldId) : null
+    let newId: string | undefined
+    if (parsed && parsed.provenance === 'OBSERVED') newId = observedEdgeId(source, target, parsed.type, env)
+    else if (parsed && parsed.provenance === 'INFERRED') newId = inferredEdgeId(source, target, parsed.type, env)
+    else {
+      const tail = `${e.source}->${e.target}`
+      newId = oldId?.endsWith(tail) ? oldId.slice(0, -tail.length) + `${source}->${target}` : oldId
+    }
+    if (oldId) byId.delete(oldId)
+    const runtime = parsed && (parsed.provenance === 'OBSERVED' || parsed.provenance === 'INFERRED')
+    if (runtime && env !== ENV_UNKNOWN) a.env = env
+    const clash = newId ? byId.get(newId) : undefined
+    if (clash && clash !== e) {
+      if (clash.attributes) mergeEdgeAttributes(clash.attributes, a)
+      continue
+    }
+    e.source = source
+    e.target = target
+    a.source = source
+    a.target = target
+    if (newId !== undefined) {
+      a.id = newId
+      if (e.key !== undefined) e.key = newId
+      byId.set(newId, e)
+    }
+    e.attributes = a
+    keptEdges.push(e)
+  }
+  g.nodes = keptNodes
+  g.edges = keptEdges
+  return { ...payload, schemaVersion: 11 }
 }
 
 function migrateV2ToV3(payload: PersistedGraph): PersistedGraph {
@@ -272,7 +497,40 @@ export function withoutLiveOnlyAttributes<T>(exported: T): T {
   return exported
 }
 
+// The credential scrub over a snapshot's edges (#1759): the free text an edge
+// carries, `evidence.snippet` and `signal.lastError.message`, through the same
+// value redaction every ledger row gets. The producers scrub as they write; this
+// catches an edge written before they did, in a snapshot read off disk or pushed
+// over POST /snapshot. Rewrites the edges in place and returns how many changed.
+function scrubSnapshotEdges(exported: PersistedGraph['graph']): number {
+  const edges = (exported as { edges?: Array<{ attributes?: unknown }> })?.edges
+  if (!Array.isArray(edges)) return 0
+  let scrubbed = 0
+  for (const edge of edges) {
+    if (!edge.attributes) continue
+    const clean = scrubEdgeText(edge.attributes)
+    if (clean !== edge.attributes) {
+      edge.attributes = clean
+      scrubbed++
+    }
+  }
+  return scrubbed
+}
+
+// v11 → v12: the node union gains `AgentSessionNode`, a recorded agent coding
+// session (ADR-287), and an edge gains the optional `agentActions` a session→file
+// TOUCHED edge carries. A v11 snapshot carries neither, and the session ingest
+// mints them when recording is on, so this is a version-only bump, the same shape
+// as the v6 → v7 ServerActionNode migration. Idempotent.
+function migrateV11ToV12(payload: PersistedGraph): PersistedGraph {
+  return { ...payload, schemaVersion: 12 }
+}
+
 export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
+  return migrateAndScrub(input).payload
+}
+
+function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scrubbed: number } {
   let payload = input
   if (payload.schemaVersion === 1) {
     payload = migrateV1ToV2(payload)
@@ -295,13 +553,28 @@ export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
   if (payload.schemaVersion === 7) {
     payload = migrateV7ToV8(payload)
   }
+  if (payload.schemaVersion === 8) {
+    payload = migrateV8ToV9(payload)
+  }
+  if (payload.schemaVersion === 9) {
+    payload = migrateV9ToV10(payload)
+  }
+  if (payload.schemaVersion === 10) {
+    payload = migrateV10ToV11(payload)
+  }
+  if (payload.schemaVersion === 11) {
+    payload = migrateV11ToV12(payload)
+  }
   if (payload.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(
       `persist: unsupported snapshot schemaVersion ${payload.schemaVersion} (expected ${SCHEMA_VERSION})`,
     )
   }
-  // Every snapshot read (disk load and POST /snapshot) drops live-only state.
-  return { ...payload, graph: withoutLiveOnlyAttributes(payload.graph) }
+  // Every snapshot read (disk load and POST /snapshot) drops live-only state and
+  // has the credential scrub applied to its edge text.
+  const graph = withoutLiveOnlyAttributes(payload.graph)
+  const scrubbed = scrubSnapshotEdges(graph)
+  return { payload: { ...payload, graph }, scrubbed }
 }
 
 export async function loadGraphFromDisk(graph: NeatGraph, outPath: string): Promise<void> {
@@ -312,9 +585,13 @@ export async function loadGraphFromDisk(graph: NeatGraph, outPath: string): Prom
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
     throw err
   }
-  const payload = migrateSnapshot(JSON.parse(raw) as PersistedGraph)
+  const { payload, scrubbed } = migrateAndScrub(JSON.parse(raw) as PersistedGraph)
   graph.clear()
   graph.import(payload.graph)
+  // A snapshot written before the edge scrub existed still holds the raw text on
+  // disk. Save it back once so the file at rest is clean too, not only the graph
+  // in memory; a clean snapshot is left untouched.
+  if (scrubbed > 0) await saveGraphToDisk(graph, outPath)
 }
 
 export interface PersistLoopOptions {

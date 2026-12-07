@@ -10,21 +10,23 @@ enforcement: [lint, review]
 
 # Incident-card contract
 
-The card is the agent's work order for one incident: where the cause is, what a fix reaches, what governs the file, and how much each claim can be trusted — assembled once so the agent reads instead of grepping (ADR-221).
+The card is the agent's work order for one incident: where the cause is, what a fix reaches, what governs the file, and how much each claim can be trusted, assembled once so the agent reads instead of grepping (ADR-221).
 
 ## 1. The card is pure composition — it computes nothing new
 
 `buildIncidentCard` in `goodybag.ts` composes surface that already ships. It calls, and only calls, the governed queries:
 
-- `getRootCause(graph, affectedNode, errorEvent, incidents)` — the causal chain (traversal.md, ADR-189/190).
-- `getBlastRadius(graph, affectedNode)` — what a fix reaches (get-blast-radius.md, ADR-038).
-- `selectApplicablePolicies(graph, policies, affectedNode)` — the rules that govern the node (policy overlay, ADR-108).
-- `computeDivergences(graph, { node: affectedNode, incidents })` — code↔runtime disagreement at the node (divergence-query.md, ADR-060/215). This includes a `config-mismatch` touching the node (ADR-265, divergence-query.md §5i), such as a caller's address naming a port this service doesn't expose. Its summary is `configMismatchPhrase`, which lists every side with its source and does not say which side is wrong.
-- the recovered locus, read off `errorEvent.attributes['code.filepath']` / `['code.lineno']` (ADR-215/216) — never re-derived; and, on a victim-surfaced incident that carries none, promoted from the resolved root cause's own declared file:line (§2, #1111).
+- `getRootCause(graph, affectedNode, errorEvent, incidents)`: the causal chain (traversal.md, ADR-189/190).
+- `getBlastRadius(graph, affectedNode)`: what a fix reaches (get-blast-radius.md, ADR-038).
+- `selectApplicablePolicies(graph, policies, affectedNode)`: the rules that govern the node (policy overlay, ADR-108).
+- `computeDivergences(graph, { node: affectedNode, incidents })`: code↔runtime disagreement at the node (divergence-query.md, ADR-060/215). This includes a `config-mismatch` touching the node (ADR-265, divergence-query.md §5i), such as a caller's address naming a port this service doesn't expose. Its summary is `configMismatchPhrase`, which lists every side with its source and does not say which side is wrong.
+- the recovered locus, read off `errorEvent.attributes['code.filepath']` / `['code.lineno']` (ADR-215/216), never re-derived; and, on a victim-surfaced incident that carries none, promoted from the resolved root cause's own declared file:line (§2, #1111).
 
 `composeNodeCard(graph, nodeId, incidents, policies)` is the same composition with no `ErrorEvent` (ADR-244): one internal composer serves both, so the two entry points cannot drift. With no event, `getRootCause` runs on the node alone and the locus comes only from the root-cause promotion below.
 
-It is a **pure function** over the graph and the incident set: no I/O, no mutation, no async of its own. The read of the append-only incident sidecar stays at the REST call site (the same discipline `computeDivergences` keeps), so the assembler never touches disk. It introduces no new graph computation and no driver-specific logic — if a claim isn't already computable by a governed query, it isn't on the card.
+On main, `buildIncidentCard` and `composeNodeCard` both take an optional last argument, `changes` (the changed-since-healthy result), and both call `composeCard` (`packages/core/src/goodybag.ts:261-285`).
+
+It is a **pure function** over the graph and the incident set: no I/O, no mutation, no async of its own. The read of the append-only incident sidecar stays at the REST call site (the same discipline `computeDivergences` keeps), so the assembler never touches disk. It introduces no new graph computation and no driver-specific logic: if a claim isn't already computable by a governed query, it isn't on the card.
 
 **One derived field (ADR-238).** The card carries `grade`, computed by `gradeIncidentCard` in `goodybag.ts` from the card's own fields and nothing else. It's the only computed field, and it is held to the same purity rule. Each policy entry carries the `onViolation` the policy overlay already resolves, which the grade's policy gate reads.
 
@@ -32,34 +34,42 @@ It is a **pure function** over the graph and the incident set: no I/O, no mutati
 
 The card's trust model is the graph's: every claim is stamped, nothing is invented.
 
-- **`locus` is `null`, never a guessed `file:line`.** Present as **OBSERVED** when the incident carried `code.filepath`/`code.lineno` or a stacktrace frame resolved to a real FileNode (ADR-216). When a victim-surfaced incident carries none but the resolved root cause does, the cause's locus is **promoted onto the card as `INFERRED`** — it names the cause, not the observed surface (#1111) — and only ever a locus the root-cause node, or a native incident recorded at it, actually carries. Otherwise the card lands at the coarsest grain it can stand behind (service).
+- **`locus` is `null`, never a guessed `file:line`.** Present as **OBSERVED** when the incident carried `code.filepath`/`code.lineno` or a stacktrace frame resolved to a real FileNode (ADR-216). When a victim-surfaced incident carries none but the resolved root cause does, the cause's locus is **promoted onto the card as `INFERRED`**, it names the cause, not the observed surface (#1111), and only ever a locus the root-cause node, or a native incident recorded at it, actually carries. Otherwise the card lands at the coarsest grain it can stand behind (service).
 - **Each chain hop carries its own `provenance` and `carriesSignal`.** An OBSERVED link and an INFERRED stitch are never flattened into one number. The agent sees which links to trust and which to verify.
+
+  On main, `composeCard` sets `node`, `grain` and `provenance` on each hop and never sets `carriesSignal` (`packages/core/src/goodybag.ts:376-382`).
 - **`rootCause` is `null` when no cause is reachable** (e.g. a STALE-only upstream); the incident still ships, the diagnosis is absent, not fabricated.
 - **A card composed without an incident invents no failure (ADR-244).** `id`, `at`, `incidentKind` and `message` are `null`, `noIncident.reason` says why, and the event-only optional fields (`exceptionType`, `httpStatusCode`, `count`, `window`, `traceId`, `spanId`, `deployContext` while it is read off the event) are absent. `service` is the node's owning service, or `null` when the graph records none. The locus is the root cause's promoted locus or `null`, never the node's own file posed as a failure site. The grade's `kind` and `recur` factors are `null` with a reason, so with no locus the card grades `out` rather than fix-ready.
-- **A saturated downstream victim is classified `symptom-only`,** not dressed as a cause (ADR-189). The card degrades honestly — a recall bound, never a false claim.
+
+  On main, a card composed without an incident carries `deployContext` whenever the node has an `observedDeployContext`, because `deployContextOf` skips the incident match when there is no incident id (`packages/core/src/goodybag.ts:53-66`, called at `:457`).
+- **A saturated downstream victim is classified `symptom-only`,** not dressed as a cause (ADR-189). The card degrades honestly: a recall bound, never a false claim.
 
 ## 3. The ninth event is a lean trigger; the card is a REST read
 
-Incidents earn a bus type because they are append-only, point-in-time facts — not reconstructable from current graph state, so no structural trigger stands in for them (ADR-221, contrast divergence's re-derivable query, ADR-060). The `incident` SSE payload is a trigger only:
+Incidents earn a bus type because they are append-only, point-in-time facts, not reconstructable from current graph state, so no structural trigger stands in for them (ADR-221, contrast divergence's re-derivable query, ADR-060). The `incident` SSE payload is a trigger only:
 
 ```
 IncidentEventPayload = { incidentId, affectedNode, service, incidentKind, at }
 ```
 
-The full card is fetched over REST, keeping the monitor's "trigger thin, context fat" shape (ADR-159). The producer emits the event from the incident write path (`ingest.ts`, where the `ErrorEvent` is appended) via `emitNeatEvent`, the same way `stale-transition` is emitted — not through the graph-mutation re-emitter.
+The full card is fetched over REST, keeping the monitor's "trigger thin, context fat" shape (ADR-159). The producer emits the event from the incident write path (`ingest.ts`, where the `ErrorEvent` is appended) via `emitNeatEvent`, the same way `stale-transition` is emitted, not through the graph-mutation re-emitter.
+
+On main, the producer is `emitIncidentEvent` in `packages/core/src/ingest/error-events.ts:98-111`, fired from the OTel incident writes and from connector incidents through `appendConnectorIncident`.
 
 ## 4. One composed read backs both surfaces
 
 `GET /graph/incident-card/:nodeId` (dual-mounted per ADR-026; optional `?errorId=` pins one incident, default is the node's most recent) returns exactly one `IncidentCard`. A node with no recorded incident gets the card composed from the graph (`noIncident` set), not a 404 (ADR-244): the card is the shape of the answer, and a pull ("compose the incident for this node") and a push (on detection) return the same composed incident. An unknown node and an unknown `?errorId` still 404. There is no mode parameter; `noIncident` tells the caller which card it got. The default "now" selection, and the incident lead (ADR-264) that ranks what is failing now, skip a connector-sourced incident whose workload the connector observes Ready again (#1488, `isRecoveredK8sIncident`): it is over, so it leads neither the card nor the lead, while `get_incident_history` keeps it. An explicit `?errorId=` is exact and never filtered. It backs:
 
-- the **pull path** — the `get_incident_card` MCP tool (mcp-tools.md), read-only over this REST route like every tool;
-- the **push path** — the monitor's `incident` fact kind reads this route for the id its `incident` event carried (cli-surface.md).
+- the **pull path**: the `get_incident_card` MCP tool (mcp-tools.md), read-only over this REST route like every tool;
+- the **push path**: the monitor's `incident` fact kind reads this route for the id its `incident` event carried (cli-surface.md).
 
-The endpoint's incident read is **bounded** the same way `get_incident_history` is (a busy node accumulates far more incidents than a card needs — never serialize the whole store).
+The endpoint's incident read is **bounded** the same way `get_incident_history` is (a busy node accumulates far more incidents than a card needs, never serialize the whole store).
 
 ## 5. The card shape (the build spec)
 
-`IncidentCardSchema` in `packages/types/src/incident-card.ts` — added as growth (schema.md, ADR-031); ADR-244 loosens `id`, `at`, `incidentKind`, `service` and `message` to nullable, a shape change with no persisted data to migrate (the card is composed on every read):
+`IncidentCardSchema` in `packages/types/src/incident-card.ts`: added as growth (schema.md, ADR-031); ADR-244 loosens `id`, `at`, `incidentKind`, `service` and `message` to nullable, a shape change with no persisted data to migrate (the card is composed on every read):
+
+On main, `IncidentCardSchema` also carries optional `changedSinceHealthy`, `grade` and `ref` fields, `policies[]` carries `onViolation`, and a ranked candidate's `classification` is one of `cause`, `failing` or `on-path` (`packages/types/src/incident-card.ts:187-224`, `packages/core/src/goodybag.ts:346`).
 
 ```ts
 IncidentKind = 'exception' | '5xx' | '4xx-burst' | 'status-error' | 'connector'
@@ -128,7 +138,7 @@ IncidentCard = {
 IncidentEventPayload = { incidentId: string; affectedNode: string; service: string; incidentKind: IncidentKind; at: string }
 ```
 
-The `headline` renders the one-line sentence — e.g. `SYMBOL validateSession at LINES 42-58 in auth.ts (SERVICE api) raised TypeError at 14:03Z → caused 500 in getUser (SERVICE web) reading SUPABASE users` — a human/loose-LLM read over the structured body, never the wire format.
+The `headline` renders the one-line sentence, e.g. `SYMBOL validateSession at LINES 42-58 in auth.ts (SERVICE api) raised TypeError at 14:03Z → caused 500 in getUser (SERVICE web) reading SUPABASE users`: a human/loose-LLM read over the structured body, never the wire format.
 
 ### Changed since healthy leads the card (ADR-270)
 
@@ -154,6 +164,8 @@ HealthyChange = {
 ```
 
 - **Where it comes from.** The card route reads `GET /graph/changes?at=<onset>&from=<affectedNode>` and passes the result into the composer, which stays pure. `at` is the onset of the affected node's current run of incidents (its earliest incident with no gap over two minutes since). The base is the latest healthy baseline written before `at`, so a baseline written after the failure began is never the base.
+
+  On main, the card route calls `changesSinceHealthy` directly rather than reading `GET /graph/changes`; both use the same function (`packages/core/src/api.ts:1143-1148`). `ChangesSinceHealthy.provenance` is typed as `Provenance` (`packages/types/src/results.ts:431-438`).
 - **When it is present.** Only when a base exists and at least one change is found; otherwise the field is absent and the card is exactly as it would be without a baseline.
 - **Order.** When present, the card leads with it: renderers show it first, before the verdict or candidates, and the rest of this contract's order follows unchanged. The verdict slot after it is defined elsewhere in this contract.
 - **Headline.** The headline gains ` — changed since healthy: <nearest change>`, one phrase from `healthyChangePhrase` (`incidents-render.ts`), for example `k8s-deployment frontend: containers/frontend/env/CART_ADDR removed`. A reader that rewrites the headline's verdict part keeps this suffix.
@@ -182,15 +194,21 @@ Every factor names the card fields it read. A factor the card can't support is `
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 
-The single root-cause verdict is right on a minority of real faults — on the SREGym pass-0 set it named the true node 5/20, while the true node sat in the card's prose 10/20 and `rootCause`'s own navigation (ADR-189) returned a single candidate (the verdict) on 20/20. Retrieval reaches the node; the one verdict fails to select it. So the card carries a **card-level** `rankedCandidates` list and, when its own grade says the verdict is weak, leads with that list instead of the single verdict — the model selects from complete evidence, which is what it is good at.
+The single root-cause verdict is right on a minority of real faults: on the SREGym pass-0 set it named the true node 5/20, while the true node sat in the card's prose 10/20 and `rootCause`'s own navigation (ADR-189) returned a single candidate (the verdict) on 20/20. Retrieval reaches the node; the one verdict fails to select it. So the card carries a **card-level** `rankedCandidates` list and, when its own grade says the verdict is weak, leads with that list instead of the single verdict: the model selects from complete evidence, which is what it is good at.
 
-- **`rankedCandidates`** is the nodes on the failing path — the `rootCause.chain` hops, the onset-ranked incident nodes (ADR-264), and the `blastRadius` neighbours — deduped and ranked by onset + change, never by count or traffic volume. It is computed pure in `goodybag.ts` from the graph like every other card field (§1), and is **distinct from `rootCause.candidates`** (the ADR-189 navigation set): `rootCause.candidates` is the verdict's own reading, `rankedCandidates` is the card's offer to the model.
-- **Each candidate carries mechanism evidence, never a bare name.** Its `evidence` lines are the deploy-context fault (ADR-243/247), the config/version divergence (ADR-265), STALE/saturation, errors-emitted-here vs errors-from-callers, and the fused process-log line (#1477) where one exists. A candidate with no mechanism evidence is **dropped**, not listed bare — the judge fails right-node answers that carry no why (pass-0: 3/20 judge pass < 5/20 verdict-named).
-- **The ADR-238 band is the gate — no second scale.** When `grade.band` is `full`, the single verdict leads as the rest of this contract defines it. When it is `diagnose-only` or `out`, the card leads with `rankedCandidates` and demotes the verdict to the top candidate. (On the SREGym fault set every verdict graded `out`, so the card leads with candidates throughout; the `full` path is untested there.)
+- **`rankedCandidates`** is the nodes on the failing path, the `rootCause.chain` hops, the onset-ranked incident nodes (ADR-264), and the `blastRadius` neighbours, deduped and ranked by onset + change, never by count or traffic volume. It is computed pure in `goodybag.ts` from the graph like every other card field (§1), and is **distinct from `rootCause.candidates`** (the ADR-189 navigation set): `rootCause.candidates` is the verdict's own reading, `rankedCandidates` is the card's offer to the model.
+
+  On main, `buildRankedCandidates` orders the onset-ranked incident nodes first, then the chain hops, then the nearest blast neighbours, keeps the first occurrence and caps the list at five; there is no change-based ranking (`packages/core/src/goodybag.ts:300-352`).
+- **Each candidate carries mechanism evidence, never a bare name.** Its `evidence` lines are the deploy-context fault (ADR-243/247), the config/version divergence (ADR-265), STALE/saturation, errors-emitted-here vs errors-from-callers, and the fused process-log line (#1477) where one exists. A candidate with no mechanism evidence is **dropped**, not listed bare: the judge fails right-node answers that carry no why (pass-0: 3/20 judge pass < 5/20 verdict-named).
+
+  On main, the evidence lines are the deploy-context hint lines (which carry the process log), up to two divergences at the node, and the node's own incident count with the latest message. No STALE/saturation line and no errors-here-vs-callers line is built (`packages/core/src/goodybag.ts:328-342`).
+- **The ADR-238 band is the gate: no second scale.** When `grade.band` is `full`, the single verdict leads as the rest of this contract defines it. When it is `diagnose-only` or `out`, the card leads with `rankedCandidates` and demotes the verdict to the top candidate. (On the SREGym fault set every verdict graded `out`, so the card leads with candidates throughout; the `full` path is untested there.)
+
+  On main, `rankedCandidates` is only computed when the band is not `full`, so a `full` card carries none (`packages/core/src/goodybag.ts:478`).
 - **Order (shared with ADR-270).** `changedSinceHealthy` leads when a baseline precedes the onset and its changes are non-empty (ADR-270); then this gate's lead (`rankedCandidates` when weak, else the verdict); then the rest of the card. The `headline` keeps ADR-270's " — changed since healthy: `<nearest>`" suffix even when this gate rewrites the verdict part.
 
 This stays a recall bound, never a false claim (§2): the card offers ranked candidates with their evidence and names the top one, it does not assert a cause it cannot stand behind.
 
 ## Enforcement
 
-`enforcement: [lint, review]`. **Lint:** a `contracts.test.ts` assertion holds the assembler's purity (§1) statically — `goodybag.ts` does no disk I/O and `buildIncidentCard` is synchronous. **Review:** the zero-fabrication rules (§2) are asserted behaviorally by unit tests over `buildIncidentCard` — a missing-locus incident yields `locus: null`, an affected node absent from the graph yields `rootCause: null` and no blast radius, a node with no incident yields the incident-only fields `null` with `noIncident.reason` (`incident-card-node.test.ts`) — and the pillar-matching judgement is a human call. The event/tool/monitor wiring is covered by the frontend-api, mcp-tools, and cli-surface contracts respectively.
+`enforcement: [lint, review]`. **Lint:** a `contracts.test.ts` assertion holds the assembler's purity (§1) statically, `goodybag.ts` does no disk I/O and `buildIncidentCard` is synchronous. **Review:** the zero-fabrication rules (§2) are asserted behaviorally by unit tests over `buildIncidentCard`, a missing-locus incident yields `locus: null`, an affected node absent from the graph yields `rootCause: null` and no blast radius, a node with no incident yields the incident-only fields `null` with `noIncident.reason` (`incident-card-node.test.ts`), and the pillar-matching judgement is a human call. The event/tool/monitor wiring is covered by the frontend-api, mcp-tools, and cli-surface contracts respectively.

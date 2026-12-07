@@ -11,6 +11,8 @@ import {
   type GraphNode,
   type HealthyChange,
   infraId,
+  isAgentSessionNodeId,
+  isDependencyNodeId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import type { ObservedSignal } from './connectors/types.js'
@@ -289,8 +291,10 @@ export function failureOnset(incidents: readonly ErrorEvent[], nodeId: string): 
   return new Date(onset).toISOString()
 }
 
-// Undirected hop distance from `from` to every node within reach.
-function distancesFrom(graph: NeatGraph, from: string, maxDepth = 12): Map<string, number> {
+// Undirected hop distance from `from` to every node within reach. Exported for
+// the agent-session / dependency layer-isolation test (ADR-287, ADR-274): neither
+// layer may bridge two first-party nodes in this walk.
+export function distancesFrom(graph: NeatGraph, from: string, maxDepth = 12): Map<string, number> {
   const dist = new Map<string, number>([[from, 0]])
   if (!graph.hasNode(from)) return dist
   let frontier = [from]
@@ -298,7 +302,10 @@ function distancesFrom(graph: NeatGraph, from: string, maxDepth = 12): Map<strin
     const next: string[] = []
     for (const n of frontier) {
       for (const m of graph.neighbors(n)) {
-        if (dist.has(m)) continue
+        // The dependency layer (ADR-274) and the agent-session layer (ADR-287) sit
+        // outside first-party reach, so a shared dependency or a session that
+        // touched two services must not bridge them in the hop distance.
+        if (dist.has(m) || isDependencyNodeId(m) || isAgentSessionNodeId(m)) continue
         dist.set(m, d)
         next.push(m)
       }

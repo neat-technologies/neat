@@ -71,7 +71,7 @@ describe('a skipped connector is reported, not idle (#5)', () => {
       cwd: dir,
       env: {},
       resolveTarget: async () => ({ endpoint: 'this machine', local: true, via: 'test' }),
-      ensureDaemon: async () => ({ status: 'spawned', ports: { rest: 8081, otlp: 4319, web: 6329 }, brokenProjects: [] }),
+      ensureDaemon: async () => ({ status: 'spawned', ports: { rest: 8081, otlp: 4319 }, brokenProjects: [] }),
       fetchImpl: daemonFetch([SKIPPED]),
       out: (l) => out.push(l),
       err: (l) => err.push(l),
@@ -82,7 +82,7 @@ describe('a skipped connector is reported, not idle (#5)', () => {
   })
 
   it('neat doctor fails a connectors check instead of "all good"', async () => {
-    const record: DaemonRecord = { project: 'repoA', projectPath: home, pid: 1, status: 'running', ports: { rest: 8081, otlp: 4319, web: 6329 }, startedAt: '2026-10-22T00:00:00.000Z', neatVersion: '0.10.11' }
+    const record: DaemonRecord = { project: 'repoA', projectPath: home, pid: 1, status: 'running', ports: { rest: 8081, otlp: 4319 }, startedAt: '2026-10-22T00:00:00.000Z', neatVersion: '0.10.11' }
     const lines: string[] = []
     const code = await runDoctorCommand(['--json'], { cwd: home, nodeVersion: '20.11.0', env: {}, resolve: () => ({ project: { name: 'repoA', detail: 'repoA' }, endpoint: 'http://localhost:8081', daemonProject: 'repoA', via: 'local' }), readRecord: async () => record, fetchImpl: daemonFetch([SKIPPED]), out: (l) => lines.push(l) })
     const report = JSON.parse(lines.join('\n'))
@@ -91,7 +91,7 @@ describe('a skipped connector is reported, not idle (#5)', () => {
   })
 
   it('a healthy connector set passes, and none configured adds no check', async () => {
-    const record: DaemonRecord = { project: 'repoA', projectPath: home, pid: 1, status: 'running', ports: { rest: 8081, otlp: 4319, web: 6329 }, startedAt: '2026-10-22T00:00:00.000Z', neatVersion: '0.10.11' }
+    const record: DaemonRecord = { project: 'repoA', projectPath: home, pid: 1, status: 'running', ports: { rest: 8081, otlp: 4319 }, startedAt: '2026-10-22T00:00:00.000Z', neatVersion: '0.10.11' }
     const run = async (connectors: unknown[]) => {
       const lines: string[] = []
       const code = await runDoctorCommand(['--json'], { cwd: home, nodeVersion: '20.11.0', env: {}, resolve: () => ({ project: { name: 'repoA', detail: 'repoA' }, endpoint: 'http://localhost:8081', daemonProject: 'repoA', via: 'local' }), readRecord: async () => record, fetchImpl: daemonFetch(connectors), out: (l) => lines.push(l) })
@@ -102,6 +102,6 @@ describe('a skipped connector is reported, not idle (#5)', () => {
     expect(healthy.checks.find((c) => c.name === 'connectors')).toMatchObject({ ok: true })
     const none = await run([])
     expect(none.code).toBe(0)
-    expect(none.checks.map((c) => c.name)).toEqual(['node', 'project', 'daemon'])
+    expect(none.checks.map((c) => c.name)).toEqual(['node', 'project', 'daemon', 'advisories'])
   })
 })

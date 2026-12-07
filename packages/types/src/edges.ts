@@ -28,6 +28,7 @@ export const EdgeTypeSchema = z.enum([
   EdgeType.INHERITS,
   EdgeType.IMPLEMENTS,
   EdgeType.REFERENCES,
+  EdgeType.TOUCHED,
 ])
 
 // Static-extraction evidence for an EXTRACTED edge (ADR-029, contract #5).
@@ -69,9 +70,19 @@ export const EdgeEvidenceSchema = z.object({
   // A first-party import of a package (ADR-274, dependency-inventory.md §4).
   // `specifier` is the import string as written (`lodash/template`,
   // `jinja2.filters`); `bindings` the names it binds locally. Present only on a
-  // `file ──IMPORTS──▶ dep:` edge.
+  // `file ──IMPORTS──▶ dep:` edge. One edge stands for every import of the package in
+  // the file: `specifier` is the earliest, and `specifiers` lists them all, sorted,
+  // when there is more than one (`crypto/x509` and `net/http` into the Go stdlib).
   specifier: z.string().optional(),
+  specifiers: z.array(z.string()).optional(),
   bindings: z.array(z.string()).optional(),
+  // What an agent session did to a file (ADR-287, agent-sessions.md): the
+  // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
+  // edited / wrote, each with how many tool calls carried it. Present only on a
+  // TOUCHED edge; absent on every other edge.
+  agentActions: z
+    .array(z.object({ action: z.enum(['read', 'edited', 'wrote']), count: z.number().int().positive() }))
+    .optional(),
 })
 export type EdgeEvidence = z.infer<typeof EdgeEvidenceSchema>
 
@@ -151,7 +162,54 @@ export const DependencyEdgeFactsSchema = z.object({
 })
 export type DependencyEdgeFacts = z.infer<typeof DependencyEdgeFactsSchema>
 
+// The repositories whose extraction pass declared a static node or an EXTRACTED
+// edge (#1698 slice zero, #1729): each pass's `source` token (ADR-233), sorted and
+// unique. A node or edge two repositories both declare carries both. Absent means
+// no recorded declarer (a snapshot older than v10, or a pass that named no
+// source); a reader treats that as unknown, never as "no one". Runtime-only
+// elements carry none. A pass's sweep removes only its own entry, and a ref view
+// removes an element only when the ref's repository is its sole declarer.
+export const DeclaredBySchema = z.array(z.string().min(1)).optional()
+
+// The options a first-party call passed into a package (#1840, ADR-292): an option's
+// literal value, or a marker when it isn't a literal. Read at extraction so a
+// security card can check an advisory's option guard against them.
+export type CallOptionValue =
+  | string
+  | number
+  | boolean
+  | null
+  | CallOptionValue[]
+  | { nonLiteral: 'function' | 'expression' }
+export const CallOptionValueSchema: z.ZodType<CallOptionValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(CallOptionValueSchema),
+    z.object({ nonLiteral: z.enum(['function', 'expression']) }),
+  ]),
+)
+// One call site's options. `readable: false` when they can't be told for certain
+// (passed through a variable, spread, a computed key): never guessed.
+export const CallOptionsSchema = z.object({
+  readable: z.boolean(),
+  values: z.record(z.string(), CallOptionValueSchema).optional(),
+  // The call site's 1-based line, when it differs from the edge's evidence line.
+  line: z.number().int().nonnegative().optional(),
+  // A reference to the package at this line that isn't the callee of a resolved
+  // call (`const p = qs.parse`, `qs.parse.call(...)`): the package may be called
+  // there with options no edge records. Always `readable: false`.
+  unresolvedUse: z.literal(true).optional(),
+  // The file of an unresolved use, when it isn't the edge's own (a file with no
+  // resolved call into the package: a re-export, a dynamic import).
+  file: z.string().optional(),
+})
+export type CallOptions = z.infer<typeof CallOptionsSchema>
+
 export const GraphEdgeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   source: z.string(),
   target: z.string(),
@@ -170,11 +228,24 @@ export const GraphEdgeSchema = z.object({
   // edges and legacy snapshots carry none; an OBSERVED edge is backfilled on its
   // next observation.
   grain: z.enum(['file', 'service']).optional(),
+  // The environment runtime evidence came from (ADR-280 decision 2): present on an
+  // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
+  // `unknown`. The edge id carries the same value.
+  env: z.string().optional(),
   // Per-service dependency facts (ADR-274, dependency-inventory.md §2), present
   // only on a `service ──DEPENDS_ON──▶ dep:` edge. The same package version can be
   // direct in one service and transitive in another, so these belong to the
   // relationship. `introducedBy` names the direct dependencies whose subtree pulls
   // a transitive one in; it's empty for a direct dependency.
   dependency: DependencyEdgeFactsSchema.optional(),
+  // The function a call reaches when the target is a node that holds no symbols of
+  // its own (ADR-290 decision 6, ruled 2026-12-01): an EXTRACTED `CALLS` from a
+  // first-party symbol to the Go `stdlib` DependencyNode carries the import path and
+  // function it calls, `crypto/x509.ParseCertificate`. The edge id carries it too
+  // (`calleeEdgeId`), so two calls from one caller stay two edges.
+  callee: z.string().min(1).optional(),
+  // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
+  // passed, one entry per call site, capped (#1840, ADR-292).
+  callOptions: z.array(CallOptionsSchema).optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>
