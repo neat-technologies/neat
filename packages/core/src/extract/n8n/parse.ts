@@ -1,37 +1,8 @@
-import { z } from 'zod'
+// The workflow schema (ADR-293) lives in @neat.is/types with the other shared
+// schemas; this file is detection and parsing only.
+import { N8nWorkflowSchema, type N8nWorkflow } from '@neat.is/types'
 
-// n8n workflow exports (ADR-293). The schema names only the fields the producer
-// reads. zod strips everything else, so a node's `parameters`, `credentials` and
-// the workflow's `pinData` never reach the producer, let alone the graph.
-
-const EndpointSchema = z.object({
-  node: z.string(),
-  type: z.string().optional(),
-  index: z.number().optional(),
-})
-
-// `connections[source][connectionType]` is one array per output index, each
-// listing that output's targets. Real exports leave an unused output as `null`
-// or an empty array.
-const OutputsSchema = z.array(z.array(EndpointSchema).nullable())
-
-const StepSchema = z.object({
-  name: z.string(),
-  type: z.string(),
-  typeVersion: z.number(),
-  disabled: z.boolean().optional(),
-})
-
-export const N8nWorkflowSchema = z.object({
-  id: z.union([z.string(), z.number()]).optional(),
-  name: z.string().optional(),
-  active: z.boolean().optional(),
-  nodes: z.array(StepSchema),
-  connections: z.record(z.record(OutputsSchema.nullable())),
-})
-
-export type N8nWorkflow = z.infer<typeof N8nWorkflowSchema>
-export type N8nStep = z.infer<typeof StepSchema>
+export type { N8nWorkflow }
 
 // A node type that names an n8n node package: `n8n-nodes-base.httpRequest`,
 // `@n8n/n8n-nodes-langchain.agent`, `n8n-nodes-somepkg.thing`.

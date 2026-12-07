@@ -106,22 +106,22 @@ export async function addN8nWorkflows(
       const key = uniqueId ? pid : `${owner.name}/${relPath}`
       const wid = workflowId(PLATFORM, key)
       declared(graph, 'node', wid)
+      const node: WorkflowNode = {
+        id: wid,
+        type: NodeType.WorkflowNode,
+        platform: PLATFORM,
+        name:
+          workflow.name && workflow.name.length > 0
+            ? workflow.name
+            : path.posix.basename(relPath),
+        key,
+        keyKind: uniqueId ? 'platform-id' : 'path',
+        service: owner.name,
+        file: relPath,
+        ...(workflow.active !== undefined ? { active: workflow.active } : {}),
+        discoveredVia: 'static',
+      }
       if (!graph.hasNode(wid)) {
-        const node: WorkflowNode = {
-          id: wid,
-          type: NodeType.WorkflowNode,
-          platform: PLATFORM,
-          name:
-            workflow.name && workflow.name.length > 0
-              ? workflow.name
-              : path.posix.basename(relPath),
-          key,
-          keyKind: uniqueId ? 'platform-id' : 'path',
-          service: owner.name,
-          file: relPath,
-          ...(workflow.active !== undefined ? { active: workflow.active } : {}),
-          discoveredVia: 'static',
-        }
         graph.addNode(wid, node)
         nodesAdded++
       }
