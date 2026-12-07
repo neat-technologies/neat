@@ -84,7 +84,19 @@ claude mcp add neat -s user -e NEAT_PROFILE=hosted -- npx -y @neat.is/mcp
 codex mcp add neat --env NEAT_PROFILE=hosted -- npx -y @neat.is/mcp
 ```
 
-`hosted` is the profile name `neat login` uses unless you pass `--name`. Being logged in on its own doesn't move anything: a project bound to your laptop keeps answering from your laptop, so the line names the profile. If you'd rather skip the login, set `NEAT_CORE_URL` to the daemon's address and `NEAT_AUTH_TOKEN` to its token instead of `NEAT_PROFILE`.
+`hosted` is the profile name `neat login` uses unless you pass `--name`. Being logged in on its own doesn't move anything: a project bound to your laptop keeps answering from your laptop, so the line names the profile. If you'd rather skip the login, set `NEAT_CORE_URL` to the address and `NEAT_AUTH_TOKEN` to the token instead of `NEAT_PROFILE`. The address can carry a path, such as a hosted relay URL.
+
+Put the token in the MCP config's `env` block, not on a command line, where it would end up in your shell history. Add the server with the address only, then open the config (`~/.claude.json` for Claude Code's user scope, `~/.codex/config.toml` for Codex) and add the token next to it:
+
+```json
+"neat": {
+  "command": "npx",
+  "args": ["-y", "@neat.is/mcp"],
+  "env": { "NEAT_CORE_URL": "https://<your-neat>", "NEAT_AUTH_TOKEN": "<token>" }
+}
+```
+
+In Codex's TOML the same two keys go under `[mcp_servers.neat.env]`.
 
 **Over HTTP, with nothing installed.** When the MCP server runs next to the daemon in HTTP mode, your agent connects straight to its URL:
 
@@ -95,6 +107,8 @@ claude mcp add --transport http neat https://<your-neat>/mcp --header "Authoriza
 # Codex (reads the token from NEAT_MCP_TOKEN in your shell)
 codex mcp add neat --url https://<your-neat>/mcp --bearer-token-env-var NEAT_MCP_TOKEN
 ```
+
+The same goes for the Claude Code line: rather than typing the token into `--header`, add the server and then put `"headers": { "Authorization": "Bearer <token>" }` in its config entry. Codex never needs the token on a command line, because it reads it from the variable you name.
 
 To run the server that way yourself, in front of your own daemon:
 
