@@ -6837,7 +6837,7 @@ Measured on 2026-11-30:
 
 ### Consequences
 
-- On a Linux box, a default `neat` run on a Go service yields spans with no source change. That is the path the fider and mattermost proof runs.
+- On a Linux box, a Go service yields spans with no source change, in two steps: the default `neat` run writes `.env.neat` and prints the command, and `sudo neat attach go --exe <binary>` attaches once the service runs. The bare run itself attaches nothing. That is the path the fider and mattermost proof runs.
 - On a Mac, Go gets static extraction only unless the user passes `--source-edit`, and NEAT says so.
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
@@ -7004,3 +7004,31 @@ The HTTP half did not exist: `mcp-tools.md` said "Stdio only. HTTP / SSE / WebSo
 2. Is the per-project MCP token the same secret as the tenant daemon's `NEAT_AUTH_TOKEN`, or separate (this ADR keeps them separate)?
 3. What URL does a project's MCP endpoint live at, so the setup line can be printed by `neat login` or the dashboard?
 4. Does `neat login --browser` keep writing a profile named `hosted`, so `NEAT_PROFILE=hosted` stays the stdio setup line?
+
+## ADR-298: Proofs are a library called inside features, not a verb
+
+### Status
+
+Proposed. The ruling is Deniz's, given on #1919 on 2026-12-06: "forget neat prove. it doesnt need its own command. it needs to just slot into the codebase in features manually like the sniper flow, gate, and recon's sniper usage." Amends ADR-281.
+
+**Contracts:** amends [`formal-proofs.md`](contracts/formal-proofs.md) section 5.
+
+### Context
+
+ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. The verb printed one proof result as JSON (`gate`, `no-path`, `policies`, `conditions`). Nobody calls it: the gate reaches the same proofs through its condition providers, neat-action shells to `neat gate`, and an agent states conditions through `check_conditions` and meets the proofs in the gate's verdict. A verb of its own is one more surface to keep honest for no caller.
+
+### Decision
+
+1. **`neat prove` is removed.** `prove-cli.ts`, its dispatch in `cli.ts` and its contract section are deleted. `neat prove` is now an unknown verb.
+2. **The proofs stay a library.** Everything in `packages/core/src/formal/` stays: the toolchain install, the four properties, the Lean sources and the gate providers. ADR-281's properties, axioms rule, fail-closed rule and honesty rule are unchanged.
+3. **Features call the library.** The gate already does. The Sniper flow (prove a fix PR's conditions before it merges) and Recon's Sniper usage are the next callers, each built in its own change.
+
+### Evidence
+
+- No code calls `runProveCommand` except the `cli.ts` dispatch, and no workflow, test, skill or doc runs `neat prove` (searched on main at the time of this ADR). CI's Lean job builds the library and runs the formal tests, which call `formal/` directly.
+- The gate proves without the verb: `e2e/proofs/run.sh` (#1919) states conditions through `check_conditions`, has `neat gate` prove them with Lean, refuses a change that breaks one, and reads "Lean toolchain unavailable" with no toolchain.
+
+### Consequences
+
+- `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
+- ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.

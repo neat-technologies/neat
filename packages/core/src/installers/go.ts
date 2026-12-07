@@ -67,6 +67,14 @@ export function goTracesEndpoint(project: string | undefined, fallback: string):
   return `http://localhost:4318/projects/${project && project.length > 0 ? project : fallback}/v1/traces`
 }
 
+/**
+ * The command that runs this CLI, by absolute path, for a line the user runs under
+ * sudo: root's PATH may not have `neat` (an npx install never puts it there).
+ */
+export function neatCommand(execPath: string = process.execPath, script: string | undefined = process.argv[1]): string {
+  return script ? `${shellQuote(execPath)} ${shellQuote(script)}` : 'neat'
+}
+
 /** A path or word as one POSIX shell argument, quoted only when it has to be. */
 export function shellQuote(s: string): string {
   return /^[A-Za-z0-9_\/.:=@%+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`
@@ -356,10 +364,15 @@ export const goInstaller: Installer = { name: 'go', detect, plan, apply }
  * What the bare run and `neat init --apply` print for a Go module attached by eBPF
  * (ADR-290): the command per binary on Linux, or why it can't attach here.
  */
-export function goAttachMessage(moduleDir: string, attachDirs: readonly string[], platform: NodeJS.Platform = process.platform): string {
+export function goAttachMessage(
+  moduleDir: string,
+  attachDirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  neat: string = neatCommand(),
+): string {
   return platform === 'linux'
     ? `neat: ${moduleDir} is Go. Attach with no source edit (needs root), once the service is built and running:\n` +
-        attachDirs.map((d) => `    sudo neat attach go --exe <the binary it runs as> --service ${shellQuote(d)}`).join('\n')
+        attachDirs.map((d) => `    sudo ${neat} attach go --exe <the binary it runs as> --service ${shellQuote(d)}`).join('\n')
     : `neat: ${moduleDir} is Go. Go runtime attach uses eBPF, which needs Linux.\n` +
         `  On this machine, \`neat --source-edit\` instruments it in its source instead.`
 }
