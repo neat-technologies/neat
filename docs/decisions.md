@@ -6847,11 +6847,11 @@ Measured on 2026-11-30:
 
 ### Status
 
-Proposed, for Deniz. Options with a recommendation for #1856. Nothing in the code changes until this is ruled.
+Decided by Deniz on 2026-12-07 (relayed on #1862): he took 1(b), 2(b) and 3(b) and answered the coverage question. The contract text lands with this ADR; the code lands under the issue "Implement ADR-291 in the gate", as its own PR from main.
 
 ### Contracts
 
-`no-regression-gate.md` (the four built-in conditions it inherits from ADR-277), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
+`no-regression-gate.md` (what each built-in condition measures, a new section), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
 
 ### Context
 
@@ -6878,35 +6878,32 @@ Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks
 - (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the same rule ADR-277 gives observed-break findings.
 - (c) Make OBSERVED evidence a condition.
 
-### Recommendation
+### Decision
 
-1(b), 2(b) and 3(b).
-- 1(b) fixes the misreading without breaking the wire.
-- 2(b) is the smallest blast radius that counts reach, and the numbers below show it stays within the default ceiling on real commits. Two or three hops does not.
-- 3(b) puts runtime evidence in front of the reader without letting coverage gaps decide a verdict. None of the five commits had a single file-grain OBSERVED edge into a changed file, so a runtime condition would have been `unknown` on all five.
+Deniz (2026-12-07), verbatim:
+
+1. **Security condition:** "keep the name `security`, and everywhere it's shown, say 'dependency advisories only'." The wire name stays `security` (the `@neat.is/types` gate schema, neat-action, stored gate runs and `Golden.lean` keep it). Every place a person reads it says what it covers: the detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", the CLI prints a "dependency advisories only" label beside the name (today it prints the bare wire name, `gate-cli.ts:387`), the action's label map says the same, and `neat gate --help` (`gate-cli.ts:39`) stops saying "no known vulnerability introduced".
+2. **Blast radius:** "changed files plus one hop of EXTRACTED dependents." A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or into one of its symbols, the changed files excluded. OBSERVED edges don't count toward it. The file ceiling applies to changed files plus dependents, the service ceiling to their services, and the detail gives both numbers ("N changed, M depend on them").
+3. **Runtime evidence:** "OBSERVED edges show up as findings when a daemon is reachable. They inform the verdict but don't fail it on their own." When the ref form can reach this project's daemon (the one it already posts its run to), it asks for OBSERVED edges into the changed files and their services and adds them to `findings`. No condition reads them, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8, Deniz 2026-11-15; `pr-verdict.ts:464`). With no daemon reachable, the verdict is what it would be without them.
+4. **An unlinked workspace import:** "adds a coverage note ('N imports couldn't be linked; radius may be larger'). It doesn't make the blast radius `unknown`." When a changed service imports a workspace package NEAT didn't link, blast radius is judged on what NEAT could count, and the verdict's `coverage` carries that note. This is not the #1855 rule (a change NEAT has no node for), which stays `unknown`.
 
 ### Evidence
 
-Measured on 2026-12-01 from the five services' saved graphs (`graph-rest.json`) and each commit's file list from the GitHub API. Changed files are matched at each service's own root (#1860). Dependents are counted over EXTRACTED and OBSERVED `IMPORTS` and `CALLS` edges at file grain, excluding the changed files themselves.
+Read on `origin/main` at `cf65dd4e`:
 
-| Commit | Changed paths | In the graph | Direct dependents (1 hop) | 2 hops | 3 hops | OBSERVED edges into changed files | OBSERVED edges on the changed services |
-|---|---|---|---|---|---|---|---|
-| Onyx `6ae4df1f` | 2 | 0 (2 uncovered `.py`) | 0 | 0 | 0 | 0 | 0 |
-| Novu `74271c76` | 6 | 6 | 9 files, 1 service | 24 | 55 | 0 | 36 |
-| Formbricks `f627af90` | 11 | 11 | 14 files, 1 service | 27 | 29 | 0 | 18 |
-| GrowthBook `c9dd597f` | 3 | 3 | 1 file, 1 service | 1 | 1 | 0 | 0 |
-| Langfuse `0c1e7443` | 4 | 4 | 23 files, 1 service | 62 | 165 | 0 | 49 |
+- `security` is `scanDiffGraphs` over the base and head graphs and reads "no known vulnerability introduced" whenever no dependency advisory is introduced (`packages/core/src/pr-verdict.ts:503-519`). On Novu `74271c76`, a commit fixing an authorization vulnerability with no dependency change, it printed that line (#1856).
+- `blast-radius` is `changedFiles.length` and their services against a 50-file, 10-service default (`pr-verdict.ts:380`, `:479`, `:632-633`). No dependent is counted.
+- `gateFromCheckouts` passes `observedBreaks: []` (`pr-verdict.ts:631`); the ref form already posts its run to the daemon (`gate-cli.ts:361-366`).
+- The name `security` is in `GateConditionNameSchema`, `Golden.lean` and the action's label map. The Lean gate model has statuses and no counts, so 2 changes nothing there.
 
-- Changed files plus one hop of dependents is at most 27 files (Langfuse: 4 + 23), within the default 50-file ceiling. Three hops reach 165 files on Langfuse and would fail it on a two-component refactor.
-- Every dependent found is inside the changed service. GrowthBook's back-end imports `shared/dialects` at runtime, but no edge from the back-end into `shared` exists in the graph, so cross-package reach is under-counted. Option 2(b) has to say so when a service imports a workspace package NEAT didn't link.
-- OBSERVED evidence exists only at service grain for these services (18 to 49 edges). None is at file grain on a changed file, which is why 3(b) adds findings and not a condition.
+The dependent counts that #1856's five-commit run reported (and the ceiling headroom they suggest) were measured on Jed's PC from saved graphs and a script that aren't in the repo, so they aren't recorded here as evidence. The implementation issue measures 2's quantity exactly as defined above (EXTRACTED only, file or symbol targets) on a reproducible input, and the code PR records those numbers.
 
 ### Consequences
 
-- If 1(b) is ruled, `security` stays on the wire, and every rendering says it covers dependency advisories only.
-- If 2(b) is ruled, blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
-- If 3(b) is ruled, the ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
-- Open: whether a workspace import NEAT couldn't link should make blast radius `unknown` (the #1855 rule extended to dependents) or only add a coverage note.
+- `security` stays on the wire, and every rendering says it covers dependency advisories only.
+- Blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
+- The ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
+- A workspace import NEAT couldn't link can hide reach. The coverage note says so instead of failing closed, so a monorepo with unlinked packages still gets a verdict.
 
 ## ADR-292: A reachable fix is checked against the option guard it runs under
 
