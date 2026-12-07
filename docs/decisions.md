@@ -6837,7 +6837,7 @@ Measured on 2026-11-30:
 
 ### Consequences
 
-- On a Linux box, a default `neat` run on a Go service yields spans with no source change. That is the path the fider and mattermost proof runs.
+- On a Linux box, a Go service yields spans with no source change, in two steps: the default `neat` run writes `.env.neat` and prints the command, and `sudo neat attach go --exe <binary>` attaches once the service runs. The bare run itself attaches nothing. That is the path the fider and mattermost proof runs.
 - On a Mac, Go gets static extraction only unless the user passes `--source-edit`, and NEAT says so.
 - The `--source-edit` path changes user source in more places than any other installer. That is why it is opt-in, listed in the plan and reversible.
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
@@ -7050,3 +7050,31 @@ Read on `origin/main` at `cf65dd4e`. Paths are under `packages/`.
 - The gate holds every policy in `policy.json`. A rule at `log` severity can fail a merge, as it already can today, and a `block` rule NEAT can't prove now fails closed instead of passing silently. The exception is a `compatibility`, `blast-radius` or `field-guard` rule, which the TypeScript evaluator holds as a heuristic until its type's Lean encoding lands, so existing `critical` rules of those types don't start failing every gate run.
 - Standing conditions and an agent's stated conditions are one language with one Lean decider, so a rule a repo writes once holds every change, and `no-path-avoiding` is ready for auth once NEAT learns what auth is.
 - `DivergenceTypeSchema` grows by three values and the observed route edge by one optional field, schema growth per ADR-031. Whether the edge field steps `SCHEMA_VERSION` follows `persistence.md`; a spec itself is never in the snapshot, so nothing about it migrates.
+
+## ADR-298: Proofs are a library called inside features, not a verb
+
+### Status
+
+Proposed. The ruling is Deniz's, given on #1919 on 2026-12-06: "forget neat prove. it doesnt need its own command. it needs to just slot into the codebase in features manually like the sniper flow, gate, and recon's sniper usage." Amends ADR-281.
+
+**Contracts:** amends [`formal-proofs.md`](contracts/formal-proofs.md) section 5.
+
+### Context
+
+ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. The verb printed one proof result as JSON (`gate`, `no-path`, `policies`, `conditions`). Nobody calls it: the gate reaches the same proofs through its condition providers, neat-action shells to `neat gate`, and an agent states conditions through `check_conditions` and meets the proofs in the gate's verdict. A verb of its own is one more surface to keep honest for no caller.
+
+### Decision
+
+1. **`neat prove` is removed.** `prove-cli.ts`, its dispatch in `cli.ts` and its contract section are deleted. `neat prove` is now an unknown verb.
+2. **The proofs stay a library.** Everything in `packages/core/src/formal/` stays: the toolchain install, the four properties, the Lean sources and the gate providers. ADR-281's properties, axioms rule, fail-closed rule and honesty rule are unchanged.
+3. **Features call the library.** The gate already does. The Sniper flow (prove a fix PR's conditions before it merges) and Recon's Sniper usage are the next callers, each built in its own change.
+
+### Evidence
+
+- No code calls `runProveCommand` except the `cli.ts` dispatch, and no workflow, test, skill or doc runs `neat prove` (searched on main at the time of this ADR). CI's Lean job builds the library and runs the formal tests, which call `formal/` directly.
+- The gate proves without the verb: `e2e/proofs/run.sh` (#1919) states conditions through `check_conditions`, has `neat gate` prove them with Lean, refuses a change that breaks one, and reads "Lean toolchain unavailable" with no toolchain.
+
+### Consequences
+
+- `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
+- ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
