@@ -26,10 +26,14 @@ The chain bails on the first match — `plan()` returns the framework-specific p
 - `package.json` dependency includes `remix` or any `@remix-run/*` package (e.g. `@remix-run/node`, `@remix-run/serve`, `@remix-run/express`).
 - A file at `app/entry.server.{ts,tsx,js,jsx}` (or `src/entry.server.*` for projects using the src-dir layout).
 
+  On main, only `app/entry.server.{ts,tsx,js,jsx}` is checked (`packages/core/src/installers/javascript.ts:436`).
+
 **Apply surface:**
 
 - Write `app/otel.server.{ts,js}` (TypeScript / JavaScript matching the project's `tsconfig.json` presence) — the OTel init module that boots `@opentelemetry/sdk-node`.
 - Inject a top-of-module import into the existing `entry.server.{ts,tsx,js,jsx}`: `import './otel.server'` (TS) or `require('./otel.server')` (CJS-flavored JS). Idempotent — re-running detects the existing import and no-ops.
+
+  On main, the injected line is always `import './otel.server'` (`packages/core/src/installers/javascript.ts:1038`).
 - Write `.env.neat` at the package root with the standard `OTEL_SERVICE_NAME` + endpoint default (per ADR-047 §3).
 - Records `framework: 'remix'` on the install plan.
 
@@ -93,6 +97,8 @@ Every framework branch adds the same four OTel dependencies the plain Node path 
 - `@opentelemetry/exporter-trace-otlp-http`
 - `@opentelemetry/api`
 
+On main, `SDK_PACKAGES` holds three packages, `@opentelemetry/api`, `@opentelemetry/sdk-node` and `@opentelemetry/auto-instrumentations-node`, read by every branch including the plain Node path (`packages/core/src/installers/javascript.ts:78`).
+
 No framework branch swaps in a framework-specific OTel package — the auto-instrumentation set already covers HTTP / fetch / DB-driver tracing for every framework named here, with one documented exception: the Next.js edge-runtime file (§7, ADR-126), scoped to that single generated file because the standard SDK has no path to run there. Versions are pinned in `installers/javascript.ts`'s `SDK_PACKAGES` constant; framework branches read the same constant.
 
 Lockfiles remain untouched (per [`sdk-install.md`](./sdk-install.md) — `package-lock.json` / `pnpm-lock.yaml` / `yarn.lock` are operator territory; `neat init --apply` writes manifest edits only). Manifest edits use the four-deps `add` shape; existing deps are skipped on idempotency.
@@ -125,5 +131,7 @@ The generated edge file wires the same OTLP endpoint / `http/json` protocol / `N
 ## Enforcement
 
 `describe('ADR-074 — neat sync + env-dimension + framework installers')` → nested `describe('§3 framework installer paths')` in `packages/core/test/audits/contracts.test.ts`. Assertions land alongside each framework's implementing PR; pre-implementation rows surface as `it.todo`. §7's edge-runtime branch follows the same rule — its assertions land with ADR-126's implementing PR.
+
+On main, the assertions in this block are live, with no `it.todo` rows (`packages/core/test/audits/contracts.test.ts:11792`).
 
 Full rationale: [ADR-074](../decisions.md#adr-074--neat-sync-env-dimension-at-ingest-framework-installer-paths) (framework dispatch pattern) and [ADR-126](../decisions.md#adr-126--vercel-gains-ambient-edge-runtime-tracing-via-an-installer-path-not-a-connector) (§7's edge-runtime branch).

@@ -11,6 +11,8 @@ enforcement: [review]
 
 🟡 **Contract-only — opens with the build.** This fixes the *shape and the seam* at seam-altitude; the mechanics (the control plane, tenant provisioning, billing, the auth provider) open with the build (ADR-107). Hosted NEAT is the **full managed suite (Supabase-shape)** — graph, daemon, the remediation runner, dashboard, auth, and the CLI/MCP endpoints, managed — not a read replica.
 
+On main, the core already has the hosted side of a tenant daemon: with `NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, the daemon pulls the connectors the control plane brokers and syncs the repos bound to the project (`packages/core/src/connectors/hosted.ts:591`, `packages/core/src/connectors/hosted-repos.ts:491`).
+
 ## 1. An outer layer wrapping the tenant-agnostic core
 
 Hosted is an **outer layer** around the unchanged local core. The graph engine, daemon, and MCP server stay tenant-agnostic — they know nothing of tenants. Tenancy, billing, and auth live entirely in the outer layer. Hosted **wraps, never forks**: the FOSS local product stands alone and the hosted layer adds to it.

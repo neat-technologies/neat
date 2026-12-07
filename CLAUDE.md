@@ -8,7 +8,7 @@ Agent guide for the NEAT repo. Read this first if you're a fresh Claude session 
 
 Core is layered, and imports never point up a layer: [`docs/contracts/substrate.md`](docs/contracts/substrate.md) has the map, and `npm run check:layers` (run in CI) fails on a cycle or an upward import.
 
-`@docs/direction.md` is where NEAT is going and the rules already decided on the way there. Work is graded against it; v1 ships when every direction in it is built or cut. If what you're about to build isn't on that path, say so before writing it.
+`@docs/direction.md` is where NEAT is going and the rules already decided on the way there. Work is graded against it. If what you're about to build isn't on that path, say so before writing it.
 
 ## What NEAT is
 
@@ -16,13 +16,13 @@ Agents are not good at investigation, and they are not good at reasoning. With t
 
 The incident card (ADR-221, [`docs/contracts/incident-card.md`](docs/contracts/incident-card.md)) is the clearest expression of that: one work order per incident, carrying the locus, the root-cause chain, the blast radius, the governing policies and the divergences, each claim provenance-stamped, so the agent's work starts at the fix rather than at the search.
 
-How NEAT investigates: it keeps a live semantic graph of a software system — code, infrastructure, and runtime behavior fused into one model, queryable over MCP and a REST API. The graph carries provenance on every edge: `EXTRACTED` from source, `OBSERVED` from OpenTelemetry, `INFERRED` where the trace stitcher bridges gaps, `STALE` when runtime stops speaking, and `FRONTIER` for a staged proposal — so the agent knows how much to trust each claim. The card, root cause, blast radius, policy checks and divergence are all questions answered from that graph. The graph is the mechanism; the investigation it replaces is the point. (The [README](README.md) is the canonical, user-facing statement of what NEAT is; this section is its contributor-facing twin.)
+How NEAT investigates: it keeps a live semantic graph of a software system, code, infrastructure, and runtime behavior fused into one model, queryable over MCP and a REST API. The graph carries provenance on every edge: `EXTRACTED` from source, `OBSERVED` from OpenTelemetry, `INFERRED` where the trace stitcher bridges gaps, `STALE` when runtime stops speaking, and `FRONTIER` for a staged proposal, so the agent knows how much to trust each claim. The card, root cause, blast radius, policy checks and divergence are all questions answered from that graph. The graph is the mechanism; the investigation it replaces is the point. (The [README](README.md) is the canonical, user-facing statement of what NEAT is; this section is its contributor-facing twin.)
 
 The extraction pipeline reads static code via tree-sitter (JavaScript, TypeScript and Python in depth, symbol grain across more languages) and ingests live OTel spans to build and maintain the graph.
 
 ## What success looks like
 
-NEAT earns its keep when an agent working from NEAT's answers — the incident card first among them — fixes and builds a real system more autonomously and accurately than the same agent doing its own investigation, on a codebase NEAT was not engineered against. The `OBSERVED` layer carries the load: fusing runtime with static lets NEAT see what the system actually does, not only what it declares, which static analysis alone can't. A real bug surfaced along the way — say, through a divergence query — is evidence the model works; agent autonomy is the goal.
+NEAT earns its keep when an agent working from NEAT's answers, the incident card first among them, fixes and builds a real system more autonomously and accurately than the same agent doing its own investigation, on a codebase NEAT was not engineered against. The `OBSERVED` layer carries the load: fusing runtime with static lets NEAT see what the system actually does, not only what it declares, which static analysis alone can't. A real bug surfaced along the way, say, through a divergence query, is evidence the model works; agent autonomy is the goal.
 
 ## Conventions
 
@@ -40,7 +40,7 @@ NEAT earns its keep when an agent working from NEAT's answers — the incident c
 - Don't add new languages to the NEAT toolchain. Node 20.x and TypeScript, plus Lean for proofs (ADR-281, `packages/core/lean`). Polyglot extraction reads source written in other languages, but the extractor itself stays TypeScript.
 - Don't write `.env` file contents into the snapshot. ConfigNodes record file existence only.
 - Don't ship cleanup work against an unlocked contract. Contract first, code second.
-- Don't write an ADR on unverified evidence. Research and experiment first, ADR second — reproduce every number and behavioral claim behind the decision before it enters the decision log. An ADR records a decision whose evidence already holds, not a hypothesis.
+- Don't write an ADR on unverified evidence. Research and experiment first, ADR second, reproduce every number and behavioral claim behind the decision before it enters the decision log. An ADR records a decision whose evidence already holds, not a hypothesis.
 
 ## Common commands
 

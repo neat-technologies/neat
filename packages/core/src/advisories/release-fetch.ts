@@ -415,6 +415,9 @@ export async function buildFixDiffOutcome(
     opts.session && opts.session.ecosystem === pkg.ecosystem && opts.session.name === pkg.name
       ? opts.session
       : new FixDiffSession(pkg.ecosystem, pkg.name, opts.fetchImpl ?? fetch)
+  // The Go standard library is not a module on the proxy, and its source is never
+  // loaded (ADR-290 decision 6): there is no release to diff, and that is final.
+  if (pkg.ecosystem === 'Go' && pkg.name === 'stdlib') return { transient: false }
   try {
     const diff = await releaseFixDiff(advisory, pkg, session)
     if (!diff) return { transient: false }

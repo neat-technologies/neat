@@ -1,4 +1,4 @@
-# Engine honesty (issue #570) — quirks and edge cases
+# Engine honesty (issue #570), quirks and edge cases
 
 Notes from the sprint that made worker/queue app shapes engage-or-loudly-warn,
 building on PR #547. Read this if you're carrying the work forward or cleaning up.
@@ -8,32 +8,31 @@ building on PR #547. Read this if you're carrying the work forward or cleaning u
 It closes the install-time half of "never a silent zero" for the four named
 shapes:
 
-- **bare node `server.js`** — engages (already covered by #547's root-entry
+- **bare node `server.js`**: engages (already covered by #547's root-entry
   resolution; now has an explicit no-false-warning test).
-- **sqlite3 / better-sqlite3 CRUD server** — engages (http/fastify bundled) and
+- **sqlite3 / better-sqlite3 CRUD server**: engages (http/fastify bundled) and
   the in-process driver gap is named (#546's warning), including the raw-http
   leaf case with no web framework.
-- **bullmq worker** — `worker.js` / `src/worker.ts` now resolve, so it engages;
+- **bullmq worker**: `worker.js` / `src/worker.ts` now resolve, so it engages;
   the bullmq job-span gap is named. If no entry resolves at all, the lib-only
   branch now warns loudly instead of staying silent.
-- **lib-only package** — a genuine library stays quiet; a lib-only package that
+- **lib-only package**: a genuine library stays quiet; a lib-only package that
   declares a web- or worker-framework dep gets the loud "no entry point" line.
 
 It does **not** add instrumentation for sqlite3 / bullmq (detection + guidance
-only — a maintainer-scope decision, same boundary #547 drew).
+only, a maintainer-scope decision, same boundary #547 drew).
 
 ## Quirks I hit
 
 1. **Worktree resolves the registry to the parent repo's stale dist.** This
    worktree has no `node_modules` of its own; `@neat.is/instrumentation-registry`
    resolves up to the parent checkout's workspace package
-   (`packages/instrumentation-registry/dist/index.cjs`). That dist was stale —
-   its source carried `sqlite3` (added in #547) but the built `index.cjs` did
+   (`packages/instrumentation-registry/dist/index.cjs`). That dist was stale,    its source carried `sqlite3` (added in #547) but the built `index.cjs` did
    not, so `resolve('sqlite3', …)` returned `null` and the *pre-existing* #546
    registry tests failed locally too. Fix was a force-rebuild of the parent's
    registry dist (`turbo build --filter=@neat.is/instrumentation-registry
    --force`); it's a build-artifact refresh, not a source change. CI is
-   unaffected — a fresh install links the branch's own source. This is the same
+   unaffected, a fresh install links the branch's own source. This is the same
    "shared node_modules / stale dist hides cross-package state" class already
    noted in the repo's env quirks.
 
@@ -55,8 +54,8 @@ only — a maintainer-scope decision, same boundary #547 drew).
    existing precedent.
 
 4. **"Traffic flowed but zero OBSERVED edges" is not built here.** Issue #546's
-   third bullet — a live leaf service receiving traffic should be
-   distinguishable from a dead one — is a runtime/daemon-side check (inbound
+   third bullet, a live leaf service receiving traffic should be
+   distinguishable from a dead one, is a runtime/daemon-side check (inbound
    SERVER spans seen, no outbound edges formed), not an install-time fact. This
    PR covers the install-time signal ("this library won't be observed"); the
    "service is live but produced no edges" signal needs the daemon's view of the
@@ -65,7 +64,7 @@ only — a maintainer-scope decision, same boundary #547 drew).
 
 5. **A lib-only package with a `gap` DB driver but no app-framework dep stays
    quiet.** A CLI/helper depending on `better-sqlite3` with no resolvable entry
-   is genuinely ambiguous — it could be a real library. Only web/worker
+   is genuinely ambiguous, it could be a real library. Only web/worker
    app-framework deps flip a lib-only classification into a loud warning, to keep
    the signal high and avoid nagging genuine libraries. If a concrete user story
    shows DB-only lib-only packages are usually missed apps, widen the signal
@@ -78,7 +77,7 @@ only — a maintainer-scope decision, same boundary #547 drew).
 
 7. **`looksLikeWebApp` removed.** The orchestrator switched to
    `appFrameworkDependencies` (the richer form that names what it found), which
-   left `looksLikeWebApp` as a thin alias imported by nothing — not the
+   left `looksLikeWebApp` as a thin alias imported by nothing, not the
    orchestrator, not the installer index, not the tests. It was dead code this
    change created, so it's gone rather than left as a back-compat stub; the
    contract already references `appFrameworkDependencies` as the signal.

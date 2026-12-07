@@ -56,11 +56,15 @@ Each entry of `affectedNodes` carries:
 
 Today only the first three fields exist. `path` and `confidence` are schema growth (issue #137); the BFS already tracks parents internally, so surfacing the path is wiring not new computation.
 
+On main, `path` and `confidence` are in the schema, and the result also carries an optional `ref` (`packages/types/src/results.ts:169`, `packages/types/src/results.ts:181`).
+
 ## Distance is positive (issue #138)
 
 `BlastRadiusAffectedNodeSchema.distance` is `z.number().int().positive()` — minimum 1. The origin itself is never in `affectedNodes`. Distance 0 has no meaning.
 
 This is technically a schema **shape** change (previously `nonnegative` allowed 0), but no production data emits `distance: 0` (the BFS at `traverse.ts:266` explicitly skips frame-0). So the migration is no-op. Persist.ts may not need a migration function; the v2→v3 bump shows up in the schema-snapshot diff.
+
+On main, the frame-0 skip is in `getBlastRadius` (`packages/core/src/traverse.ts:985`).
 
 ## `totalAffected`
 
@@ -99,6 +103,8 @@ Adding `path` and `confidence` to `BlastRadiusAffectedNodeSchema` is growth. The
 `contracts.test.ts` adds:
 
 - The existing `it.todo` for `BlastRadiusAffectedNode carries path and confidence` (#137) flips to a live assertion.
+
+  On main, these three assertions are live.
 - The existing `it.todo` for `BlastRadius distance schema rejects 0` (#138) flips to a live assertion.
 - The existing `it.todo` for schema validation (#139) flips to a live assertion.
 - A new live test asserting `path[0] === origin` and `path[path.length - 1] === affectedNode.nodeId` for every entry.
