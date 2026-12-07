@@ -21,6 +21,7 @@ import {
 } from './calls/shared.js'
 import { normalizePathTemplate } from './routes.js'
 import { SYMBOL_GRAMMAR_BY_EXT, parseSource } from './symbols.js'
+import { declared } from './declare.js'
 
 // Outbound HTTP from C# services: System.Net.Http `HttpClient`. A call names its
 // target through the request method and the URL — `client.GetAsync("http://cart/api/x")`,
@@ -154,6 +155,7 @@ export async function addCsharpCallEdges(
       return
     }
     const id = makeEdgeId(source, target, EdgeType.CALLS)
+    declared(graph, 'edge', id)
     if (graph.hasEdge(id)) return
     graph.addEdgeWithKey(id, source, target, {
       id,
