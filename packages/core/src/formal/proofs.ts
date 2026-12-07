@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { Policy, PolicyRule } from '@neat.is/types'
+import type { GraphEdge, Policy, PolicyRule } from '@neat.is/types'
+import { EdgeType, NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { edgesOf, internNodes, leanGraph, LEAN_PRELUDE, maskOf, newTables, type EncodedEdge, type Tables } from './encode.js'
 import { checkLean, ensureLean, LeanUnavailableError, STANDARD_AXIOMS, type LeanCheck, type LeanEnv } from './lean.js'
@@ -314,14 +315,31 @@ export function describeCondition(c: StatedCondition): string {
   }
 }
 
-/** Parse untrusted JSON into conditions, or say what's wrong. Node ids and types are opaque strings. */
+const EDGE_TYPES: ReadonlySet<string> = new Set(Object.values(EdgeType))
+const NODE_TYPES: ReadonlySet<string> = new Set(Object.values(NodeType))
+
+/**
+ * Parse untrusted JSON into conditions, or say what's wrong. Node ids are opaque strings;
+ * node and edge types must be ones NEAT's schema has (formal-proofs.md section 6).
+ */
 export function parseConditions(raw: unknown): StatedCondition[] {
   if (!Array.isArray(raw)) throw new Error('conditions must be a JSON array')
+  // An empty list states nothing, and would pass vacuously.
+  if (raw.length === 0) throw new Error('no conditions stated; list at least one')
   const str = (v: unknown, what: string): string => {
     if (typeof v !== 'string' || v.length === 0) throw new Error(`${what} must be a non-empty string`)
     return v
   }
   const opt = (v: unknown, what: string): string | undefined => (v === undefined ? undefined : str(v, what))
+  // A type the schema doesn't have would hold or fail vacuously, so it is malformed.
+  const edgeTypeOf = (v: string, what: string): string => {
+    if (!EDGE_TYPES.has(v)) throw new Error(`${what}: ${v} is not an edge type`)
+    return v
+  }
+  const nodeTypeOf = (v: string, what: string): string => {
+    if (!NODE_TYPES.has(v)) throw new Error(`${what}: ${v} is not a node type`)
+    return v
+  }
   return raw.map((c, i): StatedCondition => {
     const o = (c ?? {}) as Record<string, unknown>
     switch (o.kind) {
@@ -330,18 +348,20 @@ export function parseConditions(raw: unknown): StatedCondition[] {
         if (types !== undefined && (!Array.isArray(types) || types.some((x) => typeof x !== 'string' || !x))) {
           throw new Error(`condition ${i}: edgeTypes must be an array of edge types`)
         }
+        for (const ty of (types as string[] | undefined) ?? []) edgeTypeOf(ty, `condition ${i}: edgeTypes`)
         return { kind: 'no-path', from: str(o.from, `condition ${i}: from`), to: str(o.to, `condition ${i}: to`), ...(types ? { edgeTypes: types as string[] } : {}) }
       }
       case 'no-new-edge': {
         const from = opt(o.from, `condition ${i}: from`)
         const to = opt(o.to, `condition ${i}: to`)
         const edgeType = opt(o.edgeType, `condition ${i}: edgeType`)
+        if (edgeType) edgeTypeOf(edgeType, `condition ${i}: edgeType`)
         return { kind: 'no-new-edge', ...(from ? { from } : {}), ...(to ? { to } : {}), ...(edgeType ? { edgeType } : {}) }
       }
       case 'keeps-edge':
-        return { kind: 'keeps-edge', from: str(o.from, `condition ${i}: from`), to: str(o.to, `condition ${i}: to`), edgeType: str(o.edgeType, `condition ${i}: edgeType`) }
+        return { kind: 'keeps-edge', from: str(o.from, `condition ${i}: from`), to: str(o.to, `condition ${i}: to`), edgeType: edgeTypeOf(str(o.edgeType, `condition ${i}: edgeType`), `condition ${i}: edgeType`) }
       case 'no-new-node-of-type':
-        return { kind: 'no-new-node-of-type', nodeType: str(o.nodeType, `condition ${i}: nodeType`) }
+        return { kind: 'no-new-node-of-type', nodeType: nodeTypeOf(str(o.nodeType, `condition ${i}: nodeType`), `condition ${i}: nodeType`) }
       default:
         throw new Error(`condition ${i}: kind must be one of ${STATED_CONDITION_KINDS.join(', ')}`)
     }
@@ -351,6 +371,41 @@ export function parseConditions(raw: unknown): StatedCondition[] {
 /** Words an agent's proof may not use. Lean's axiom check catches these anyway; this fails faster and plainer. */
 const FORBIDDEN_IN_AGENT_PROOF = /\b(sorry|admit|axiom|native_decide|implemented_by|extern|unsafe|opaque|ofReduceBool|ofReduceNat)\b|@\[|#eval|#exit|import|end\s|namespace|set_option|macro|syntax|elab/
 
+/** An edge of a witness, with where its evidence is when it has one. */
+export interface WitnessEdge {
+  from: string
+  to: string
+  edgeType: string
+  file?: string
+  line?: number
+}
+
+/** What shows a stated condition false, read from the head graph and confirmed by Lean's kernel. */
+export type ConditionWitness =
+  | { kind: 'path'; edges: WitnessEdge[] }
+  | { kind: 'missing-edge'; edge: WitnessEdge; inBase: boolean }
+  | { kind: 'new-edges'; edges: WitnessEdge[]; more: number }
+  | { kind: 'new-nodes'; nodes: Array<{ id: string; file?: string }>; more: number }
+
+/** At most this many new edges or nodes are listed in a witness; the rest are counted. */
+export const WITNESS_LIMIT = 20
+
+/** What to change for a refuted condition (formal-proofs.md section 6). */
+export function conditionFix(c: StatedCondition, w: ConditionWitness): string {
+  switch (c.kind) {
+    case 'no-path':
+      return 'Break the path by removing or rerouting one of these calls.'
+    case 'keeps-edge':
+      return w.kind === 'missing-edge' && !w.inBase
+        ? 'Base had no such edge either; check the ids and the edge type.'
+        : 'Restore this call, which the change removed.'
+    case 'no-new-edge':
+      return 'Remove these calls, or narrow the pattern if they are intended.'
+    case 'no-new-node-of-type':
+      return 'Remove these, or drop the condition if adding them is intended.'
+  }
+}
+
 export interface ConditionOutcome {
   condition: StatedCondition
   statement: string
@@ -358,11 +413,149 @@ export interface ConditionOutcome {
   /** `neat` when NEAT's automation proved it, `agent` when the agent's proof did. */
   provenBy?: 'neat' | 'agent'
   detail: string
+  /** For a refuted condition: what shows it false. */
+  witness?: ConditionWitness
+  /** For a refuted condition: what to change. */
+  fix?: string
 }
 
 export interface ConditionsProofResult extends ProofResult {
   property: 'stated-conditions'
   conditions: ConditionOutcome[]
+}
+
+const Q = { isPath: 'NeatProofs.Graph.isPath', mem: 'NeatProofs.Graph.mem', plain: 'NeatProofs.Conditions.plain', sameEdge: 'NeatProofs.Conditions.sameEdge', Pattern: 'NeatProofs.Conditions.Pattern', holds: 'NeatProofs.Conditions.holds', maskOf: 'NeatProofs.Policy.maskOf' }
+
+/**
+ * Give each refuted condition its witness from the head graph, and have a second kernel
+ * run confirm every claim the witness makes. A witness Lean doesn't confirm, or one NEAT
+ * can't build, leaves the condition unproven (formal-proofs.md section 6).
+ */
+async function attachWitnesses(
+  t: Tables,
+  input: { base: NeatGraph; head: NeatGraph },
+  data: string,
+  headEdges: EncodedEdge[],
+  outcomes: ConditionOutcome[],
+  opts: ProveOptions,
+): Promise<void> {
+  if (!outcomes.some((o) => o.status === 'refuted')) return
+  // Where each head edge's evidence is, preferring one that names a file.
+  const loci = new Map<string, { file?: string; line?: number }>()
+  input.head.forEachEdge((_id, attrs, source, target) => {
+    const e = attrs as GraphEdge
+    const key = `${source}\u0000${target}\u0000${e.type}`
+    if (loci.get(key)?.file) return
+    const file = e.evidence?.file
+    const line = e.evidence?.line
+    loci.set(key, { ...(file ? { file } : {}), ...(typeof line === 'number' ? { line } : {}) })
+  })
+  const wEdge = (s: number, d: number, k: number): WitnessEdge => {
+    const from = t.nodes.names[s]!
+    const to = t.nodes.names[d]!
+    const edgeType = t.kinds.names[k]!
+    return { from, to, edgeType, ...(loci.get(`${from}\u0000${to}\u0000${edgeType}`) ?? {}) }
+  }
+  const baseEdges = edgesOf(t, input.base)
+  const inBase = (s: number, d: number, k: number) => baseEdges.some((e) => e.src === s && e.dst === d && e.kind === k)
+  const opt = (v: number | undefined) => (v === undefined ? 'none' : `(some ${v})`)
+
+  let source = data
+  const pending = new Map<number, { witness: ConditionWitness; names: string[] }>()
+  outcomes.forEach((o, i) => {
+    if (o.status !== 'refuted') return
+    const c = o.condition
+    const names: string[] = []
+    const claim = (statement: string) => {
+      const name = `w${i}_${names.length}`
+      names.push(name)
+      source += theoremLine(name, statement)
+    }
+    switch (c.kind) {
+      case 'no-path': {
+        const kinds = (c.edgeTypes ?? ['CALLS']).map((k) => t.kinds.of(k))
+        const from = t.nodes.of(c.from)
+        const to = t.nodes.of(c.to)
+        // Breadth-first, so the path is a shortest one.
+        const parent = bfs(headEdges.filter((e) => kinds.includes(e.kind)), from)
+        if (!parent.has(to)) return
+        const path = pathTo(parent, to)
+        claim(`${Q.isPath} (${Q.plain} head) (fun k => [${kinds.join(', ')}].contains k) ${from} ${to} [${path.map((e) => `⟨${e.src}, ${e.dst}, ${e.kind}⟩`).join(', ')}] = true`)
+        pending.set(i, { witness: { kind: 'path', edges: path.map((e) => wEdge(e.src, e.dst, e.kind)) }, names })
+        return
+      }
+      case 'keeps-edge': {
+        const [s, d, k] = [t.nodes.of(c.from), t.nodes.of(c.to), t.kinds.of(c.edgeType)]
+        claim(`${Q.holds} base head (.keepsEdge ${s} ${d} ${k}) = false`)
+        const was = inBase(s, d, k)
+        claim(`(base.edges.any fun e => e.src == ${s} && e.dst == ${d} && e.kind == ${k}) = ${was}`)
+        pending.set(i, { witness: { kind: 'missing-edge', edge: { from: c.from, to: c.to, edgeType: c.edgeType }, inBase: was }, names })
+        return
+      }
+      case 'no-new-edge': {
+        const p = {
+          src: c.from === undefined ? undefined : t.nodes.of(c.from),
+          dst: c.to === undefined ? undefined : t.nodes.of(c.to),
+          kind: c.edgeType === undefined ? undefined : t.kinds.of(c.edgeType),
+        }
+        const seen = new Set<string>()
+        const fresh = headEdges.filter((e) => {
+          const key = `${e.src} ${e.dst} ${e.kind}`
+          if (seen.has(key)) return false
+          seen.add(key)
+          return (p.src === undefined || p.src === e.src) && (p.dst === undefined || p.dst === e.dst) && (p.kind === undefined || p.kind === e.kind) && !inBase(e.src, e.dst, e.kind)
+        })
+        if (fresh.length === 0) return
+        const shown = fresh.slice(0, WITNESS_LIMIT)
+        for (const e of shown) {
+          const pe = `⟨${e.src}, ${e.dst}, ${e.kind}, 0⟩`
+          claim(`(head.edges.any (${Q.sameEdge} ${pe}) && (⟨${opt(p.src)}, ${opt(p.dst)}, ${opt(p.kind)}⟩ : ${Q.Pattern}).matches ${pe} && !(base.edges.any (${Q.sameEdge} ${pe}))) = true`)
+        }
+        pending.set(i, { witness: { kind: 'new-edges', edges: shown.map((e) => wEdge(e.src, e.dst, e.kind)), more: fresh.length - shown.length }, names })
+        return
+      }
+      case 'no-new-node-of-type': {
+        const ty = t.types.of(c.nodeType)
+        const fresh: string[] = []
+        input.head.forEachNode((id, attrs) => {
+          if ((attrs as { type?: string }).type !== c.nodeType) return
+          const b = input.base.hasNode(id) ? (input.base.getNodeAttributes(id) as { type?: string }) : null
+          if (b?.type !== c.nodeType) fresh.push(id)
+        })
+        if (fresh.length === 0) return
+        const shown = fresh.slice(0, WITNESS_LIMIT)
+        for (const id of shown) {
+          const n = t.nodes.of(id)
+          claim(`(${Q.mem} (${Q.maskOf} head.types ${ty}) ${n} && !${Q.mem} (${Q.maskOf} base.types ${ty}) ${n}) = true`)
+        }
+        const fileOf = (id: string) => {
+          const f = (input.head.getNodeAttributes(id) as { file?: unknown }).file
+          return typeof f === 'string' ? { file: f } : {}
+        }
+        pending.set(i, { witness: { kind: 'new-nodes', nodes: shown.map((id) => ({ id, ...fileOf(id) })), more: fresh.length - shown.length }, names })
+        return
+      }
+    }
+  })
+
+  const confirm = pending.size > 0 ? await runLean(source, opts) : null
+  outcomes.forEach((o, i) => {
+    if (o.status !== 'refuted') return
+    const w = pending.get(i)
+    const confirmed = w && confirm && !('unavailable' in confirm) && w.names.every((n) => theoremProven(confirm, n))
+    if (w && confirmed) {
+      o.witness = w.witness
+      o.fix = conditionFix(o.condition, w.witness)
+      return
+    }
+    const why = !w
+      ? 'NEAT found it false but could not build a witness'
+      : confirm && 'unavailable' in confirm
+        ? unprovenReason(confirm)
+        : 'Lean showed it false but did not confirm the witness'
+    o.status = 'unproven'
+    o.detail = `unproven: ${describeCondition(o.condition)} (${why})`
+  })
 }
 
 export async function proveStatedConditions(
@@ -383,6 +576,15 @@ export async function proveStatedConditions(
       t.nodes.of(c.to)
     }
   }
+  // A node id in neither graph would make a condition hold or fail vacuously (a mistyped
+  // no-path target holds), so such a condition is unproven and says which field to fix.
+  const unknownRef = input.conditions.map((c, i): string | null => {
+    const refs: Array<[string, string | undefined]> = c.kind === 'no-new-node-of-type' ? [] : [['from', c.from], ['to', c.to]]
+    for (const [field, id] of refs) {
+      if (id !== undefined && !input.head.hasNode(id) && !input.base.hasNode(id)) return `condition ${i}: ${field} ${id} is in neither base nor head`
+    }
+    return null
+  })
   const base = leanGraph(t, input.base)
   const head = leanGraph(t, input.head)
   const headEdges = edgesOf(t, input.head)
@@ -414,6 +616,8 @@ export async function proveStatedConditions(
   })
   const check = await runLean(source, opts)
   const outcomes: ConditionOutcome[] = input.conditions.map((condition, i) => {
+    const bad = unknownRef[i]
+    if (bad) return { condition, statement: statement(i), status: 'unproven', detail: `unproven: ${bad}` }
     if (!('unavailable' in check) && theoremProven(check, `c${i}`)) {
       return { condition, statement: statement(i), status: 'proven', provenBy: 'neat', detail: `${PROOF_SCOPE}: ${describeCondition(condition)}` }
     }
@@ -424,9 +628,11 @@ export async function proveStatedConditions(
     return { condition, statement: statement(i), status: 'unproven', detail: `unproven: ${describeCondition(condition)} (${unprovenReason(check)})` }
   })
 
+  await attachWitnesses(t, input, data, headEdges, outcomes, opts)
+
   // NEAT's automation first; then the agent's own proof, for what's still unproven.
   let agentSource: string | undefined
-  const tries = outcomes.flatMap((o, i) => (o.status === 'unproven' && input.agentProofs?.[i] !== undefined ? [i] : []))
+  const tries = outcomes.flatMap((o, i) => (o.status === 'unproven' && !unknownRef[i] && input.agentProofs?.[i] !== undefined ? [i] : []))
   if (tries.length > 0) {
     agentSource = data
     for (const i of tries) {

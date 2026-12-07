@@ -30,7 +30,7 @@ GOSRC
 # The installer's default Go path writes .env.neat and nothing else (ADR-290).
 HOME="$WORK/home" NEAT_HOME="$WORK/neat-home" node "$ROOT/packages/core/dist/cli.cjs" init "$SVC" --apply --project smoke > "$WORK/init.log" 2>&1 || { cat "$WORK/init.log"; exit 1; }
 grep -q '^OTEL_SERVICE_NAME=ordersvc$' "$SVC/.env.neat" || { echo "installer did not name the service"; cat "$SVC/.env.neat"; exit 1; }
-grep -q 'sudo neat attach go' "$WORK/init.log" || { echo "installer did not print the attach command"; cat "$WORK/init.log"; exit 1; }
+grep -q 'sudo .* attach go --exe' "$WORK/init.log" || { echo "installer did not print the attach command"; cat "$WORK/init.log"; exit 1; }
 test "$(cat "$SVC/go.mod")" = "$(printf 'module example.com/ordersvc\n\ngo 1.23')" || { echo "installer changed go.mod"; exit 1; }
 # The receiver below listens on 127.0.0.1; point the generated endpoint there.
 sed -i 's#http://localhost:4318#http://127.0.0.1:4318#' "$SVC/.env.neat"
