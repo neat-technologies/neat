@@ -15,6 +15,8 @@ import { recordExtractionError } from './errors.js'
 import { loadSourceFiles, snippet, toPosix } from './calls/shared.js'
 import { canonicalizeTemplate, type ExtractedRoute } from './routes.js'
 import { SYMBOL_GRAMMAR_BY_EXT, parseSource } from './symbols.js'
+import { upsertRouteNode } from './route-node.js'
+import { declared } from './declare.js'
 
 // ASP.NET Core route extraction — the C# rung of the route producer family beside
 // java-routes.ts (Spring) and routes.ts (the JS/Python/Go/… routers). A C# HTTP
@@ -207,23 +209,23 @@ export async function addCsharpRoutes(
       const relFile = toPosix(path.relative(service.dir, file.path))
       for (const route of routes) {
         const rid = routeId(service.pkg.name, route.method, route.pathTemplate)
-        if (!graph.hasNode(rid)) {
-          const node: RouteNode = {
-            id: rid,
-            type: NodeType.RouteNode,
-            name: `${route.method} ${route.pathTemplate}`,
-            service: service.pkg.name,
-            method: route.method,
-            pathTemplate: route.pathTemplate,
-            path: relFile,
-            line: route.line,
-            framework: route.framework,
-            discoveredVia: 'static',
-          }
-          graph.addNode(rid, node)
-          nodesAdded++
+        const node: RouteNode = {
+          id: rid,
+          type: NodeType.RouteNode,
+          name: `${route.method} ${route.pathTemplate}`,
+          service: service.pkg.name,
+          method: route.method,
+          pathTemplate: route.pathTemplate,
+          path: relFile,
+          line: route.line,
+          framework: route.framework,
+          discoveredVia: 'static',
         }
+        // Through upsertRouteNode like every route producer, so a route an OBSERVED
+        // server span minted first (ADR-275) takes the declared fields and merges.
+        if (upsertRouteNode(graph, node)) nodesAdded++
         const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
+        declared(graph, 'edge', containsId)
         if (!graph.hasEdge(containsId)) {
           const edge: GraphEdge = {
             id: containsId,
