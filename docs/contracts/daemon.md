@@ -22,6 +22,8 @@ The daemon is what makes the graph **continuous**. Without it, `init` snapshots 
 
 `neatd start` boots one daemon watching every project in the machine registry (`~/.neat/registry.json`, project-registry.md; the pre-273 `~/.neat/projects.json` is read only to migrate). Per-project graphs in `Map<string, NeatGraph>` per ADR-026. No clustering in MVP.
 
+On main, the multi-project daemon reads, watches and writes `~/.neat/projects.json` (`registryPath`, `packages/core/src/registry.ts:54`; writes through `setStatus`, `packages/core/src/registry.ts:866`). With `NEAT_PROJECT` and `NEAT_PROJECT_PATH` set, `neatd start` serves that one project instead and does not read the registry (`packages/core/src/daemon.ts:875`).
+
 ## Lifecycle commands
 
 | Command | Effect |
@@ -31,14 +33,24 @@ The daemon is what makes the graph **continuous**. Without it, `init` snapshots 
 | `neatd reload` | re-read the machine registry. Pick up new projects, drop removed ones |
 | `neatd status` | print PID, registered projects, last-seen timestamps |
 
+On main, `neatd start` always runs in the foreground and blocks until SIGINT/SIGTERM; backgrounding is left to the supervisor (`packages/core/src/neatd.ts:11`).
+
 ## Continuous extraction triggers
 
 Per project, daemon watches:
 
 - **Source file mtimes** via chokidar — re-extract phase per [static-extraction.md](./static-extraction.md).
+
+  On main, a daemon slot extracts once at bootstrap and starts no file watcher; chokidar runs only in `neat watch` (`packages/core/src/daemon.ts:653`, `packages/core/src/watch.ts:4`).
 - **`policy.json` mtime** — reload policies per [policy-schema.md](./policy-schema.md).
+
+  On main, `policy.json` is not watched; the policy routes read it on each request (`packages/core/src/api.ts:1576`).
 - **`compat.json` mtime** in NEAT's install dir — reload matrix; re-evaluate compatibility policies.
+
+  On main, `compat.json` is imported into the build and not watched (`packages/core/src/compat.ts:5`).
 - **OTel HTTP/gRPC ingest** on `:4318` / `:4317` — `handleSpan` per [otel-ingest.md](./otel-ingest.md).
+
+  On main, the daemon opens only the HTTP receiver (see below).
 - **Staleness loop** per ADR-024 — every 60s.
 
 ## Per-project isolation
@@ -59,6 +71,8 @@ After `neatd start` returns success, the daemon process is reachable through the
 
 The OTLP/gRPC receiver on `:4317` stays opt-in via `NEAT_OTLP_GRPC=true` per the existing ADR-049 routing section. Only `:4318` is part of the binding contract.
 
+On main, `neatd` never opens the gRPC receiver; `NEAT_OTLP_GRPC=true` is read only by `neat watch` and `server.ts` (`packages/core/src/cli.ts:1433`, `packages/core/src/server.ts:122`).
+
 ## OTel routing
 
 Spans route to a project by `service.name` lookup across registered projects. Spans for unknown services route to a fallback `'default'` project for FrontierNode auto-creation per ADR-033.
@@ -68,6 +82,8 @@ Spans route to a project by `service.name` lookup across registered projects. Sp
 1. **Exact** — `entry.name === serviceName`.
 2. **Token prefix** — `entry.name` is the first hyphen/underscore-separated token of `serviceName`. `brief` matches `brief-api`, `brief_worker`; `briefcase` does not match `brief`. Longest project name wins (so `brief-api` outranks `brief` when both are registered and the span says `brief-api-staging`).
 3. **Token containment** — `entry.name` appears as a separator-delimited token inside `serviceName`. `api` matches `brief-api-staging` only when no prefix match was found.
+
+On main, every pass compares case-insensitively and returns the registered `entry.name` (`packages/core/src/daemon.ts:475`).
 
 Routing eligibility by status:
 
@@ -91,6 +107,8 @@ Per-project recovery never affects other slots. The recovery attempt runs the sa
 ## Graceful degradation
 
 - Registry file missing → daemon refuses to boot with a clear error.
+
+  On main, only the multi-project daemon checks for the registry file; a single-project daemon (`NEAT_PROJECT` set) boots without it (`packages/core/src/daemon.ts:875`). The multi-project daemon also reloads on its own when the registry file changes, debounced 500ms (`packages/core/src/daemon.ts:1570`).
 - Project path missing → mark `status: 'broken'`, continue with others. The ingest-time recovery path retries on the next span; SIGHUP reload also retries.
 - OTel ingest overwhelmed → backpressure via the queue (ADR-033 #1); spans drop, never block.
 - Span arrives for a broken project, recovery still fails → drop with a rate-limited warning (1 line per project per 60s) carrying the broken-state reason and the `neatd reload` hint. Never silent.
@@ -114,10 +132,14 @@ Per ADR-027 + the v0.2.x sequencing: self-hosting NEAT on the NEAT codebase only
 `packages/core/src/daemon.ts`. Composes:
 - `registry.ts` — reads `~/.neat/registry.json`.
 
+  On main, `registry.ts`'s `registryPath()` is `~/.neat/projects.json`; `~/.neat/registry.json` is owned by `registry-index.ts` (`packages/core/src/registry.ts:54`, `packages/core/src/registry-index.ts:41`).
+
 **Per-project daemons are keyed by `projectId` (ADR-273).** A per-project daemon (ADR-096) writes its discovery record to `~/.neat/daemons/<projectId>.json` and serves the `neat-binding` header on every response ([`project-identity.md`](./project-identity.md) §6). A legacy project with no identity yet keeps its name-keyed record until `neat init` adopts it.
 - `extract/*` — re-extraction triggers.
 - `ingest.ts` — OTel ingest routing.
 - `policy.ts` — policy reload + evaluation triggers.
+
+  On main, the daemon does not reload policies; it also starts the per-project connectors plane and the machine plane (`daemon-project-plane.ts`, `daemon-machine-plane.ts`), the dependency-code loop and the findings loop (`packages/core/src/daemon.ts:678`).
 - `persist.ts` — per-project snapshot writes.
 
 ## Enforcement

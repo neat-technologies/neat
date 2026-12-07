@@ -15,7 +15,7 @@ NEAT's substrate is deterministic, fast, privacy-clean, and reproducible. LLMs o
 
 ## 1. NEAT holds no LLM API key
 
-There is no `NEAT_LLM_API_KEY`. No NEAT process — orchestrator, installer, daemon, MCP server — makes an LLM call on behalf of NEAT. The only LLM in the loop is the user's own agent (Claude Code / Codex / Cursor / Windsurf), running under the user's own credentials and session.
+There is no `NEAT_LLM_API_KEY`. No NEAT process (orchestrator, installer, daemon, MCP server) makes an LLM call on behalf of NEAT. The only LLM in the loop is the user's own agent (Claude Code / Codex / Cursor / Windsurf), running under the user's own credentials and session.
 
 ## 2. No LLM on any user-facing or daemon path
 
@@ -23,8 +23,10 @@ LLMs are never invoked at `neat init` / `neat sync` time as a code generator, ne
 
 ## 3. Two approved LLM use cases, both off the substrate
 
-1. **Offline registry refresh.** The monthly batch job updating `@neat.is/instrumentation-registry` queries an LLM with public package + version metadata. A maintainer reviews and accepts every proposed entry before publish. The LLM sees public metadata only — never user code.
+1. **Offline registry refresh.** The monthly batch job updating `@neat.is/instrumentation-registry` queries an LLM with public package + version metadata. A maintainer reviews and accepts every proposed entry before publish. The LLM sees public metadata only, never user code.
 2. **Agent reasoning over the extend tools.** Inside the user's already-trusted agent session, the agent's own model reasons about novel libraries and proposes instrumentation. The user confirms via `neat_dry_run_extension` before any write. NEAT exposes data + write primitives; it supplies no model.
+
+   On main, no scheduled job runs this refresh (instrumentation-registry.md §6).
 
 ## 4. No LLM-authored code reaches a user repo without confirmation
 
