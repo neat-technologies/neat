@@ -335,3 +335,126 @@ function isIncidentRecord(row: unknown): row is ErrorEvent {
 export function scrubLedgerRow<T>(row: T): T {
   return scrubRecord(isIncidentRecord(row) ? (scrubIncidentEvent(row) as T) : row)
 }
+
+// Phone numbers, for record values a connector stores (ADR-295, #1913): a CRM
+// record or an n8n execution carries a person's number as freely as their email,
+// so the full record scrub is redactSecretValues, then redactEmails, then this.
+// Like the email scrub it is not part of redactSecretValues: a phone number is not
+// a credential, and the ledgers and edge snippets that value scrub serves keep
+// their text as it is. Idempotent: the placeholder holds no digit.
+//
+// The rule, exactly. A candidate is a run of digit groups joined by single
+// separators (space, `-` or `.`), optionally led by `+`, where a group may hold
+// one parenthesised part (`(415)`, `(0)20`), optionally followed by an extension
+// (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The run must not touch a
+// word character or `+#$@%` on its left, a letter followed by `./-` on its left
+// (a path segment like `/orders/555-1234`), a word character on its right, or a
+// digit joined by `.:/,-` on either side (an IP's port, a time, a longer run). The
+// candidate is taken whole and then judged, never trimmed into a smaller match,
+// except that an unpaired bracket at either end (`Bob (415-555-0123)`) is handed
+// back to the prose around it:
+//   - Brackets: at most one `(...)`, holding 1 to 5 digits, never ending the run.
+//   - Dots: if any separator is `.`, all are, there are no brackets, there are at
+//     least 3 groups of at least 2 digits each, and it is not an IPv4 address
+//     (4 groups of at most 3 digits, each at most 255).
+//   - Dates: groups shaped 4-2-2 led by a 19xx/20xx year, or 2-2-4 ending in one,
+//     are a date, not a phone.
+//   - International (`+`): the first digit is 1 to 9 (no country code starts with
+//     0), 7 to 15 digits in all (E.164 caps a number at 15), and every group from
+//     the third on has at least 2 digits (the one after the country code may be a
+//     single digit, as in `+33 1 23 45 67 89`; with dots, only the country code
+//     may be).
+//   - National (no `+`): 7 to 11 digits (9 to 15 when the first group is the `00`
+//     exit code plus a 1 to 3 digit country code, as in `0044 20 7946 0958`),
+//     2 to 6 groups counting a bracket as a break, each of 2 to 8 digits except a
+//     leading NANP `1`, and at least one of: a bracketed area code, a leading 0
+//     trunk prefix, dots, three or more hyphen groups, exactly `ddd-dddd`, or the
+//     spaced NANP shapes `ddd ddd dddd` / `1 ddd ddd dddd`.
+//   - Context: a run right after an id label (order, invoice, ticket, ref, case,
+//     account, sku, serial, tracking, transaction, confirmation, receipt, booking,
+//     batch, lot, part, model, build, version, issue, job, run, id, with an
+//     optional `no.`/`number`/`#` and `:`/`=`) is that id, not a phone.
+// What it deliberately leaves alone: a bare digit run with no `+` and no
+// separator (a long id, a timestamp, a 10-digit number written without spaces),
+// version strings, ports, hex, UUIDs, money with spaced thousands, and number
+// lists like `8080 8081`. The price is that an unseparated national number
+// (`4155552671`) and a spaced number with no trunk 0 outside the NANP shape
+// (`6123 4567`) are missed.
+const PHONE_CANDIDATE =
+  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)(\(?\d[\d()]*(?:[ .-]\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\w]|[.:/,-]\d)/gi
+
+const PHONE_ID_LABEL =
+  /\b(?:order|invoice|inv|po|ticket|ref|reference|case|account|acct|id|sku|serial|tracking|transaction|txn|confirmation|receipt|booking|reservation|batch|lot|part|model|build|version|ver|issue|job|run)\b\.?\s*(?:no\.?|nr\.?|num(?:ber)?\.?|#|id)?\s*[:#=]?\s*$/i
+
+function isDateShape(groups: string[]): boolean {
+  if (groups.length !== 3) return false
+  const lens = groups.map((g) => g.length).join('-')
+  const year = /^(?:19|20)\d\d$/
+  return (lens === '4-2-2' && year.test(groups[0]!)) || (lens === '2-2-4' && year.test(groups[2]!))
+}
+
+function looksLikePhone(plus: boolean, body: string, before: string): boolean {
+  // Brackets: at most one pair, in order, 1 to 5 digits inside, not ending the run.
+  const open = body.split('(').length - 1
+  const close = body.split(')').length - 1
+  if (open !== close || open > 1) return false
+  if (open === 1) {
+    if (!/^[^()]*\(\d{1,5}\)[^()]*$/.test(body) || body.endsWith(')')) return false
+  }
+
+  const digits = body.replace(/\D/g, '')
+  const groups = body.split(/[ .-]/)
+  const parts = body.split(/[ .()-]/).filter((p) => p.length > 0)
+
+  if (body.includes('.')) {
+    if (/[ ()-]/.test(body)) return false
+    if (groups.length < 3 || groups.some((g, i) => g.length < 2 && !(plus && i === 0))) return false
+    if (groups.length === 4 && groups.every((g) => g.length <= 3 && Number(g) <= 255)) return false
+  }
+  if (isDateShape(groups.map((g) => g.replace(/\D/g, '')))) return false
+  if (PHONE_ID_LABEL.test(before)) return false
+
+  if (plus) {
+    if (digits[0] === '0' || digits.length < 7 || digits.length > 15) return false
+    return groups.slice(2).every((g) => g.replace(/\D/g, '').length >= 2)
+  }
+
+  const exitCode = /^00\d{1,3}$/.test(parts[0] ?? '')
+  if (digits.length < (exitCode ? 9 : 7) || digits.length > (exitCode ? 15 : 11)) return false
+  if (parts.length < 2 || parts.length > 6) return false
+  if (parts.some((p, i) => p.length > 8 || (p.length < 2 && !(i === 0 && p === '1')))) return false
+
+  const lens = parts.map((p) => p.length).join('-')
+  const hyphenGroups = body.split('-').length
+  return (
+    open === 1 ||
+    digits.startsWith('0') ||
+    body.includes('.') ||
+    hyphenGroups >= 3 ||
+    /^\d{3}-\d{4}$/.test(body) ||
+    (/^[\d ]+$/.test(body) && (lens === '3-3-4' || (lens === '1-3-3-4' && parts[0] === '1')))
+  )
+}
+
+/** A string with every phone number in it replaced by `[phone]`. */
+export function redactPhoneNumbers(text: string): string {
+  return text.replace(PHONE_CANDIDATE, (match: string, plus: string, body: string, ext: string | undefined, offset: number) => {
+    // A bracket that wraps the number rather than its area code, as in
+    // `Bob (415-555-0123)` or `(call +1 415 555 0123)`, belongs to the prose.
+    let lead = ''
+    let trail = ''
+    const count = (c: string): number => body.split(c).length - 1
+    const wrapped = body.startsWith('(') && body.indexOf(')') === body.length - 1
+    if (!plus && body.startsWith('(') && (count('(') > count(')') || wrapped)) {
+      lead = '('
+      body = body.slice(1)
+    }
+    if (body.endsWith(')') && count(')') > count('(')) {
+      if (ext) return match
+      trail = ')'
+      body = body.slice(0, -1)
+    }
+    const before = text.slice(Math.max(0, offset - 40), offset) + lead
+    return looksLikePhone(plus === '+', body, before) ? `${lead}[phone]${trail}` : match
+  })
+}
