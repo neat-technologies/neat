@@ -107,8 +107,9 @@ export function mountDebugRecorder(app: FastifyInstance, opts: DebugRecorderOpti
       const route = normalizeRoute(req.routeOptions?.url, req.url)
       if (!shouldRecord(req.method, route)) return
       const client = req.headers['x-neat-client']
-      // `neat debug watch` polls the graph; its own reads are not usage.
-      if (client === 'debug') return
+      // `neat debug watch` polls the graph, and an MCP server polls incidents and
+      // violations for its resource notifications; neither is the agent's usage.
+      if (client === 'debug' || client === 'mcp-poll') return
       const project = projectOf(req, opts.singleProject)
       const row: DaemonDebugRecord = {
         ts: now().toISOString(),

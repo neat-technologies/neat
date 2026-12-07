@@ -129,9 +129,11 @@ describe('the daemon recorder', () => {
     try {
       await app.inject({ method: 'GET', url: '/graph/blast-radius/service%3Amissing', headers: { 'x-neat-client': 'mcp' } })
       await app.inject({ method: 'GET', url: '/graph', headers: { 'x-neat-client': 'cli' } })
-      // Not usage: liveness, and the watch's own reads.
+      // Not usage: liveness, the watch's own reads, and an MCP server's resource poll.
       await app.inject({ method: 'GET', url: '/health' })
       await app.inject({ method: 'GET', url: '/graph', headers: { 'x-neat-client': 'debug' } })
+      await app.inject({ method: 'GET', url: '/incidents', headers: { 'x-neat-client': 'mcp-poll' } })
+      await app.inject({ method: 'GET', url: '/policies/violations', headers: { 'x-neat-client': 'mcp-poll' } })
       const rows = (await waitForRows(2)) as DaemonDebugRecord[]
       await new Promise((r) => setTimeout(r, 50))
       expect(readDebugRecords()).toHaveLength(2)
