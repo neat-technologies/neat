@@ -183,6 +183,8 @@ export function sqlalchemyForeignKeys(
   file: SourceFile,
   serviceDir: string,
 ): TableReference[] {
+  // Python only. Another language parsed as Python is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.py') return []
   if (!SQLALCHEMY_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(makePyParser(), file.content)
   const out: TableReference[] = []
@@ -227,6 +229,8 @@ export function sqlalchemyEndpointsFromFile(
   file: SourceFile,
   serviceDir: string,
 ): ExternalEndpoint[] {
+  // Python only. Another language parsed as Python is wasted work and a native-abort risk (#1821).
+  if (path.extname(file.path) !== '.py') return []
   if (!SQLALCHEMY_IMPORT_RE.test(file.content)) return []
   const tree = parseSource(makePyParser(), file.content)
   const out: ExternalEndpoint[] = []
@@ -293,7 +297,8 @@ function buildSqlalchemyModelRegistry(files: SourceFile[]): Map<string, string> 
   const ambiguous = new Set<string>()
   const parser = makePyParser()
   for (const file of files) {
-    if (!SQLALCHEMY_IMPORT_RE.test(file.content)) continue
+    // Python only: another language matching the import regex is not parsed as Python (#1821).
+    if (path.extname(file.path) !== '.py' || !SQLALCHEMY_IMPORT_RE.test(file.content)) continue
     const tree = parseSource(parser, file.content)
     walk(tree.rootNode, (node) => {
       if (node.type !== 'class_definition') return
@@ -367,7 +372,8 @@ export function pythonOrmCrossFileEndpoints(
   const out: ExternalEndpoint[] = []
   const seen = new Set<string>()
   for (const file of files) {
-    if (!SQLALCHEMY_IMPORT_RE.test(file.content)) continue
+    // Python only: another language matching the import regex is not parsed as Python (#1821).
+    if (path.extname(file.path) !== '.py' || !SQLALCHEMY_IMPORT_RE.test(file.content)) continue
     const tree = parseSource(parser, file.content)
     for (const { cls, line } of queryClassSites(tree.rootNode)) {
       const t = registry.get(cls)

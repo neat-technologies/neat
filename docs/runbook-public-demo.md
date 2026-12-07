@@ -1,6 +1,8 @@
 # Public-read reference deployment
 
-How to bring up a NEAT instance whose dashboard is publicly readable while writes and OTel ingest stay token-gated. Targets `try.neat.is` — the reference deployment NEAT runs against the dogfood app (northsea today) so visitors land on a live graph with no auth dance.
+> **Needs rework (ADR-289, 0.13.0).** This runbook's premise is a publicly readable local **dashboard**, which was removed with the local web UI. The `NEAT_PUBLIC_READ` read-anonymous / write-authenticated split still holds at the REST and OTLP layer (one-command-cli.md §3a), so the token-gating steps below remain valid, but the visitor-facing surface is now the hosted dashboard, not a dashboard the base-repo container serves. Retarget or retire this runbook before relying on it.
+
+How to bring up a NEAT instance whose reads are publicly available while writes and OTel ingest stay token-gated. Targets `try.neat.is`, the reference deployment NEAT runs against the dogfood app (northsea today) so visitors land on a live graph with no auth dance.
 
 The shape:
 
@@ -17,7 +19,6 @@ docker run -d \
   --restart=unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -p 127.0.0.1:4318:4318 \
-  -p 127.0.0.1:6328:6328 \
   -v /var/lib/neat:/neat-out \
   -e NEAT_PUBLIC_READ=true \
   -e NEAT_AUTH_TOKEN=$NEAT_AUTH_TOKEN \
@@ -38,7 +39,6 @@ try.neat.is {
     encode gzip
     reverse_proxy /api/* 127.0.0.1:8080
     reverse_proxy /events 127.0.0.1:8080
-    reverse_proxy 127.0.0.1:6328
 }
 
 otlp.neat.is {
@@ -64,7 +64,7 @@ OTEL_SERVICE_NAME=<service>
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=prod
 ```
 
-The OTel SDK reads `OTEL_EXPORTER_OTLP_HEADERS` and attaches the bearer on every export. The daemon's OTLP receiver validates it against `NEAT_AUTH_TOKEN` (or `NEAT_OTEL_TOKEN` if you rotated independently) before accepting any span — `NEAT_PUBLIC_READ` does not relax this.
+The OTel SDK reads `OTEL_EXPORTER_OTLP_HEADERS` and attaches the bearer on every export. The daemon's OTLP receiver validates it against `NEAT_AUTH_TOKEN` (or `NEAT_OTEL_TOKEN` if you rotated independently) before accepting any span, `NEAT_PUBLIC_READ` does not relax this.
 
 ## 4. Push static-graph snapshots from CI
 
@@ -86,7 +86,7 @@ jobs:
           --token ${{ secrets.NEAT_AUTH_TOKEN }}
 ```
 
-`neat sync` re-runs discovery + extraction locally and `POST`s the snapshot to `/snapshot` on the public daemon. The bearer goes on the same `Authorization` header — `/snapshot` is a write, so anonymous reads don't apply.
+`neat sync` re-runs discovery + extraction locally and `POST`s the snapshot to `/snapshot` on the public daemon. The bearer goes on the same `Authorization` header, `/snapshot` is a write, so anonymous reads don't apply.
 
 ## 5. Smoke the deployment
 
@@ -118,10 +118,10 @@ Two rotation surfaces, independent on purpose:
 - `NEAT_AUTH_TOKEN` rotates the REST write token. Update the container env, restart, refresh the CI secret, refresh the operator's local `neat sync --token` invocations.
 - `NEAT_OTEL_TOKEN` rotates the OTLP bearer. Update the container env, restart, then bump `OTEL_EXPORTER_OTLP_HEADERS` on the dogfooded app. Web shell and `neat sync` are unaffected.
 
-When only `NEAT_AUTH_TOKEN` is set, OTLP inherits it — that is the simple steady state. Setting `NEAT_OTEL_TOKEN` is a deliberate split for operators who need different rotation cadences on the two surfaces.
+When only `NEAT_AUTH_TOKEN` is set, OTLP inherits it, that is the simple steady state. Setting `NEAT_OTEL_TOKEN` is a deliberate split for operators who need different rotation cadences on the two surfaces.
 
 ## What this deployment does **not** do
 
 - It does not host the operator's actual codebase. The dogfooded app runs wherever the operator deploys it; only the OTel export endpoint points at NEAT.
 - It does not write to the registry on visitor traffic. `~/.neat/projects.json` inside the container is shaped by `neat sync` from CI; visitor GETs leave it alone.
-- It does not authenticate visitors. There is no concept of a "viewer" account. Anonymous read, token-bearing write. If you need per-user views, you need an upstream identity proxy and `NEAT_AUTH_PROXY=true` — that is a different shape than this runbook covers.
+- It does not authenticate visitors. There is no concept of a "viewer" account. Anonymous read, token-bearing write. If you need per-user views, you need an upstream identity proxy and `NEAT_AUTH_PROXY=true`, that is a different shape than this runbook covers.

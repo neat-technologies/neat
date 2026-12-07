@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { NodeType } from './constants.js'
-import { ProvenanceSchema } from './edges.js'
+import { DeclaredBySchema, ProvenanceSchema } from './edges.js'
 
 // A faulted k8s workload's deploy/process/config context (ADR-237/239, fused onto
 // the workload node by ADR-243): the fault, the container's waiting/terminated
@@ -8,7 +8,7 @@ import { ProvenanceSchema } from './edges.js'
 // the incident card's `deployContext` is this same schema, read off the node.
 export const DeployContextSchema = z.object({
   // The deploy fault classification: crash-loop / image-pull / scaled-to-zero /
-  // no-ready-replicas.
+  // no-ready-replicas / create-failed / unschedulable / init-blocked.
   fault: z.string().optional(),
   // The container's waiting reason (CrashLoopBackOff / ImagePullBackOff / …).
   waitingReason: z.string().optional(),
@@ -48,6 +48,7 @@ export const DiscoveredViaSchema = z.enum(['static', 'otel', 'merged'])
 export type DiscoveredVia = z.infer<typeof DiscoveredViaSchema>
 
 export const ServiceNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.ServiceNode),
   name: z.string(),
@@ -108,6 +109,12 @@ export const ServiceNodeSchema = z.object({
   repoPath: z.string().optional(),
   owner: z.string().optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
+  // How completely the service's resolved dependencies are known (ADR-274,
+  // dependency-inventory.md §3). `complete` when a lockfile resolved the whole
+  // tree; `partial` when only exact pins were available (no lockfile), so a
+  // surface never presents an incomplete inventory as complete. Absent before the
+  // inventory ran, or for an ecosystem it doesn't read yet.
+  dependencyResolution: z.enum(['complete', 'partial']).optional(),
   // Hostnames OTel spans might mention for this service: compose service
   // names, k8s metadata.name (and the cluster-DNS variants), Dockerfile
   // labels, etc. resolveServiceId in ingest.ts checks these before falling
@@ -163,6 +170,7 @@ export const ServiceNodeSchema = z.object({
 export type ServiceNode = z.infer<typeof ServiceNodeSchema>
 
 export const DatabaseNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.DatabaseNode),
   name: z.string(),
@@ -176,6 +184,7 @@ export const DatabaseNodeSchema = z.object({
 export type DatabaseNode = z.infer<typeof DatabaseNodeSchema>
 
 export const ConfigNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.ConfigNode),
   name: z.string(),
@@ -260,6 +269,7 @@ export const FlagAttrSchema = z.object({
 export type FlagAttr = z.infer<typeof FlagAttrSchema>
 
 export const InfraNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.InfraNode),
   name: z.string(),
@@ -293,6 +303,12 @@ export const InfraNodeSchema = z.object({
   // The flag grain on a `flag-store` InfraNode (ADR-242), one entry per flag key.
   // Absent on every other InfraNode. Optional growth (ADR-031).
   flags: z.array(FlagAttrSchema).optional(),
+  // The live object's spec as the k8s substrate read it (OBSERVED, #1481): on a
+  // `k8s-service`, its type, traffic policies, selector, ports and the workloads
+  // the selector covers; on a `k8s-deployment`, its container ports. Field names
+  // per kind are listed in docs/contracts/connectors.md §10. Replaced whole by
+  // each successful read. Optional growth (ADR-031); no version step.
+  observedSpec: z.record(z.unknown()).optional(),
 })
 export type InfraNode = z.infer<typeof InfraNodeSchema>
 
@@ -300,6 +316,7 @@ export type InfraNode = z.infer<typeof InfraNodeSchema>
 // ServiceNode. Lives at id `frontier:<host>` and gets replaced by the real
 // service once a later extraction round records that host as an alias.
 export const FrontierNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.FrontierNode),
   name: z.string(),
@@ -317,6 +334,7 @@ export type FrontierNode = z.infer<typeof FrontierNodeSchema>
 // with forward slashes; `language` is the optional extension-derived tag
 // (js/ts/py) and stays absent when the discoverer can't name it honestly.
 export const FileNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.FileNode),
   service: z.string(),
@@ -369,13 +387,14 @@ export type FileNode = z.infer<typeof FileNodeSchema>
 // the node a future OBSERVED server span lands on — the shared target that makes
 // a route-grained two-sided divergence possible.
 export const RouteNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.RouteNode),
   name: z.string(),
   service: z.string(),
   method: z.string(),
   pathTemplate: z.string(),
-  path: z.string(),
+  path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   framework: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
@@ -397,6 +416,7 @@ export type RouteNode = z.infer<typeof RouteNodeSchema>
 // semconv; a later static extractor fuses onto the same id, which is what makes
 // a two-sided divergence possible at operation grain.
 export const GraphQLOperationNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.GraphQLOperationNode),
   name: z.string(),
@@ -427,6 +447,7 @@ export type GraphQLOperationNode = z.infer<typeof GraphQLOperationNodeSchema>
 // provenances onto one node is what makes a method-grain two-sided divergence
 // possible.
 export const GrpcMethodNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.GrpcMethodNode),
   name: z.string(),
@@ -435,6 +456,12 @@ export const GrpcMethodNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // True when the method streams (ADR-272): its `.proto` declares `stream` on the
+  // request or the response, or one of its spans showed a stream (more than one
+  // message each way, or a lifetime past the stream ceiling). A streaming call's
+  // span lasts as long as the stream, so its duration is never a per-request
+  // latency and every span of the method is withheld from the latency feed.
+  streaming: z.boolean().optional(),
 })
 export type GrpcMethodNode = z.infer<typeof GrpcMethodNodeSchema>
 
@@ -455,6 +482,7 @@ export type GrpcMethodNode = z.infer<typeof GrpcMethodNodeSchema>
 // observed-liveness edge that carries `lastObserved` and decays OBSERVED → STALE
 // on CONNECTS_TO's own staleness threshold when the channel goes quiet.
 export const WebSocketChannelNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.WebSocketChannelNode),
   name: z.string(),
@@ -506,6 +534,7 @@ export const SymbolSpanSchema = z
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
 export const SymbolNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.SymbolNode),
   kind: SymbolKindSchema,
@@ -534,6 +563,7 @@ export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 // GraphQLOperationNode precedent — a first-class node for a surface that
 // collapses at HTTP grain, whose declared and observed sides fuse later.
 export const ServerActionNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
   id: z.string(),
   type: z.literal(NodeType.ServerActionNode),
   name: z.string(),
@@ -545,6 +575,60 @@ export const ServerActionNodeSchema = z.object({
   discoveredVia: DiscoveredViaSchema.optional(),
 })
 export type ServerActionNode = z.infer<typeof ServerActionNodeSchema>
+
+// DependencyNode: one resolved third-party package version (ADR-274,
+// docs/contracts/dependency-inventory.md). `ecosystem` is OSV's ecosystem name
+// verbatim (`npm`, `PyPI`, `Go`), so matching against the advisory cache needs no
+// translation. `version` is resolved, never a declared range. `name` doubles as
+// the shared node-name field. Direct/transitive, dev and the manifest locus are
+// per-service facts and live on the service's DEPENDS_ON edge, not here.
+export const DependencyNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
+  id: z.string(),
+  type: z.literal(NodeType.DependencyNode),
+  name: z.string(),
+  ecosystem: z.string(),
+  version: z.string(),
+  purl: z.string(),
+  discoveredVia: DiscoveredViaSchema.optional(),
+})
+export type DependencyNode = z.infer<typeof DependencyNodeSchema>
+
+// The agents whose sessions NEAT can record as a graph source (ADR-287): Claude
+// Code, Codex, or any agent that submits a session over MCP.
+export const AgentKindSchema = z.enum(['claude-code', 'codex', 'mcp'])
+export type AgentKind = z.infer<typeof AgentKindSchema>
+
+// AgentSessionNode: one recorded agent coding session (ADR-287,
+// docs/contracts/agent-sessions.md). Identified by
+// `agentSessionId(agent, sessionId)` → `session:<agent>:<sessionId>`. It links to
+// the files it read and edited via `session ──TOUCHED──▶ file` edges, keyed to
+// FileNodes already in the graph; a touch to a file extraction never saw creates
+// no edge (file-awareness.md: evidence is never fabricated). The whole layer is
+// opt-in, credential-scrubbed and local only; like DependencyNode it sits outside
+// every first-party query (isAgentSessionNodeId), so adding it moves no existing
+// answer.
+export const AgentSessionNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
+  id: z.string(),
+  type: z.literal(NodeType.AgentSessionNode),
+  agent: AgentKindSchema,
+  // The agent's own id for the session (a UUID for Claude Code and Codex).
+  sessionId: z.string(),
+  gitBranch: z.string().optional(),
+  // A short, credential-scrubbed label (Claude Code's ai-title, Codex's
+  // thread_name) when the transcript carried one. Absent otherwise.
+  title: z.string().optional(),
+  startedAt: z.string().optional(),
+  endedAt: z.string().optional(),
+  // How many tool calls / messages the session recorded, a cheap "how active".
+  messageCount: z.number().int().nonnegative().optional(),
+  // Touches whose file did not resolve to a FileNode in this graph (a file in
+  // another repo, a path outside the scan root). Counted here, never an edge, so
+  // the layer never fabricates a FileNode.
+  touchesOutsideGraph: z.number().int().nonnegative().optional(),
+})
+export type AgentSessionNode = z.infer<typeof AgentSessionNodeSchema>
 
 export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServiceNodeSchema,
@@ -559,5 +643,7 @@ export const GraphNodeSchema = z.discriminatedUnion('type', [
   WebSocketChannelNodeSchema,
   SymbolNodeSchema,
   ServerActionNodeSchema,
+  DependencyNodeSchema,
+  AgentSessionNodeSchema,
 ])
 export type GraphNode = z.infer<typeof GraphNodeSchema>

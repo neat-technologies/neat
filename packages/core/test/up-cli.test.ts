@@ -17,7 +17,7 @@ let out: string[]
 let err: string[]
 let ensured: EnsureDaemonOptions[]
 
-const PORTS = { rest: 8081, otlp: 4319, web: 6329 }
+const PORTS = { rest: 8081, otlp: 4319 }
 const local: UpTarget = { endpoint: 'http://localhost:8081', local: true, via: 'your environment' }
 
 beforeEach(async () => {

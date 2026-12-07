@@ -51,11 +51,8 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
     await main()
 
     expect(runOrchestrator).toHaveBeenCalledTimes(1)
-    const arg = runOrchestrator.mock.calls[0]![0] as { scanPath: string; open: boolean }
+    const arg = runOrchestrator.mock.calls[0]![0] as { scanPath: string }
     expect(arg.scanPath).toBe(process.cwd())
-    // A bare run must not opt into the browser launch — the dashboard is
-    // opt-in (`--open`), never auto-opened.
-    expect(arg.open).toBe(false)
     // usage() leads with the npx-prefix header line — its absence proves we
     // didn't fall into the help branch.
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
@@ -91,6 +88,20 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
 
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
     expect(printed).toContain('Prefix commands with')
+  })
+
+  it('a command with its own usage answers --help with it, not the global screen (WO-0.8 #3)', async () => {
+    // `neat connector add --help` used to print the whole 200-line screen, so the
+    // connector family's own usage was unreachable from --help.
+    for (const argv of [['connector', 'add', '--help'], ['connect', 'supabase', '--help']]) {
+      logSpy.mockClear()
+      process.argv = ['node', '/tmp/test-runner', ...argv]
+      const { main } = await import('../src/cli.js')
+      await main()
+      const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
+      expect(printed).toContain(`usage: neat ${argv[0]}`)
+      expect(printed).not.toContain('Prefix commands with')
+    }
   })
 
   it('a verb with other flags still answers --help', async () => {

@@ -7,7 +7,7 @@ governs:
   - "packages/core/src/extract/aliases.ts"
   - "packages/core/src/watch.ts"
   - "packages/core/src/hang-sensor.ts"
-adr: [ADR-035, ADR-023, ADR-029, ADR-030, ADR-068, ADR-226]
+adr: [ADR-035, ADR-023, ADR-029, ADR-030, ADR-068, ADR-226, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -30,8 +30,12 @@ FrontierNodes (ADR-023) are placeholders for OTel peers that don't match any kno
 The function builds a `Map<string, string>` from every ServiceNode's `attrs.name → id` and `attrs.aliases[i] → id`. Then it walks every FrontierNode and looks up `attrs.host` in the map:
 
 - First match wins.
+
+  On main, the map is filled with `Map.set` in node order, so when two services claim the same name or alias the last one written wins (`packages/core/src/ingest.ts:477`).
 - If no match, the FrontierNode persists; the next extract pass tries again.
 - A FrontierNode whose host happens to equal a service name is promoted on the spot.
+
+  On main, a FrontierNode minted for a ClusterIP also promotes to the service that address names (`packages/core/src/ingest.ts:487`), and when policies are passed in, a block-action policy can leave a FrontierNode in place (`packages/core/src/ingest.ts:504`).
 
 Aliases come from `extract/aliases.ts`, which scans docker-compose, k8s manifests, and Dockerfile labels.
 
@@ -71,6 +75,8 @@ const newId =
   extractedEdgeId(newSource, newTarget, edge.type)
 ```
 
+On main, the OBSERVED and INFERRED arms also pass `edge.env` (`packages/core/src/ingest.ts:549`).
+
 Hand-rolled template literals like `` `${edge.type}:${edge.provenance}:${newSource}->${newTarget}` `` are a contract violation — caught by the variable-interpolation scan in `contracts.test.ts` (provenance contract, ADR-029). The three-arm dispatch is the only allowed shape.
 
 ## Edge merge on collision
@@ -85,6 +91,15 @@ If the rewritten edge id already exists (because an OBSERVED edge between the ty
 
 No duplicate edge is created.
 
+## Statically minted FrontierNodes (ADR-293)
+
+FrontierNodes began as placeholders for OTel peers. Static extraction may also mint one, for a literal external host in an n8n workflow (static-extraction.md, n8n workflow extraction): `step ──CALLS──▶ frontierId(host)` with EXTRACTED provenance. `host` is the URL's lower-cased hostname with no scheme and no port, the same string ingest derives from `server.address` or the URL host, so a later OBSERVED edge to that host lands on the same node and the two edges coexist (provenance.md).
+
+- Such a node has no `firstObserved` or `lastObserved` until a span reaches it.
+- Promotion treats it like any other FrontierNode: when an alias resolves the host, its edges rewire to the typed node with provenance preserved.
+- The retire sweep drops a statically minted FrontierNode once no edge points at it, so a host removed from every workflow leaves no orphan.
+- Traversal is unchanged: FrontierNode-skip and Rule 3 apply as before.
+
 ## No reverse promotion
 
 A typed node never reverts to a FrontierNode. If OTel later observes a peer that matches no known service, a *new* FrontierNode is created at a different host id; the previously-promoted typed node is unaffected.
@@ -98,6 +113,8 @@ Node and edge promotion run in **different loops, by design** — each keys on t
 ## Authority
 
 `promoteFrontierNodes` and `promoteFrontierEdges` are owned by `ingest.ts` per ADR-030. Triggered by `extract/index.ts` and `watch.ts`. No other module calls them.
+
+On main, `promoteFrontierEdges` lives in `ingest/frontier.ts` and is called by `reconcileFrontierSurfaces` in `hang-sensor.ts` (`packages/core/src/ingest/frontier.ts:47`, `packages/core/src/hang-sensor.ts:59`).
 
 ## Enforcement
 

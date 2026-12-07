@@ -35,10 +35,10 @@ import type {
   SymbolMismatchKind,
 } from '@neat.is/types'
 import {
-  databaseId,
   DivergenceResultSchema,
   EdgeType,
   NodeType,
+  parseDatabaseId,
   parseEdgeId,
   parseFileId,
   parseSymbolId,
@@ -56,6 +56,7 @@ import {
 } from './compat.js'
 import { confidenceForEdge } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
+import { detectConfigMismatches } from './config-drift.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -208,12 +209,19 @@ function reasonForMissingObserved(source: string, target: string, type: string):
   return `Code declares ${source} → ${target} (${type}) but no production traffic has been observed for this edge.`
 }
 
+function reasonForStaleObserved(source: string, target: string, type: string, lastObserved?: string): string {
+  const when = lastObserved ? ` (last observed ${lastObserved})` : ''
+  return `Code declares ${source} → ${target} (${type}) and production once observed it, but the edge has gone quiet${when} — the declared dependency stopped being exercised.`
+}
+
 function reasonForMissingExtracted(source: string, target: string, type: string): string {
   return `Production observed ${source} → ${target} (${type}) but static analysis did not surface this edge.`
 }
 
 const RECOMMENDATION_MISSING_OBSERVED =
   'Verify the code path is exercised in production; check feature flags or conditional branches that might gate the call.'
+const RECOMMENDATION_STALE_OBSERVED =
+  'A declared dependency that was serving and went quiet points at a severed path — blocked traffic, a network/DNS/policy change, or a dependency that stopped. Check what changed around the last-observed time; the dependency, not a coverage gap, is the likely fault.'
 const RECOMMENDATION_MISSING_EXTRACTED =
   'Likely dynamic dispatch, reflection, or a coverage gap in tree-sitter extraction. Consider an `aliases` entry on the source service or file an extractor issue.'
 const RECOMMENDATION_HOST_MISMATCH =
@@ -289,6 +297,40 @@ function detectMissingDivergences(
         confidence: gradedConfidence(bucket.extracted),
         reason: reasonForMissingObserved(bucket.source, bucket.target, bucket.type),
         recommendation: RECOMMENDATION_MISSING_OBSERVED,
+      })
+    }
+  }
+
+  // STALE-at-onset locus (ADR-271): a declared edge whose observed twin went
+  // quiet. A STALE twin keeps its OBSERVED-format id, so it lands in
+  // `bucket.observed` (not `bucket.stale`) and the never-observed branch above
+  // does not fire for it — yet "declared, was running, stopped" is a real
+  // divergence that neither missing-observed (the twin exists) nor
+  // observed-failing (its provenance is not live OBSERVED) was surfacing. Report
+  // it as a missing-observed carrying the `stale` twin, so a reader tells "went
+  // quiet" (has `stale`, with its `lastObserved`) from "never ran" (no `stale`).
+  else if (
+    bucket.extracted &&
+    bucket.observed &&
+    bucket.observed.provenance === Provenance.STALE &&
+    OBSERVABLE_EDGE_TYPES.has(bucket.type)
+  ) {
+    if (!nodeIsFrontier(graph, bucket.target) && !nodeIsServerAction(graph, bucket.target)) {
+      out.push({
+        type: 'missing-observed',
+        source: bucket.source,
+        target: bucket.target,
+        edgeType: bucket.type,
+        extracted: bucket.extracted,
+        stale: bucket.observed,
+        confidence: gradedConfidence(bucket.extracted),
+        reason: reasonForStaleObserved(
+          bucket.source,
+          bucket.target,
+          bucket.type,
+          bucket.observed.lastObserved,
+        ),
+        recommendation: RECOMMENDATION_STALE_OBSERVED,
       })
     }
   }
@@ -1297,11 +1339,14 @@ function dampenDeadCodeProbes(
 // independently, so this reconciles them after both have emitted.
 function suppressHostMismatchHalves(all: Divergence[]): Divergence[] {
   const observedHalf = new Set<string>() // `${source}->${target}` of the observed DB edge
-  const declaredHalf = new Set<string>() // declared DB node id
+  // Declared hosts. The declared DB node is keyed on (engine, host) (ADR-276) and
+  // the divergence names only the host, so the declared half is any DB node at
+  // that host.
+  const declaredHosts = new Set<string>()
   for (const d of all) {
     if (d.type !== 'host-mismatch') continue
     observedHalf.add(`${d.source}->${d.target}`)
-    declaredHalf.add(databaseId(d.extractedHost))
+    declaredHosts.add(d.extractedHost)
   }
   if (observedHalf.size === 0) return all
   return all.filter((d) => {
@@ -1311,7 +1356,10 @@ function suppressHostMismatchHalves(all: Divergence[]): Divergence[] {
     ) {
       return false
     }
-    if (d.type === 'missing-observed' && declaredHalf.has(d.target)) return false
+    if (d.type === 'missing-observed') {
+      const host = parseDatabaseId(d.target)?.host
+      if (host !== undefined && declaredHosts.has(host)) return false
+    }
     return true
   })
 }
@@ -1350,6 +1398,11 @@ export function computeDivergences(
       for (const d of detectFlagMismatch(n)) all.push(d)
     }
   })
+
+  // Config drift (ADR-265): two configuration values that have to agree and
+  // don't — a selector over the wrong pods, an address naming a port the callee
+  // doesn't serve. Graph-only, so it runs with or without an incident.
+  for (const d of detectConfigMismatches(graph)) all.push(d)
 
   // Pass 3 — symbol/field-grain divergence (ADR-215). Fuse OBSERVED incidents
   // whose error semantics name a field/attribute/method/column mismatch with the
@@ -1420,6 +1473,9 @@ export function computeDivergences(
     // Flag mismatch (ADR-242), like deploy-mismatch, is a node-local compare of
     // two exact facts at 0.9; this slot only breaks an exact tie.
     'flag-mismatch': 8,
+    // Config mismatch (ADR-265) carries no verdict and sorts on its confidence;
+    // this slot only breaks an exact tie.
+    'config-mismatch': 9,
   }
   filtered.sort((a, b) => {
     if (b.confidence !== a.confidence) return b.confidence - a.confidence
@@ -1445,14 +1501,82 @@ export function computeDivergences(
     const afk = 'failureKind' in a && a.failureKind ? a.failureKind : ''
     const bfk = 'failureKind' in b && b.failureKind ? b.failureKind : ''
     if (afk !== bfk) return afk.localeCompare(bfk)
+    // Config mismatch (ADR-265): two findings on one pair differ by field.
+    const afield = 'field' in a && a.field ? a.field : ''
+    const bfield = 'field' in b && b.field ? b.field : ''
+    if (afield !== bfield) return afield.localeCompare(bfield)
     const aloc = 'location' in a && a.location ? a.location : ''
     const bloc = 'location' in b && b.location ? b.location : ''
     return aloc.localeCompare(bloc)
+  })
+
+  let observedEdges = 0
+  graph.forEachEdge((_id, attrs) => {
+    if ((attrs as GraphEdge).provenance === Provenance.OBSERVED) observedEdges++
   })
 
   return DivergenceResultSchema.parse({
     divergences: filtered,
     totalAffected: filtered.length,
     computedAt: new Date().toISOString(),
+    observedEdges,
   })
+}
+
+// ── base-versus-head delta (ADR-277, the no-regression gate's "no new divergence") ──
+
+/**
+ * A stable identity for a divergence, independent of where in a file it sits and of the
+ * volatile evidence it carries (confidence, counts, rates, versions, hosts, images, free
+ * text, and the `file:line` location). Two findings with the same identity are the same
+ * divergence even if a line moved or a count changed; two with different identities are
+ * different findings. Built from the discriminant `type`, the node pair, and the per-type
+ * semantic locus the computeDivergences sort already tiebreaks on, with `location` left
+ * out so a moved line reads as the same divergence. The `\0` join never collides: no node
+ * id or discriminator carries a null byte.
+ */
+export function divergenceIdentity(d: Divergence): string {
+  const parts: string[] = [d.type, d.source, d.target]
+  switch (d.type) {
+    case 'missing-observed':
+    case 'missing-extracted':
+      // Edge locus (edgeType) or column locus (table + column); whichever is set.
+      parts.push(d.edgeType ?? '', d.table ?? '', d.column ?? '')
+      break
+    case 'compat-violation':
+      parts.push(d.rule.kind, d.rule.package ?? '', d.rule.driver ?? '', d.rule.engine ?? '')
+      break
+    case 'observed-symbol-mismatch':
+      parts.push(d.mismatchKind, d.symbol ?? '')
+      break
+    case 'observed-failing':
+      parts.push(d.failureKind, d.edgeType ?? '')
+      break
+    case 'deploy-mismatch':
+      parts.push(d.kind)
+      break
+    case 'flag-mismatch':
+      parts.push(d.flagKey)
+      break
+    case 'config-mismatch':
+      parts.push(d.kind, d.field)
+      break
+    case 'version-mismatch':
+    case 'host-mismatch':
+      // Identified by the node pair alone: the same edge mismatching is the same
+      // divergence whatever the declared and observed values are.
+      break
+  }
+  return parts.join('\u0000')
+}
+
+/**
+ * The divergences present in `head` whose identity is absent from `base`: what a change
+ * introduces. Identity, not deep equality, is the test (divergenceIdentity), so a
+ * divergence that only moved a line or whose evidence shifted is not reported as new.
+ * Order follows `head`. Pure: no graph, no I/O.
+ */
+export function newDivergences(base: Divergence[], head: Divergence[]): Divergence[] {
+  const seen = new Set(base.map(divergenceIdentity))
+  return head.filter((d) => !seen.has(divergenceIdentity(d)))
 }

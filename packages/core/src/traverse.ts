@@ -1,3 +1,4 @@
+import { edgeEnv, environmentFor, envField, type EnvironmentRequest } from './runtime-env.js'
 import type {
   BlastRadiusAffectedNode,
   BlastRadiusResult,
@@ -19,7 +20,7 @@ import type {
   TransitiveDependenciesResult,
   TransitiveDependency,
 } from '@neat.is/types'
-import { codeFilepathOf, codeLinenoOf } from './ingest.js'
+import { codeFilepathOf, codeLinenoOf } from './otel-code-attrs.js'
 import {
   BlastRadiusResultSchema,
   EdgeType,
@@ -34,9 +35,12 @@ import {
   TransitiveDependenciesResultSchema,
   fileId,
   frontierEdgeId,
+  isAgentSessionNodeId,
+  isDependencyNodeId,
   parseSymbolId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
+import { trafficSourceOf } from './traffic-source.js'
 import { dependencyNamedInLog, firstErrorLine, type DependencyCandidate, type LogErrorLine, type NamedDependency } from './process-log.js'
 import {
   checkCompatibility,
@@ -68,13 +72,20 @@ const BLAST_RADIUS_DEFAULT_DEPTH = 10
 // A caller's OBSERVED CALLS lands on that interface node, not on the service
 // (otel-ingest.md §gRPC: `caller → method → owner`), so the blast radius of the
 // owner reaches its callers through it (ADR-263).
-const SERVED_SURFACE: ReadonlySet<string> = new Set([
-  NodeType.GrpcMethodNode,
-  NodeType.RouteNode,
-  NodeType.GraphQLOperationNode,
-  NodeType.WebSocketChannelNode,
-  NodeType.ServerActionNode,
-])
+//
+// These membership tests are functions, not module-level `new Set([Enum.X])`
+// constants: an enum member read at module load can run before @neat.is/types has
+// initialized under vitest's parallel module init (the CI "is not defined" flake
+// #1508 traced), and a call-time read never does.
+function isServedSurface(type: string): boolean {
+  return (
+    type === NodeType.GrpcMethodNode ||
+    type === NodeType.RouteNode ||
+    type === NodeType.GraphQLOperationNode ||
+    type === NodeType.WebSocketChannelNode ||
+    type === NodeType.ServerActionNode
+  )
+}
 
 // The interface nodes `nodeId` serves, keyed by node id, each with the best
 // CONTAINS edge to it (a .proto-declared method carries both an EXTRACTED and an
@@ -84,7 +95,7 @@ const SERVED_SURFACE: ReadonlySet<string> = new Set([
 function servedViaContains(graph: NeatGraph, n: BlastRadiusAffectedNode): boolean {
   const owner = n.path[n.path.length - 2]
   if (owner === undefined || !graph.hasNode(n.nodeId)) return false
-  if (!SERVED_SURFACE.has((graph.getNodeAttributes(n.nodeId) as GraphNode).type)) return false
+  if (!isServedSurface((graph.getNodeAttributes(n.nodeId) as GraphNode).type)) return false
   return graph.outboundEdges(owner).some((id) => {
     const e = graph.getEdgeAttributes(id) as GraphEdge
     return e.type === EdgeType.CONTAINS && e.target === n.nodeId
@@ -95,7 +106,7 @@ function servedSurface(graph: NeatGraph, nodeId: string): Map<string, GraphEdge>
   const owned = graph.outboundEdges(nodeId).filter((id) => {
     const e = graph.getEdgeAttributes(id) as GraphEdge
     if (e.type !== EdgeType.CONTAINS || !graph.hasNode(e.target)) return false
-    return SERVED_SURFACE.has((graph.getNodeAttributes(e.target) as GraphNode).type)
+    return isServedSurface((graph.getNodeAttributes(e.target) as GraphNode).type)
   })
   return bestEdgeByTarget(graph, owned)
 }
@@ -170,11 +181,14 @@ function rankOf(p: GraphEdge['provenance']): number {
 // FrontierNodes are unresolved peers, traversal terminates at them rather than
 // pretending the path continues into unknown territory. FRONTIER-provenance edges
 // are skipped at the edge level (ADR-226): a staged surface is not settled graph.
+// Edges into the dependency layer (ADR-274) are skipped too: third-party packages
+// are answered by the security card, and every first-party walk stays the same
+// whether or not the project's dependencies are in the graph.
 function bestEdgeBySource(graph: NeatGraph, edgeIds: string[]): Map<string, GraphEdge> {
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.source) || isFrontierEdge(e)) continue
+    if (isFrontierNode(graph, e.source) || isFrontierEdge(e) || isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
     const cur = best.get(e.source)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.source, e)
@@ -187,7 +201,7 @@ function bestEdgeByTarget(graph: NeatGraph, edgeIds: string[]): Map<string, Grap
   const best = new Map<string, GraphEdge>()
   for (const id of edgeIds) {
     const e = graph.getEdgeAttributes(id) as GraphEdge
-    if (isFrontierNode(graph, e.target) || isFrontierEdge(e)) continue
+    if (isFrontierNode(graph, e.target) || isFrontierEdge(e) || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
     const cur = best.get(e.target)
     if (!cur || rankOf(e.provenance) > rankOf(cur.provenance)) {
       best.set(e.target, e)
@@ -320,7 +334,7 @@ function longestIncomingWalk(graph: NeatGraph, start: string, maxDepth: number):
 // Per-shape match result. Each shape walks the same incoming `walk.path` but
 // looks for a different class of incompatibility. Adding a new shape (e.g. a
 // future ConfigNode "missing required env var" rule) is one entry in
-// `rootCauseShapes` plus its match function — no restructure to getRootCause.
+// `rootCauseShapeFor` plus its match function — no restructure to getRootCause.
 interface RootCauseMatch {
   rootCauseNode: string
   rootCauseReason: string
@@ -476,11 +490,21 @@ function symbolRootCauseShape(
 // that origin, and those types don't have one yet. Adding the SymbolNode shape
 // (ADR-158 §7) is one entry: symbols ride the same service-carrier resolution
 // files do, one containment level deeper.
-const rootCauseShapes: Partial<Record<GraphNode['type'], RootCauseShape>> = {
-  [NodeType.DatabaseNode]: databaseRootCauseShape,
-  [NodeType.ServiceNode]: serviceRootCauseShape,
-  [NodeType.FileNode]: fileRootCauseShape,
-  [NodeType.SymbolNode]: symbolRootCauseShape,
+// A call-time lookup, not a module-level object keyed by enum members (see
+// isServedSurface).
+function rootCauseShapeFor(type: GraphNode['type']): RootCauseShape | undefined {
+  switch (type) {
+    case NodeType.DatabaseNode:
+      return databaseRootCauseShape
+    case NodeType.ServiceNode:
+      return serviceRootCauseShape
+    case NodeType.FileNode:
+      return fileRootCauseShape
+    case NodeType.SymbolNode:
+      return symbolRootCauseShape
+    default:
+      return undefined
+  }
 }
 
 // Which branch of the single-verdict walk produced a seed. The navigation reads
@@ -507,7 +531,7 @@ function legacyRootCause(
 ): TaggedRootCause | null {
   if (!graph.hasNode(errorNodeId)) return null
   const origin = graph.getNodeAttributes(errorNodeId) as GraphNode
-  const shape = rootCauseShapes[origin.type]
+  const shape = rootCauseShapeFor(origin.type)
 
   if (shape) {
     const walk = longestIncomingWalk(graph, errorNodeId, ROOT_CAUSE_MAX_DEPTH)
@@ -1105,10 +1129,16 @@ export function getTransitiveDependencies(
 export function getObservedDependencies(
   graph: NeatGraph,
   nodeId: string,
+  // Which environment's runtime evidence to read (ADR-280 decisions 3 and 4).
+  // With none named, the project's production environment, else the only one
+  // present; several and none of them production throws EnvironmentRequiredError.
+  envRequest: EnvironmentRequest = {},
 ): ObservedDependenciesResult {
+  const env = environmentFor(graph, envRequest)
   if (!graph.hasNode(nodeId)) {
     return ObservedDependenciesResultSchema.parse({
       origin: nodeId,
+      ...envField(env),
       dependencies: [],
       observed: false,
       inboundObservedCount: 0,
@@ -1138,9 +1168,12 @@ export function getObservedDependencies(
   for (const src of scope) {
     for (const edgeId of graph.outboundEdges(src)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      // CONTAINS is structural ownership, never a runtime dependency.
-      if (e.type === EdgeType.CONTAINS) continue
+      // CONTAINS is structural ownership, never a runtime dependency. An edge into
+      // the dependency layer (a file importing a package, ADR-274) isn't one of the
+      // system's own dependencies either.
+      if (e.type === EdgeType.CONTAINS || isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       if (e.provenance === Provenance.OBSERVED) {
+        if (edgeEnv(e) !== env) continue
         if (!seenEdge.has(e.id)) {
           seenEdge.add(e.id)
           dependencies.push(e)
@@ -1165,7 +1198,7 @@ export function getObservedDependencies(
     for (const edgeId of graph.inboundEdges(tgt)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type === EdgeType.CONTAINS) continue
-      if (e.provenance === Provenance.OBSERVED) {
+      if (e.provenance === Provenance.OBSERVED && edgeEnv(e) === env) {
         inboundObservedCount += 1
         inboundVolume += e.callCount ?? e.signal?.spanCount ?? 1
         if (e.lastObserved && (!inboundLastObserved || e.lastObserved > inboundLastObserved)) {
@@ -1184,6 +1217,7 @@ export function getObservedDependencies(
 
   return ObservedDependenciesResultSchema.parse({
     origin: nodeId,
+    ...envField(env),
     dependencies,
     observed: dependencies.length > 0 || inboundObservedCount > 0,
     inboundObservedCount,
@@ -1236,12 +1270,15 @@ function incidentCountForNode(nodeId: string, incidents: ErrorEvent[] | undefine
 // #1114 — the dependency edge types that count as a node's real outbound deps.
 // Mirrors the monitor's OBSERVED_DEP_EDGE_TYPES: CALLS + the connection/queue
 // families. CONTAINS ownership is not a dependency.
-const DEP_EDGE_TYPES: ReadonlySet<string> = new Set([
-  EdgeType.CALLS,
-  EdgeType.CONNECTS_TO,
-  EdgeType.PUBLISHES_TO,
-  EdgeType.CONSUMES_FROM,
-])
+// A call-time test, not a module-level set (see isServedSurface).
+function isDepEdgeType(type: string): boolean {
+  return (
+    type === EdgeType.CALLS ||
+    type === EdgeType.CONNECTS_TO ||
+    type === EdgeType.PUBLISHES_TO ||
+    type === EdgeType.CONSUMES_FROM
+  )
+}
 
 // #1114 — is this incident a gateway/TIMEOUT-class failure, the observable
 // shadow of a downstream that hung and exported nothing? A 504 gateway timeout,
@@ -1292,6 +1329,10 @@ export function nodeContext(
       // A FRONTIER edge is a staged surface, not settled signal (ADR-226): it
       // carries no observed traffic and must not feed classification context.
       if (isFrontierEdge(e)) continue
+      // Nor does the dependency layer (ADR-274): a package's code is answered by
+      // the security card, and classification reads the same without it. The
+      // agent-session layer (ADR-287) is excluded the same way.
+      if (isDependencyNodeId(e.source) || isAgentSessionNodeId(e.source)) continue
       errorsFromCallers += e.signal?.errorCount ?? 0
       inboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true
@@ -1310,7 +1351,7 @@ export function nodeContext(
           e.provenance === Provenance.OBSERVED &&
           (e.signal?.spanCount ?? 0) > 0 &&
           graph.hasNode(e.target) &&
-          SERVED_SURFACE.has((graph.getNodeAttributes(e.target) as GraphNode).type)
+          isServedSurface((graph.getNodeAttributes(e.target) as GraphNode).type)
         ) {
           const p95 = e.signal?.latencyMs?.p95
           if (p95 !== undefined) servedLatencyP95Ms = Math.max(servedLatencyP95Ms ?? 0, p95)
@@ -1318,10 +1359,11 @@ export function nodeContext(
         continue
       }
       if (isFrontierEdge(e)) continue
+      if (isDependencyNodeId(e.target) || isAgentSessionNodeId(e.target)) continue
       outboundVolume += e.callCount ?? e.signal?.spanCount ?? 0
       if (e.type === EdgeType.CALLS) outboundErrors += e.signal?.errorCount ?? 0
       if (e.provenance === Provenance.STALE) stale = true
-      if (DEP_EDGE_TYPES.has(e.type)) {
+      if (isDepEdgeType(e.type)) {
         hasOutboundDeps = true
         if ((e.signal?.errorCount ?? 0) > 0) observedErroringDownstream = true
       }
@@ -1570,7 +1612,9 @@ interface LogCause {
   named: NamedDependency | null
 }
 
-const LOG_DEP_EDGE_TYPES: ReadonlySet<string> = new Set([...DEP_EDGE_TYPES, EdgeType.DEPENDS_ON])
+function isLogDepEdgeType(type: string): boolean {
+  return isDepEdgeType(type) || type === EdgeType.DEPENDS_ON
+}
 
 function logDependencyRank(type: string): number {
   if (type === NodeType.DatabaseNode) return 0
@@ -1587,7 +1631,7 @@ function logDependencyCandidates(graph: NeatGraph, seedNode: string): Dependency
     if (!graph.hasNode(n)) continue
     for (const edgeId of graph.outboundEdges(n)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (!LOG_DEP_EDGE_TYPES.has(e.type) || isFrontierEdge(e)) continue
+      if (!isLogDepEdgeType(e.type) || isFrontierEdge(e)) continue
       if (scope.has(e.target) || out.has(e.target) || isFrontierNode(graph, e.target)) continue
       const a = graph.getNodeAttributes(e.target) as GraphNode & { name?: unknown; host?: unknown; aliases?: unknown }
       // A name the seed itself goes by (`geo` for service:geo) says nothing about
@@ -1811,13 +1855,21 @@ function findLoadOrigin(
   alertNodeId: string,
   incidents: ErrorEvent[] | undefined,
   now: number,
-): { node: string; ctx: NodeContext } | null {
+): LoadOrigin | null {
   const upstream = getBlastRadius(graph, alertNodeId).affectedNodes.map((n) => n.nodeId)
   let best: { node: string; ctx: NodeContext; isSource: boolean } | null = null
+  // A traffic source is never the origin (ADR-264): it is the client sending the
+  // load. Kept apart, so the verdict can say the load comes from a client.
+  let client: { node: string; ctx: NodeContext; callees: string[] } | null = null
   for (const nid of upstream) {
     if (nid === alertNodeId) continue
     const ctx = nodeContext(graph, nid, incidents, now)
     if (ctx.outboundVolume === 0) continue // drives nothing — not a feeder
+    const callees = trafficSourceOf(graph, nid, incidents)
+    if (callees) {
+      if (!client || ctx.outboundVolume > client.ctx.outboundVolume) client = { node: nid, ctx, callees }
+      continue
+    }
     const isSource = ctx.callCount === 0 // nothing observed calls it — a pure driver
     const better =
       !best ||
@@ -1828,8 +1880,40 @@ function findLoadOrigin(
           : nid < best.node)
     if (better) best = { node: nid, ctx, isSource }
   }
-  return best ? { node: best.node, ctx: best.ctx } : null
+  // A pure source that is a service drives the load. Failing one, a client does:
+  // the services between it and the victim only relay its traffic, so none of
+  // them is the origin either. Only with no source of either kind does the
+  // highest-volume feeder stand as before.
+  if (best?.isSource) return { kind: 'origin', node: best.node, ctx: best.ctx }
+  if (client) return { kind: 'client', ...client }
+  return best ? { kind: 'origin', node: best.node, ctx: best.ctx } : null
 }
+
+// The client's edge into `target`: straight to it, or to an interface it serves.
+function clientEdgeTo(graph: NeatGraph, client: string, target: string): GraphEdge | undefined {
+  let best: GraphEdge | undefined
+  for (const id of graph.outboundEdges(client)) {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    const owner = e.target === target ? target : ownerViaContains(graph, e.target)
+    if (owner !== target) continue
+    if (!best || (e.signal?.errorCount ?? 0) > (best.signal?.errorCount ?? 0)) best = e
+  }
+  return best
+}
+
+function ownerViaContains(graph: NeatGraph, id: string): string | undefined {
+  if (!graph.hasNode(id)) return undefined
+  for (const eid of graph.inboundEdges(id)) {
+    const e = graph.getEdgeAttributes(eid) as GraphEdge
+    if (e.type === EdgeType.CONTAINS) return e.source
+  }
+  return undefined
+}
+
+type LoadOrigin =
+  | { kind: 'origin'; node: string; ctx: NodeContext }
+  // Only a traffic source drives the subgraph: the callees its failing calls hit.
+  | { kind: 'client'; node: string; ctx: NodeContext; callees: string[] }
 
 // An OBSERVED-grade ceiling on the promoted load origin's confidence. The cause is
 // inferred from several converging runtime signals rather than one captured
@@ -1923,8 +2007,11 @@ function declaredOutboundCallees(
     if (!graph.hasNode(n)) continue
     for (const edgeId of graph.outboundEdges(n)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (!DEP_EDGE_TYPES.has(e.type)) continue
+      if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.EXTRACTED) continue
+      // A call into a third-party package (a CALLS edge to a dependency node or its
+      // symbols) is not a hop a request waits on: the hang path stays first-party.
+      if (isDependencyNodeId(e.target)) continue
       if (e.target === nodeId || byTarget.has(e.target)) continue
       const route = e.evidence?.pathTemplate
       byTarget.set(
@@ -1973,7 +2060,7 @@ function observedOutboundNextServices(graph: NeatGraph, nodeId: string): string[
     if (!graph.hasNode(n)) continue
     for (const edgeId of graph.outboundEdges(n)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (!DEP_EDGE_TYPES.has(e.type)) continue
+      if (!isDepEdgeType(e.type)) continue
       if (e.provenance !== Provenance.OBSERVED) continue
       if (e.target !== nodeId) targets.add(e.target)
     }
@@ -2075,6 +2162,9 @@ function enrichWithNavigation(
   // so its deploy context is the only place its own failure shows.
   const seedDeployFault = seedCtx !== null ? ownDeployFault(graph, seedNode, incidents) : null
   const seedLogCause = seedDeployFault ? logCause(graph, seedNode, seedDeployFault) : null
+  // Set when only a client drives the subgraph (ADR-264): the fix names what its
+  // calls fail against.
+  let clientFix: string | undefined
   const seedFailsOutbound =
     seedCtx !== null &&
     (seedDeployFault !== null || hasFailingOutbound(graph, seedNode, tagged.source, incidents))
@@ -2087,7 +2177,27 @@ function enrichWithNavigation(
     const satNote = isSaturated(seedCtx)
       ? `; its inbound p95 ${Math.round(seedCtx.latencyP95Ms!)}ms is saturated`
       : ''
-    if (origin) {
+    if (origin?.kind === 'client') {
+      // Only a client drives this subgraph (ADR-264): it is the traffic, never the
+      // origin. Point at what its failing calls hit: the seed when the client calls
+      // it, else the callee it fails against most, with the error it gets back.
+      const clientName = displayNameOf(origin.node)
+      const target = origin.callees.includes(seedNode) ? seedNode : (origin.callees[0] ?? seedNode)
+      const targetName = displayNameOf(target)
+      const edge = clientEdgeTo(graph, origin.node, target)
+      const errs = edge?.signal?.errorCount ?? 0
+      const last = edge?.signal?.lastError?.message
+      const lastNote = last ? `, latest: ${last.replace(/\s+/g, ' ').slice(0, 200)}` : ''
+      clientFix = `Check why ${targetName} fails ${clientName}'s calls${lastNote ? ` (${lastNote.slice(2)})` : ''}. ${clientName} is a client sending traffic, not the fault; throttling it would only hide the failure.`
+      candidates.push({
+        node: target,
+        classification: 'primary-failure',
+        reason: `No service drives this load: it comes from a client, ${clientName} (${origin.ctx.outboundVolume} observed outbound calls), and ${clientName}'s calls fail against ${targetName} (${errs} error${errs === 1 ? '' : 's'}${lastNote}). A client is the traffic, not the fault; look at why ${targetName} fails those calls.`,
+        context: target === seedNode ? seedCtx : nodeContext(graph, target, incidents, now),
+        confidence: Math.min(legacy.confidence, 0.4),
+        provenance: Provenance.OBSERVED,
+      })
+    } else if (origin) {
       // Lead the headline reason with the causal relation, not the raw call count:
       // the named origin is the fault *because* it overloads the subgraph, and the
       // alerting node is its downstream symptom (errors arrive from callers, none
@@ -2103,7 +2213,7 @@ function enrichWithNavigation(
         provenance: Provenance.OBSERVED,
       })
     }
-    candidates.push({
+    if (!(origin?.kind === 'client' && candidates[0]?.node === seedNode)) candidates.push({
       node: seedNode,
       classification: 'symptom-only',
       reason: `Errors arrive from callers (${seedCtx.errorsFromCallers}) but none originate here${staleNote}${satNote} — a downstream victim of load, not the fault.`,
@@ -2292,10 +2402,10 @@ function enrichWithNavigation(
 
   // fixRecommendation has to name the node we hand back as rootCauseNode (top),
   // not the downstream victim the legacy verdict walked to.
-  const fixRecommendation =
-    seedLogCause?.named && top.node === seedLogCause.named.id
+  const fixRecommendation = clientFix ??
+    (seedLogCause?.named && top.node === seedLogCause.named.id
       ? `${displayNameOf(seedNode)} fails on ${displayNameOf(top.node)}: "${seedLogCause.error.line}". Check ${displayNameOf(top.node)} for what that line reports before changing ${displayNameOf(seedNode)}'s code; ${displayNameOf(seedNode)}'s deploy context holds the address and credential references it uses.`
-      : fixRecommendationForTop(top, seedNode, legacy)
+      : fixRecommendationForTop(top, seedNode, legacy))
 
   return RootCauseResultSchema.parse({
     rootCauseNode: top.node,

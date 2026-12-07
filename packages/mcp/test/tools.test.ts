@@ -1587,6 +1587,36 @@ describe('empty-result readiness (#1101)', () => {
     expect(text).toContain('graph is current')
   })
 
+  // #1528 — with no OBSERVED edge in the graph, a divergence is declared-only
+  // evidence, and the result says so instead of claiming EXTRACTED + OBSERVED.
+  it('says get_divergences had no telemetry when the graph holds no OBSERVED edge', async () => {
+    const d = {
+      type: 'missing-observed',
+      source: 'service:api',
+      target: 'database:pg',
+      edgeType: EdgeType.CONNECTS_TO,
+      confidence: 0.85,
+      reason: 'Code declares service:api → database:pg (CONNECTS_TO) but no production traffic has been observed for this edge.',
+      recommendation: 'check',
+    }
+    const health = { '/projects/default/health': { ok: true, project: 'default', uptimeMs: 10, coverage: coverage(0) } }
+    const none = clientFor({ '/graph/divergences': { totalAffected: 1, divergences: [d], observedEdges: 0 }, ...health })
+    const text = (await getDivergences(none.client, {})).content[0].text
+    expect(text).toContain('no runtime telemetry for this project yet (0 OBSERVED edges)')
+    expect(text).toContain('not seen yet, not that production never runs it')
+    expect(text).toContain('EXTRACTED only (0 OBSERVED edges)')
+    expect(text).not.toContain('composite (EXTRACTED + OBSERVED)')
+    expect(text).not.toContain('between code and production')
+
+    const some = clientFor({ '/graph/divergences': { totalAffected: 1, divergences: [d], observedEdges: 12 }, ...health })
+    const withTelemetry = (await getDivergences(some.client, {})).content[0].text
+    expect(withTelemetry).toContain('between code and production')
+    expect(withTelemetry).toContain('composite (EXTRACTED + OBSERVED)')
+
+    const empty = clientFor({ '/graph/divergences': { totalAffected: 0, divergences: [], observedEdges: 0 }, ...health })
+    expect((await getDivergences(empty.client, {})).content[0].text).toContain('only the declared (EXTRACTED) view was checked')
+  })
+
   it('routes the /health probe through the project prefix when set', async () => {
     const { client, capture } = clientFor({
       '/projects/alpha/graph/blast-radius/service:x': noDependents('service:x'),
@@ -1811,6 +1841,47 @@ describe('deploy context from the workload node (ADR-243)', () => {
     const text = (await getIncidentCard(client, { nodeId: svc })).content[0].text
     expect(text).toContain('deploy: crash-loop CrashLoopBackOff restarts=6')
     expect(text).toContain('NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb:7979')
+  })
+})
+
+describe('the card leads with what changed since healthy (ADR-270)', () => {
+  it('renders the section right after the incident line, nearest change first', async () => {
+    const { client } = clientFor({
+      '/graph/incident-card/service:frontend-proxy': {
+        kind: 'incident',
+        id: 'i1',
+        at: '2026-10-18T12:07:20.000Z',
+        incidentKind: '5xx',
+        service: 'frontend-proxy',
+        affectedNode: 'service:frontend-proxy',
+        message: 'HTTP 502',
+        locus: null,
+        rootCause: null,
+        changedSinceHealthy: {
+          at: '2026-10-18T12:07:10.000Z',
+          base: { takenAt: '2026-10-18T12:06:00.000Z' },
+          from: 'service:frontend-proxy',
+          provenance: 'OBSERVED',
+          changes: [
+            {
+              id: 'k8s:k8s-deployment/astronomy-shop/frontend',
+              kind: 'object',
+              node: 'infra:k8s-deployment:frontend',
+              change: 'modified',
+              distance: 2,
+              fields: [{ path: '/containers/frontend/env/CART_ADDR', before: {} }],
+            },
+          ],
+        },
+        headline: 'SERVICE frontend-proxy HTTP 502 — changed since healthy: k8s-deployment frontend: containers/frontend/env/CART_ADDR removed',
+      },
+    })
+    const text = (await getIncidentCard(client, { nodeId: 'service:frontend-proxy' })).content[0].text
+    const lines = text.split('\n')
+    const i = lines.findIndex((l) => l.includes('changed since healthy (baseline 2026-10-18T12:06:00.000Z) [OBSERVED]:'))
+    expect(i).toBeGreaterThan(0)
+    expect(lines[i + 1]).toBe('    k8s-deployment frontend: containers/frontend/env/CART_ADDR removed · 2 hops away')
+    expect(lines.findIndex((l) => l.includes('locus:'))).toBeGreaterThan(i)
   })
 })
 
