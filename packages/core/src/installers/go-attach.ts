@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 import { GO_AUTO_BINARY, GO_AUTO_LAYERS, GoAttachUnavailableError, ensureGoAuto, type GoAutoDeps } from './go-ebpf.js'
-import { shellQuote } from './go.js'
+import { neatCommand, shellQuote } from './go.js'
 
 // `neat attach go` (cli-surface.md, ADR-290): run the pinned OpenTelemetry Go automatic
 // instrumentation against a Go service's built binary, so its net/http and database/sql
@@ -126,7 +126,7 @@ export async function runGoAttach(argv: string[], deps: GoAttachDeps = {}): Prom
   const isRoot = deps.isRoot ?? (() => process.getuid?.() === 0)
   if (!isRoot()) {
     const svc = flags.has('--service') ? ['--service', flags.get('--service')!] : []
-    err(`neat attach go: eBPF needs root. Run:\n  sudo ${deps.argv0 ?? 'neat'} attach go ${[...target, ...svc].map(shellQuote).join(' ')}\n`)
+    err(`neat attach go: eBPF needs root. Run:\n  sudo ${deps.argv0 ?? neatCommand()} attach go ${[...target, ...svc].map(shellQuote).join(' ')}\n`)
     return 4
   }
 
@@ -168,7 +168,11 @@ export async function runGoAttach(argv: string[], deps: GoAttachDeps = {}): Prom
 export function isLoopbackEndpoint(endpoint: string): boolean {
   try {
     const host = new URL(endpoint).hostname
-    return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\./.test(host)
+    // Exact names, and 127.0.0.0/8 only as an IPv4 literal: `127.evil.example` and
+    // `127.0.0.1.nip.io` are hostnames that resolve anywhere.
+    if (host === 'localhost' || host === '[::1]') return true
+    const octets = host.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+    return octets !== null && octets.slice(1).every((o) => Number(o) <= 255)
   } catch {
     return false
   }
