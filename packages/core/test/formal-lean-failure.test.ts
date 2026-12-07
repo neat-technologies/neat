@@ -61,4 +61,14 @@ describe('a Lean install that fails', () => {
     // The agent's proof run reused the remembered failure: still one notice.
     expect(writes.filter((w) => w.includes('installing Lean')).length).toBe(1)
   })
+
+  it('names a download that got no response at all, so offline reads apart from a bad status', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    }))
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const err = await ensureLean().then(() => null, (e: unknown) => e)
+    expect(err).toBeInstanceOf(LeanUnavailableError)
+    expect((err as Error).message).toBe('elan download failed (no response; offline?)')
+  })
 })
