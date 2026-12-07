@@ -14,8 +14,10 @@
 // - One MCP session is one McpServer, built by the caller's factory when the
 //   session initializes. That is the per-session story ADR-260 asked for: the
 //   session-start lead is composed per session, as it is per stdio process.
-// - Sessions are capped so a client that never closes them can't grow memory
-//   without bound.
+// - Sessions are capped, and a session idle past NEAT_MCP_HTTP_IDLE_MS (no
+//   request and no open stream) is closed, because most clients never send the
+//   DELETE that ends one: an SDK client's close() doesn't, and a killed one
+//   can't. An initialize the transport refuses leaves nothing running.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -27,12 +29,15 @@ export const MCP_HTTP_PATH = '/mcp'
 const DEFAULT_HOST = '127.0.0.1'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
 const DEFAULT_MAX_SESSIONS = 64
+const DEFAULT_IDLE_MS = 15 * 60 * 1000
 
 export interface HttpTransportConfig {
   port: number
   host: string
   token: string
   maxSessions: number
+  // A session with no request and no open stream for this long is closed.
+  idleMs: number
 }
 
 export interface McpSession {
@@ -68,11 +73,14 @@ export function readHttpTransportConfig(env: NodeJS.ProcessEnv = process.env): H
   }
   const rawMax = env.NEAT_MCP_HTTP_MAX_SESSIONS
   const max = rawMax ? Number(rawMax) : DEFAULT_MAX_SESSIONS
+  const rawIdle = env.NEAT_MCP_HTTP_IDLE_MS
+  const idle = rawIdle ? Number(rawIdle) : DEFAULT_IDLE_MS
   return {
     port,
     host: env.NEAT_MCP_HTTP_HOST && env.NEAT_MCP_HTTP_HOST.length > 0 ? env.NEAT_MCP_HTTP_HOST : DEFAULT_HOST,
     token,
     maxSessions: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_SESSIONS,
+    idleMs: Number.isFinite(idle) && idle > 0 ? idle : DEFAULT_IDLE_MS,
   }
 }
 
@@ -142,8 +150,27 @@ export async function startHttpTransport(
   createSession: () => Promise<McpSession>,
   log: (line: string) => void = (line) => console.error(line),
 ): Promise<RunningHttpTransport> {
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; session: McpSession }>()
+  interface Live {
+    transport: StreamableHTTPServerTransport
+    session: McpSession
+    lastSeen: number
+    // Requests still open on this session: a held SSE stream keeps it alive.
+    open: number
+  }
+  const sessions = new Map<string, Live>()
+  // Sessions being built, counted against the cap so concurrent initializes
+  // can't overshoot it.
+  let opening = 0
   const challenge = { 'www-authenticate': 'Bearer realm="neat-mcp"' }
+
+  const track = (live: Live, res: http.ServerResponse): void => {
+    live.open++
+    live.lastSeen = Date.now()
+    res.once('close', () => {
+      live.open--
+      live.lastSeen = Date.now()
+    })
+  }
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -163,6 +190,7 @@ export async function startHttpTransport(
         rpcError(res, 404, 'unknown or expired MCP session; start a new one')
         return
       }
+      track(live, res)
       const body = req.method === 'POST' ? await readJsonBody(req) : undefined
       await live.transport.handleRequest(req, res, body)
       return
@@ -178,26 +206,64 @@ export async function startHttpTransport(
       rpcError(res, 400, 'no MCP session; send an initialize request first')
       return
     }
-    if (sessions.size >= config.maxSessions) {
+    if (sessions.size + opening >= config.maxSessions) {
       rpcError(res, 503, `too many open MCP sessions (${config.maxSessions}); close one and retry`)
       return
     }
 
-    const session = await createSession()
-    const transport = new StreamableHTTPServerTransport({
+    opening++
+    let session: McpSession
+    try {
+      session = await createSession()
+    } finally {
+      opening--
+    }
+    let stopped = false
+    const stop = (): void => {
+      if (stopped) return
+      stopped = true
+      session.stop()
+    }
+    const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        sessions.set(id, { transport, session })
+        const live: Live = { transport, session, lastSeen: Date.now(), open: 0 }
+        sessions.set(id, live)
+        track(live, res)
       },
     })
     transport.onclose = () => {
       const id = transport.sessionId
       if (id) sessions.delete(id)
-      session.stop()
+      stop()
     }
-    await session.server.connect(transport)
-    await transport.handleRequest(req, res, body)
+    try {
+      await session.server.connect(transport)
+      await transport.handleRequest(req, res, body)
+    } finally {
+      // An initialize the transport refused (a wrong Accept, say) never gets a
+      // session id: stop what was built for it so no poller outlives it.
+      if (!transport.sessionId || !sessions.has(transport.sessionId)) {
+        await transport.close().catch(() => {})
+        stop()
+      }
+    }
   }
+
+  // Close sessions nobody has touched for idleMs. The transport's close runs
+  // onclose, which drops the session and stops its poller.
+  const sweep = setInterval(
+    () => {
+      const now = Date.now()
+      for (const live of [...sessions.values()]) {
+        if (live.open === 0 && now - live.lastSeen >= config.idleMs) {
+          live.transport.close().catch(() => {})
+        }
+      }
+    },
+    Math.max(50, Math.min(config.idleMs / 4, 30_000)),
+  )
+  sweep.unref()
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err: unknown) => {
@@ -225,6 +291,7 @@ export async function startHttpTransport(
   return {
     url,
     close: async () => {
+      clearInterval(sweep)
       for (const { transport } of [...sessions.values()]) {
         await transport.close().catch(() => {})
       }

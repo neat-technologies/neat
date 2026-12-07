@@ -113,10 +113,10 @@ The same goes for the Claude Code line: rather than typing the token into `--hea
 To run the server that way yourself, in front of your own daemon:
 
 ```bash
-NEAT_CORE_URL=http://localhost:8080 NEAT_MCP_HTTP_PORT=8787 NEAT_MCP_HTTP_TOKEN=<a long random token>   npx -y @neat.is/mcp
+NEAT_CORE_URL=http://localhost:8080 NEAT_MCP_HTTP_PORT=8787 NEAT_MCP_HTTP_TOKEN=<a long random token> npx -y @neat.is/mcp
 ```
 
-It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container would use `0.0.0.0`), and it won't start without `NEAT_MCP_HTTP_TOKEN`. Every request has to carry that token. The token your agent sends stops at this server: it isn't passed on to the daemon, logged, or stored. Put TLS in front (a reverse proxy or your platform's load balancer). The `/neat extend` tools are off in this mode, because they'd edit files on the server rather than on your machine.
+It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container would use `0.0.0.0`), and it won't start without `NEAT_MCP_HTTP_TOKEN`. Every request has to carry that token. The token your agent sends stops at this server: it isn't passed on to the daemon, logged, or stored. Put TLS in front (a reverse proxy or your platform's load balancer). The `/neat extend` tools are off in this mode, because they'd edit files on the server rather than on your machine, and `check_conditions` returns the file for you to commit rather than writing it. A session nobody has used for 15 minutes is closed (`NEAT_MCP_HTTP_IDLE_MS`), and the agent opens a new one. The token reaches every project your daemon's bearer reaches, so it isn't a per-project key. Give your agents an `https://` address only, so the token never crosses the network in the clear.
 
 ## The tools
 

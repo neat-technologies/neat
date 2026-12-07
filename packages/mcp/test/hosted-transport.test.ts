@@ -23,7 +23,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { bearerMatches, readHttpTransportConfig } from '../src/http-transport.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { bearerMatches, readHttpTransportConfig, startHttpTransport } from '../src/http-transport.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const serverEntry = join(here, '..', 'dist', 'index.cjs')
@@ -380,4 +381,73 @@ describe('an endpoint with a path prefix (a hosted relay URL)', () => {
     expect(await callThrough({ NEAT_CORE_URL: `${relay.url}/`, NEAT_AUTH_TOKEN: DAEMON_TOKEN })).toContain('database:orders')
     expect(relay.outside).toEqual([])
   }, 30_000)
+})
+
+// Session lifetime over HTTP, driven against startHttpTransport directly with a
+// real McpServer per session. `stopped` counts the per-session stop() calls,
+// which is what ends a session's incidents poll in the real server.
+describe('HTTP sessions are reclaimed (ADR-296 decision 4)', () => {
+  const TOKEN = 'session-reclaim-test-token'
+  async function serve(maxSessions: number, idleMs: number) {
+    let built = 0
+    let stopped = 0
+    const running = await startHttpTransport(
+      { port: 0, host: '127.0.0.1', token: TOKEN, maxSessions, idleMs },
+      async () => {
+        built++
+        const server = new McpServer({ name: 'neat-test', version: '0.0.0' })
+        server.tool('ping', 'ping', {}, async () => ({ content: [{ type: 'text', text: 'pong' }] }))
+        return { server, stop: () => void stopped++ }
+      },
+      () => {},
+    )
+    return { running, counts: () => ({ built, stopped }) }
+  }
+  async function connect(url: string): Promise<Client> {
+    const client = new Client({ name: 'reclaim-test', version: '0.0.0' })
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }),
+    )
+    return client
+  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  it('frees the cap once a closed client goes idle, and stops its session', async () => {
+    const { running, counts } = await serve(1, 150)
+    try {
+      const first = await connect(running.url)
+      await first.close() // no DELETE: the SDK client's close() doesn't send one
+      await expect(connect(running.url)).rejects.toThrow(/503|too many open MCP sessions/)
+      await sleep(500)
+      expect(counts().stopped).toBe(1)
+      const again = await connect(running.url)
+      expect(textOf(await again.callTool({ name: 'ping', arguments: {} }))).toBe('pong')
+      await again.close()
+    } finally {
+      await running.close()
+    }
+  })
+
+  it('a refused initialize leaves nothing running and takes no slot', async () => {
+    const { running, counts } = await serve(1, 60_000)
+    try {
+      const res = await fetch(running.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', accept: 'text/plain' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'x', version: '0' } },
+        }),
+      })
+      expect(res.status).toBe(406)
+      expect(counts()).toEqual({ built: 1, stopped: 1 })
+      const client = await connect(running.url)
+      expect(textOf(await client.callTool({ name: 'ping', arguments: {} }))).toBe('pong')
+      await client.close()
+    } finally {
+      await running.close()
+    }
+  })
 })

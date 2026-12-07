@@ -92,7 +92,7 @@ function buildServer(instructions: string, remote = false): {
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the resolved client / project resolver / connector deps.
   const hidden = hiddenTools(process.env, { remote })
-  const ctx: ToolContext = { client, projectFor, connectorDeps }
+  const ctx: ToolContext = { client, projectFor, connectorDeps, ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))
