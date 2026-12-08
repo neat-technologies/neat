@@ -309,6 +309,13 @@ export const InfraNodeSchema = z.object({
   // per kind are listed in docs/contracts/connectors.md §10. Replaced whole by
   // each successful read. Optional growth (ADR-031); no version step.
   observedSpec: z.record(z.unknown()).optional(),
+  // Set when a NEAT connector write changed this resource, such as a HubSpot object
+  // type (ADR-295 decision 9). Optional growth. The same shape as NeatWriteMarkSchema,
+  // spelled out because that schema is declared further down, beside the other node
+  // types that carry it.
+  neatWrite: z
+    .object({ writeId: z.string(), at: z.string(), provider: z.string(), operation: z.string() })
+    .optional(),
 })
 export type InfraNode = z.infer<typeof InfraNodeSchema>
 
@@ -535,6 +542,17 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
+// NEAT's own connector write, marked on each node it changed (ADR-295 decision 8,
+// ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
+// it. No payload and no credential.
+export const NeatWriteMarkSchema = z.object({
+  writeId: z.string(),
+  at: z.string(),
+  provider: z.string(),
+  operation: z.string(),
+})
+export type NeatWriteMark = z.infer<typeof NeatWriteMarkSchema>
+
 export const SymbolNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -551,6 +569,8 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // Set when a NEAT connector write changed this step (ADR-299).
+  neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 
@@ -658,6 +678,8 @@ export const WorkflowNodeSchema = z.object({
   file: z.string(),
   active: z.boolean().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // Set when a NEAT connector write changed this workflow (ADR-299).
+  neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
 

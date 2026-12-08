@@ -225,6 +225,9 @@ export async function runConnectorPoll(
       const { kind, name, provider } = resolved.ensureInfraNode
       ensureInfraNode(graph, kind, name, provider)
       mergeObservedInfraSpec(graph, resolved.targetNodeId, signal.infraSpec)
+      // A spec read can carry the object's columns too (a HubSpot object type's
+      // properties); a no-op for a kind that holds none.
+      mergeObservedColumns(graph, resolved.targetNodeId, signal.columns)
       continue
     }
 

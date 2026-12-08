@@ -95,6 +95,10 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // is nothing to poll, so fail the tick rather than send a half-credential.
       if (!cred.projectRef) throw new Error('gcp credential delivered without a project ref')
       return { projectId: cred.projectRef, accessToken: cred.accessToken }
+    case 'hubspot':
+      // The minted access token, plus the scopes the portal granted, so the connector skips
+      // workflows when the optional `automation` scope is absent (ADR-295 decision 11).
+      return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
     default:
       // A provider whose hosted delivery lands as a plain bearer under `token` (Railway, etc.).
       return { token: cred.accessToken }
@@ -148,6 +152,9 @@ function hostedOptions(
     }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
+    case 'hubspot':
+      // `projectRef` is the portal (hub id) the grant was bound to at the callback (neat-infra#356).
+      return summary.projectRef ? { portalId: summary.projectRef } : null
     case 'cloud-run':
       return { inferServices: true, ...(serviceMaps.cloudRun ? { serviceMap: serviceMaps.cloudRun } : {}) }
     case 'gcp-lb':
