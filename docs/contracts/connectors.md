@@ -3,7 +3,7 @@ name: connectors
 description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
 governs:
   - "packages/core/src/connectors/**"
-adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301]
+adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301, ADR-304]
 enforcement: [lint, review]
 ---
 
@@ -272,6 +272,16 @@ The n8n connector is a pull connector on the public API's executions endpoint (D
 - **What is stored.** Ids, names, statuses, timings, and a failure's name, message, description and HTTP code, each through section 12's full scrub and clipped. Item data, parameters, headers and bodies are never stored.
 - **The write.** One operation, `update-workflow`, target `n8n:workflow:<id>`, payload `{ workflowId, workflow }` limited to what `PUT /api/v1/workflows/{id}` takes. Staging reads the live workflow as the base and names the WorkflowNode and every changed step that is in the graph. The writer is `connectors/n8n/write.ts` under section 11's rules. No gate ships with it: until an n8n `tests` provider exists, an n8n write can't pass and is refused (ADR-299, Open for Deniz).
 - **The mark.** The n8n module returns the write's record and never touches the graph. The caller hands it to `markConnectorWrite` (`connectors/index.ts`, over the `ingest/` primitive `markNeatWrite`), which sets `neatWrite` on each node a written write names: section 11's graph mark, ADR-295 decision 9.
+- **HubSpot steps.** A run of a step that reads or writes a HubSpot object is also one call on an OBSERVED `step CALLS object` edge, through section 14.
+
+## 14. Edges from n8n steps to HubSpot objects (ADR-304)
+
+An n8n step that reads or writes a HubSpot object type has a `step ──CALLS──▶ infra:hubspot-object:<portalId>/<objectType>` edge, so blast radius, divergence and incidents run across code, n8n and HubSpot (ADR-301 decision 8).
+
+- **What a step touches** is its `crmAccess` (`{ platform: 'hubspot', access: 'read' | 'write', operation, objectTypes }`), which the n8n extractor reads from the export through a closed table (static-extraction.md, n8n section). Read or write is on the step, not the edge.
+- **The portal.** The export never names one. A step resolves only when the graph holds exactly one `hubspot-portal` node, and only to an object node that portal's read already put there. No portal, or two or more, resolves nothing. Nothing on this path mints a node.
+- **EXTRACTED.** `linkN8nCrmSteps` (`extract/n8n/crm.ts`) recomputes the EXTRACTED edges from the graph: at the end of the n8n phase, after a connector poll that stamped a HubSpot object node (`connectors/index.ts`), and after `POST /snapshot` replaces the static layer. It drops an EXTRACTED step-to-HubSpot-object edge no step resolves to any more.
+- **OBSERVED.** The n8n connector sends one signal per run tally for each object type a step's `crmAccess` names; it resolves through the same rule, onto the step as the edge's source (`sourceNodeId`, section 1), and counts as unresolved when the object node isn't there. A failed run counts as an error on the edge.
 
 ## Authority
 

@@ -6961,7 +6961,7 @@ An introduced `imported` card fails the gate and the action's check, but an intr
 
 ### Status
 
-Proposed. The evidence below is reproduced. Deniz answered every open question in the n8n scope (neat-infra#343 §7) on Jed's PC on 2026-12-06, through the Claude Code question prompt with the scope's suggestion offered first. His answers are quoted verbatim in each decision and recorded in full on neat #1910. The code lands piece by piece under #1910; each piece is its own PR from main.
+Proposed. The evidence below is reproduced. Deniz answered every open question in the n8n scope (neat-infra#343 §7) on Jed's PC on 2026-12-06, through the Claude Code question prompt with the scope's suggestion offered first. His answers are quoted verbatim in each decision and recorded in full on neat #1910. The code lands piece by piece under #1910; each piece is its own PR from main. ADR-304 adds a HubSpot step's `resource`, `operation` and trigger events to decision 7's allowlist.
 
 ### Contracts
 
@@ -7374,7 +7374,7 @@ ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. T
 
 ### Status
 
-Proposed. Step 1 of #1944. The rulings it builds on are Deniz's and are already recorded: the runtime source and its scrub on #1910 ("Executions API, OTel later", "Unredacted + scrub"), the gated write path in ADR-295, and the connection shape the control plane hands the daemon in Sinan's comment on #1913. ADR-295 left three things to this ADR: the step-grain signal source, the execution poller, and how executions fuse onto ADR-293's nodes. This ADR decides them and adds the n8n writer.
+Proposed. Step 1 of #1944. The rulings it builds on are Deniz's and are already recorded: the runtime source and its scrub on #1910 ("Executions API, OTel later", "Unredacted + scrub"), the gated write path in ADR-295, and the connection shape the control plane hands the daemon in Sinan's comment on #1913. ADR-295 left three things to this ADR: the step-grain signal source, the execution poller, and how executions fuse onto ADR-293's nodes. This ADR decides them and adds the n8n writer. ADR-304 adds what a HubSpot step's runs fuse onto: an OBSERVED edge to the HubSpot object it reads or writes.
 
 ### Contracts
 
@@ -7458,7 +7458,7 @@ Reproduced on `main` at `6a62f0cf`, in-process: a graph extracted from a one-ser
 
 ### Status
 
-Proposed. Deniz ruled on #1948 on 2026-12-08, relayed by the orchestrator: "HubSpot workflows become real graph nodes, as ADR-295 decision 7 says: `WorkflowNode`s, so blast radius, incidents and root cause run through them the same way they do for n8n workflows. Model them that way before step 3." This ADR decides how a workflow with no export file fits the `WorkflowNode` ADR-293 built for exports. Step 2 of #1944, landing with the HubSpot connector.
+Proposed. Deniz ruled on #1948 on 2026-12-08, relayed by the orchestrator: "HubSpot workflows become real graph nodes, as ADR-295 decision 7 says: `WorkflowNode`s, so blast radius, incidents and root cause run through them the same way they do for n8n workflows. Model them that way before step 3." This ADR decides how a workflow with no export file fits the `WorkflowNode` ADR-293 built for exports. Step 2 of #1944, landing with the HubSpot connector. Decision 8's edges are ADR-304.
 
 ### Contracts
 
@@ -7536,3 +7536,46 @@ A hosted tenant's graph reaches its archive through two buffers. The daemon writ
 - A revision change costs clients a few retries, under 14 s on staging, instead of an acknowledged write that is then lost.
 - A durable tenant with the flag but no sidecar token refuses every graph write. That fails closed, matching the incident path.
 
+
+## ADR-304: An n8n step that reads or writes a HubSpot object has an edge to it
+
+### Status
+
+Proposed. Step 3 of #1944, queue item 1 in Deniz's comment of 2026-12-08: "Edges from n8n steps to HubSpot objects (read or write, OBSERVED where runtime proves them and EXTRACTED where the workflow export declares them), so blast radius, divergences and incidents run across code, n8n and HubSpot." ADR-301 decision 8 left these edges to this step. Extends ADR-293 decision 7 (the parameter allowlist) and ADR-299 decision 3 (what an execution fuses onto). Numbered 304 because ADR-302 landed on main with #1954 and ADR-303 is held for step 4.
+
+### Contracts
+
+`static-extraction.md` (the n8n section: the allowlist gains a HubSpot step's resource, operation and trigger events; the new edge), `connectors.md` (new section 14; section 13 points to it; the connectors row in `contracts.md`), `divergence-query.md` §5d (the symbol-endpoint exclusion lets a CRM step's call through). `SymbolNodeSchema` gains an optional `crmAccess`, plain optional growth under `schema.md` with no version step. Builds on ADR-157 (column grain on the object nodes), ADR-293 (steps as `workflow-step` symbols), ADR-295 (the CRM write's `tests` condition replays the n8n workflows that read the changed object), ADR-299 (executions fuse onto steps) and ADR-301 (HubSpot object and workflow nodes).
+
+### Context
+
+ADR-293 makes each n8n node a `workflow-step` SymbolNode and drops its `parameters` at parse time. ADR-301 makes each HubSpot object type an InfraNode, `infra:hubspot-object:<portalId>/<objectType>`, owned by the portal node `infra:hubspot-portal:<portalId>`. Nothing joins the two, so a change to contacts reaches the HubSpot workflows that enroll contacts and stops there, and step 4's replay has no way to find the n8n workflows that read the changed object.
+
+n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two parameters, `resource` (`contact`, `company`, `deal`, `ticket`, `engagement`, `contactList`, `form`) and `operation`. Its trigger (`n8n-nodes-base.hubspotTrigger`) subscribes to events named `<object>.<event>` under `eventsUi.eventValues[].name`. An export leaves out a parameter that equals its default, and the defaults differ by node version: `resource` defaults to `deal` at typeVersion 1 and to `contact` at 2 to 2.3. The export names the credential (`{ type, id }`) but never the portal: nothing in it says which HubSpot account the step talks to.
+
+### Decision
+
+1. **The allowlist grows by three HubSpot parameters.** For a step of type `n8n-nodes-base.hubspot`, the producer reads `resource` and `operation`; for `n8n-nodes-base.hubspotTrigger`, each `eventsUi.eventValues[].name`. Only a literal string is read. No other step's parameters are read, and nothing else of a HubSpot step's.
+2. **A closed table says what a step touches.** `extract/n8n/crm.ts` maps `contact`, `company`, `deal` and `ticket` to the object types `contacts`, `companies`, `deals` and `tickets`, and each operation the node offers at typeVersion 1 to 2.3 to `read` (`get`, `getAll`, `search`, `searchByDomain`, `getRecentlyCreated`, `getRecentlyModified`, `getRecentlyCreatedUpdated`) or `write` (`create`, `update`, `upsert`, `delete`). A trigger event on contacts, companies, deals or tickets is a `read`. An omitted `resource` or `operation` takes the node's own default for that typeVersion, from the same table; a typeVersion not in it gets no default.
+3. **The step records it.** A HubSpot step gets `crmAccess: { platform: 'hubspot', access, operation, objectTypes }`. When it can't be read (an expression, a resource with no object type such as `engagement` or `contactList`, an operation or version outside the table) the step gets `crmAccess` with no `objectTypes` and an `unknown` reason, and no edge. The value of an expression is never kept.
+4. **The edge.** `step ──CALLS──▶ infra:hubspot-object:<portalId>/<objectType>`, read or write alike, the way code reaches a table it queries or writes. Whether it reads or writes is on the step's `crmAccess`, so step 4 finds the readers of an object by its inbound CALLS from steps whose access is `read`. Blast radius walks inbound, so the object's radius reaches the step, its workflow, its file and the steps before it.
+5. **The portal: the one the project has, or none.** The export can't say which portal a step's credential reaches. A step resolves only when the graph holds exactly one `hubspot-portal` node, and then only to an object node that portal's read already put in the graph. With no portal, or two or more, nothing resolves. The edge never mints a node.
+6. **EXTRACTED where the export declares it.** `linkN8nCrmSteps` in `extract/n8n/crm.ts` mints the EXTRACTED edge for every resolvable step in the graph, with the export as `evidence.file` and the step's line, and drops any EXTRACTED step-to-HubSpot-object edge no step resolves to any more. It runs at the end of the n8n phase, and again in two places where the object nodes or the steps can change without an extraction pass: after a connector poll that stamped a HubSpot object node, and after `POST /snapshot` replaces the static layer (the CLI extracts without the daemon's HubSpot nodes, so its snapshot never holds these edges). The edges are recomputed from the graph each time, so they never depend on which pass ran first.
+7. **OBSERVED where an execution proves it.** Each run of a step whose `crmAccess` names object types is one call on an OBSERVED `step ──CALLS──▶ object` edge for each of them, counted as an error when the run failed. It resolves through the same rule (decision 5) and is counted unresolved when the object node isn't there. With the EXTRACTED twin, divergence reads both sides: a declared HubSpot step that never runs is `missing-observed`. `computeDivergences` drops every bucket with a symbol endpoint (`divergence-query.md` §5d), because a static call between symbols has no observed twin. A step's call to a CRM object has one, so a bucket whose source is a `workflow-step` carrying `crmAccess` and whose target isn't a symbol is compared. Step-to-step edges stay excluded.
+8. **Incidents.** A failed HubSpot step's incident stays on the step (ADR-299 decision 5). The new edge puts it in the object's blast radius and the object in the step's dependencies.
+
+### Evidence
+
+- The parameter names, the resource and operation options and the defaults by version were read from n8n's own source on 2026-12-08: `packages/nodes-base/nodes/Hubspot/` (`Hubspot.node.ts` maps typeVersion 1 to `V1` and 2 to 2.3 to `V2`; `V1/HubspotV1.node.ts` and `V2/HubspotV2.node.ts` for `resource`; each version's `ContactDescription.ts`, `CompanyDescription.ts`, `DealDescription.ts` and `TicketDescription.ts` for `operation`; `HubspotTrigger.node.ts` for the events).
+- `npx vitest run test/n8n-hubspot-edges.test.ts` (from `packages/core`) builds a scanned export and a HubSpot read over real local HTTP servers and checks: a write step and a read step get EXTRACTED edges to the object nodes the HubSpot read made, defaults included; an expression, an `engagement` step and a second portal give no edge; the edges come back when the HubSpot read lands after extraction and after a snapshot replace; a changed operation re-points the edge; an n8n execution gives the OBSERVED twin with its error count; the contacts node's blast radius reaches the n8n step and its workflow; and divergence reports a declared step that never ran.
+
+### Open for Deniz
+
+- **Which portal a step reaches.** Decision 5 resolves only with one portal in the project. A project with two portals gets no edges until a step's credential can be bound to a portal. The builder's proposal, if it's wanted: a `portalId` per n8n credential id in the n8n connection's options.
+- **HTTP Request steps aimed at `api.hubapi.com`.** A step that calls HubSpot's API by URL is a host-grain frontier edge under ADR-293 decision 4 and isn't resolved to an object here.
+
+### Consequences
+
+- The blast radius of a HubSpot object type, a NEAT write to it included, reaches the n8n steps and workflows that read or write it, and through them anything that calls those workflows.
+- Step 4's replay can name the n8n workflows that read the changed object from the graph alone.
+- A HubSpot step in a project with more than one portal, or none, stays unjoined, and says why through its unresolved count.
