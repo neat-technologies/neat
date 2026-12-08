@@ -1,0 +1,180 @@
+{
+  "data": [
+    {
+      "id": "1006",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "crashed",
+      "finished": false,
+      "startedAt": "2026-12-01T10:05:00.000Z",
+      "stoppedAt": "2026-12-01T10:05:01.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {},
+          "error": {
+            "name": "WorkflowOperationError",
+            "message": "Worker lost while running for jordan.lead@example.org"
+          }
+        }
+      }
+    },
+    {
+      "id": "1005",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "running",
+      "finished": false,
+      "startedAt": "2026-12-01T10:04:00.000Z",
+      "stoppedAt": null,
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Webhook": [
+              {
+                "startTime": 1796119440000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "1004",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "success",
+      "finished": true,
+      "startedAt": "2026-12-01T10:03:00.000Z",
+      "stoppedAt": "2026-12-01T10:03:02.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Webhook": [
+              {
+                "startTime": 1796119380000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Normalise v2": [
+              {
+                "startTime": 1796119380010,
+                "executionTime": 8,
+                "executionStatus": "success",
+                "source": [
+                  {
+                    "previousNode": "Webhook"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "1003",
+      "workflowId": "wfNotScanned99",
+      "mode": "webhook",
+      "status": "success",
+      "finished": true,
+      "startedAt": "2026-12-01T10:02:00.000Z",
+      "stoppedAt": "2026-12-01T10:02:01.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Start": [
+              {
+                "startTime": 1796119320000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "nextCursor": "cursor-page-2"
+}

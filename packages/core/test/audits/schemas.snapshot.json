@@ -5252,6 +5252,16 @@
                 "workflow-step"
               ]
             },
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
             "qualname": "_string",
             "relPath": "_string",
             "service": "_string",
@@ -5457,6 +5467,16 @@
               ]
             },
             "name": "_string",
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
             "platform": "_string",
             "service": "_string",
             "type": {

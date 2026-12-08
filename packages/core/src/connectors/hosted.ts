@@ -89,6 +89,9 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
   switch (provider) {
     case 'supabase':
       return { managementToken: cred.accessToken }
+    case 'n8n':
+      // The pasted API key, sent only as X-N8N-API-KEY (ADR-299).
+      return { apiKey: cred.accessToken }
     case 'gcp':
       // One Google grant serves the GCP-scoped connectors, and they all read the same `{ projectId,
       // accessToken }` off the credential; the picked GCP project id rides in `projectRef`. Without it there
@@ -137,6 +140,10 @@ function hostedOptions(
         serviceNameById: { [target.serviceId]: serviceName },
       }
     }
+    case 'n8n':
+      // The instance base URL, normalised by the control plane to https with no trailing slash and no
+      // /api/v1 (Sinan, #1913). Workflows and steps fuse from the graph, so no service name is needed.
+      return summary.projectRef ? { baseUrl: summary.projectRef } : null
     case 'firebase': {
       // No per-tenant setup: the connector works out which service a resource belongs to from the graph
       // (`inferServices`: a name match, else the one service that declares the requested route), and an
