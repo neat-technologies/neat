@@ -35,6 +35,7 @@ import {
   upsertObservedEdge,
   type CallSite,
 } from '../ingest.js'
+import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
 import { observeK8sPoll } from '../healthy-baseline.js'
@@ -47,6 +48,7 @@ export type {
   CredentialSource,
   ObservedConnector,
   ObservedSignal,
+  PlatformWorkflowSignal,
 } from './types.js'
 
 // env-unscoped, matching the sentinel identity.ts uses for "no deployment
@@ -246,6 +248,24 @@ export async function runConnectorPoll(
       continue
     }
 
+    // Platform-sourced workflows (ADR-301): the account's whole list from one read,
+    // owned by the account node the resolver names and the pipeline ensures.
+    if (signal.workflows) {
+      if (!resolved.ensureInfraNode) {
+        unresolved++
+        continue
+      }
+      const { kind, name, provider } = resolved.ensureInfraNode
+      ensureInfraNode(graph, kind, name, provider)
+      syncPlatformWorkflows(graph, {
+        platform: signal.workflows.platform,
+        ownerNodeId: resolved.targetNodeId,
+        workflows: signal.workflows.present,
+        at: signal.lastObservedIso,
+      })
+      continue
+    }
+
     // Infra-spec stamp (#1481) — a live object's spec onto its InfraNode, which
     // the resolver names and the pipeline ensures. No edge, no incident.
     if (signal.infraSpec) {
@@ -256,6 +276,9 @@ export async function runConnectorPoll(
       const { kind, name, provider } = resolved.ensureInfraNode
       ensureInfraNode(graph, kind, name, provider)
       mergeObservedInfraSpec(graph, resolved.targetNodeId, signal.infraSpec)
+      // A spec read can carry the object's columns too (a HubSpot object type's
+      // properties); a no-op for a kind that holds none.
+      mergeObservedColumns(graph, resolved.targetNodeId, signal.columns)
       continue
     }
 

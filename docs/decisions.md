@@ -7453,3 +7453,43 @@ Reproduced on `main` at `6a62f0cf`, in-process: a graph extracted from a one-ser
 - A push is now authoritative for the project's static layer: pushing a partial snapshot retires what it leaves out, where the merge used to ignore the gap. `neat sync` always pushes a whole extraction, so this only matters to another caller of `/snapshot`.
 - A static field a later extraction stops emitting altogether stays on the node until the node is re-extracted by the daemon; a field that is emitted with a new value is replaced.
 - `mergeSnapshot` stays exported for its other test callers; the route no longer uses it.
+
+## ADR-301: A workflow read from its platform's API is a WorkflowNode owned by the account it lives in
+
+### Status
+
+Proposed. Deniz ruled on #1948 on 2026-12-08, relayed by the orchestrator: "HubSpot workflows become real graph nodes, as ADR-295 decision 7 says: `WorkflowNode`s, so blast radius, incidents and root cause run through them the same way they do for n8n workflows. Model them that way before step 3." This ADR decides how a workflow with no export file fits the `WorkflowNode` ADR-293 built for exports. Step 2 of #1944, landing with the HubSpot connector.
+
+### Contracts
+
+`identity.md` (the WorkflowNode row: a platform-sourced key), `file-awareness.md` (a platform-sourced workflow is owned by its account node, not a file), `divergence-query.md` §5d (a fourth exclusion from `missing-extracted`), `connectors.md` (§1: the additive `workflows` signal field; the HubSpot paragraph). `WorkflowNodeSchema` loosens `service` and `file` to optional and gains an optional `observedSpec`. Builds on ADR-293 (WorkflowNode), ADR-295 decision 7 (HubSpot automations are WorkflowNodes with platform `hubspot`), ADR-157 (column grain on the object nodes these workflows act on) and ADR-125 (an OBSERVED-only node is excluded from `missing-extracted`).
+
+### Context
+
+ADR-293 models an n8n workflow from its export: `workflow:n8n:<key>`, keyed by the platform's own id when exactly one export in the scan carries it (`keyKind: 'platform-id'`), owned by its file through `file CONTAINS workflow`, with its steps as `workflow-step` symbols under that file. `WorkflowNodeSchema` requires `service` and `file`, and `extract/retire.ts` drops a WorkflowNode once it has no edges.
+
+A HubSpot workflow has no export and no file. It lives in a portal and is read from `GET /automation/v4/flows`, whose list carries the flow's id, name, enabled flag, type, the object type it enrolls (`objectTypeId`) and its `revisionId`. HubSpot flow ids are unique within a portal. #1948 first listed these flows on the portal node instead, because minting a WorkflowNode would have meant inventing a `service` and `file`. Deniz ruled they are WorkflowNodes. The n8n Cloud connector (ADR-299, open on #1947) has the same gap for a live workflow with no export and leaves it open; this ADR's rule is written so it can use it.
+
+### Decision
+
+1. **A platform-sourced workflow is a WorkflowNode.** Its id is `workflowId(platform, key)`. Its `key` is the platform's own address for the workflow, qualified by the account when the platform's ids are unique only within one: for HubSpot, `<portalId>/<flowId>`, so `workflow:hubspot:123456/5001`. `keyKind` is `platform-id`. A platform-sourced workflow never collides with a path-keyed one, because a path key is `<service>/<relPath>` from a scan and a HubSpot flow is never in one.
+2. **`service` and `file` are optional on `WorkflowNodeSchema`.** An exported workflow (ADR-293) carries both, as it always has. A platform-sourced one carries neither, and their absence is what marks it as platform-sourced. Every persisted WorkflowNode already carries both, so the loosening needs no data migration and no `SCHEMA_VERSION` step. The node gains an optional `observedSpec`, the platform's own fields for the workflow (HubSpot: flow type, object type, `revisionId`, timestamps), on the InfraNode precedent. Every string in it passes the connector's record scrub.
+3. **The account owns it.** The platform-sourced twin of `file CONTAINS workflow` is `<account node> CONTAINS workflow`, OBSERVED, renewed on every read: for HubSpot, `infra:hubspot-portal:<portalId> CONTAINS workflow:hubspot:<portalId>/<flowId>`. The edge keeps the node held, so `extract/retire.ts`'s rule that an edgeless WorkflowNode goes stays as it is. Blast radius keeps CONTAINS inbound, so a changed workflow reaches its account.
+4. **A workflow depends on the object type it enrolls.** When the read names the workflow's object type and that type's node is in the graph, the workflow gets `workflow DEPENDS_ON <object node>`, OBSERVED: for HubSpot, `infra:hubspot-object:<portalId>/<objectType>`. So the blast radius of an object type, a NEAT write to contacts included, reaches the workflows that enroll its records. A dependency the read no longer names is dropped.
+5. **The reader retires what it minted.** A full read is the account's whole workflow list. A platform-sourced workflow of that platform that the account CONTAINS and the read no longer returns is dropped, node and edges. When the read couldn't run (HubSpot without the `automation` scope), nothing is retired: the read says nothing about what exists. A node that carries a `file` is never written or retired by this path.
+6. **No `missing-extracted` from a platform-sourced workflow.** Its edges have no static producer, so an EXTRACTED twin can never exist. `computeDivergences` suppresses `missing-extracted` when the edge's source is a WorkflowNode with no `file`, beside the WebSocket channel exclusion (ADR-125). CONTAINS is already excluded.
+7. **Steps, runtime and incidents.** The flows list carries no actions, so a platform-sourced HubSpot workflow has no step symbols here. Incidents and root cause attach to the WorkflowNode the same way they attach to an n8n workflow once a runtime source for HubSpot workflows exists. None is read in this step.
+8. **The edges from n8n steps to HubSpot objects are #1944 step 3.** This ADR gives that step real nodes on both sides to land on.
+
+### Evidence
+
+Reproduced on 2026-12-08 in the `1944-hubspot-connector` worktree, from `packages/core`:
+
+- `npx vitest run test/connectors-hubspot.test.ts` replays the HubSpot fixtures through a real local HTTP server. Two flows become `workflow:hubspot:123456/5001` and `workflow:hubspot:123456/5002`, each held by an OBSERVED `CONTAINS` from the portal node, with `keyKind: 'platform-id'` and no `service` or `file`. The first depends on `infra:hubspot-object:123456/contacts` and the second on the custom object's node. A later read without the second flow drops it. A read without the `automation` scope keeps both. `getBlastRadius` from the contacts node reaches the first workflow and the portal. `computeDivergences` reports no `missing-extracted` for either workflow.
+- `npx vitest run test/audits/schema-snapshot.test.ts` after `UPDATE_SNAPSHOT=1`: the WorkflowNode entry shows `file` and `service` as optional and the new optional `observedSpec`.
+
+### Consequences
+
+- HubSpot workflows are nodes that blast radius, divergence and, once a runtime source exists, incidents read, with no invented file or service.
+- A reader of `WorkflowNode.file` or `.service` handles their absence. On main the only producer and readers are ADR-293's export path, which always sets them.
+- A live-only n8n workflow (ADR-299's open question) can use the same rule if Deniz chooses: key by the platform id, owned by the instance's node.

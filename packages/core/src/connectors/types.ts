@@ -171,6 +171,24 @@ export interface ObservedSignal {
   // cleared, since the object is gone. Handled before target resolution; no edge,
   // no incident.
   infraInventory?: { kind: string; provider: string; namespace?: string; present: string[] }
+  // An account's full workflow list from one read of its platform's API (ADR-301):
+  // workflows with no export file, such as HubSpot's. The resolved target is the
+  // account node that owns them; the pipeline ensures it and hands the list to the
+  // ingest primitive `syncPlatformWorkflows`, which mints, renews and retires the
+  // account's platform-sourced WorkflowNodes. No other edge, no incident. A read
+  // that couldn't run sends no list, so nothing is retired.
+  workflows?: { platform: string; present: PlatformWorkflowSignal[] }
+}
+
+/** One workflow on a `workflows` signal (ADR-301). Every string is already scrubbed. */
+export interface PlatformWorkflowSignal {
+  // The platform's own address for it (HubSpot: `<portalId>/<flowId>`).
+  key: string
+  name: string
+  active?: boolean
+  observedSpec?: Record<string, unknown>
+  // Node ids the workflow acts on (HubSpot: the object type it enrolls).
+  dependsOn?: string[]
 }
 
 /**

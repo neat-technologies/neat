@@ -309,6 +309,13 @@ export const InfraNodeSchema = z.object({
   // per kind are listed in docs/contracts/connectors.md §10. Replaced whole by
   // each successful read. Optional growth (ADR-031); no version step.
   observedSpec: z.record(z.unknown()).optional(),
+  // Set when a NEAT connector write changed this resource, such as a HubSpot object
+  // type (ADR-295 decision 9). Optional growth. The same shape as NeatWriteMarkSchema,
+  // spelled out because that schema is declared further down, beside the other node
+  // types that carry it.
+  neatWrite: z
+    .object({ writeId: z.string(), at: z.string(), provider: z.string(), operation: z.string() })
+    .optional(),
 })
 export type InfraNode = z.infer<typeof InfraNodeSchema>
 
@@ -659,6 +666,12 @@ export type AgentSessionNode = z.infer<typeof AgentSessionNodeSchema>
 // (`keyKind: 'platform-id'`), else `<service>/<relPath>` (`keyKind: 'path'`).
 // `name` is the export's display name, or the file's basename when it has none.
 // `file` is the service-relative path of the export.
+//
+// A workflow read from its platform's API with no export (a HubSpot workflow,
+// ADR-301) is keyed by the platform's own address for it (`<portalId>/<flowId>`,
+// `keyKind: 'platform-id'`) and carries no `service` or `file`: its account node
+// owns it through an OBSERVED CONTAINS. `observedSpec` holds the platform's own
+// fields for it, scrubbed. An exported workflow always carries `service` and `file`.
 export const WorkflowNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -667,11 +680,12 @@ export const WorkflowNodeSchema = z.object({
   name: z.string(),
   key: z.string(),
   keyKind: z.enum(['platform-id', 'path']),
-  service: z.string(),
-  file: z.string(),
+  service: z.string().optional(),
+  file: z.string().optional(),
   active: z.boolean().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
-  // Set when a NEAT connector write changed this workflow (ADR-299).
+  observedSpec: z.record(z.unknown()).optional(),
+  // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
