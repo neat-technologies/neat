@@ -9,6 +9,7 @@ import {
   type DiscoveredService,
   type PackageJson,
 } from './shared.js'
+import { languageForPath } from './calls/shared.js'
 import { hasCsharpProject } from './csharp.js'
 import { hasJavaManifest } from './java.js'
 import { hasRustManifest } from './rust.js'
@@ -35,49 +36,6 @@ import { hasCppManifest } from './cpp.js'
 // Directories the walk already skips (`IGNORED_DIRS`, `.gitignore`) never reach
 // this function, so vendored / build-output dirs can't mint either.
 
-// Extension → language tag for a manifest-less service's `language` field. Only
-// the extensions the source walker actually reads (`SERVICE_FILE_EXTENSIONS`) map
-// to a language; anything else returns null so a `.sh` entrypoint or a `.json`
-// data file never counts as source.
-function languageForSourceExt(ext: string): string | null {
-  switch (ext) {
-    case '.py':
-      return 'python'
-    case '.go':
-      return 'go'
-    case '.rb':
-      return 'ruby'
-    case '.php':
-      return 'php'
-    case '.cs':
-      return 'csharp'
-    case '.java':
-      return 'java'
-    case '.kt':
-      return 'kotlin'
-    case '.rs':
-      return 'rust'
-    case '.cpp':
-    case '.cc':
-    case '.cxx':
-    case '.c++':
-    case '.hpp':
-    case '.hh':
-    case '.hxx':
-    case '.h++':
-      return 'cpp'
-    case '.ts':
-    case '.tsx':
-      return 'typescript'
-    case '.js':
-    case '.mjs':
-    case '.cjs':
-      return 'javascript'
-    default:
-      return null
-  }
-}
-
 // Detection precedence when a dir mixes languages at the top level — the winner
 // is the language with the most top-level source files, ties broken by this fixed
 // order so a mixed dir resolves to the same language on every pass (idempotency).
@@ -98,8 +56,10 @@ async function inferServiceLanguage(dir: string): Promise<string | null> {
     // NEAT's own generated bootstrap isn't the user's source.
     if (isNeatAuthoredSourceFile(entry.name)) continue
     const ext = path.extname(entry.name).toLowerCase()
+    // Only the extensions the source walker reads count, so a `.sh` entrypoint or
+    // a `.json` data file never counts as source. Each of them names a language.
     if (!SERVICE_FILE_EXTENSIONS.has(ext)) continue
-    const lang = languageForSourceExt(ext)
+    const lang = languageForPath(entry.name)
     if (!lang) continue
     counts.set(lang, (counts.get(lang) ?? 0) + 1)
   }

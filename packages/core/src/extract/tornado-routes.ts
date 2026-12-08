@@ -1,22 +1,12 @@
 import path from 'node:path'
 import Parser from 'tree-sitter'
 import Python from 'tree-sitter-python'
-import type { GraphEdge, RouteNode } from '@neat.is/types'
-import {
-  EdgeType,
-  NodeType,
-  Provenance,
-  confidenceForExtracted,
-  extractedEdgeId,
-  routeId,
-} from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { isTestPath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
-import { loadSourceFiles, snippet, toPosix } from './calls/shared.js'
+import { loadSourceFiles, toPosix } from './calls/shared.js'
 import { canonicalizeTemplate, type ExtractedRoute } from './routes.js'
-import { upsertRouteNode } from './route-node.js'
-import { declared } from './declare.js'
+import { addServiceRoutes } from './route-node.js'
 
 // Tornado route extraction. A Tornado app declares its routes as a literal
 // handler table passed to `Application`:
@@ -183,37 +173,9 @@ export async function addTornadoRoutes(
         continue
       }
       const relFile = toPosix(path.relative(service.dir, file.path))
-      for (const route of routes) {
-        const rid = routeId(service.pkg.name, route.method, route.pathTemplate)
-        const node: RouteNode = {
-          id: rid,
-          type: NodeType.RouteNode,
-          name: `${route.method} ${route.pathTemplate}`,
-          service: service.pkg.name,
-          method: route.method,
-          pathTemplate: route.pathTemplate,
-          path: relFile,
-          line: route.line,
-          framework: route.framework,
-          discoveredVia: 'static',
-        }
-        if (upsertRouteNode(graph, node)) nodesAdded++
-        const containsId = extractedEdgeId(service.node.id, rid, EdgeType.CONTAINS)
-        declared(graph, 'edge', containsId)
-        if (!graph.hasEdge(containsId)) {
-          const edge: GraphEdge = {
-            id: containsId,
-            source: service.node.id,
-            target: rid,
-            type: EdgeType.CONTAINS,
-            provenance: Provenance.EXTRACTED,
-            confidence: confidenceForExtracted('structural'),
-            evidence: { file: relFile, line: route.line, snippet: snippet(file.content, route.line) },
-          }
-          graph.addEdgeWithKey(containsId, service.node.id, rid, edge)
-          edgesAdded++
-        }
-      }
+      const added = addServiceRoutes(graph, service, relFile, file.content, routes)
+      nodesAdded += added.nodesAdded
+      edgesAdded += added.edgesAdded
     }
   }
 
