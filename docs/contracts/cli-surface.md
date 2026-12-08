@@ -166,7 +166,7 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged: `doctor` grows the diagnostic family, not the query surface.
 
-## `neat debug` — the pilot-testing switch (#878)
+## `neat debug`: the pilot-testing switch (#878)
 
 `neat debug <on|off|status|watch|report>` is a diagnostic command family beside `neat doctor` and `neat monitor`: **not** a query verb, off the locked allowlist, parsing its own argv and printing its own `--help`. It is for watching how an agent uses NEAT during a pilot.
 

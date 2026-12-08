@@ -1244,7 +1244,7 @@ export async function main(): Promise<void> {
     return
   }
 
-  // `neat debug <on|off|status|watch|report>` — the pilot-testing switch (#878).
+  // `neat debug <on|off|status|watch|report>`: the pilot-testing switch (#878).
   // A config command family off the locked query allowlist; it parses its own
   // argv. `watch` reads the daemon resolved the way `monitor` resolves it.
   if (cmd0 === 'debug') {

@@ -204,9 +204,9 @@ export function describeRecord(r: DebugRecord): string {
 
 export function renderWatch(s: WatchState): string {
   const lines: string[] = []
-  lines.push(`NEAT debug watch — ${new Date(s.now).toISOString().slice(0, 19)}Z   (Ctrl-C to stop)`)
+  lines.push(`NEAT debug watch, ${new Date(s.now).toISOString().slice(0, 19)}Z   (Ctrl-C to stop)`)
   lines.push(`debug mode: ${s.debugOn ? 'on' : 'OFF (run `neat debug on` to record queries and searches)'}`)
-  lines.push(`daemon: ${s.daemonError ? `unreachable — ${s.daemonError}` : `${s.endpoint ?? '?'}${s.project ? `  project=${s.project}` : ''}`}`)
+  lines.push(`daemon: ${s.daemonError ? `unreachable: ${s.daemonError}` : `${s.endpoint ?? '?'}${s.project ? `  project=${s.project}` : ''}`}`)
   lines.push('')
   if (s.current && s.first) {
     const c = s.current
@@ -446,7 +446,7 @@ export function buildReport(records: DebugRecord[], opts: { since?: string; now?
 
 export function renderReport(r: DebugReport): string {
   const out: string[] = []
-  out.push(`NEAT debug report — ${r.since ? `since ${r.since}` : 'whole log'} to ${r.until}`)
+  out.push(`NEAT debug report, ${r.since ? `since ${r.since}` : 'whole log'} to ${r.until}`)
   out.push('')
   const clients = Object.entries(r.totals.byClient)
     .map(([k, n]) => `${k} ${n}`)
@@ -474,7 +474,7 @@ export function renderReport(r: DebugReport): string {
   }
   if (s.serverErrors.length > 0) {
     out.push('  Errors from the daemon:')
-    for (const e of s.serverErrors) out.push(`    ${e.count}x ${e.status} ${e.route}${e.error ? ` — ${e.error}` : ''}`)
+    for (const e of s.serverErrors) out.push(`    ${e.count}x ${e.status} ${e.route}${e.error ? `: ${e.error}` : ''}`)
   }
   if (s.emptyAnswers.length > 0) {
     out.push('  Answered with nothing (every list empty, or a blast radius of 0):')
