@@ -2,6 +2,7 @@
 // injected (not imported here) so the CJS entry can load them synchronously
 // (`--require` needs init ordering preserved) and the ESM entry can `await
 // import` them (top-level await), without this file having to be built twice.
+import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
@@ -10,6 +11,7 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
+import { NeatQueryStripSpanProcessor, stripQueryEnabled } from './privacy.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -23,6 +25,32 @@ export interface WireDeps {
   // ESM entry must pass these: its build has no `require`, and an ESM `import`
   // is visible only to import-in-the-middle.
   loaders?: ModuleLoaders
+}
+
+interface ProcessorHost {
+  addSpanProcessor: (p: unknown) => void
+  _registeredSpanProcessors?: unknown[]
+}
+
+// The started SDK provider behind the global proxy, if it can take a processor.
+function resolveProvider(api: { getTracerProvider: () => unknown }): ProcessorHost | undefined {
+  const provider = api.getTracerProvider() as { getDelegate?: () => unknown } | undefined
+  const delegate = (provider && typeof provider.getDelegate === 'function' ? provider.getDelegate() : provider) as
+    | Partial<ProcessorHost>
+    | undefined
+  return delegate && typeof delegate.addSpanProcessor === 'function' ? (delegate as ProcessorHost) : undefined
+}
+
+// Adds a span processor to the provider the preload started, so a second
+// consumer of the same spans (Sentry's SentrySpanProcessor under
+// `skipOpenTelemetrySetup: true`, #1965) can share one OpenTelemetry setup
+// instead of registering a rival provider. Returns false, and changes nothing,
+// when no started provider is found (the preload is not active).
+export function addSpanProcessor(processor: unknown, api: { getTracerProvider: () => unknown } = trace): boolean {
+  const host = resolveProvider(api)
+  if (!host) return false
+  host.addSpanProcessor(processor)
+  return true
 }
 
 export function wire(deps: WireDeps): void {
@@ -53,18 +81,15 @@ export function wire(deps: WireDeps): void {
   // to the started provider via addSpanProcessor (passing spanProcessors to the
   // constructor would replace the exporter). Assert it attached — a silent
   // wiring miss would ship service-level-only spans (file-awareness.md §4).
-  const provider = deps.trace.getTracerProvider() as {
-    getDelegate?: () => unknown
-  }
-  const delegate = (provider && typeof provider.getDelegate === 'function' ? provider.getDelegate() : provider) as {
-    addSpanProcessor?: (p: unknown) => void
-    _registeredSpanProcessors?: unknown[]
-  }
-  if (!delegate || typeof delegate.addSpanProcessor !== 'function') {
+  const delegate = resolveProvider(deps.trace)
+  if (!delegate) {
     throw new Error(
       '[neat] could not resolve a TracerProvider to attach the call-site processor; file-first OBSERVED capture would be silent',
     )
   }
+  // Query strings off HTTP spans before export, unless NEAT_OTEL_STRIP_QUERY=0
+  // (#1965). It works in onStart, so its place in the processor list is moot.
+  if (stripQueryEnabled()) delegate.addSpanProcessor(new NeatQueryStripSpanProcessor())
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors
