@@ -106,6 +106,11 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // The minted access token, plus the scopes the portal granted, so the connector skips
       // workflows when the optional `automation` scope is absent (ADR-295 decision 11).
       return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
+    case 'neon':
+      // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
+      // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
+      // NeonConnectDriver), which is exactly what the Postgres-backed Neon connector reads (ADR-156).
+      return { connectionString: cred.accessToken }
     default:
       // A provider whose hosted delivery lands as a plain bearer under `token` (Railway, etc.).
       return { token: cred.accessToken }
@@ -160,6 +165,13 @@ function hostedOptions(
       // The instance base URL, normalised by the control plane to https with no trailing slash and no
       // /api/v1 (Sinan, #1913). Workflows and steps fuse from the graph, so no service name is needed.
       return summary.projectRef ? { baseUrl: summary.projectRef } : null
+    case 'neon': {
+      // The picked Neon project id is only the connector's rate-limit and diagnostics key; the connection
+      // string carries the actual target. `serviceName` is this daemon's own service, the observed edge's origin.
+      const ref = summary.projectRef
+      if (!ref) return null
+      return { projectId: ref, serviceName }
+    }
     case 'firebase': {
       // No per-tenant setup: the connector works out which service a resource belongs to from the graph
       // (`inferServices`: a name match, else the one service that declares the requested route), and an
