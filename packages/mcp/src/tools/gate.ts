@@ -41,7 +41,9 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   }
   const v = run.verdict
   const notPassing = v.conditions.filter((c) => c.status !== 'pass')
-  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${c.name}: ${c.detail}`)
+  // The wire name stays `security`; what an agent reads says what it measures (ADR-291).
+  const label = (name: string): string => (name === 'security' ? 'security (dependency advisories only)' : name)
+  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}`)
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s) a fix can target.`)
   if (run.testsSource === 'attested') lines.push('  The tests outcome was attested by the caller (--tests), not run by NEAT.')
   const sections = (['sandbox', 'proofs', 'sessions'] as const).filter((k) => run[k] && Object.keys(run[k]!).length > 0)
@@ -71,6 +73,9 @@ export interface CheckConditionsInput {
   conditions: unknown[]
   dir?: string
   project?: string
+  // The caller reaches this server over HTTP (ADR-296), so the server's disk is
+  // not theirs: a dir is ignored and the file's contents come back instead.
+  remote?: boolean
 }
 
 // The deps the file write goes through, injectable so tests drive it in a temp dir.
@@ -152,6 +157,11 @@ export async function checkConditions(
   input: CheckConditionsInput,
   deps: ConditionsFs = nodeConditionsFs,
 ): Promise<ToolResponse> {
+  const ignoredDir = input.remote === true && input.dir !== undefined
+  if (ignoredDir) {
+    const { dir: _ignored, ...rest } = input
+    input = rest
+  }
   if (input.dir !== undefined && !path.isAbsolute(input.dir)) {
     return formatErrorResponse(`dir must be an absolute path inside your git working tree; got ${JSON.stringify(input.dir)}. Nothing was written.`)
   }
@@ -192,8 +202,11 @@ export async function checkConditions(
   const contents = `${JSON.stringify(res.resolved, null, 2)}\n`
 
   if (input.dir === undefined) {
+    const why = ignoredDir
+      ? 'This NEAT is reached over HTTP, so nothing was written on its machine'
+      : 'No dir was given, so nothing was written'
     return formatToolResponse({
-      summary: `${res.resolved.length} condition(s) resolved${failing ? `, ${failing} failing in the preview` : ''}. No dir was given, so nothing was written: put this in \`.neat/conditions.json\` at the root of your git working tree. ${NEXT_STEP}`,
+      summary: `${res.resolved.length} condition(s) resolved${failing ? `, ${failing} failing in the preview` : ''}. ${why}: put this in \`.neat/conditions.json\` at the root of your git working tree. ${NEXT_STEP}`,
       block: [...preview, '', contents.trimEnd()].join('\n'),
       provenance: 'POST /gate/conditions/check (no Lean; neat gate proves)',
     })
@@ -247,6 +260,7 @@ export const gateTools = [
         conditions: input.conditions,
         ...(input.dir !== undefined ? { dir: input.dir } : {}),
         project: ctx.projectFor(input),
+        ...(ctx.remote ? { remote: true } : {}),
       }),
   }),
 ]

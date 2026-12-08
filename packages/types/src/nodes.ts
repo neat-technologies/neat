@@ -309,6 +309,13 @@ export const InfraNodeSchema = z.object({
   // per kind are listed in docs/contracts/connectors.md §10. Replaced whole by
   // each successful read. Optional growth (ADR-031); no version step.
   observedSpec: z.record(z.unknown()).optional(),
+  // Set when a NEAT connector write changed this resource, such as a HubSpot object
+  // type (ADR-295 decision 9). Optional growth. The same shape as NeatWriteMarkSchema,
+  // spelled out because that schema is declared further down, beside the other node
+  // types that carry it.
+  neatWrite: z
+    .object({ writeId: z.string(), at: z.string(), provider: z.string(), operation: z.string() })
+    .optional(),
 })
 export type InfraNode = z.infer<typeof InfraNodeSchema>
 
@@ -513,7 +520,9 @@ export type WebSocketChannelNode = z.infer<typeof WebSocketChannelNodeSchema>
 // for an extracted symbol and `'otel'` for one a runtime call landed on that
 // static never produced (the symbol-grain missing-extracted signal, ADR-158
 // point 5); static fields override on the next extract pass.
-export const SymbolKindSchema = z.enum(['function', 'method', 'constructor', 'class'])
+// `workflow-step` is one step of an automation workflow (ADR-293): the workflow
+// file's primitive, the way a function is a source file's.
+export const SymbolKindSchema = z.enum(['function', 'method', 'constructor', 'class', 'workflow-step'])
 export type SymbolKind = z.infer<typeof SymbolKindSchema>
 
 export const SymbolSpanSchema = z
@@ -533,6 +542,17 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
+// NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
+// ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
+// it. No payload and no credential.
+export const NeatWriteMarkSchema = z.object({
+  writeId: z.string(),
+  at: z.string(),
+  provider: z.string(),
+  operation: z.string(),
+})
+export type NeatWriteMark = z.infer<typeof NeatWriteMarkSchema>
+
 export const SymbolNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -543,6 +563,14 @@ export const SymbolNodeSchema = z.object({
   service: z.string(),
   relPath: z.string(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // A `workflow-step` symbol's platform node type and its version
+  // (`n8n-nodes-base.httpRequest`, 4.2), and whether the step is disabled in the
+  // export (ADR-293). Absent on every other kind.
+  stepType: z.string().optional(),
+  typeVersion: z.number().optional(),
+  disabled: z.boolean().optional(),
+  // Set when a NEAT connector write changed this step (ADR-299).
+  neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 
@@ -630,6 +658,38 @@ export const AgentSessionNodeSchema = z.object({
 })
 export type AgentSessionNode = z.infer<typeof AgentSessionNodeSchema>
 
+// WorkflowNode: an automation workflow (ADR-293, docs/contracts/identity.md,
+// file-awareness.md, static-extraction.md). Kept minimal on purpose: the workflow
+// is a grouping over its steps, which are SymbolNodes of kind `workflow-step`
+// under the same file. `platform` names the automation platform (`n8n`). `key` is
+// the platform's own workflow id when exactly one file in the scan carries it
+// (`keyKind: 'platform-id'`), else `<service>/<relPath>` (`keyKind: 'path'`).
+// `name` is the export's display name, or the file's basename when it has none.
+// `file` is the service-relative path of the export.
+//
+// A workflow read from its platform's API with no export (a HubSpot workflow,
+// ADR-301) is keyed by the platform's own address for it (`<portalId>/<flowId>`,
+// `keyKind: 'platform-id'`) and carries no `service` or `file`: its account node
+// owns it through an OBSERVED CONTAINS. `observedSpec` holds the platform's own
+// fields for it, scrubbed. An exported workflow always carries `service` and `file`.
+export const WorkflowNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
+  id: z.string(),
+  type: z.literal(NodeType.WorkflowNode),
+  platform: z.string(),
+  name: z.string(),
+  key: z.string(),
+  keyKind: z.enum(['platform-id', 'path']),
+  service: z.string().optional(),
+  file: z.string().optional(),
+  active: z.boolean().optional(),
+  discoveredVia: DiscoveredViaSchema.optional(),
+  observedSpec: z.record(z.unknown()).optional(),
+  // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).
+  neatWrite: NeatWriteMarkSchema.optional(),
+})
+export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
+
 export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServiceNodeSchema,
   DatabaseNodeSchema,
@@ -645,5 +705,6 @@ export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServerActionNodeSchema,
   DependencyNodeSchema,
   AgentSessionNodeSchema,
+  WorkflowNodeSchema,
 ])
 export type GraphNode = z.infer<typeof GraphNodeSchema>

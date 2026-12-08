@@ -54,7 +54,7 @@ import {
   compatPairs,
   deprecatedApis,
 } from './compat.js'
-import { confidenceForEdge } from './traverse.js'
+import { confidenceForEdge, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 
@@ -162,6 +162,16 @@ function nodeIsFrontier(graph: NeatGraph, nodeId: string): boolean {
 // `missing-extracted`. Suppressing it where the target is a channel node is
 // signal-preserving — there is no static edge that "should" exist — not
 // signal-hiding. See docs/contracts/divergence-query.md.
+// A workflow read from its platform's API with no export file (a HubSpot workflow,
+// ADR-301). Its edges have no static producer, so an EXTRACTED twin can never
+// exist: a source-keyed exclusion from missing-extracted, beside the WebSocket
+// channel target exclusion. See docs/contracts/divergence-query.md section 5d.
+function nodeIsPlatformWorkflow(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  return attrs.type === NodeType.WorkflowNode && attrs.file === undefined
+}
+
 function nodeIsWebsocketChannel(graph: NeatGraph, nodeId: string): boolean {
   if (!graph.hasNode(nodeId)) return false
   const attrs = graph.getNodeAttributes(nodeId) as GraphNode
@@ -335,7 +345,12 @@ function detectMissingDivergences(
     }
   }
 
-  if (bucket.observed && !bucket.extracted && !nodeIsWebsocketChannel(graph, bucket.target)) {
+  if (
+    bucket.observed &&
+    !bucket.extracted &&
+    !nodeIsWebsocketChannel(graph, bucket.target) &&
+    !nodeIsPlatformWorkflow(graph, bucket.source)
+  ) {
     // ADR-066 §4 — cascade from the OBSERVED edge's graded confidence.
     // OBSERVED-led finding; the headline divergence type. A WebSocketChannelNode
     // target is skipped: it is OBSERVED-only by design (ADR-125), so an
@@ -426,10 +441,17 @@ function detectCompatDivergences(
 ): Divergence[] {
   const out: Divergence[] = []
   const deps = svc.dependencies ?? {}
+  // One divergence per (rule, target), however many of the service's edges reach it.
+  const seen = new Set<string>()
+  const once = (key: string): boolean => {
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }
 
-  for (const edgeId of graph.outboundEdges(svcId)) {
+  // The service's own edges and its files' (§5l): a database edge is usually file-first.
+  for (const edgeId of serviceConnectsToEdges(graph, svcId)) {
     const edge = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (edge.type !== EdgeType.CONNECTS_TO) continue
     if (edge.provenance !== Provenance.OBSERVED) continue
     const target = graph.getNodeAttributes(edge.target) as GraphNode
     if (target.type !== NodeType.DatabaseNode) continue
@@ -446,7 +468,7 @@ function detectCompatDivergences(
         target.engine,
         target.engineVersion,
       )
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`version-mismatch:${pair.driver}:${edge.target}`)) {
         out.push({
           type: 'version-mismatch',
           source: svcId,
@@ -471,7 +493,7 @@ function detectCompatDivergences(
       const declared = deps[rule.package]
       if (!declared) continue
       const result = checkDeprecatedApi(rule, declared)
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`compat-violation:${rule.package}:${edge.target}`)) {
         const ruleRef: CompatRuleRef = {
           kind: rule.kind ?? 'deprecated-api',
           reason: result.reason,

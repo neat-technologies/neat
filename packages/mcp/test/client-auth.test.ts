@@ -57,4 +57,15 @@ describe('MCP createHttpClient bearer auth (ADR-073 §3)', () => {
     await client.get('/graph')
     expect(cap.headersFor(0).get('authorization')).toBeNull()
   })
+
+  // #878: the daemon's debug recorder tells the agent's queries from a person's
+  // by this header.
+  it('names itself to the daemon as x-neat-client: mcp, with or without a token', async () => {
+    const cap = stubFetch()
+    await createHttpClient('http://localhost:8080').get('/graph')
+    await createHttpClient('http://localhost:8080', 'tok-mcp').post!('/policies/check', {})
+    expect(cap.headersFor(0).get('x-neat-client')).toBe('mcp')
+    expect(cap.headersFor(1).get('x-neat-client')).toBe('mcp')
+    expect(cap.headersFor(1).get('authorization')).toBe('Bearer tok-mcp')
+  })
 })

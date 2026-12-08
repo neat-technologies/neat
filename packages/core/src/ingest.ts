@@ -21,7 +21,11 @@ import {
   extractedEdgeId,
   inferredEdgeId,
   infraId,
+  isAgentSessionNodeId,
   observedEdgeId,
+  isDependencyNodeId,
+  type ColumnAttr,
+  type FlagAttr,
   type FlagDefinition,
   type DeployContext,
   type ObservedDeployContext,
@@ -86,6 +90,7 @@ export {
   serviceIdForObservedAddress,
 } from './ingest/service.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
+export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
 export {
   appendConnectorIncident,
   buildErrorEventForReceiver,
@@ -918,11 +923,12 @@ function describeZodIssues(error: { issues: Array<{ path: PropertyKey[]; message
     .join('; ')
 }
 
-export function mergeSnapshot(
-  graph: NeatGraph,
-  snapshot: PersistedGraph,
-): MergeSnapshotResult {
-  invalidateSourceBaseline(graph)
+type ValidNode = { key: string; attributes: GraphNode }
+type ValidEdge = { key: string; source: string; target: string; attributes: GraphEdge }
+
+// Every node and edge of a pushed snapshot, checked against the canonical schemas.
+// All or nothing: one bad entry rejects the whole snapshot (#693).
+function validSnapshotEntries(snapshot: PersistedGraph): { validNodes: ValidNode[]; validEdges: ValidEdge[] } {
   const exported = snapshot.graph as {
     nodes?: Array<{ key: string; attributes?: unknown }>
     edges?: Array<{ key?: string; source: string; target: string; attributes?: unknown }>
@@ -936,8 +942,8 @@ export function mergeSnapshot(
   // rest (matching how the schemaVersion check upstream already treats a
   // bad snapshot as all-or-nothing).
   const issues: string[] = []
-  const validNodes: Array<{ key: string; attributes: GraphNode }> = []
-  const validEdges: Array<{ key: string; source: string; target: string; attributes: GraphEdge }> = []
+  const validNodes: ValidNode[] = []
+  const validEdges: ValidEdge[] = []
 
   for (const node of incomingNodes) {
     // No attributes at all is a no-op skip, not a malformed entry — mirrors
@@ -966,6 +972,15 @@ export function mergeSnapshot(
   if (issues.length > 0) {
     throw new SnapshotValidationError(issues)
   }
+  return { validNodes, validEdges }
+}
+
+export function mergeSnapshot(
+  graph: NeatGraph,
+  snapshot: PersistedGraph,
+): MergeSnapshotResult {
+  invalidateSourceBaseline(graph)
+  const { validNodes, validEdges } = validSnapshotEntries(snapshot)
 
   let nodesAdded = 0
   let edgesAdded = 0
@@ -987,4 +1002,162 @@ export function mergeSnapshot(
   }
 
   return { nodesAdded, edgesAdded }
+}
+
+type AttrBag = Record<string, unknown>
+
+// A node the snapshot holds, restated: every field the snapshot sets is written as it
+// says (a manifest's new `dependencies` replaces the old map whole), and a field it
+// doesn't carry is kept, so what runtime wrote on the node (observedDeployContext,
+// streaming, a runtime sighting's discoveredVia) survives. The two attributes that
+// hold both sides on one node keep their OBSERVED side and take the snapshot's
+// declared side: `columns` (ADR-157) and `flags` (as foldDeclaredFlags does).
+function restateStaticNode(prior: GraphNode, incoming: GraphNode): GraphNode & { declaredBy?: string[] } {
+  const p = prior as unknown as AttrBag
+  const i = incoming as unknown as AttrBag
+  const next: AttrBag = { ...p, ...i }
+  if (p.discoveredVia === 'otel' || p.discoveredVia === 'merged') next.discoveredVia = 'merged'
+  if (Array.isArray(p.columns) || Array.isArray(i.columns)) {
+    const out = new Map<string, ColumnAttr>()
+    for (const c of (p.columns as ColumnAttr[] | undefined) ?? []) {
+      if (c.provenances.includes(Provenance.OBSERVED)) out.set(c.name, { name: c.name, provenances: [Provenance.OBSERVED], confidence: c.confidence })
+    }
+    for (const c of (i.columns as ColumnAttr[] | undefined) ?? []) {
+      const seen = out.get(c.name)
+      out.set(c.name, seen
+        ? { ...c, provenances: [...new Set([...c.provenances, ...seen.provenances])].sort(), confidence: Math.max(c.confidence, seen.confidence) }
+        : c)
+    }
+    if (out.size > 0) next.columns = [...out.values()]
+    else delete next.columns
+  }
+  if (Array.isArray(p.flags) || Array.isArray(i.flags)) {
+    const byKey = new Map<string, FlagAttr>()
+    for (const f of (p.flags as FlagAttr[] | undefined) ?? []) {
+      const { declared: _d, declaredIn: _i, readers: _r, ...observedOnly } = f
+      byKey.set(f.key, observedOnly)
+    }
+    for (const f of (i.flags as FlagAttr[] | undefined) ?? []) {
+      if (!f.declared) continue
+      const cur = byKey.get(f.key) ?? { key: f.key, provenances: [] }
+      byKey.set(f.key, { ...cur, declared: f.declared, ...(f.declaredIn ? { declaredIn: f.declaredIn } : {}), ...(f.readers ? { readers: f.readers } : {}) })
+    }
+    const flags = [...byKey.values()]
+      .map((f) => {
+        const provenances: FlagAttr['provenances'] = []
+        if (f.declared) provenances.push(Provenance.EXTRACTED)
+        if (f.observed || f.observedVariant !== undefined) provenances.push(Provenance.OBSERVED)
+        return { ...f, provenances: provenances.sort() }
+      })
+      .filter((f) => f.provenances.length > 0)
+      .sort((a, b) => a.key.localeCompare(b.key))
+    if (flags.length > 0) next.flags = flags
+    else delete next.flags
+  }
+  return next as unknown as GraphNode & { declaredBy?: string[] }
+}
+
+export interface ReplaceStaticLayerResult extends MergeSnapshotResult {
+  nodesUpdated: number
+  edgesUpdated: number
+  nodesRemoved: number
+  edgesRemoved: number
+}
+
+/**
+ * `neat sync`'s push (ADR-300, sync.md): the snapshot replaces the synced project's
+ * static layer instead of merging into it. The static layer is the EXTRACTED edges and
+ * the nodes extraction mints. Within it, what the snapshot holds is written as the
+ * snapshot says (a changed manifest's new versions land), and what it no longer holds
+ * is retired. OBSERVED, INFERRED, STALE and FRONTIER edges are never touched, a node that
+ * runtime also saw stays and keeps its runtime fields, and a node still held by any edge
+ * stays. `source` is the project the push lands in: an element declared by another
+ * source (a bound repo, ADR-233) is that source's and stays, losing only this source's
+ * declaration. Validation is all or nothing, as for mergeSnapshot.
+ */
+export function replaceStaticLayer(
+  graph: NeatGraph,
+  snapshot: PersistedGraph,
+  source: string,
+): ReplaceStaticLayerResult {
+  invalidateSourceBaseline(graph)
+  const { validNodes, validEdges } = validSnapshotEntries(snapshot)
+  const result: ReplaceStaticLayerResult = { nodesAdded: 0, edgesAdded: 0, nodesUpdated: 0, edgesUpdated: 0, nodesRemoved: 0, edgesRemoved: 0 }
+  const declaredWith = (prior: string[] | undefined): string[] =>
+    prior?.includes(source) ? prior : [...(prior ?? []), source].sort()
+  // This source's alone to retire: no recorded declarer, or only this source.
+  const oursAlone = (by: string[] | undefined): boolean => !by || by.length === 0 || (by.length === 1 && by[0] === source)
+
+  const incomingNodes = new Set<string>()
+  for (const node of validNodes) {
+    incomingNodes.add(node.key)
+    if (isAgentSessionNodeId(node.key)) continue
+    if (!graph.hasNode(node.key)) {
+      graph.addNode(node.key, { ...node.attributes, declaredBy: declaredWith(node.attributes.declaredBy) } as GraphNode)
+      result.nodesAdded++
+      continue
+    }
+    const prior = graph.getNodeAttributes(node.key) as GraphNode & { declaredBy?: string[] }
+    const next = restateStaticNode(prior, node.attributes)
+    next.declaredBy = declaredWith(prior.declaredBy)
+    if (JSON.stringify(next) !== JSON.stringify(prior)) {
+      graph.replaceNodeAttributes(node.key, next)
+      result.nodesUpdated++
+    }
+  }
+
+  const incomingEdges = new Set<string>()
+  for (const edge of validEdges) {
+    incomingEdges.add(edge.key)
+    if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) continue
+    if (!graph.hasEdge(edge.key)) {
+      const attrs = edge.attributes.provenance === Provenance.EXTRACTED
+        ? { ...edge.attributes, declaredBy: declaredWith(edge.attributes.declaredBy) }
+        : edge.attributes
+      graph.addEdgeWithKey(edge.key, edge.source, edge.target, attrs)
+      result.edgesAdded++
+      continue
+    }
+    const prior = graph.getEdgeAttributes(edge.key) as GraphEdge
+    // Only the static layer is restated; a runtime edge under the same key is left alone.
+    if (prior.provenance !== Provenance.EXTRACTED || edge.attributes.provenance !== Provenance.EXTRACTED) continue
+    const next = { ...edge.attributes, declaredBy: declaredWith(prior.declaredBy) }
+    if (JSON.stringify(next) !== JSON.stringify(prior)) {
+      graph.replaceEdgeAttributes(edge.key, next)
+      result.edgesUpdated++
+    }
+  }
+
+  // Retire what the snapshot no longer holds. The agent-session layer is managed by
+  // its own retention and never rides a sync snapshot.
+  const dropEdges: string[] = []
+  const withdraw: string[] = []
+  graph.forEachEdge((id, attrs, s, t) => {
+    const e = attrs as GraphEdge
+    if (e.provenance !== Provenance.EXTRACTED || incomingEdges.has(id)) return
+    if (isAgentSessionNodeId(s) || isAgentSessionNodeId(t)) return
+    if (oursAlone(e.declaredBy)) dropEdges.push(id)
+    else if (e.declaredBy?.includes(source)) withdraw.push(id)
+  })
+  // Another source still declares these: they stay, without this source.
+  for (const id of withdraw) {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    graph.replaceEdgeAttributes(id, { ...e, declaredBy: (e.declaredBy ?? []).filter((d) => d !== source) })
+  }
+  for (const id of dropEdges) graph.dropEdge(id)
+  result.edgesRemoved = dropEdges.length
+
+  const dropNodes: string[] = []
+  graph.forEachNode((id, attrs) => {
+    if (incomingNodes.has(id) || isAgentSessionNodeId(id)) return
+    const n = attrs as GraphNode & { discoveredVia?: string; declaredBy?: string[] }
+    // Extraction minted it: marked static, or declared by this source with no runtime
+    // sighting (a dependency node carries no discoveredVia).
+    const minted = n.discoveredVia === 'static' || isDependencyNodeId(id) || (n.discoveredVia === undefined && (n.declaredBy?.length ?? 0) > 0)
+    if (!minted || !oursAlone(n.declaredBy)) return
+    if (graph.degree(id) === 0) dropNodes.push(id)
+  })
+  for (const id of dropNodes) graph.dropNode(id)
+  result.nodesRemoved = dropNodes.length
+  return result
 }

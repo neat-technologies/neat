@@ -3,7 +3,7 @@ name: rest-api
 description: Routes serve at /X, the daemon's own project (ADR-096); the /projects/:project/X mount still ships but is legacy per ADR-229. JSON errors. Live graphology only — no graph.json reads at request time. Inbound bodies are Zod-validated. Outbound responses are always JSON objects (never bare arrays) per ADR-061's envelope rule.
 governs:
   - "packages/core/src/api.ts"
-adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261]
+adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -38,6 +38,8 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /source-baselines` | the source evidence alone, the same entries `GET /graph` carries, for a reader that needs only the commit ([source-baseline.md](./source-baseline.md)). Takes `?ref=<key>` like `/graph` | `{ sourceBaselines }` |
 | `GET /graph/node/:id` | single node by id | `{ node: GraphNode }` |
 | `GET /graph/edges/:id` | inbound + outbound edges from a node | `{ inbound: GraphEdge[], outbound: GraphEdge[] }` |
+| `GET /graph/file-sessions/:nodeId` | which recorded agent sessions touched a file and what they did to it, most recent first ([`agent-sessions.md`](./agent-sessions.md) §8). Skip-layer read; 404 for a node not in the graph, an empty list for a file no session touched. With recording off (`NEAT_RECORD_SESSIONS` unset) or on a public-read daemon it answers `{ count: 0, sessions: [] }` without looking the node up. Backs `get_file_sessions` | `{ count, sessions: SessionTouchSummary[] }` (FileSessionsResponse) |
+| `GET /graph/session-files/:nodeId` | the files one recorded agent session touched and what it did to each, the inverse of the above, under the same 404 and empty-answer rules | `{ count, files: SessionFileTouch[] }` (SessionFilesResponse) |
 | `GET /graph/dependencies/:nodeId?depth=N` | transitive outbound walk (default 3, max 10) | `TransitiveDependenciesResult` |
 | `GET /graph/observed-dependencies/:nodeId` | OBSERVED-only runtime deps, file-grained: for a ServiceNode, the OBSERVED edges of the files it owns too (the call-site processor lands them on files, not the service). Each dependency carries its full per-edge `signal` (`errorCount`, `lastObserved`, `latencyMs`, `anomalous`: the navigation's classification inputs, ADR-190); a node-level **inbound block** `{ inboundVolume, window, inboundLastObserved }` states how hard and how recently production hits *this* node (ADR-190). Names REST parity for the MCP `get_observed_dependencies` tool (ADR-116). Answered for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7), with `env` naming it (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` | `ObservedDependenciesResult` |
 | `GET /graph/blast-radius/:nodeId?depth=N` | BFS inbound: the origin's dependents (default 10, max 20), per [`get-blast-radius.md`](./get-blast-radius.md) / ADR-110 | `BlastRadiusResult` |
@@ -63,7 +65,7 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /stale-events?limit=N&edgeType=X` | recent STALE transitions | `{ count, total, events: StaleEvent[] }` |
 | `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store: `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
 | `GET /policies` | parsed `policy.json` | `{ version, policies: Policy[] }` |
-| `GET /policies/violations?severity=X&policyId=X` | current violations, filterable | `{ violations: PolicyViolation[] }` |
+| `GET /policies/violations?severity=X&policyId=X` | current violations, filterable. Under ADR-297 they are computed on the live graph, and `?history=1` returns the `policy-violations.ndjson` ledger instead; on main the route returns the ledger ([`policy-tools.md`](./policy-tools.md)) | `{ violations: PolicyViolation[] }` |
 | `GET /policies/applicable?node=X` | soft guardrail (ADR-108): policies that govern a node, matched by direct subject/region. Informs, never blocks | `{ node, applicable: ApplicablePolicy[] }` |
 | `GET /connectors` | the project's configured connectors from `~/.neat/connectors.json` (ADR-130), credentials redacted to the env-ref pointer (never resolved), each with its live poll health from the in-process status tracker (ADR-136, `connectors.md` §8) | `ConnectorsStatusResponse`: `{ connectors: ConnectorStatusEntry[] }` |
 | `POST /connectors/:id/poll` | run one poll of the named connector on demand and return the outcome (#871, `connectors.md` §8.1); reuses the background loop's `buildRegistration` + `runConnectorPoll` and records the tick in the same status tracker | `{ id, outcome: 'ok', signalsLastPoll, status }`; `404` unknown id, `409` push provider, `400` broken entry, `502 { id, outcome: 'error', error, status }` |
@@ -73,6 +75,8 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /api/config` | daemon auth-mode negotiation (ADR-073 §3a); always unauthenticated | `{ publicRead: boolean, authProxy: boolean }` |
 
 On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
+
+ADR-297 adds a GET route at `/policies/status`, which is not on main yet, so it stays out of the table above until `api.ts` registers it: one row per policy with its pass or fail status, violation count, when it was evaluated, and the proof status from the latest stored gate run ([`policy-tools.md`](./policy-tools.md)). It returns `{ policies: PolicyStatus[] }`.
 
 The hosted News page named in the `/feed` row: Superseded by ADR-289.
 
@@ -110,6 +114,7 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | Path | Effect | Response shape |
 |------|--------|----------------|
 | `POST /graph/scan` | re-runs static-extraction pass | `{ nodesAdded, edgesAdded, durationMs }` |
+| `POST /graph/sessions` | an agent submits its own session ([`agent-sessions.md`](./agent-sessions.md) §8): the body is a `SubmittedSession`, validated against `SubmittedSessionSchema` (`@neat.is/types`; ISO 8601 timestamps with a zone, bounded strings and touch list), scrubbed, and ingested into the local agent-session layer as the `mcp` agent. Touches to files not in the graph are counted, never minted. 403 with recording off or on a public-read daemon, 400 on a body the schema rejects, 413 past 8 MiB. Backs `submit_session` | `201 { project, sessionNodeId, agent, sessionId, filesLinked, touchesOutsideGraph }` (SubmitSessionResult) |
 | `POST /gate/conditions/check` | the daemon half of `check_conditions` (ADR-281 target 4, [`mcp-tools.md`](./mcp-tools.md)): body `{ conditions, dir? }`, 1 to 50 conditions in the `--conditions` shape, each validated against `StatedConditionSchema` (`@neat.is/types`; node and edge types must be schema types). Node references resolve to ids (an id to itself, a name only when exactly one node has it), and each condition is previewed over the live graph without Lean: `no-path` and `keeps-edge` hold or fail with a witness (the shortest path, or the missing edge), the base-relative kinds say `gate` with how many matching edges or nodes the graph has now. With `dir`, `dirInProject` says whether it lies inside this project. Writes nothing. 400 on a body that isn't 1 to 50 entries | `{ project, resolved?, previews, problems, dirInProject? }` (ConditionsCheckResponse); `resolved` only when `problems` is empty |
 | `POST /gate/runs` | stores one `neat gate` run (ADR-282 decision 8): the body is a `GateRunRecord`, validated, appended to the project's `gate-runs.ndjson`. Writes the ledger only, never the graph. 400 on a body the schema rejects, 413 past 256 KiB | `201 { stored: true, project }` |
 | `POST /policies/check` | dry-run policy evaluation; body `{ hypotheticalAction? }`. With `?ref=<key>` it evaluates on that ref's view ([`ref-views.md`](./ref-views.md) §6) and the answer carries the `ref` block | `{ allowed, violations: PolicyViolation[], env? }`. Evaluated for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7) and `env` says which (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` |
@@ -120,6 +125,8 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | `GET /refs` | the retained static layers with key, status and age. No graph content. The read routes ref-views.md §6 lists take `?ref=<key>` and answer from that layer's view with a `ref` block in the body; an unknown, evicted, building or failed ref is a `404` or `409` with a fixed `code`, never the live graph | `{ refs: [...] }` |
 | `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
+
+On a durable hosted tenant, `POST /snapshot` and `POST /graph/scan` answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
 On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
@@ -191,10 +198,14 @@ Four paths were renamed from drifted backend variants to match the canonical tab
 
 No backward-compat aliases. The drifted paths were never on the contract; no non-test consumer called them.
 
+## Debug recording
+
+While debug mode is on (`neat debug on`, [`cli-surface.md`](./cli-surface.md) §neat debug), an `onSend` hook appends one row per answered query to `~/.neat/debug/events.ndjson`: route, status, time, caller and a few counts read from the answer. It never changes a response, and off it is a cached flag check.
+
 ## Authority
 
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
 
-On main, `/snapshot` merges the incoming snapshot into the live graph through `mergeSnapshot` (packages/core/src/api.ts:1382), and the other write routes write ledgers, files or scratch graphs.
+On main, `/snapshot` replaces the project's static layer with the incoming snapshot through `replaceStaticLayer` (ADR-300, [`sync.md`](./sync.md) §1), and the other write routes write ledgers, files or scratch graphs.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

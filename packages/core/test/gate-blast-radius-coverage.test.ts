@@ -59,7 +59,7 @@ describe('blast radius when the change reaches code NEAT has no node for (#1855)
   it('is unknown, naming the file, when a changed source file is in neither graph', async () => {
     const { blast: b, passed } = await blast(repo(), repo({ 'backend/onyx/llm/multi_llm.py': 'def strip(schema):\n    return {}\n' }))
     expect(b.status).toBe('unknown')
-    expect(b.detail).toContain('0 file(s), 0 service(s)')
+    expect(b.detail).toContain('0 file(s) (0 changed, 0 depend on them), 0 service(s)')
     expect(b.detail).toContain('backend/onyx/llm/multi_llm.py')
     expect(passed).toBe(false)
   })

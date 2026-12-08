@@ -20,11 +20,11 @@
           "compat.ts", "columns.ts", "spec-diff.ts", "credential-scrub.ts", "ledger-write.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
           "stacktrace.ts", "flags.ts", "connectors-config.ts", "process-log.ts", "gitignore.ts", "auth.ts",
-          "agent-directive.generated.ts"
+          "agent-directive.generated.ts", "debug-mode.ts"
         ],
         "producers": [
           "extract/", "extract.ts", "ingest/", "ingest.ts", "sessions/", "connectors/", "advisories/", "flag-stores/",
-          "otel.ts", "otel-grpc.ts", "incident-retry.ts", "otel-code-attrs.ts", "durable-incident.ts", "ledger-scrub.ts",
+          "otel.ts", "otel-grpc.ts", "incident-retry.ts", "otel-code-attrs.ts", "durable-incident.ts", "durable-graph.ts", "ledger-scrub.ts",
           "unrouted.ts", "runtime-view.ts", "dependency-code-loop.ts", "healthy-baseline.ts", "hang-sensor.ts"
         ],
         "queries": [
@@ -39,7 +39,8 @@
           "connector-cli.ts", "doctor-cli.ts", "editors-cli.ts", "hooks-cli.ts", "hosted-connect-cli.ts",
           "login-cli.ts", "login-connect.ts", "login-sso.ts", "project-cli.ts", "project-clone.ts",
           "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts",
-          "welcome.ts", "style.ts", "connector-health.ts", "daemon-probe.ts", "version-skew.ts"
+          "welcome.ts", "style.ts", "connector-health.ts", "daemon-probe.ts", "version-skew.ts",
+          "debug-cli.ts", "debug-recorder.ts"
         ],
         "entry": [
           "cli.ts", "daemon.ts", "daemon-machine-plane.ts", "daemon-project-plane.ts", "neatd.ts", "watch.ts",

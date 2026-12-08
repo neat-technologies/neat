@@ -10,7 +10,8 @@ import {
   imageRunsAsRoot,
   UNPRIVILEGED_USER,
   removeContainer,
-  labelStages,
+  labelStagesIfSafe,
+  STAGES_NOT_LABELLED,
   removeBuild,
   removeNetwork,
   type Exec,
@@ -64,7 +65,11 @@ export type BootFailure =
   | 'start-failed'
   | 'not-ready'
 
-export type AppRunResult<T> = { ok: true; value: T } | { ok: false; failure: BootFailure; detail: string }
+// `notes` are things the check's report should say whatever the outcome, such as a
+// Dockerfile built without stage labels.
+export type AppRunResult<T> =
+  | { ok: true; value: T; notes: string[] }
+  | { ok: false; failure: BootFailure; detail: string; notes: string[] }
 
 export interface AppOptions extends PlanOptions {
   exec: Exec
@@ -130,7 +135,8 @@ export async function withSandboxedApp<T>(
   use: (app: BootedApp) => Promise<T>,
 ): Promise<AppRunResult<T>> {
   const { exec, limits } = options
-  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail })
+  const notes: string[] = []
+  const fail = (failure: BootFailure, detail: string): AppRunResult<T> => ({ ok: false, failure, detail, notes })
 
   if (!(await dockerAvailable(exec))) return fail('no-docker', 'Docker is not available')
   const qa = await readQaConfig(dir)
@@ -237,7 +243,11 @@ export async function withSandboxedApp<T>(
     }
     const dockerfile = path.join(scratch, 'Dockerfile')
     const source = useRepoDockerfile ? await fs.readFile(repoDockerfile, 'utf8') : planned.ok ? planned.plan.dockerfile : null
-    if (source !== null) await fs.writeFile(dockerfile, labelStages(source, id))
+    if (source !== null) {
+      const labelled = labelStagesIfSafe(source, id)
+      if (!labelled.labelled) notes.push(STAGES_NOT_LABELLED)
+      await fs.writeFile(dockerfile, labelled.dockerfile)
+    }
     const build = await buildImage(exec, { contextDir, dockerfile, tag: image, id, timeoutMs: limits.buildTimeoutMs })
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
@@ -273,7 +283,7 @@ export async function withSandboxedApp<T>(
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
       bootMs: Date.now() - started,
     }
-    return { ok: true, value: await use(app) }
+    return { ok: true, value: await use(app), notes }
   } finally {
     await removeContainer(exec, appName)
     await removeNetwork(exec, network)

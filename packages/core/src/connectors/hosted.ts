@@ -89,12 +89,23 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
   switch (provider) {
     case 'supabase':
       return { managementToken: cred.accessToken }
+    case 'n8n':
+      // The pasted API key, sent only as X-N8N-API-KEY (ADR-299).
+      return { apiKey: cred.accessToken }
+    case 'cloudflare':
+      // The Cloudflare connector reads its bearer as `apiToken` (registry.ts). A hosted grant delivers a
+      // short-lived OAuth access token, sent the same way an API token is.
+      return { apiToken: cred.accessToken }
     case 'gcp':
       // One Google grant serves the GCP-scoped connectors, and they all read the same `{ projectId,
       // accessToken }` off the credential; the picked GCP project id rides in `projectRef`. Without it there
       // is nothing to poll, so fail the tick rather than send a half-credential.
       if (!cred.projectRef) throw new Error('gcp credential delivered without a project ref')
       return { projectId: cred.projectRef, accessToken: cred.accessToken }
+    case 'hubspot':
+      // The minted access token, plus the scopes the portal granted, so the connector skips
+      // workflows when the optional `automation` scope is absent (ADR-295 decision 11).
+      return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
       // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
@@ -128,6 +139,14 @@ function hostedOptions(
       // edge simply doesn't resolve — an honest miss, exactly as the local profile's would be.
       return { apiProjectRef: ref, nodeRef: `${ref}.supabase.co`, serviceName }
     }
+    case 'cloudflare': {
+      // A Cloudflare connection is bound to one account: the picked account id rides in `projectRef`, and it
+      // is the connector's one required option. Which Worker maps to which file comes from the graph's own
+      // platform tag (ADR-133), so there is nothing else for a tenant to set up.
+      const accountId = summary.projectRef
+      if (!accountId) return null
+      return { accountId }
+    }
     case 'railway': {
       // Railway's pull target is an (environmentId, serviceId) pair, not a single ref — the picker packs both
       // into `projectRef` as a base64url composite (railway/target-ref.ts). Decode it into the two ids the
@@ -142,6 +161,10 @@ function hostedOptions(
         serviceNameById: { [target.serviceId]: serviceName },
       }
     }
+    case 'n8n':
+      // The instance base URL, normalised by the control plane to https with no trailing slash and no
+      // /api/v1 (Sinan, #1913). Workflows and steps fuse from the graph, so no service name is needed.
+      return summary.projectRef ? { baseUrl: summary.projectRef } : null
     case 'neon': {
       // The picked Neon project id is only the connector's rate-limit and diagnostics key; the connection
       // string carries the actual target. `serviceName` is this daemon's own service, the observed edge's origin.
@@ -160,6 +183,9 @@ function hostedOptions(
     }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
+    case 'hubspot':
+      // `projectRef` is the portal (hub id) the grant was bound to at the callback (neat-infra#356).
+      return summary.projectRef ? { portalId: summary.projectRef } : null
     case 'cloud-run':
       return { inferServices: true, ...(serviceMaps.cloudRun ? { serviceMap: serviceMaps.cloudRun } : {}) }
     case 'gcp-lb':

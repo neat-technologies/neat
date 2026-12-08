@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/healthy-baseline.ts"
   - "packages/core/src/extraction-ledger.ts"
   - "packages/core/src/gate-runs.ts"
-adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
+adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280, ADR-302]
 enforcement: [lint, review]
 ---
 
@@ -26,7 +26,7 @@ On main, a named project's snapshot is `<name>.json` in the same `neat-out/` dir
 
 `SCHEMA_VERSION = 11` today. Migration chain:
 
-On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`). It is now 13: v12 → v13 adds `WorkflowNode` and the `workflow-step` symbol kind (ADR-293), also a version-only bump (`migrateV12ToV13`).
 
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
@@ -45,7 +45,7 @@ On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12
 
 Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code: intentional.
 
-That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and merged; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
+That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and applied; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
 
 ## Credential scrub on load
 
@@ -59,6 +59,20 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 - **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
 
 Nothing else reads `graph.json` per Rule 6.
+
+## Durable hosted tenants (ADR-302)
+
+On a durable hosted tenant (`NEAT_GRAPH_DURABLE=1`, set by the tenant template only where the snapshot sidecar serves `/graph-commit`), a graph write is committed before it is acknowledged:
+- `POST /snapshot` and `POST /graph/scan` save `graph.json` and ask the sidecar to commit it (`durable-graph.ts`), and they answer only on its 204.
+- A refused commit, an unreachable sidecar, a failed save or a missing sidecar token answers 503 with `Retry-After`, never an acknowledgement. After a new revision has claimed the archive, that is every graph write the old instance takes.
+- Saves to one path run one at a time, so the periodic save and a graph write never interleave in `<outPath>.tmp`.
+- State the daemon derives on its own stays on the periodic cycle and can lose up to one cycle.
+
+Without the flag nothing changes.
+
+## The agent-session file (ADR-287)
+
+The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent-sessions.md) §6). `saveGraphToDisk` splits it off (`splitAgentSessionLayer`) and writes it to its own file beside the snapshot, `<snapshot>.agent-sessions.json` (`graph.agent-sessions.json` for the default project), atomically and with owner-only permissions. A graph that never held the layer leaves an existing file alone, so a fresh extract or a CLI run does not wipe it. `loadGraphFromDisk` reads it back only when the caller passes `agentSessions: true`, which the daemon does only with recording on; it takes back only AgentSessionNodes and their TOUCHED edges, and an edge whose file is no longer in the graph is dropped. Like `env-hash.key`, it is not a sidecar and nothing syncs it. A `graph.json` written before the split has its session nodes dropped on load and is saved back without them. Not a shape change; `SCHEMA_VERSION` is unchanged.
 
 ## Append-only ndjson sidecars
 

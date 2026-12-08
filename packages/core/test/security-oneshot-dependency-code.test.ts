@@ -1,3 +1,4 @@
+import { PRECONDITIONS_UNCHECKED } from '../src/security-card.js'
 import { describe, it, expect, afterEach } from 'vitest'
 import nodeFs, { promises as fs, readFileSync } from 'node:fs'
 import os from 'node:os'
@@ -130,7 +131,7 @@ describe('one-shot scan grades through installed dependency code', () => {
     const card = await scanCard(await project(DEEP, { installed: true }))
     expect(card.reachability.level).toBe('reachable-static')
     expect(card.reachability.path!.at(-1)!.to).toBe('symbol:dep:npm:lodash@4.17.15:template.js#template')
-    expect(card.reachability.limits).toEqual([])
+    expect(card.reachability.limits).toEqual([PRECONDITIONS_UNCHECKED])
   })
 
   // #1761: the package root's `main` is the single-file build, where

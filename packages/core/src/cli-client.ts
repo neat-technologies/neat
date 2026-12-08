@@ -46,6 +46,8 @@ export class HttpError extends Error {
     public readonly status: number,
     message: string,
     public readonly responseBody: string = '',
+    // Seconds from a `Retry-After` header, when the response carried one.
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message)
     this.name = 'HttpError'
@@ -80,9 +82,11 @@ export function createHttpClient(
   fetchImpl: typeof fetch = fetch,
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
-  const authHeader: Record<string, string> = bearerToken && bearerToken.length > 0
-    ? { authorization: `Bearer ${bearerToken}` }
-    : {}
+  // `x-neat-client` names this caller to the daemon's debug recorder (#878).
+  const authHeader: Record<string, string> = {
+    'x-neat-client': 'cli',
+    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+  }
   return {
     async get<T>(path: string): Promise<T> {
       let res: Response
@@ -120,10 +124,12 @@ export function createHttpClient(
       }
       if (!res.ok) {
         const text = await res.text().catch(() => '')
+        const retryAfter = Number(res.headers?.get?.('retry-after') ?? NaN)
         throw new HttpError(
           res.status,
           `${res.status} ${res.statusText} on POST ${path}: ${text}`,
           text,
+          Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter : undefined,
         )
       }
       return (await res.json()) as T
@@ -977,15 +983,32 @@ export async function resolveRemoteProjectName(
   }
 }
 
+// A durable hosted tenant answers a graph write it couldn't commit with 503 and
+// Retry-After (ADR-302): during a revision change the old instance is fenced and the
+// new one takes the retry. So a push retries a 503, waiting what the daemon asks
+// (capped), and gives up after PUSH_ATTEMPTS tries.
+export const PUSH_ATTEMPTS = 5
+const PUSH_MAX_WAIT_MS = 15_000
+
 export async function pushSnapshotToRemote(
   input: PushSnapshotInput,
+  deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<PushSnapshotResult> {
-  const client = createSnapshotPushClient(input.baseUrl, input.token)
+  const client = createSnapshotPushClient(input.baseUrl, input.token, deps.fetchImpl)
   if (typeof client.post !== 'function') {
     throw new Error('HttpClient does not support POST — required for snapshot push')
   }
-  return client.post<PushSnapshotResult>(
-    `/projects/${encodeURIComponent(input.project)}/snapshot`,
-    { snapshot: input.snapshot },
-  )
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await client.post<PushSnapshotResult>(
+        `/projects/${encodeURIComponent(input.project)}/snapshot`,
+        { snapshot: input.snapshot },
+      )
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.status !== 503 || attempt >= PUSH_ATTEMPTS) throw err
+      const asked = err.retryAfterSeconds !== undefined ? err.retryAfterSeconds * 1000 : 1000 * 2 ** (attempt - 1)
+      await sleep(Math.min(asked, PUSH_MAX_WAIT_MS))
+    }
+  }
 }

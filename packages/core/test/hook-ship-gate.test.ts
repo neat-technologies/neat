@@ -100,7 +100,7 @@ describe('the ship-gate hook', () => {
     const note = o!.hookSpecificOutput!.additionalContext!
     expect(note.split('\n')[0]).toBe('NEAT GATE DID NOT PASS. Do not push this change.')
     expect(note).toContain('  - tests: not run. no test outcome provided')
-    expect(note).toContain('  - security: fail. 1 known vulnerability introduced')
+    expect(note).toContain('  - security (dependency advisories only): fail. 1 known vulnerability introduced')
     expect(note).not.toContain('blast-radius')
     expect(note).toContain('`neat skill --apply --block-ship`')
     expect(note).toContain('NEAT_SHIP_BLOCK=1')

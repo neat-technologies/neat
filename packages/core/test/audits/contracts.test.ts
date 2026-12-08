@@ -9739,9 +9739,9 @@ describe('ADR-226 — FRONTIER surface returns; PROV_RANK + FrontierNode orthogo
     expect((g.getEdgeAttributes(newId) as GraphEdge).provenance).toBe(Provenance.OBSERVED)
   })
 
-  it('persist.ts SCHEMA_VERSION is 12', () => {
+  it('persist.ts SCHEMA_VERSION is 13', () => {
     const content = readFileSync(join(CORE_SRC, 'persist.ts'), 'utf8')
-    expect(content).toMatch(/const\s+SCHEMA_VERSION\s*=\s*12/)
+    expect(content).toMatch(/const\s+SCHEMA_VERSION\s*=\s*13/)
   })
 
   it('persist v2 → v3 migration rewrites edges with provenance=FRONTIER to provenance=OBSERVED; target ref preserved; id re-keyed via OBSERVED wire format', async () => {
@@ -11711,13 +11711,13 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
       })
       await saveGraphToDisk(g, outPath)
       const first = await fs.readFile(outPath, 'utf8')
-      expect(JSON.parse(first).schemaVersion).toBe(12)
+      expect(JSON.parse(first).schemaVersion).toBe(13)
 
       resetGraph()
       await loadGraphFromDisk(getGraph(), outPath)
       await saveGraphToDisk(getGraph(), outPath)
       const second = await fs.readFile(outPath, 'utf8')
-      expect(JSON.parse(second).schemaVersion).toBe(12)
+      expect(JSON.parse(second).schemaVersion).toBe(13)
     })
 
     it('ADR-074 §2 — snapshot v3 → v4 migration preserves env-less node ids (env=unknown wire form)', async () => {
@@ -11768,7 +11768,7 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
       resetGraph()
       await saveGraphToDisk(getGraph(), outPath)
       const raw = await fs.readFile(outPath, 'utf8')
-      expect(JSON.parse(raw).schemaVersion).toBe(12)
+      expect(JSON.parse(raw).schemaVersion).toBe(13)
     })
 
     it('ADR-074 §2 — ServiceNodes carry an optional `framework:` field set by the static extractor', async () => {
@@ -14137,6 +14137,32 @@ describe('Connectors plane contract (ADR-124)', () => {
     const mutators =
       /\b(graph|g)\.(addNode|addEdge|addEdgeWithKey|addDirectedEdge|addDirectedEdgeWithKey|dropNode|dropEdge|replaceNodeAttributes|replaceEdgeAttributes|mergeNodeAttributes|mergeEdgeAttributes)\s*\(/
     expect(mutators.test(src)).toBe(false)
+  })
+
+  it('§11: a provider write module reaches the provider only through the gated transport (ADR-295)', () => {
+    // connectors/write.ts is the one seam: it holds the gate pass check and hands a
+    // writer its transport. A provider's own write module (connectors/<provider>/write.ts)
+    // (or a helper beside it, connectors/<provider>/write*.ts) must not import the
+    // junction, an HTTP client or call fetch itself, or a write could skip the gate.
+    const offenders: string[] = []
+    for (const file of walkSrc(CONNECTORS_SRC)) {
+      const rel = file.slice(CONNECTORS_SRC.length + 1).replace(/\\/g, '/')
+      if (!/^[^/]+\/write[^/]*\.ts$/.test(rel)) continue
+      const src = readFileSync(file, 'utf8')
+      if (
+        /junction(\.js)?['"]/.test(src) ||
+        /\bjunctionFetch\b|\bdbJunction\b/.test(src) ||
+        /(^|[^.\w])fetch\s*\(/m.test(src) ||
+        /\bglobalThis\s*\.\s*fetch\b/.test(src) ||
+        /['"](node:)?https?['"]|['"]undici['"]/.test(src)
+      ) {
+        offenders.push(rel)
+      }
+    }
+    expect(offenders, offenders.join('\n')).toEqual([])
+    const seam = readFileSync(join(CONNECTORS_SRC, 'write.ts'), 'utf8')
+    expect(seam).toMatch(/const minted = new WeakMap<GatePass, string>\(\)/)
+    expect(seam).toMatch(/maxAttempts: 1/)
   })
 })
 

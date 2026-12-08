@@ -26,6 +26,7 @@ import { addSymbols } from './symbols.js'
 import { addSymbolEdges } from './symbol-edges.js'
 import { addGoSymbolEdges } from './go-symbol-edges.js'
 import { addJavaSymbolEdges } from './java-symbol-edges.js'
+import { addCsharpSymbolEdges } from './csharp-symbol-edges.js'
 import { addImports } from './imports.js'
 import { addServerActions } from './actions.js'
 import { addDatabasesAndCompat } from './databases/index.js'
@@ -34,12 +35,16 @@ import { addFlagStores } from './flags.js'
 import { addRoutes } from './routes.js'
 import { addJavaRoutes } from './java-routes.js'
 import { addTornadoRoutes } from './tornado-routes.js'
+import { addCsharpRoutes } from './csharp-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
+import { addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
+import { addCsharpCallEdges } from './csharp-calls.js'
 import { addTableEdges } from './table-edges.js'
 import { addInfra } from './infra/index.js'
+import { addDockerfileRuntimes } from './infra/dockerfile.js'
 import { addZodShapes } from './zod-shapes.js'
 import { addFirestoreRules } from './firestore-rules.js'
 import { addDependencies } from './dependencies/index.js'
@@ -233,6 +238,9 @@ async function runCountedExtractionPass(
   const goSymbolEdges = await addGoSymbolEdges(graph, services)
   // Java symbol→symbol CALLS, the same rung for Java: same-file, unambiguous only.
   const javaSymbolEdges = await addJavaSymbolEdges(graph, services)
+  // C# symbol→symbol CALLS, the same rung for C#: same-file plus typed-receiver and
+  // interface→single-implementor resolution, unambiguous only.
+  const csharpSymbolEdges = await addCsharpSymbolEdges(graph, services)
   // Next.js Server Actions (ADR-168). Runs after addImports so its client-stitch
   // can resolve an imported action binding through the same import graph. Mints a
   // ServerActionNode per exported `"use server"` function (owned by its file via
@@ -252,6 +260,9 @@ async function runCountedExtractionPass(
   const javaRoutePhase = securityOnly ? SKIPPED : await addJavaRoutes(graph, services)
   // Tornado's literal handler table (Python), same RouteNode shape.
   const tornadoRoutePhase = securityOnly ? SKIPPED : await addTornadoRoutes(graph, services)
+  // ASP.NET Core routes (C#), same RouteNode shape from controller attributes and
+  // minimal-API Map calls.
+  const csharpRoutePhase = securityOnly ? SKIPPED : await addCsharpRoutes(graph, services)
   // Spring Cloud Gateway's routing table (config as a source): gateway routes and
   // the config file's CALLS to each routed service.
   const gatewayPhase = securityOnly ? SKIPPED : await addGatewayRoutes(graph, services)
@@ -259,17 +270,28 @@ async function runCountedExtractionPass(
   // phase — it reads the proto contract surface, not JS/TS call sites — and mints
   // the same method nodes an OBSERVED gRPC span lands on, so declared and observed
   // methods fuse.
+  // n8n workflow exports (ADR-293): workflows, their steps and the CALLS between
+  // them. After routes and before calls, so later pieces' webhook routes exist
+  // when the cross-service matcher runs.
+  const n8nPhase = securityOnly
+    ? { ...SKIPPED, workflows: 0, rootOwned: false }
+    : await addN8nWorkflows(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
   const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
   // RouteNode it names.
   const javaCallPhase = securityOnly ? SKIPPED : await addJavaCallEdges(graph, services)
+  // C# HttpClient outbound calls, same file→service / file→route CALLS shape.
+  const csharpCallPhase = securityOnly ? SKIPPED : await addCsharpCallEdges(graph, services)
   // Foreign-key table→table edges (ADR-161). Runs after addCallEdges so the
   // column/table read has already minted both endpoints' `infra:sql-table:<name>`
   // InfraNodes; it mints the `child ──REFERENCES──▶ parent` edges the data-axis
   // traversal walks. The data-axis sibling of symbol-edges (ADR-158 §3).
   const tableEdges = securityOnly ? SKIPPED : await addTableEdges(graph, services)
-  const phase5 = securityOnly ? SKIPPED : await addInfra(graph, scanPath, services)
+  // A security pass still reads each service's Dockerfile, one file per service: its
+  // image is the service's target OS, which an OS-limited advisory is graded against
+  // (security-card.md §2e).
+  const phase5 = securityOnly ? await addDockerfileRuntimes(graph, services, scanPath) : await addInfra(graph, scanPath, services)
   // Zod declared shapes (ADR-170). A standalone, self-contained phase (it reads
   // its own files, gated per service on the `zod` dep) minting an
   // `infra:zod-schema:<name>` InfraNode + EXTRACTED columns per top-level
@@ -307,8 +329,9 @@ async function runCountedExtractionPass(
   // loaded snapshot describes, and sweeping against it would empty the graph's
   // whole EXTRACTED layer.
   declaring.finish()
+  // A scan root that owns n8n workflows (no manifest anywhere) has source too.
   const ghostsRetired =
-    services.length === 0
+    services.length === 0 && !n8nPhase.rootOwned
       ? 0
       : retireExtractedEdgesByMissingFile(
           liveGraph,
@@ -386,6 +409,7 @@ async function runCountedExtractionPass(
       symbolEdges.nodesAdded +
       goSymbolEdges.nodesAdded +
       javaSymbolEdges.nodesAdded +
+      csharpSymbolEdges.nodesAdded +
       actionPhase.nodesAdded +
       phase2.nodesAdded +
       phase3.nodesAdded +
@@ -393,10 +417,13 @@ async function runCountedExtractionPass(
       routePhase.nodesAdded +
       javaRoutePhase.nodesAdded +
       tornadoRoutePhase.nodesAdded +
+      csharpRoutePhase.nodesAdded +
       gatewayPhase.nodesAdded +
+      n8nPhase.nodesAdded +
       grpcPhase.nodesAdded +
       phase4.nodesAdded +
       javaCallPhase.nodesAdded +
+      csharpCallPhase.nodesAdded +
       tableEdges.nodesAdded +
       phase5.nodesAdded +
       zodPhase.nodesAdded +
@@ -409,6 +436,7 @@ async function runCountedExtractionPass(
       symbolEdges.edgesAdded +
       goSymbolEdges.edgesAdded +
       javaSymbolEdges.edgesAdded +
+      csharpSymbolEdges.edgesAdded +
       actionPhase.edgesAdded +
       phase2.edgesAdded +
       phase3.edgesAdded +
@@ -416,10 +444,13 @@ async function runCountedExtractionPass(
       routePhase.edgesAdded +
       javaRoutePhase.edgesAdded +
       tornadoRoutePhase.edgesAdded +
+      csharpRoutePhase.edgesAdded +
       gatewayPhase.edgesAdded +
+      n8nPhase.edgesAdded +
       grpcPhase.edgesAdded +
       phase4.edgesAdded +
       javaCallPhase.edgesAdded +
+      csharpCallPhase.edgesAdded +
       tableEdges.edgesAdded +
       phase5.edgesAdded +
       zodPhase.edgesAdded +

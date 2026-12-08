@@ -48,6 +48,11 @@ export interface ConnectorContext {
   // window the provider's own API caps (README.md §Poll cadence and
   // backfill) — never an unbounded full-history query.
   since?: string
+  // ISO8601, the tick's own start, which becomes the next tick's `since`. A
+  // connector that windows by the provider's event time reads `(since, until]`, so
+  // an event that lands while the tick is reading falls in the next window, never
+  // in both (ADR-299 decision 2). Absent for a one-shot caller, which reads to now.
+  until?: string
   // The project's incident ledger (`errors.ndjson`), for the incident-emitting
   // shape (connectors.md §10, ADR-185). Threaded from the daemon slot's paths
   // so `runConnectorPoll` knows where to append an incident-bearing signal's
@@ -166,6 +171,24 @@ export interface ObservedSignal {
   // cleared, since the object is gone. Handled before target resolution; no edge,
   // no incident.
   infraInventory?: { kind: string; provider: string; namespace?: string; present: string[] }
+  // An account's full workflow list from one read of its platform's API (ADR-301):
+  // workflows with no export file, such as HubSpot's. The resolved target is the
+  // account node that owns them; the pipeline ensures it and hands the list to the
+  // ingest primitive `syncPlatformWorkflows`, which mints, renews and retires the
+  // account's platform-sourced WorkflowNodes. No other edge, no incident. A read
+  // that couldn't run sends no list, so nothing is retired.
+  workflows?: { platform: string; present: PlatformWorkflowSignal[] }
+}
+
+/** One workflow on a `workflows` signal (ADR-301). Every string is already scrubbed. */
+export interface PlatformWorkflowSignal {
+  // The platform's own address for it (HubSpot: `<portalId>/<flowId>`).
+  key: string
+  name: string
+  active?: boolean
+  observedSpec?: Record<string, unknown>
+  // Node ids the workflow acts on (HubSpot: the object type it enrolls).
+  dependsOn?: string[]
 }
 
 /**

@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291]
 enforcement: [lint, review]
 ---
 
@@ -51,7 +51,17 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **No live OBSERVED graph.** A CI run has no connected daemon, so observed breaks are empty here. A runtime break is a Sniper target on the hosted path, never a gate condition (ADR-277).
 - **Security is the one network step** (the advisory lookup). A failure, or advisories off, leaves the security condition `unknown`, never a pass.
 - **A `precondition-unmet` card doesn't count** (security-card.md §2d, ADR-292). An introduced vulnerability whose every call site fails the fix's option guard is not a security failure and not a finding.
+- **Nor does a card whose advisory is limited to an OS the service doesn't build for** (`platform.applies` false, security-card.md §2e).
 - **Exit codes.** 0 means the gate passed. 1 means it did not (a verdict is printed either way), or the graphs could not be built (no verdict, read as unevaluable). 2 means malformed usage. Fail-closed: a caller treats a missing or non-pass verdict as not passed.
+
+## 3a. What the built-in conditions measure (ADR-291)
+
+Ruled by Deniz on 2026-12-07; built in `pr-verdict.ts` (`blastReach`, `unlinkedWorkspaceImports`, `observedEdgesAt`) and `gate-cli.ts`.
+
+- **`security` covers dependency advisories only, and says so.** The name stays `security` on the wire. Its pass detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)" and a fail names the count with "(dependency advisories only)". The CLI summary, `neat gate --help`, the `gate_verdict` MCP tool, the ship-gate hook's note and the action's label each show "dependency advisories only" beside the name.
+- **`blast-radius` is changed files plus one hop of EXTRACTED dependents.** A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, the changed files excluded; OBSERVED edges don't count. The file ceiling applies to that total and the service ceiling to the changed and dependent files' services, and the detail gives both numbers: "N file(s) (C changed, D depend on them), S service(s) (ceiling F/V)". The same count serves `neat gate` and the hosted `POST /pr-verdict`.
+- **An unlinked workspace import is a coverage note, not `unknown`.** A workspace package a changed service declares (a `workspace:`, `file:`, `link:` or `portal:` version, or a dependency named like another service in the graph) that no EXTRACTED `IMPORTS` or `CALLS` edge from the service's files reaches puts "N imports couldn't be linked; radius may be larger (names)" in `coverage.notes`, and blast radius is judged on what NEAT counted. A change NEAT has no node for stays `unknown` (#1855).
+- **Runtime evidence is findings.** When the ref form reaches this project's daemon, the OBSERVED edges it holds into the changed files and their services (`GET /graph/edges/:id`, at most 40 nodes, each bounded) are added to `findings` as `observed-edge` findings, at most 50. The hosted `POST /pr-verdict` reads them from the project's own graph. They inform the verdict and never fail it on their own; without a daemon the verdict is unchanged. The checkout form, which has no daemon, adds none.
 
 ## 4. The action input
 
