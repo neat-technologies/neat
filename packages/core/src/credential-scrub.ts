@@ -403,14 +403,14 @@ export function scrubLedgerRow<T>(row: T): T {
 // thin or narrow no-break space is a space, and U+2010 to U+2013 and U+2212 are a
 // hyphen. A candidate is a run of digit groups joined by separators (one or two
 // spaces, a hyphen with or without a space either side, or `.`), optionally led by
-// `+` and optionally opened by one area code closed with `/` (`030/`, `+49 30/`), where a group may hold
-// one parenthesised part (`(415)`, `(0)20`), optionally followed by an extension
-// (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The run must not touch a
-// word character or `+#$@%` on its left, a letter followed by `./-` on its left
-// (a path segment like `/orders/555-1234`), a digit or `_` on its right, or a
-// digit joined by `.:/,-` on either side. A letter glued to its end (`0958Fax`, text
-// stripped of its markup) ends the run without trimming it (an IP's port, a time, a longer run). The
-// candidate is taken whole and then judged, never trimmed into a smaller match,
+// `+` and optionally opened by one area code closed with `/` (`030/`, `+49 30/`),
+// where a group may hold one parenthesised part (`(415)`, `(0)20`), optionally
+// followed by an extension (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The
+// run must not touch a word character or `+#$@%` on its left, a letter followed by
+// `./-` on its left (a path segment like `/orders/555-1234`), a digit or `_` on its
+// right, or a digit joined by `.:/,-` on either side (an IP's port, a time, a longer
+// run). A letter glued to its end (`0958Fax`, text stripped of its markup) ends the
+// run without trimming it. The candidate is taken whole and then judged, never trimmed into a smaller match,
 // except that an unpaired bracket at either end (`Bob (415-555-0123)`) is handed
 // back to the prose around it, and a run that is no number as a whole is judged
 // again in pieces split at its wide separators (` - `, two spaces), so two

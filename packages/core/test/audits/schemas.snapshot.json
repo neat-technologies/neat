@@ -174,6 +174,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -198,6 +201,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -295,6 +301,14 @@
                           "_optional": {
                             "_string": [
                               "datetime"
+                            ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
                             ]
                           }
                         },
@@ -472,6 +486,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -496,6 +513,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -593,6 +613,14 @@
                           "_optional": {
                             "_string": [
                               "datetime"
+                            ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
                             ]
                           }
                         },
@@ -806,6 +834,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -830,6 +861,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -927,6 +961,14 @@
                           "_optional": {
                             "_string": [
                               "datetime"
+                            ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
                             ]
                           }
                         },
@@ -1165,6 +1207,9 @@
                           ]
                         }
                       },
+                      "connectionType": {
+                        "_optional": "_string"
+                      },
                       "declaredBy": {
                         "_optional": {
                           "_array": {
@@ -1189,6 +1234,9 @@
                             }
                           }
                         }
+                      },
+                      "disabled": {
+                        "_optional": "_boolean"
                       },
                       "env": {
                         "_optional": "_string"
@@ -1286,6 +1334,14 @@
                         "_optional": {
                           "_string": [
                             "datetime"
+                          ]
+                        }
+                      },
+                      "outputIndex": {
+                        "_optional": {
+                          "_number": [
+                            "int",
+                            "min"
                           ]
                         }
                       },
@@ -1631,6 +1687,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -1655,6 +1714,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -1752,6 +1814,14 @@
                           "_optional": {
                             "_string": [
                               "datetime"
+                            ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
                             ]
                           }
                         },
@@ -2154,6 +2224,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2178,6 +2251,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2275,6 +2351,14 @@
                     "_optional": {
                       "_string": [
                         "datetime"
+                      ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
                       ]
                     }
                   },
@@ -2452,6 +2536,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2476,6 +2563,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2573,6 +2663,14 @@
                     "_optional": {
                       "_string": [
                         "datetime"
+                      ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
                       ]
                     }
                   },
@@ -2786,6 +2884,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2810,6 +2911,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2907,6 +3011,14 @@
                     "_optional": {
                       "_string": [
                         "datetime"
+                      ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
                       ]
                     }
                   },
@@ -3145,6 +3257,9 @@
                     ]
                   }
                 },
+                "connectionType": {
+                  "_optional": "_string"
+                },
                 "declaredBy": {
                   "_optional": {
                     "_array": {
@@ -3169,6 +3284,9 @@
                       }
                     }
                   }
+                },
+                "disabled": {
+                  "_optional": "_boolean"
                 },
                 "env": {
                   "_optional": "_string"
@@ -3266,6 +3384,14 @@
                   "_optional": {
                     "_string": [
                       "datetime"
+                    ]
+                  }
+                },
+                "outputIndex": {
+                  "_optional": {
+                    "_number": [
+                      "int",
+                      "min"
                     ]
                   }
                 },
@@ -3611,6 +3737,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3635,6 +3764,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -3732,6 +3864,14 @@
                     "_optional": {
                       "_string": [
                         "datetime"
+                      ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
                       ]
                     }
                   },
@@ -4145,6 +4285,9 @@
           ]
         }
       },
+      "connectionType": {
+        "_optional": "_string"
+      },
       "declaredBy": {
         "_optional": {
           "_array": {
@@ -4169,6 +4312,9 @@
             }
           }
         }
+      },
+      "disabled": {
+        "_optional": "_boolean"
       },
       "env": {
         "_optional": "_string"
@@ -4266,6 +4412,14 @@
         "_optional": {
           "_string": [
             "datetime"
+          ]
+        }
+      },
+      "outputIndex": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
           ]
         }
       },
@@ -5076,6 +5230,9 @@
                 }
               }
             },
+            "disabled": {
+              "_optional": "_boolean"
+            },
             "discoveredVia": {
               "_optional": {
                 "_enum": [
@@ -5091,7 +5248,8 @@
                 "class",
                 "constructor",
                 "function",
-                "method"
+                "method",
+                "workflow-step"
               ]
             },
             "qualname": "_string",
@@ -5131,8 +5289,14 @@
                 }
               }
             },
+            "stepType": {
+              "_optional": "_string"
+            },
             "type": {
               "_literal": "SymbolNode"
+            },
+            "typeVersion": {
+              "_optional": "_number"
             }
           }
         },
@@ -5257,6 +5421,46 @@
             },
             "type": {
               "_literal": "AgentSessionNode"
+            }
+          }
+        },
+        "WorkflowNode": {
+          "_object": {
+            "active": {
+              "_optional": "_boolean"
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
+            "discoveredVia": {
+              "_optional": {
+                "_enum": [
+                  "merged",
+                  "otel",
+                  "static"
+                ]
+              }
+            },
+            "file": "_string",
+            "id": "_string",
+            "key": "_string",
+            "keyKind": {
+              "_enum": [
+                "path",
+                "platform-id"
+              ]
+            },
+            "name": "_string",
+            "platform": "_string",
+            "service": "_string",
+            "type": {
+              "_literal": "WorkflowNode"
             }
           }
         }
@@ -5944,7 +6148,8 @@
       "ServerActionNode",
       "ServiceNode",
       "SymbolNode",
-      "WebSocketChannelNode"
+      "WebSocketChannelNode",
+      "WorkflowNode"
     ]
   },
   "PolicyFileSchema": {
@@ -6013,7 +6218,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "toNodeType": {
@@ -6031,7 +6237,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6127,7 +6334,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6166,7 +6374,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6195,7 +6404,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "subjectSet": {

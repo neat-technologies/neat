@@ -23,6 +23,7 @@ import { addRoutes } from './extract/routes.js'
 import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
+import { addN8nWorkflows } from './extract/n8n/index.js'
 import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
@@ -67,6 +68,7 @@ export type ExtractPhase =
   | 'configs'
   | 'flags'
   | 'routes'
+  | 'n8n'
   | 'calls'
   | 'infra'
   | 'dependencies'
@@ -86,6 +88,7 @@ const ALL_PHASES: ExtractPhase[] = [
   'configs',
   'flags',
   'routes',
+  'n8n',
   'calls',
   'infra',
   'dependencies',
@@ -120,6 +123,9 @@ const ALL_PHASES: ExtractPhase[] = [
 //   *.yaml / *.yml that isn't compose → databases + configs (ORM yaml fallbacks)
 //   *.json / any source file → flags (ADR-242: a flag file's definitions, and a
 //     source edit can add or drop a literal that reads a flag key)
+//   *.json but manifests and tool configs → n8n (ADR-293: any of them can be a
+//     workflow export. Retiring the edit's edges by file orphans the workflow
+//     and its steps, so the phase re-mints them from the file as it is now)
 // The manifests and lockfiles the dependency inventory resolves from
 // (extract/dependencies/index.ts). A change to one re-runs that phase.
 const DEPENDENCY_INVENTORY_FILES = new Set([
@@ -193,6 +199,10 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
   if (isFlagFileCandidate || SERVICE_FILE_EXTENSIONS.has(path.extname(base))) {
     phases.add('flags')
   }
+
+  // Any of the same `.json` files can be an n8n workflow export (ADR-293);
+  // manifests and tool configs never are.
+  if (isFlagFileCandidate) phases.add('n8n')
 
   if (/\.ya?ml$/.test(base) && !/^docker-compose.*\.ya?ml$/.test(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
@@ -288,6 +298,13 @@ export async function runExtractPhases(
   // extractFromDirectory's ordering.
   if (phases.has('routes')) {
     const r = await addRoutes(graph, services)
+    nodesAdded += r.nodesAdded
+    edgesAdded += r.edgesAdded
+  }
+  // n8n workflow exports (ADR-293), after routes and before calls as in
+  // extractFromDirectory.
+  if (phases.has('n8n')) {
+    const r = await addN8nWorkflows(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }

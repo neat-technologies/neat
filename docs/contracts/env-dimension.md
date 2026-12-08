@@ -74,7 +74,7 @@ A 4xx burst is per `(service, environment, peer)`: staging's run of 404s and pro
 
 The step is idempotent. `SCHEMA_VERSION` is 11 ([persistence.md](./persistence.md)). Incidents in `errors.ndjson` are not rewritten: one whose `affectedNode` names a folded twin keeps that id.
 
-On main, `SCHEMA_VERSION` is 12; a v11 → v12 step follows this one (`packages/core/src/persist.ts:20`, `packages/core/src/persist.ts:525`).
+On main, `SCHEMA_VERSION` is 13; the v11 → v12 and v12 → v13 steps follow this one (`packages/core/src/persist.ts:20`, `packages/core/src/persist.ts:525`).
 
 ## 6. ServiceNodes carry a `framework:` field
 

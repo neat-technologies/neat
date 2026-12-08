@@ -14,6 +14,18 @@ function dropOrphanedFileNodes(graph: NeatGraph, source?: string): number {
   const orphans: string[] = []
   graph.forEachNode((id, attrs) => {
     const node = attrs as GraphNode
+    // A workflow and its steps (ADR-293) hang off their file the way the file
+    // hangs off its service, so once every edge from a deleted export has
+    // retired they're orphans too. Other symbols are left as they are.
+    if (
+      node.type === NodeType.WorkflowNode ||
+      (node.type === NodeType.SymbolNode && node.kind === 'workflow-step')
+    ) {
+      if (graph.inboundEdges(id).length === 0 && graph.outboundEdges(id).length === 0) {
+        orphans.push(id)
+      }
+      return
+    }
     if (node.type !== NodeType.FileNode) return
     // Same scope rule as the edge sweep (ADR-233): a pass doesn't clean up after
     // a source it didn't read. Otherwise a restored file whose edges another
