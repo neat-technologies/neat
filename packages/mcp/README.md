@@ -64,6 +64,60 @@ The base URL resolves in this order:
 
 Setting `NEAT_CORE_URL` explicitly is the reliable choice when the client launches the server from a directory other than your project.
 
+## Reach a NEAT that runs somewhere else
+
+Your agent doesn't have to sit next to the daemon. There are two ways in, and each is one line.
+
+**From your laptop over stdio, with a login.** Log in once, which saves the hosted address and its token in `~/.neat/profiles.json` (readable only by you):
+
+```bash
+npx neat.is login --browser
+```
+
+Then point your agent at that login. The token stays in the profile file, not in the agent's config.
+
+```bash
+# Claude Code
+claude mcp add neat -s user -e NEAT_PROFILE=hosted -- npx -y @neat.is/mcp
+
+# Codex
+codex mcp add neat --env NEAT_PROFILE=hosted -- npx -y @neat.is/mcp
+```
+
+`hosted` is the profile name `neat login` uses unless you pass `--name`. Being logged in on its own doesn't move anything: a project bound to your laptop keeps answering from your laptop, so the line names the profile. If you'd rather skip the login, set `NEAT_CORE_URL` to the address and `NEAT_AUTH_TOKEN` to the token instead of `NEAT_PROFILE`. The address can carry a path, such as a hosted relay URL.
+
+Put the token in the MCP config's `env` block, not on a command line, where it would end up in your shell history. Add the server with the address only, then open the config (`~/.claude.json` for Claude Code's user scope, `~/.codex/config.toml` for Codex) and add the token next to it:
+
+```json
+"neat": {
+  "command": "npx",
+  "args": ["-y", "@neat.is/mcp"],
+  "env": { "NEAT_CORE_URL": "https://<your-neat>", "NEAT_AUTH_TOKEN": "<token>" }
+}
+```
+
+In Codex's TOML the same two keys go under `[mcp_servers.neat.env]`.
+
+**Over HTTP, with nothing installed.** When the MCP server runs next to the daemon in HTTP mode, your agent connects straight to its URL:
+
+```bash
+# Claude Code
+claude mcp add --transport http neat https://<your-neat>/mcp --header "Authorization: Bearer <token>"
+
+# Codex (reads the token from NEAT_MCP_TOKEN in your shell)
+codex mcp add neat --url https://<your-neat>/mcp --bearer-token-env-var NEAT_MCP_TOKEN
+```
+
+The same goes for the Claude Code line: rather than typing the token into `--header`, add the server and then put `"headers": { "Authorization": "Bearer <token>" }` in its config entry. Codex never needs the token on a command line, because it reads it from the variable you name.
+
+To run the server that way yourself, in front of your own daemon:
+
+```bash
+NEAT_CORE_URL=http://localhost:8080 NEAT_MCP_HTTP_PORT=8787 NEAT_MCP_HTTP_TOKEN=<a long random token> npx -y @neat.is/mcp
+```
+
+It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container would use `0.0.0.0`), and it won't start without `NEAT_MCP_HTTP_TOKEN`. Every request has to carry that token. The token your agent sends stops at this server: it isn't passed on to the daemon, logged, or stored. Put TLS in front (a reverse proxy or your platform's load balancer). The `/neat extend` tools are off in this mode, because they'd edit files on the server rather than on your machine, and `check_conditions` returns the file for you to commit rather than writing it. A session nobody has used for 15 minutes is closed (`NEAT_MCP_HTTP_IDLE_MS`), and the agent opens a new one. The token reaches every project your daemon's bearer reaches, so it isn't a per-project key. Give your agents an `https://` address only, so the token never crosses the network in the clear.
+
 ## The tools
 
 25 tools in all. Every graph result is a **graph fact**, not a live call to the underlying system, and carries a provenance (`OBSERVED`, `INFERRED`, `EXTRACTED`, `STALE`, or `FRONTIER` (a staged proposal)) plus a confidence, so the agent knows how far to trust it.

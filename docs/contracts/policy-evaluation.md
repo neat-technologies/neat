@@ -93,6 +93,8 @@ Adding a rule type means one new entry plus the schema entry from `policy-schema
 
 On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility` and `evaluateFieldGuard` (packages/core/src/policy.ts:422).
 
+`compatibility`'s driver-engine check walks every `CONNECTS_TO` out of the ServiceNode and out of each FileNode it `CONTAINS` (Deniz, 2026-12-07, #1935; `divergence-query.md` §5l), whatever the edge's provenance, so a file-first database edge is checked like a service-level one. A violation's subject is still the service, with the edge that reached the database, one per (driver, engine) pair.
+
 `field-guard` (ADR-169) is the sixth evaluator. For every node of the rule's `nodeType` (optionally narrowed to an InfraNode `nodeKind`), it asserts set A ⊆ set B on that one node: set A is the rule's `subjectSet` (a named selector; `client-written-columns` reads `ColumnAttr` whose `sdkWrites` includes `'client'`, read defensively so an untagged column contributes nothing), set B is the node's `guardSet` string[] attribute. A member of A absent from B is one violation, id `${policyId}:${nodeId}:${field}`. A node whose `guardSet` attribute is absent is **indeterminate**: skipped, never a false positive. A new instance of the generic rule is a new `subjectSet` value plus a branch in the evaluator's set-A resolver; the `RuleEvaluator` interface is unchanged.
 
 ## Idempotency
