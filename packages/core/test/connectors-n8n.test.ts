@@ -18,7 +18,14 @@ import { extractFromDirectory } from '../src/extract.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
-import { createN8nConnector, createN8nResolveTarget, N8nConnector, scrubN8nText, type N8nExecution } from '../src/connectors/n8n/index.js'
+import {
+  createN8nConnector,
+  createN8nResolveTarget,
+  N8N_MAX_PENDING,
+  N8nConnector,
+  scrubN8nText,
+  type N8nExecution,
+} from '../src/connectors/n8n/index.js'
 import { startConnectorPollLoop as realStartLoop } from '../src/connectors/index.js'
 import { getProviderDispatch } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
@@ -387,16 +394,77 @@ describe('n8n poll window: each execution is counted once (ADR-299 decision 2)',
       return JSON.stringify({ data: [longRun()], nextCursor: null })
     }
     const built = createN8nConnector(graph, { baseUrl, maxLookbackMs: WIDE })
+    // Each tick starts where the last one ended, as the poll loop does after a success.
     await tick(built, '2026-12-01T09:00:00.000Z', '2026-12-01T09:01:00.000Z')
+    await tick(built, '2026-12-01T09:01:00.000Z', '2026-12-01T14:59:30.000Z')
     expect(webhookRuns()).toBe(0)
     finished = true
     // Six hours on: the long run started far outside this window's grace and isn't on the page.
-    await tick(built, '2026-12-01T15:00:00.000Z', '2026-12-01T15:01:00.000Z')
+    await tick(built, '2026-12-01T14:59:30.000Z', '2026-12-01T15:01:00.000Z')
     expect(webhookRuns()).toBe(2) // 3001, read by id, and 3002 from the list
     expect(received.filter((r) => r.url.startsWith('/api/v1/executions/3001'))).toHaveLength(1)
     await tick(built, '2026-12-01T15:01:00.000Z', '2026-12-01T15:02:00.000Z')
     expect(webhookRuns()).toBe(2)
     expect(received.filter((r) => r.url.startsWith('/api/v1/executions/3001'))).toHaveLength(1)
+  })
+
+  it('a tick that fails after removing a followed run keeps following it on the retry', async () => {
+    let finished = false
+    const longRun = () =>
+      finished ? exec('5001', '2026-12-01T08:30:00.000Z', '2026-12-01T14:59:00.000Z') : exec('5001', '2026-12-01T08:30:00.000Z', null)
+    const late = JSON.stringify({ data: [exec('4999', '2026-12-01T07:00:00.000Z', '2026-12-01T07:00:01.000Z')], nextCursor: 'more' })
+    scenario = (url) => {
+      if (url.pathname === '/api/v1/executions/5001') return JSON.stringify(longRun())
+      if (url.pathname !== '/api/v1/executions') return null
+      return finished ? late : JSON.stringify({ data: [longRun()], nextCursor: null })
+    }
+    const built = createN8nConnector(graph, { baseUrl, maxLookbackMs: WIDE })
+    await tick(built, '2026-12-01T09:00:00.000Z', '2026-12-01T09:01:00.000Z')
+    finished = true
+    // The tick reads 5001 by id and drops it from the follow list, then fails while
+    // fusing (a resolver that throws stands in for any failure after the read).
+    await expect(
+      runConnectorPoll(
+        built.connector,
+        { projectDir: KIT, credentials: { apiKey: API_KEY }, since: '2026-12-01T09:01:00.000Z', until: '2026-12-01T15:00:00.000Z' },
+        graph,
+        () => {
+          throw new Error('fusion failed')
+        },
+      ),
+    ).rejects.toThrow('fusion failed')
+    expect(webhookRuns()).toBe(0)
+    // The loop retries the same window, since it never advanced. 5001 is still followed.
+    await tick(built, '2026-12-01T09:01:00.000Z', '2026-12-01T15:01:00.000Z')
+    expect(webhookRuns()).toBe(1)
+    expect(received.filter((r) => r.url.startsWith('/api/v1/executions/5001'))).toHaveLength(2)
+    // Then it is done: the next window neither reads nor counts it again.
+    await tick(built, '2026-12-01T15:01:00.000Z', '2026-12-01T15:02:00.000Z')
+    expect(webhookRuns()).toBe(1)
+    expect(received.filter((r) => r.url.startsWith('/api/v1/executions/5001'))).toHaveLength(2)
+  })
+
+  it('counts an execution that does not fit under the follow cap as lost once, not on every tick', async () => {
+    // A full follow list: N8N_MAX_PENDING runs still going, plus three more that don't fit.
+    const running = Array.from({ length: N8N_MAX_PENDING + 3 }, (_, i) => exec(`r${i}`, '2026-12-01T12:00:01.000Z', null))
+    scenario = (url) => {
+      if (url.pathname === '/api/v1/executions') return JSON.stringify({ data: running, nextCursor: null })
+      // Followed runs read by id are still going.
+      const m = /^\/api\/v1\/executions\/(r\d+)$/.exec(url.pathname)
+      return m ? JSON.stringify(exec(m[1]!, '2026-12-01T12:00:01.000Z', null)) : null
+    }
+    const warnings: string[] = []
+    const connector = new N8nConnector({ baseUrl, maxLookbackMs: WIDE, pageSize: 250 }, undefined, undefined, (l) => warnings.push(l))
+    const resolve = createN8nResolveTarget(graph)
+    const at = (since: string, until: string) =>
+      runConnectorPoll(connector, { projectDir: KIT, credentials: { apiKey: API_KEY }, since, until }, graph, resolve)
+    await at('2026-12-01T12:00:00.000Z', '2026-12-01T12:01:00.000Z')
+    expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 3 })
+    await at('2026-12-01T12:01:00.000Z', '2026-12-01T12:02:00.000Z')
+    expect(connector.lastReport).toMatchObject({ pending: N8N_MAX_PENDING, lost: 0 })
+    await at('2026-12-01T12:02:00.000Z', '2026-12-01T12:03:00.000Z')
+    expect(connector.lastReport?.lost).toBe(0)
+    expect(warnings.filter((w) => w.includes('lost'))).toHaveLength(1)
   })
 
   it('says so when the page cap stops paging inside the window', async () => {
