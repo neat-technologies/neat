@@ -3,11 +3,12 @@ import type { AddressInfo } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NoRegressionGateVerdict } from '@neat.is/types'
 import {
   connectorWriteLedger,
   executeConnectorWrite,
+  GATE_PASS_TTL_MS,
   proposeConnectorWrite,
   runGatedConnectorWrite,
   type ConnectorWriteRecord,
@@ -334,6 +335,50 @@ describe('gated connector writes (ADR-295)', () => {
     const result = await runGatedConnectorWrite({ ...base, writer: lax, request: request(), gate: async () => verdict(true), recorder: rec.fn, fetchImpl: failing })
     expect(result.outcome).toBe('failed')
     expect(result.reason).toContain('503')
+  })
+
+  it('judges and sends the request as it was when proposed, whatever the caller changes during the gate', async () => {
+    const rec = recorder()
+    const req = request({ properties: { lifecyclestage: 'customer' } })
+    const gate = async () => {
+      ;(req.payload as { properties: { lifecyclestage: string } }).properties.lifecyclestage = 'changed-during-gate'
+      req.target = 'hubspot:contacts:999:lifecyclestage'
+      return verdict(true)
+    }
+    const result = await runGatedConnectorWrite({ ...base, request: req, gate, recorder: rec.fn })
+    expect(result.outcome).toBe('written')
+    expect(received).toHaveLength(1)
+    expect(JSON.parse(received[0]!.body)).toEqual({ properties: { lifecyclestage: 'customer' } })
+    expect(result.record.target).toBe('hubspot:contacts:123:lifecyclestage')
+  })
+
+  it('refuses the changed request when the caller executes it with the pass', async () => {
+    const rec = recorder()
+    const req = request({ properties: { lifecyclestage: 'customer' } })
+    const { pass, request: judged } = await proposeConnectorWrite(req, async (r) => {
+      expect(Object.isFrozen(r.payload)).toBe(true)
+      ;(req.payload as { properties: { lifecyclestage: string } }).properties.lifecyclestage = 'changed-during-gate'
+      return verdict(true)
+    })
+    expect(judged?.payload).toEqual({ properties: { lifecyclestage: 'customer' } })
+    const result = await executeConnectorWrite({ ...base, pass, request: req, recorder: rec.fn })
+    expect(result.outcome).toBe('refused')
+    expect(received).toHaveLength(0)
+  })
+
+  it('refuses a pass held past its lifetime', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const rec = recorder()
+      const { pass, request: judged } = await proposeConnectorWrite(request(), async () => verdict(true))
+      vi.setSystemTime(Date.now() + GATE_PASS_TTL_MS + 1)
+      const result = await executeConnectorWrite({ ...base, pass, request: judged!, recorder: rec.fn })
+      expect(result.outcome).toBe('refused')
+      expect(result.reason).toContain('expired')
+      expect(received).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a provider failure is recorded as failed and not retried', async () => {

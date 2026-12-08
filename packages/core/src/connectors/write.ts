@@ -115,6 +115,13 @@ export interface ConnectorWriteResult {
 // request it was minted for and the payload's wire form at mint time.
 const minted = new WeakMap<GatePass, string>()
 const mintedPayload = new WeakMap<GatePass, unknown>()
+const mintedAt = new WeakMap<GatePass, number>()
+
+/**
+ * How long a pass stays good. The verdict judged the provider's state when the gate ran;
+ * a pass held longer than this is refused and the write has to be proposed again.
+ */
+export const GATE_PASS_TTL_MS = 10 * 60 * 1000
 
 function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable)
@@ -196,6 +203,9 @@ export interface ProposeResult {
   verdict: NoRegressionGateVerdict | null
   // Present only when the verdict passed.
   pass: GatePass | null
+  // The frozen copy of the request the gate judged, payload in its wire form. Execute
+  // with this: the pass is bound to it. Null when the payload can't be sent as JSON.
+  request: Readonly<ConnectorWriteRequest> | null
   // Why there is no pass. Secret-free.
   reason?: string
 }
@@ -220,33 +230,47 @@ function verdictRefusal(verdict: NoRegressionGateVerdict | null | undefined): st
  * throws or a verdict that doesn't pass gives none. Nothing is sent to the provider here.
  */
 export async function proposeConnectorWrite(request: ConnectorWriteRequest, gate: ConnectorWriteGate): Promise<ProposeResult> {
-  let verdict: NoRegressionGateVerdict
-  try {
-    verdict = await gate(request)
-  } catch (err) {
-    return { verdict: null, pass: null, reason: `the gate errored: ${redactSecretValues(sanitizePollError(err))}` }
-  }
-  const refusal = verdictRefusal(verdict)
-  if (refusal) return { verdict: verdict ?? null, pass: null, reason: refusal }
-  let payload: unknown
+  // Take the exact change before the gate runs: the gate judges a frozen copy, the pass
+  // is bound to that copy's fingerprint, and the writer is later handed that copy's
+  // payload. A caller that changes its request while the gate runs gets a pass for what
+  // was judged, never for the changed request (Deniz, 2026-12-07: the verdict is for
+  // that exact change).
+  let judged: ConnectorWriteRequest
   let fingerprint: string
   try {
-    payload = deepFreeze(wirePayload(request.payload))
-    fingerprint = fingerprintConnectorWrite(request)
+    judged = deepFreeze({
+      provider: request.provider,
+      connectorId: request.connectorId,
+      operation: request.operation,
+      target: request.target,
+      summary: request.summary,
+      payload: wirePayload(request.payload),
+      ...(request.nodes ? { nodes: [...request.nodes] } : {}),
+    })
+    fingerprint = fingerprintConnectorWrite(judged)
   } catch (err) {
-    return { verdict, pass: null, reason: `the payload can't be sent as JSON: ${sanitizePollError(err)}` }
+    return { verdict: null, pass: null, request: null, reason: `the payload can't be sent as JSON: ${sanitizePollError(err)}` }
   }
+  let verdict: NoRegressionGateVerdict
+  try {
+    verdict = await gate(judged)
+  } catch (err) {
+    return { verdict: null, pass: null, request: judged, reason: `the gate errored: ${redactSecretValues(sanitizePollError(err))}` }
+  }
+  const refusal = verdictRefusal(verdict)
+  if (refusal) return { verdict: verdict ?? null, pass: null, request: judged, reason: refusal }
   const frozenVerdict = Object.freeze({ ...verdict, conditions: Object.freeze(verdict.conditions.map((c) => Object.freeze({ ...c }))) }) as Readonly<NoRegressionGateVerdict>
   const pass: GatePass = Object.freeze({
-    provider: request.provider,
-    connectorId: request.connectorId,
-    operation: request.operation,
-    target: request.target,
+    provider: judged.provider,
+    connectorId: judged.connectorId,
+    operation: judged.operation,
+    target: judged.target,
     verdict: frozenVerdict,
   })
   minted.set(pass, fingerprint)
-  mintedPayload.set(pass, payload)
-  return { verdict, pass }
+  mintedPayload.set(pass, judged.payload)
+  mintedAt.set(pass, Date.now())
+  return { verdict, pass, request: judged }
 }
 
 export interface ExecuteConnectorWriteInput {
@@ -277,8 +301,19 @@ export async function executeConnectorWrite(input: ExecuteConnectorWriteInput): 
   if (expected === undefined) {
     return finish(recorder, request, 'refused', null, 'no gate pass: the write was not passed by the gate, or its pass was already used')
   }
-  if (expected !== fingerprintConnectorWrite(request)) {
+  let actual: string | null
+  try {
+    actual = fingerprintConnectorWrite(request)
+  } catch {
+    actual = null
+  }
+  if (expected !== actual) {
     return finish(recorder, request, 'refused', pass!.verdict, 'the gate pass was minted for a different write')
+  }
+  if (Date.now() - (mintedAt.get(pass!) ?? 0) > GATE_PASS_TTL_MS) {
+    minted.delete(pass!)
+    mintedPayload.delete(pass!)
+    return finish(recorder, request, 'refused', pass!.verdict, 'the gate pass expired; propose the write again')
   }
   const refusal = verdictRefusal(pass!.verdict)
   if (refusal) return finish(recorder, request, 'refused', pass!.verdict, refusal)
@@ -348,8 +383,9 @@ export async function runGatedConnectorWrite(
   input: Omit<ExecuteConnectorWriteInput, 'pass'> & { gate: ConnectorWriteGate },
 ): Promise<ConnectorWriteResult> {
   const proposed = await proposeConnectorWrite(input.request, input.gate)
-  if (!proposed.pass) return finish(input.recorder, input.request, 'refused', proposed.verdict, proposed.reason)
-  return executeConnectorWrite({ ...input, pass: proposed.pass })
+  if (!proposed.pass || !proposed.request) return finish(input.recorder, input.request, 'refused', proposed.verdict, proposed.reason)
+  // Exactly the change the gate judged, whatever happened to the caller's object since.
+  return executeConnectorWrite({ ...input, request: proposed.request, pass: proposed.pass })
 }
 
 /** A recorder that appends to an NDJSON write log through the ledger scrub. */
