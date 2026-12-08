@@ -7536,3 +7536,70 @@ A hosted tenant's graph reaches its archive through two buffers. The daemon writ
 - A revision change costs clients a few retries, under 14 s on staging, instead of an acknowledged write that is then lost.
 - A durable tenant with the flag but no sidecar token refuses every graph write. That fails closed, matching the incident path.
 
+## ADR-303: A CRM write's `tests` is a replay of the n8n workflows that read the changed object, against a stub that serves the record before and after
+
+### Status
+
+Proposed. Step 4 of #1944. The ruling is Deniz's and already recorded in ADR-295 decision 8 ("Sandbox replay of n8n"), restated on #1944: "The gate's `tests` condition for a CRM write: sandbox replay of the n8n workflows that read the changed object (ADR-294's stub path). Until that replay exists, HubSpot writes stay refused." This ADR decides how that replay is built for a HubSpot record update. It changes nothing ADR-294 or ADR-295 decided.
+
+### Contracts
+
+`connectors.md` (new section 14; the HubSpot paragraph) and the connectors row in `contracts.md`. No schema change. Builds on ADR-293 (n8n exports in the graph), ADR-294 (the stub path and its verdict rules), ADR-295 (the write seam and decision 8), ADR-299 (the n8n connector) and ADR-301 (HubSpot).
+
+### Context
+
+ADR-295 decision 8 says the write's `tests` provider replays, in the sandbox, the n8n workflows that read the changed object, "once against the base value and once against the head value, and passes only when the head run holds up against the base run". #1948 shipped the HubSpot gate with `tests` hard-wired to `unknown`.
+
+Three things the ruling depends on are not on main:
+
+- **ADR-294's runner.** The n8n container, its stub container and the internal network are #1911, still open. Nothing on main runs n8n.
+- **Step-to-object edges.** Which n8n step reads which HubSpot object is #1944 step 3, in progress beside this.
+- **Parameters in the graph.** ADR-293's parse schema drops every step's `parameters`, so the graph knows a step is a HubSpot node (`stepType`) but not which object or operation it uses. The exports on disk still have them.
+
+The other three gate conditions for a CRM write (blast radius, no new divergence, security) are not ruled. #1948 flagged them. Nothing in the decision log or on #1944 rules them since.
+
+### Decision
+
+1. **The replay is one module, `connectors/hubspot/replay.ts`, called only by the HubSpot gate.** `createHubspotWriteGate({ replay })` takes the condition from `replayHubspotWrite`. `tests` never comes from a caller's check. With no replay handed in, `tests` stays `unknown` with the existing detail.
+2. **Who is replayed: the workflows with an enabled step that reads the changed object type.** The reader lookup on main reads the n8n exports the graph extracted, from `<scan root>/<service repoPath>/<file>`, and counts:
+   - a HubSpot node (`n8n-nodes-base.hubspot`) whose resource is the object and whose operation reads: `get`, `getAll`, `search`, `searchByDomain`, `getRecentlyCreated`, `getRecentlyModified`, `getRecentlyCreatedUpdated`;
+   - a HubSpot node whose resource or operation is unset or an n8n expression, since it may read the object and replaying one workflow too many costs only time;
+   - a HubSpot trigger whose events name the object (`contact.propertyChange`), or that names no events;
+   - an HTTP Request whose literal URL is `api.hubapi.com/crm/v3/objects/<object>`, read by GET, or POST to `/search` or `/batch/read`. An expression URL is not counted.
+   A disabled step never counts. The lookup is the `HubspotReaderLookup` function type, so step 3's edges can replace it without touching the replay.
+3. **The base is the record's current values for the changed properties, and only those.** It is read with one GET (`/crm/v3/objects/{type}/{id}?properties=`), held in memory, and handed to the stub. The head is the base with the frozen request's payload applied. Properties the write doesn't change are absent on both sides, so any difference between the runs comes from the change alone.
+4. **The stub, one per workflow per side.** It answers HubSpot's v3 CRM reads of the changed record (by id, the object's list, search and batch read, under the object's name or type id) with the record, and every other request with ADR-294's status 200 and fixed body. It counts the answers that carried the record. It is a value, not a server: the runner serves it under ADR-294's aliases (`api.hubapi.com`).
+5. **The runner is ADR-294's container run, handed in.** `N8nReplayRunner.run({ workflow, side, stub })` returns ADR-294 decision 6's reading: completed, errored or not started, and per node whether it ran and its item count, plus any nodes it knows the stub can't serve. A runner that throws means the replay couldn't run. The replay module opens no socket, calls no fetch and imports no HTTP client or the HubSpot read client; a lint in `contracts.test.ts` holds it to that.
+6. **The verdict is ADR-294 decision 7, per workflow.**
+   - **Regressed:** completed on base and errored on head, or a step that ran on base doesn't run on head, or returns a different item count.
+   - **Unknown, counted, never a fail:** n8n couldn't start it, or it never read the changed record from the stub on one side or both. A node the runner says the stub can't serve is skipped.
+   - `tests` **fails** when any covered workflow regressed, **passes** when at least one workflow was covered and none regressed, and is **unknown** when no workflow in the scan reads the object, the workflows or the base can't be read, the runner can't run, or nothing was covered.
+7. **A verdict carries no record value.** The detail names workflows and steps (scrubbed and clipped), outcomes and counts, as `sandbox-qa.md` section 2 says. A property value, a record body or a credential never appears in it, in the write log, or in the graph.
+8. **The other three CRM conditions stay `unknown`.** Blast radius, no new divergence and security are not ruled for a CRM write, so the gate keeps them `unknown` unless a caller supplies a check, as #1948 left it. A HubSpot write whose replay passes is still refused. That is the state on main until Deniz rules on them.
+
+### Evidence
+
+Reproduced on 2026-12-08 in the `1944-crm-sandbox-replay` worktree from `origin/main` at `cc594240`, from `packages/core`.
+
+- `npx vitest run test/connectors-hubspot-replay.test.ts`: 10 passed. The fixtures in `test/fixtures/n8n-hubspot-replay/` are four hand-written exports, extracted through `extractFromDirectory`. The HubSpot API is a real local HTTP server that counts every request, and `globalThis.fetch` is watched.
+  - The lookup finds the two workflows that read contacts (a HubSpot `get`, and an HTTP Request to the v3 contacts URL), and skips a deals-only workflow, a contact upsert, a disabled contact step and an expression URL.
+  - The stub serves the record on v3 reads and counts three, and answers another record, another object, a PATCH and a legacy v1 path with the fixed body without counting them.
+  - A write that moves the contact off `customer` stops a step running on head: `tests` fails, the write is refused, all four runs happened, the API got zero requests and `fetch` was never called. The detail names the workflow and step and no value.
+  - A write from `subscriber` to `lead` holds: `tests` passes, and the write is still refused, with blast radius, no new divergence and security `unknown`. Zero requests, no `fetch`.
+  - With the three unruled conditions stood in by the test, the gate mints a pass; the replay ran the frozen head value; the same request with its payload swapped after the pass is refused with zero requests.
+  - A runner that throws, a runner that never reads the record, an unreadable base, unreadable workflows and no reading workflow are each `unknown` with their own detail. A head that errors where base completed fails.
+  - The base reader sends one GET naming only the changed properties and returns null on a 404.
+- The existing HubSpot and seam suites still pass unchanged (`connectors-hubspot.test.ts`, `connectors-write.test.ts`), and `test/audits/contracts.test.ts` holds the replay module to no network.
+- **Not measured here:** a real n8n run. Nothing on main runs n8n, and this box runs no Docker for this work. Which HubSpot endpoints n8n's HubSpot node calls for each operation is the first thing the runner's acceptance run should record: where it uses HubSpot's older v1 and v2 endpoints, the stub serves the fixed body, the workflow never reads the record from the stub, and it counts as unknown under decision 6, never as a pass.
+
+### Open for Deniz
+
+- **Blast radius, no new divergence and security for a CRM write.** Unruled since #1948. Until they are, every HubSpot write is refused even when its replay passes. The builder's proposal: blast radius from the object type's node in the graph (ADR-301 already links the HubSpot workflows that enroll it); no new divergence as the graph's divergences on that node before and after; security as the write-scope check plus the record scrub. That is a proposal, not built.
+- **An object no workflow reads.** `tests` is `unknown` when no n8n workflow in the scan reads the changed object, following the `steps` check's "nothing to run" precedent. That refuses every write to such an object. Should it pass instead, since no automation can break?
+- **A changed branch is a fail.** Under ADR-294 decision 7, a write that sends a workflow down a different IF branch (a step that ran on base doesn't on head) fails `tests`, even when that is the point of the write. ADR-294 already asks whether item counts should fail; the same question applies here more sharply.
+
+### Consequences
+
+- A HubSpot write's `tests` can pass, from a replay of the workflows its change can reach, the day a runner exists. Until then, and until the other three conditions are ruled, HubSpot writes stay refused.
+- Record values for the changed properties are read once per proposed write and live only in the stub's memory for the replay.
+- Step 3's edges replace one function. The replay, the stub and the verdict stay as they are.

@@ -8,8 +8,11 @@
 //   GET /crm/v3/properties/{objectType}           an object type's properties
 //   GET /crm/v3/objects/{objectType}?limit=&properties=   a bounded record sample
 //   GET /automation/v4/flows?limit=&after=        workflows, `automation` scope only
+//   GET /crm/v3/objects/{objectType}/{id}?properties=     one record's current values,
+//                                                 the base of a write's replay (ADR-303)
 
 import { bearerAuthHeader, junctionFetch } from '../junction.js'
+import type { HubspotBaseReader } from './replay.js'
 import {
   DEFAULT_HUBSPOT_API_URL,
   DEFAULT_HUBSPOT_MAX_SAMPLED_PROPERTIES,
@@ -111,6 +114,45 @@ export async function fetchHubspotRecords(
     if (err instanceof HubspotReadError && isNotVisible(err.status)) return []
     throw err
   }
+}
+
+/**
+ * One record's current values for the named properties: the base a write's sandbox
+ * replay runs against (ADR-303). Null when the record can't be seen. The values are
+ * handed to the replay's stub in memory and never stored.
+ */
+export async function fetchHubspotRecordProperties(
+  ctx: ReadContext,
+  objectType: string,
+  recordId: string,
+  propertyNames: readonly string[],
+): Promise<Record<string, string | null> | null> {
+  if (!/^[0-9]{1,20}$/.test(recordId)) throw new Error('hubspot: the record id is not a HubSpot id')
+  const params = new URLSearchParams({ archived: 'false' })
+  if (propertyNames.length > 0) params.set('properties', propertyNames.join(','))
+  let body: HubspotRecord
+  try {
+    body = await getJson<HubspotRecord>(
+      ctx,
+      `/crm/v3/objects/${objectPath(objectType)}/${encodeURIComponent(recordId)}?${params.toString()}`,
+      'record',
+    )
+  } catch (err) {
+    if (err instanceof HubspotReadError && isNotVisible(err.status)) return null
+    throw err
+  }
+  const props = body && typeof body.properties === 'object' && body.properties ? body.properties : {}
+  const out: Record<string, string | null> = {}
+  for (const name of propertyNames) {
+    const value = (props as Record<string, unknown>)[name]
+    out[name] = typeof value === 'string' ? value : null
+  }
+  return out
+}
+
+/** The replay's base reader (ADR-303), over the record read above. */
+export function hubspotRecordBaseReader(ctx: ReadContext): HubspotBaseReader {
+  return ({ objectType, recordId, propertyNames }) => fetchHubspotRecordProperties(ctx, objectType, recordId, propertyNames)
 }
 
 /**
