@@ -6931,7 +6931,7 @@ Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched,
 
 **Amendment, 2026-12-07: when in doubt, not gated.** Deniz approved #1917's narrowing of decision 1 and #1875's extra rules for decision 5. A conjunct the reader can't be sure of counts as no guard at all, since a guard read wrongly could grade a site that does run the fixed code `precondition-unmet` and hide a real exposure. So, in both tiers:
 - a local destructured with a default (`const { k = true } = options`, `{ k: local = d }`) doesn't stand for `options.k`, because when the caller leaves `k` out the local holds the default; this narrows decision 1's "a local destructured or assigned from one";
-- a local bound more than once in its function no longer stands for its option;
+- a local bound more than once in its function no longer stands for its option (Jed's wording, restored on #1875 after a relay paraphrased it as "doesn't pin"; Deniz, 2026-12-08: confirmed). It can still pin;
 - a string literal with an escape sequence, and a number `Number()` can't parse (`1_000`), aren't literals;
 - loose `==` and `!=` are read only against null, where they mean exactly "null or undefined";
 - a strict `===` or `!==` against null or undefined isn't read, since a literal, `undefined` and an absent option all reach the call-site check as null.
@@ -7167,6 +7167,7 @@ So a connector may now change things on its provider, and the safety is the gate
    - The write log is both a JSON line to Cloud Logging and a row in `audit_events` on hosted (neat-infra#249), with no payloads; core's `connectorWriteLedger` is the local form.
    - HubSpot write scopes are only the objects core's writer uses: contacts, companies, deals and tickets (`crm.objects.<object>.write`), plus `automation` only if a writer changes workflows. Reads stay "all CRM objects" (decision 7).
    - The stated end goal is NEAT connecting to support tickets and making its own automations. That is direction, not scope here.
+12. **A gate pass expires after 10 minutes.** Proposed by the builder on #1921; Deniz, 2026-12-08: confirmed. The seam refuses a pass older than `GATE_PASS_TTL_MS` (10 minutes), so a write whose provider state may have moved since the gate ran is proposed and judged again.
 
 ### Evidence
 
@@ -7179,12 +7180,11 @@ Reproduced on 2026-12-06 in a worktree of `origin/main` at `67cb1276`.
   - Comments: the provider clients describe their own poll as one read-only query (`cloud-run/client.ts:5-7`, `cloudflare/client.ts:2-4` and `:56`, `eas/client.ts:2-4`, `gcp-lb/client.ts:6-7`, `kubernetes/client.ts:2-3`, `planetscale/client.ts:2-4`, `railway/client.ts:2-4`, `render/client.ts:2-4`, `supabase/client.ts:2-4`, `supabase/postgres-client.ts:2-4` and `:59-63`, `junction.ts:15-21`). Each still describes its poll truthfully, and the new §2 keeps the phrase they cite ("never writes to the provider on the read path").
 - **No email or phone scrub on main.** `grep -rn -i "email\|phone" packages/core/src packages/types/src` finds no redaction of either; `credential-scrub.ts` covers credentials and home paths only. `redactEmails` is in the open PR #1889's diff. No phone redaction exists in any open PR's diff.
 - **The seam holds.** `npx vitest run test/connectors-write.test.ts` from `packages/core`: 11 passed. The provider is a real local HTTP server that counts requests. A write the gate fails, a gate that throws, a forged pass claiming a passing verdict, a missing pass, a pass for a different payload, a writer for another provider and a second use of a spent pass each reach the server zero times. A passing write reaches it once, with the auth header the transport added. A 503 is recorded as failed after exactly one attempt. The write log holds no credential and no payload value. Each record carries a fresh id and the node ids the request named (decision 9).
-- **The seam holds after review (2026-12-07).** Sinan's PC's review of #1921 probed three gaps with real local servers: a verdict with no conditions or with an `unknown` condition minted a pass, a kept transport sent a second ungated request and carried the bearer to another host, and a swapped `Date` payload matched the minted fingerprint. Each is now a test in `connectors-write.test.ts`, as is a writer that ignores a 503. A second review found the gate ran before the request was fingerprinted, so a payload changed during the gate could ride on the pass; the request is now frozen first, with a test that changes it during the gate, and a pass past the proposed 10-minute lifetime is refused (test). `npx vitest run test/connectors-write.test.ts`: 21 passed.
+- **The seam holds after review (2026-12-07).** Sinan's PC's review of #1921 probed three gaps with real local servers: a verdict with no conditions or with an `unknown` condition minted a pass, a kept transport sent a second ungated request and carried the bearer to another host, and a swapped `Date` payload matched the minted fingerprint. Each is now a test in `connectors-write.test.ts`, as is a writer that ignores a 503. A second review found the gate ran before the request was fingerprinted, so a payload changed during the gate could ride on the pass; the request is now frozen first, with a test that changes it during the gate, and a pass past the 10-minute lifetime is refused (test). `npx vitest run test/connectors-write.test.ts`: 21 passed.
 - **HubSpot's API covers the scope.** From HubSpot's developer docs, read 2026-12-06: custom object schemas list at `GET /crm-object-schemas/v3/schemas`, properties per object type at `GET /crm/v3/properties/{objectTypeId}`, and workflows at `GET /automation/v4/flows` (Automation API v4, under the `automation` scope, marked beta). A workflow update is a `PUT` that must carry the flow's `revisionId`, which gives the writer optimistic concurrency for free. The exact token scopes are confirmed with the HubSpot connector, against a real portal.
 
 ### Open for Deniz
 
-- **How long a gate pass stays good.** Not part of Deniz's ruling: the builder's proposal, pending Deniz. The seam refuses a pass older than `GATE_PASS_TTL_MS`, 10 minutes by default, so a write whose provider state may have moved since the gate ran is proposed and judged again. Whether a pass should expire, and after how long, is his call; the code keeps the 10-minute default until he rules.
 - **Step-grain signals for n8n.** This ADR doesn't touch `connectors.md` §1's `ObservedSignal`. The n8n Cloud connector will need an additive field so a signal's source can be a workflow step SymbolNode (#1910's research). That field, the execution poller and its fusion onto ADR-293's nodes are decided in the n8n Cloud connector's own ADR, step 2 of #1913, not here.
 
 ### Consequences
@@ -7194,7 +7194,7 @@ Reproduced on 2026-12-06 in a worktree of `origin/main` at `67cb1276`.
 - A HubSpot write can't run until the n8n sandbox replay provider exists (decision 8).
 - A divergence or incident on a node NEAT changed can say so, once the first writer lands the mark (decision 9).
 - An agent can propose a write over MCP and meets the same gate, and only the daemon or the control plane authorizes it (decisions 10 and 11).
-- Proposed by the builder, pending Deniz (Open for Deniz): a pass held more than 10 minutes is refused, so a write whose provider state may have moved since the gate ran has to be judged again.
+- A pass held more than 10 minutes is refused (decision 12), so a write whose provider state may have moved since the gate ran has to be judged again.
 - The hosted credential for a connector that writes is scoped to its reads plus its declared writes, and no wider.
 - A connector write is never retried by the junction, so a provider 5xx is a recorded failure, not a duplicate.
 - CRM record values and n8n execution values can enter the graph only after the credential, email and phone scrub, and the phone scrub has to be written first.
