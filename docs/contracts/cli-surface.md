@@ -8,6 +8,8 @@ governs:
   - "packages/core/src/monitor.ts"
   - "packages/core/src/editors-cli.ts"
   - "packages/core/src/doctor-cli.ts"
+  - "packages/core/src/debug-cli.ts"
+  - "packages/core/src/debug-recorder.ts"
   - "packages/core/src/welcome.ts"
   - "packages/claude-skill/hooks/neat-ship-gate.mjs"
   - "packages/core/test/hook-ship-gate.test.ts"
@@ -156,6 +158,19 @@ Two properties separate it from both the query verbs and `neat ps`:
 
 An index-readiness line is held for a later increment (readiness rides with the empty-result work). The locked query allowlist is unchanged — `doctor` grows the diagnostic family, not the query surface.
 
+## `neat debug` — the pilot-testing switch (#878)
+
+`neat debug <on|off|status|watch|report>` is a diagnostic command family beside `neat doctor` and `neat monitor`: **not** a query verb, off the locked allowlist, parsing its own argv and printing its own `--help`. It is for watching how an agent uses NEAT during a pilot.
+
+- **The switch.** `on` writes `~/.neat/debug/enabled` (holding the time it ran, also kept in `~/.neat/debug/last-on`); `off` removes it and keeps the log; `status` says which, since when, and how many rows the log holds. `NEAT_DEBUG_MODE=1` or `0` overrides the flag for one process. Machine-level, like the hook flags under `~/.neat/hooks/`. Off is the default.
+- **What is recorded while on.** Two writers append to one log, `~/.neat/debug/events.ndjson`, through the ledger credential scrub:
+  - the daemon, once per REST query it answers: route (with the `/projects/:project` prefix removed), method, path, status, milliseconds, the `x-neat-client` header (`mcp` from the MCP server, `cli` from the CLI), and a few numbers read from the answer (`totalAffected`, and the length of each top-level array). The answer itself is never stored. Liveness, the SSE streams, OTLP ingest, `neat debug watch`'s own reads (`x-neat-client: debug`) and an MCP server's background resource poll of incidents and policy violations (`x-neat-client: mcp-poll`) are not recorded. The check reads the flag at most once every two seconds, so `on` and `off` reach a running daemon without a restart, and off costs a cached boolean per response;
+  - the search hook, per the search hook section below.
+- **`watch`** resolves the daemon the way `neat monitor` does and redraws one view every `--interval` seconds (default 5): node and edge counts and the change since the watch began, edges by provenance, the span count on runtime (`OBSERVED`/`STALE`) edges with its per-minute rate, the highest severity among `blast-radius` policy violations, graph queries and traversal queries (root cause, blast radius, dependencies, observed dependencies, expand, relate, incident card) in the last minute, text searches the hook saw in the last minute, the latest blast-radius query's `totalAffected`, and the latest log rows. A daemon it cannot reach is shown as unreachable and the log half keeps updating. `--json` prints one object per refresh.
+- **`report`** reads the log from the last `on` (or `--since <iso>`, or `--all`) and prints how NEAT was used (queries by route and client, errors, empty answers, average time) and where it fell short (node ids the graph did not hold, daemon errors, answers whose every list was empty or whose blast radius was 0, queries over two seconds), plus the hook's search behaviour (searches before and after a session first asked NEAT, denials, sessions that searched and never asked NEAT). `--json` prints the same as one object.
+- **Read-only towards the graph.** Debug mode reads the graph over REST and writes only its own log. It is local: a hosted daemon has no flag and records nothing.
+- **Exit codes:** `0` success, `2` misuse (no subcommand, an unknown one, an unknown flag, a bad `--interval` or `--since`). An unreachable daemon is not an error for `watch`.
+
 ## `neat up` — start or recover this project's daemon
 
 `neat up [--project <name>] [--json]` makes sure the current project has a live daemon. It is a config-style command in the same family as `neat doctor` — **not** a query verb, so it stays off the locked allowlist above and parses its own argv.
@@ -289,6 +304,7 @@ The PreToolUse hook (`neat-search-nudge.mjs`, matcher `Grep|Glob|Bash|mcp__neat_
 - **Nudge (default otherwise).** The graph-first note, which always lets the call run.
 - **Debug-loud** (opt-in, `NEAT_SEARCH_DEBUG_LOUD=1`, `=block`, or `~/.neat/hooks/debug-loud`): a text search after an incident or root-cause query gets the stay-in-the-graph note.
 - **Gate** (opt-in, `neat hooks --apply --gate` or `NEAT_SEARCH_GATE=1`): denies a text search until the graph has been consulted. Ops probes are never gated.
+- **Debug rows** (`neat debug on`, #878): while debug mode is on, each search, ops probe and NEAT query the hook sees is appended to `~/.neat/debug/events.ndjson` as `{ ts, source: 'hook', session, tool, kind, consulted, action }`. It records what the hook did and changes none of it. Off, the hook writes nothing.
 - **Nudge once** (opt-in, #1610; `NEAT_SEARCH_NUDGE_ONCE=1` or `~/.neat/hooks/nudge-once`, with `=0` forcing it off): the graph-first nudge speaks on the first text search or ops probe of a session and stays silent after that. Incident-loud, debug-loud and the gate are unaffected. Whether this becomes the default waits on bench evidence (neat-bench#23).
 ## `neat cursor` / `neat devin` — install into the VS Code MCP family (ADR-164)
 
@@ -414,7 +430,7 @@ Same rule as MCP (cross-cutting rule 8). `--help` examples reference real-shape 
 
 Each verb's `--help` lists args, flags, exit codes, and one example invocation. `neat --help` lists every verb (lifecycle + query) in one block. `--help` text is treated as part of the contract surface — drift between contract and `--help` is a regression.
 
-`-h` / `--help` anywhere on a command's line prints **that command's** usage when it has one (`connector` and its subcommands, `connect`, `doctor`, `project`, `up`, `login`, `logout`, `hooks`, and the agent-install verbs), exiting 0 before any side effect. A command without its own usage, `neat --help` itself, and a `--help` that would otherwise reach a positional argument (`init --help`) print the global screen. Per-command usage that `--help` can't reach is a regression.
+`-h` / `--help` anywhere on a command's line prints **that command's** usage when it has one (`connector` and its subcommands, `connect`, `doctor`, `debug`, `project`, `up`, `login`, `logout`, `hooks`, and the agent-install verbs), exiting 0 before any side effect. A command without its own usage, `neat --help` itself, and a `--help` that would otherwise reach a positional argument (`init --help`) print the global screen. Per-command usage that `--help` can't reach is a regression.
 
 ## Authority
 
