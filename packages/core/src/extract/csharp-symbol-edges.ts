@@ -9,7 +9,7 @@ import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shar
 import { SYMBOL_GRAMMAR_BY_EXT, collectCsharpSymbolDefs, disambiguate, parseSource } from './symbols.js'
 import { declared } from './declare.js'
 
-// Static C# symbol edges — the C# rung of ADR-158 §3, beside go-symbol-edges.ts and
+// Static C# symbol edges: the C# rung of ADR-158 §3, beside go-symbol-edges.ts and
 // java-symbol-edges.ts and holding their precision rule: a CALLS edge only where the
 // callee resolves to exactly one method SymbolNode, never a guess. Three tiers, all
 // inside one service directory, never across services:
@@ -18,13 +18,13 @@ import { declared } from './declare.js'
 //      enclosing class declares under that name; `Type.M(…)` (a static call on a
 //      service type) to the one such method of that type.
 //   2. Typed receiver. `x.M(…)` / `this.x.M(…)` where `x` is a local, a parameter or
-//      a field resolves through `x`'s declared type to a type in the same service —
+//      a field resolves through `x`'s declared type to a type in the same service.
 //      C# leans on `using` directives, so a type name is resolved by its **simple
 //      name when that name is unique across the service** (the analog of Java's
 //      import/package resolution), or by its fully-qualified `Namespace.Type`.
 //   3. Interface → implementation. When that declared type is an interface, the call
 //      lands on the implementing class's method, but only when the service's own
-//      source has exactly one class implementing it — the single candidate DI wires
+//      source has exactly one class implementing it: the single candidate DI wires
 //      without an explicit registration pick.
 //
 // Left unclaimed: an overloaded name (the argument types would have to pick), an
@@ -92,9 +92,53 @@ function fieldType(name: string, typeNode: Parser.SyntaxNode): string | null | u
   return undefined
 }
 
-// The declared type of `name` at `call`: a local or parameter of an enclosing scope
-// (innermost first), else a field of the innermost type. null when it is declared but
-// untyped for our purposes (`var`, generic); undefined when not found.
+// A name bound inside a member by a pattern (`o is Other x`, `case Other x:`) or an
+// out variable (`T(out var x)`) before the call. C# allows no second binding of a name
+// anywhere in the member that already holds one, so such a binding is the binding: its
+// declared type, null when it is `var` or untyped, undefined when there is none.
+function patternBindingType(name: string, member: Parser.SyntaxNode, call: Parser.SyntaxNode): string | null | undefined {
+  let found: string | null | undefined
+  const walk = (n: Parser.SyntaxNode): void => {
+    if (found !== undefined || n.startIndex >= call.startIndex) return
+    if ((n.type === 'declaration_pattern' || n.type === 'declaration_expression') && n.childForFieldName('name')?.text === name) {
+      found = declaredTypeName(n.childForFieldName('type'))
+      return
+    }
+    if ((n.type === 'var_pattern' || n.type === 'parenthesized_variable_designation' || n.type === 'tuple_pattern') &&
+      n.descendantsOfType('identifier').some((i) => i.text === name)) {
+      found = null
+      return
+    }
+    for (const c of n.namedChildren) walk(c)
+  }
+  walk(member)
+  return found
+}
+
+// A parameter named `name` in a parameter list: its declared type, null when untyped.
+function parameterType(params: Parser.SyntaxNode | null | undefined, name: string): string | null | undefined {
+  if (!params) return undefined
+  if (params.type === 'implicit_parameter' || params.type === 'identifier') return params.text === name ? null : undefined
+  for (const p of params.namedChildren) {
+    if (p.type === 'parameter' && p.childForFieldName('name')?.text === name) return declaredTypeName(p.childForFieldName('type'))
+  }
+  return undefined
+}
+
+// The declarators of a `variable_declaration`: the type of `name`, or undefined.
+function variableDeclarationType(decl: Parser.SyntaxNode | null | undefined, name: string): string | null | undefined {
+  if (!decl || decl.type !== 'variable_declaration') return undefined
+  for (const d of decl.namedChildren) {
+    if (d.type === 'variable_declarator' && d.childForFieldName('name')?.text === name) return declaredTypeName(decl.childForFieldName('type'))
+  }
+  return undefined
+}
+
+// The declared type of `name` at `call`, scoped the way the Java rung scopes it: a
+// local, a lambda or local-function parameter, a for-loop, foreach, using or catch
+// variable, or a pattern or out variable of an enclosing scope (innermost first), else a
+// field of the innermost type. null when it is declared but untyped for our purposes
+// (`var`, an implicit lambda parameter, a generic); undefined when not found.
 function declaredType(
   name: string,
   call: Parser.SyntaxNode,
@@ -113,8 +157,30 @@ function declaredType(
       }
     }
     if (found !== undefined) return found
-    if (n.type === 'foreach_statement' && n.childForFieldName('left')?.text === name) {
-      return declaredTypeName(n.childForFieldName('type'))
+    if (n.type === 'foreach_statement') {
+      const left = n.childForFieldName('left')
+      if (left?.type === 'identifier' && left.text === name) return declaredTypeName(n.childForFieldName('type'))
+      if (left && left.descendantsOfType('identifier').some((i) => i.text === name)) return null
+    }
+    if (n.type === 'for_statement') {
+      const t = variableDeclarationType(n.childForFieldName('initializer'), name)
+      if (t !== undefined) return t
+    }
+    if (n.type === 'using_statement') {
+      const t = variableDeclarationType(n.namedChildren.find((x) => x.type === 'variable_declaration'), name)
+      if (t !== undefined) return t
+    }
+    if (n.type === 'catch_clause') {
+      const decl = n.namedChildren.find((x) => x.type === 'catch_declaration')
+      if (decl?.childForFieldName('name')?.text === name) return declaredTypeName(decl.childForFieldName('type'))
+    }
+    if (n.type === 'lambda_expression' || n.type === 'anonymous_method_expression' || n.type === 'local_function_statement') {
+      const t = parameterType(n.childForFieldName('parameters') ?? n.namedChildren.find((x) => x.type === 'parameter_list'), name)
+      if (t !== undefined) return t
+    }
+    if (CALLER_DECLS.has(n.type) || n.type === 'local_function_statement' || n.type === 'lambda_expression') {
+      const bound = patternBindingType(name, n, call)
+      if (bound !== undefined) return bound
     }
     if (CALLER_DECLS.has(n.type)) {
       for (const p of n.childForFieldName('parameters')?.namedChildren ?? []) {
@@ -306,7 +372,7 @@ export async function addCsharpSymbolEdges(
                   const typeName = declaredType(recv.text, node, ctx.typeNode)
                   if (typeName) hit = viaType(typeName, name)
                   else if (typeName === undefined) {
-                    // Tier 1: `Type.M()` — a static call on a service type.
+                    // Tier 1: `Type.M()`, a static call on a service type.
                     const type = resolveType(recv.text)
                     const t = type ? uniqueMethod(type.qualname, name) : null
                     if (t) hit = { target: t, kind: 'structural' }
