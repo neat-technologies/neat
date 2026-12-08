@@ -126,6 +126,8 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
 
+On a durable hosted tenant, `POST /snapshot` and `POST /graph/scan` answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
+
 On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
 ## `/extend` endpoints (ADR-081, ADR-086)

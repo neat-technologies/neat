@@ -51,6 +51,7 @@ On main, the daemon is resolved through `resolveClientTarget` (packages/core/src
 - Signals the daemon to reload via the existing project-reload path (the same path `neat watch` uses on snapshot rewrites).
   On main, see the `POST /snapshot` push under §1; a push the daemon rejects is a warning with exit `2` (packages/core/src/cli-verbs.ts:280).
 - Exit code `0` on clean reload.
+- A push answered `503` is retried (ADR-302): a durable hosted tenant refuses a graph write it couldn't commit, and a fenced old instance refuses every one during a revision change. `pushSnapshotToRemote` makes up to five attempts. It waits the `Retry-After` it is given, or 1, 2, 4 and 8 seconds without one, with each wait capped at 15 seconds. Then it fails as any other HTTP error does.
 
 **Daemon down** (no response, or the response is non-200):
 
