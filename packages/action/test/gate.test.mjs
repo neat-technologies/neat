@@ -34,7 +34,7 @@ test('a passing verdict renders all four conditions and does not block', () => {
   const r = renderGate(verdict(), 'fail')
   assert.ok(r.body.startsWith(GATE_MARKER))
   assert.match(r.body, /passed/)
-  for (const label of ['Blast radius bounded', 'Test suite green', 'No new divergence', 'Security scan clear']) {
+  for (const label of ['Blast radius bounded', 'Test suite green', 'No new divergence', 'Security (dependency advisories only)']) {
     assert.ok(r.body.includes(label), `renders ${label}`)
   }
   assert.equal(r.blocks, false)

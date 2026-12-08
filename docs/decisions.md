@@ -6898,6 +6898,8 @@ Read on `origin/main` at `cf65dd4e`:
 
 The dependent counts that #1856's five-commit run reported (and the ceiling headroom they suggest) were measured on Jed's PC from saved graphs and a script that aren't in the repo, so they aren't recorded here as evidence. The implementation issue measures 2's quantity exactly as defined above (EXTRACTED only, file or symbol targets) on a reproducible input, and the code PR records those numbers.
 
+Measured with the implementation (#1934, 2026-12-08). `blastReach` computes 2's quantity exactly. Over this repository's own `packages/mcp` at `main` (`79ce88a5`), for the MCP files two merged PRs changed: #1922 changed 5 files and 10 depend on them, 15 in all, 1 service; #1909 changed 3 and 17 depend on them, 20 in all, 1 service. Both sit within the default 50-file ceiling. Reproduce with `NEAT_MEASURE_GATE_REACH=1 npx vitest run test/gate-reach-measure.test.ts` from `packages/core`, which prints the counts and the dependent files.
+
 ### Consequences
 
 - `security` stays on the wire, and every rendering says it covers dependency advisories only.

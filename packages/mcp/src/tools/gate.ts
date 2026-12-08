@@ -41,7 +41,9 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   }
   const v = run.verdict
   const notPassing = v.conditions.filter((c) => c.status !== 'pass')
-  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${c.name}: ${c.detail}`)
+  // The wire name stays `security`; what an agent reads says what it measures (ADR-291).
+  const label = (name: string): string => (name === 'security' ? 'security (dependency advisories only)' : name)
+  const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}`)
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s) a fix can target.`)
   if (run.testsSource === 'attested') lines.push('  The tests outcome was attested by the caller (--tests), not run by NEAT.')
   const sections = (['sandbox', 'proofs', 'sessions'] as const).filter((k) => run[k] && Object.keys(run[k]!).length > 0)
