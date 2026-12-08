@@ -151,6 +151,11 @@ It serves `/mcp` on `127.0.0.1` unless you set `NEAT_MCP_HTTP_HOST` (a container
 - `neat_describe_project_instrumentation`: what OTel is wired up (hook files, `.env.neat`, installed deps).
 - `neat_dry_run_extension` / `neat_apply_extension` / `neat_rollback_extension`, preview, apply, and undo an instrumentation change.
 
+**Instrument the repo** (the base attach, ADR-305; runs in this server's process on your machine, never over HTTP)
+- `neat_attach_dry_run`: what attaching NEAT's OpenTelemetry would change (the register dependency, `.env.neat`, the package-manager command) and a plan id. Writes nothing.
+- `neat_attach_apply`: apply exactly that plan, by attachment; no source is edited.
+- `neat_attach_rollback`: put the files back as they were and let the package manager restore the lockfile.
+
 **Hosted connectors** (the only tools that call the control plane, not the daemon; need `NEAT_CP_URL` + a `NEAT_API_KEY`)
 - `neat_list_connectable`: providers you can connect to a hosted project.
 - `neat_connect` / `neat_disconnect`, connect a provider by API token (the headless path) or drop it. Writes connection state, never the graph.

@@ -62,7 +62,14 @@ export const TOOL_FAMILIES = {
   sessions: ['get_file_sessions', 'submit_session'],
   extend: TOOL_GROUPS.extend,
   connectors: TOOL_GROUPS.connectors,
+  // The base attach (ADR-305): writes the repo on this server's machine, so it is
+  // on by default over stdio and never registered over HTTP (see hiddenTools).
+  attach: ['neat_attach_dry_run', 'neat_attach_apply', 'neat_attach_rollback'],
 } as const satisfies Record<string, readonly MCPToolName[]>
+
+// Families that write the caller's disk from this process and so never register
+// over the HTTP transport, whatever NEAT_MCP_TOOLS names (mcp-attach.md §1).
+const LOCAL_ONLY_FAMILIES = ['attach'] as const satisfies readonly (keyof typeof TOOL_FAMILIES)[]
 
 type Family = keyof typeof TOOL_FAMILIES
 
@@ -78,6 +85,7 @@ const DEFAULT_FAMILIES: readonly Family[] = [
   'gate',
   'extend',
   'connectors',
+  'attach',
 ]
 
 // `core` keeps its meaning: the graph-read families, without the operative extend
@@ -118,6 +126,9 @@ export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } =
       : selectedFamilies(env.NEAT_MCP_TOOLS)
   const shown = new Set<MCPToolName>()
   for (const family of families) {
+    // ADR-305: the attach family writes this machine's disk, which over HTTP is
+    // not the caller's. No switch turns it on there.
+    if (opts.remote && (LOCAL_ONLY_FAMILIES as readonly string[]).includes(family)) continue
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
   }
   const hidden = new Set<MCPToolName>()

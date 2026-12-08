@@ -89,10 +89,11 @@ describe('MCP server stdio smoke', () => {
     expect(names).toEqual([...MCP_TOOL_NAMES].sort())
     // 40 with every family exposed: the 28 original tools, the #1694 reads (six ops
     // tools + policy_read), security_fix_plan (#1716), gate_verdict (ADR-282),
-    // check_conditions (ADR-281 target 4), and the two opt-in session tools
-    // (ADR-287). The default surface is smaller because ops and sessions are
-    // opt-in; this server runs with NEAT_MCP_TOOLS=all to assert the full manifest.
-    expect(names).toHaveLength(40)
+    // check_conditions (ADR-281 target 4), the two opt-in session tools
+    // (ADR-287), and the three attach tools (ADR-305). The default surface is
+    // smaller because ops and sessions are opt-in; this server runs with
+    // NEAT_MCP_TOOLS=all to assert the full manifest.
+    expect(names).toHaveLength(43)
   })
 
   it('drives a read wrapper to the core and surfaces the unreachable core as isError', async () => {
