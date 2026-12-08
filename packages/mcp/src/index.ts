@@ -30,6 +30,8 @@ const baseUrl = resolved.url
 // header off so a loopback dev core stays reachable.
 const bearerToken = resolved.authToken
 const client = target.error ? unresolvedClient(target.error) : createHttpClient(baseUrl, bearerToken)
+// The resource poll's own client, tagged so debug mode doesn't count it (#878).
+const pollClient = target.error ? client : createHttpClient(baseUrl, bearerToken, undefined, 'mcp-poll')
 
 // The hosted connector tools (ADR-228) talk to the CONTROL PLANE, not the daemon:
 // NEAT_CP_URL + the durable neat_pat_ (NEAT_API_KEY). Env is the interim source; the
@@ -108,6 +110,7 @@ function buildServer(instructions: string, remote = false): {
     ...(incidentsPollMs !== undefined ? { incidentsPollMs } : {}),
     ...(defaultProject ? { project: defaultProject } : {}),
     bindingLine: target.line,
+    pollClient,
   })
 
   return { server, resourceRegistration }
