@@ -16,12 +16,16 @@ import {
   type N8nWorkflowPage,
 } from './types.js'
 
-export const DEFAULT_N8N_PAGE_SIZE = 50
+export const DEFAULT_N8N_PAGE_SIZE = 100
 export const N8N_MAX_PAGE_SIZE = 250
-export const DEFAULT_N8N_MAX_PAGES = 20
+// 30 pages of 100 covers Cloud Starter's whole retention (2,500 executions) in one
+// backfill. Past it a tick stops paging and says so (ADR-299 decision 2).
+export const DEFAULT_N8N_MAX_PAGES = 30
 // n8n Cloud Starter keeps 2,500 executions or 7 days (#1910).
 export const DEFAULT_N8N_MAX_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 export const DEFAULT_N8N_START_GRACE_MS = 60 * 60 * 1000
+// Unfinished executions tracked across ticks, at most.
+export const N8N_MAX_PENDING = 500
 
 /** The junction's per-account key: the instance host. An identifier, never a secret. */
 export function n8nAccountKey(baseUrl: string): string {
@@ -42,6 +46,18 @@ async function n8nGet<T>(url: URL, apiKey: string, baseUrl: string, fetchImpl?: 
   return (await res.json()) as T
 }
 
+// A GET where 404 means the resource is gone (a pruned execution), not a failure.
+async function n8nGetOrNull<T>(url: URL, apiKey: string, baseUrl: string, fetchImpl?: typeof fetch): Promise<T | null> {
+  const res = await junctionFetch(
+    url,
+    { method: 'GET', headers: { accept: 'application/json', ...n8nAuthHeader(apiKey) } },
+    { provider: N8N_PROVIDER, accountKey: n8nAccountKey(baseUrl), ...(fetchImpl ? { fetchImpl } : {}) },
+  )
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`n8n API ${url.pathname} answered ${res.status} ${res.statusText}`)
+  return (await res.json()) as T
+}
+
 function finishedAt(execution: N8nExecution): number {
   return typeof execution.stoppedAt === 'string' ? Date.parse(execution.stoppedAt) : Number.NaN
 }
@@ -54,24 +70,73 @@ export function isFinishedExecution(execution: N8nExecution): boolean {
   return Number.isFinite(finishedAt(execution))
 }
 
+/** What one read of the window found besides the executions themselves. */
+export interface N8nPollReport {
+  pagesRead: number
+  // The page cap ended paging while the list went on inside the window. Executions
+  // further down were not read this tick (ADR-299 decision 2).
+  truncated: boolean
+  // Executions not finished inside the window, tracked to be read by id later.
+  pending: number
+  // Tracked executions the instance no longer has (pruned), or that didn't fit
+  // under the tracking cap. Their runs are not counted.
+  lost: number
+}
+
+export interface N8nExecutionWindow {
+  sinceIso: string
+  untilIso: string
+}
+
 /**
- * Executions that finished after `sinceIso`, with their run data, newest first.
- * Paging follows `nextCursor` and stops at the end of the list, at the page cap, or
- * at the first execution that started more than `startGraceMs` before `sinceIso`
- * (the list is newest first, so nothing older can have finished inside the window).
+ * Executions to count for the window `(since, until]`, with their run data.
+ *
+ * The list is newest first and judged on `stoppedAt`, so each finished execution
+ * falls in exactly one window. Paging follows `nextCursor` and stops after the page
+ * that reaches an execution started more than `startGraceMs` before `since`, at the
+ * end of the list, or at the page cap (reported as `truncated`).
+ *
+ * An execution seen unfinished, or finished after `until`, is put in `pending`
+ * (owned by the caller and kept across ticks) and is read by id on later ticks until
+ * it has finished inside a window, however long it runs. It is counted once, then
+ * dropped from `pending`. One the instance no longer has is dropped and counted lost.
  */
-export async function fetchExecutionsSince(
+export async function readExecutionWindow(
   apiKey: string,
   config: N8nConnectorConfig,
-  sinceIso: string,
+  window: N8nExecutionWindow,
+  pending: Set<string>,
   fetchImpl?: typeof fetch,
-): Promise<N8nExecution[]> {
+): Promise<{ executions: N8nExecution[]; report: N8nPollReport }> {
   const pageSize = Math.min(Math.max(1, config.pageSize ?? DEFAULT_N8N_PAGE_SIZE), N8N_MAX_PAGE_SIZE)
   const maxPages = config.maxPages ?? DEFAULT_N8N_MAX_PAGES
-  const sinceMs = Date.parse(sinceIso)
+  const sinceMs = Date.parse(window.sinceIso)
+  const untilMs = Date.parse(window.untilIso)
   const startFloor = sinceMs - (config.startGraceMs ?? DEFAULT_N8N_START_GRACE_MS)
   const out: N8nExecution[] = []
   const seen = new Set<string>()
+  const report: N8nPollReport = { pagesRead: 0, truncated: false, pending: 0, lost: 0 }
+
+  const track = (id: string): void => {
+    if (pending.has(id)) return
+    if (pending.size >= N8N_MAX_PENDING) {
+      report.lost++
+      return
+    }
+    pending.add(id)
+  }
+
+  const consider = (execution: N8nExecution): void => {
+    const id = String(execution.id)
+    if (!isFinishedExecution(execution) || finishedAt(execution) > untilMs) {
+      track(id)
+      return
+    }
+    const wasPending = pending.delete(id)
+    // A tracked execution was never counted, so it counts whenever it finishes.
+    if (wasPending || finishedAt(execution) > sinceMs) out.push(execution)
+  }
+
   let cursor: string | null | undefined
   for (let page = 0; page < maxPages; page++) {
     const url = new URL(`${n8nApiBase(config.baseUrl)}/executions`)
@@ -79,26 +144,38 @@ export async function fetchExecutionsSince(
     url.searchParams.set('limit', String(pageSize))
     if (cursor) url.searchParams.set('cursor', cursor)
     const body = await n8nGet<N8nExecutionPage>(url, apiKey, config.baseUrl, fetchImpl)
+    report.pagesRead++
     const rows = Array.isArray(body.data) ? body.data : []
     let older = false
     for (const execution of rows) {
       if (!execution || (typeof execution.id !== 'string' && typeof execution.id !== 'number')) continue
-      const started = typeof execution.startedAt === 'string' ? Date.parse(execution.startedAt) : Number.NaN
-      if (Number.isFinite(started) && started < startFloor) {
-        older = true
-        continue
-      }
       const id = String(execution.id)
       if (seen.has(id)) continue
       seen.add(id)
-      if (!isFinishedExecution(execution)) continue
-      if (!(finishedAt(execution) > sinceMs)) continue
-      out.push(execution)
+      const started = typeof execution.startedAt === 'string' ? Date.parse(execution.startedAt) : Number.NaN
+      if (Number.isFinite(started) && started < startFloor) older = true
+      consider(execution)
     }
     cursor = body.nextCursor
     if (older || !cursor || rows.length === 0) break
+    if (page === maxPages - 1) report.truncated = true
   }
-  return out
+
+  // Tracked executions the pages didn't reach: read each by id.
+  for (const id of [...pending]) {
+    if (seen.has(id)) continue
+    const url = new URL(`${n8nApiBase(config.baseUrl)}/executions/${encodeURIComponent(id)}`)
+    url.searchParams.set('includeData', 'true')
+    const execution = await n8nGetOrNull<N8nExecution>(url, apiKey, config.baseUrl, fetchImpl)
+    if (!execution) {
+      pending.delete(id)
+      report.lost++
+      continue
+    }
+    consider({ ...execution, id })
+  }
+  report.pending = pending.size
+  return { executions: out, report }
 }
 
 /** One page of workflows: the cheapest read the key authenticates against. */

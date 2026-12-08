@@ -8,6 +8,7 @@ import { symbolId, workflowId, type NoRegressionGateVerdict, type WorkflowNode, 
 import { getGraph, resetGraph, type NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
+import { markConnectorWrite } from '../src/connectors/index.js'
 import {
   executeConnectorWrite,
   proposeConnectorWrite,
@@ -142,6 +143,9 @@ describe('n8n workflow updates go through the gate (ADR-299, ADR-295)', () => {
     })
     expect(received).toEqual([expect.objectContaining({ method: 'GET', url: `/api/v1/workflows/${WORKFLOW_ID}`, apiKey: API_KEY })])
     expect(changedN8nSteps(base, head())).toEqual(['Lookup CRM'])
+    // A step whose keys only moved around is not a change.
+    const reordered = { ...base, nodes: (base.nodes ?? []).map((n) => Object.fromEntries(Object.entries(n).reverse()) as typeof n) }
+    expect(changedN8nSteps(base, reordered)).toEqual([])
     expect(request.nodes).toEqual([workflowId('n8n', WORKFLOW_ID), symbolId(SERVICE, REL, 'Lookup CRM')])
     expect(request.target).toBe(`n8n:workflow:${WORKFLOW_ID}`)
     expect(Object.keys((request.payload as { workflow: object }).workflow).sort()).toEqual(['connections', 'name', 'nodes', 'settings'])
@@ -150,10 +154,11 @@ describe('n8n workflow updates go through the gate (ADR-299, ADR-295)', () => {
   it('a write the gate refuses never reaches n8n', async () => {
     const request = await staged()
     const rec = recorder()
-    const result = await runN8nWorkflowUpdate({ request, gate: async () => verdict(false), baseUrl, apiKey: API_KEY, recorder: rec.fn, graph })
+    const result = await runN8nWorkflowUpdate({ request, gate: async () => verdict(false), baseUrl, apiKey: API_KEY, recorder: rec.fn })
     expect(result.outcome).toBe('refused')
     expect(result.reason).toContain('tests: unknown')
     expect(received).toHaveLength(0)
+    expect(markConnectorWrite(graph, result.record)).toBe(0)
     expect(rec.records[0]).toMatchObject({ outcome: 'refused', provider: 'n8n', operation: 'update-workflow' })
     expect((graph.getNodeAttributes(workflowId('n8n', WORKFLOW_ID)) as WorkflowNode).neatWrite).toBeUndefined()
   })
@@ -218,12 +223,15 @@ describe('n8n workflow updates go through the gate (ADR-299, ADR-295)', () => {
   it('a passing gate sends one PUT with only the writable fields, and marks the changed nodes', async () => {
     const request = await staged()
     const rec = recorder()
-    const result = await runN8nWorkflowUpdate({ request, gate: async () => verdict(true), baseUrl, apiKey: API_KEY, recorder: rec.fn, graph })
+    const result = await runN8nWorkflowUpdate({ request, gate: async () => verdict(true), baseUrl, apiKey: API_KEY, recorder: rec.fn })
     expect(result.outcome).toBe('written')
     expect(writes()).toHaveLength(1)
     const put = writes()[0]!
     expect(put).toMatchObject({ method: 'PUT', url: `/api/v1/workflows/${WORKFLOW_ID}`, apiKey: API_KEY })
     expect(Object.keys(JSON.parse(put.body)).sort()).toEqual(['connections', 'name', 'nodes', 'settings'])
+    // The n8n module only returns the record; the plane marks the graph (connectors.md 4a).
+    expect((graph.getNodeAttributes(workflowId('n8n', WORKFLOW_ID)) as WorkflowNode).neatWrite).toBeUndefined()
+    expect(markConnectorWrite(graph, result.record)).toBe(2)
     const mark = { writeId: result.record.id, provider: 'n8n', operation: 'update-workflow' }
     expect((graph.getNodeAttributes(workflowId('n8n', WORKFLOW_ID)) as WorkflowNode).neatWrite).toMatchObject(mark)
     expect((graph.getNodeAttributes(symbolId(SERVICE, REL, 'Lookup CRM')) as SymbolNode).neatWrite).toMatchObject(mark)

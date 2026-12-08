@@ -1,13 +1,14 @@
 // Staging and running an n8n workflow update (ADR-299 decision 8). Staging reads the
 // live workflow as the base, keeps the head to the fields the API takes, and names
 // the graph nodes the change touches: the WorkflowNode and each step whose
-// definition differs. Running goes through `runGatedConnectorWrite`, the one door to
-// the provider (connectors.md section 11), and a written write marks those nodes.
-// The gate is the caller's: this module ships none, and an n8n write with no gate
-// that passes is refused.
+// definition differs. The graph is only read here. Running goes through
+// `runGatedConnectorWrite`, the one door to the provider (connectors.md section 11),
+// and returns the write's record; marking the graph is the plane's job
+// (`markConnectorWrite` in connectors/index.ts), since a provider module has no
+// mutation authority (section 4a, ADR-030). The gate is the caller's: this module
+// ships none, and an n8n write with no gate that passes is refused.
 
 import type { NeatGraph } from '../../graph.js'
-import { markNeatWrite } from '../../ingest/connector-write.js'
 import {
   runGatedConnectorWrite,
   type ConnectorWriteGate,
@@ -46,10 +47,22 @@ export interface StagedN8nWorkflowUpdate {
   base: N8nWorkflow
 }
 
+// A value with its object keys sorted, so two definitions that differ only in key
+// order compare equal.
+function stable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stable)
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) out[k] = stable((value as Record<string, unknown>)[k])
+    return out
+  }
+  return value
+}
+
 function stepsByName(workflow: N8nWorkflow): Map<string, string> {
   const out = new Map<string, string>()
   for (const node of Array.isArray(workflow.nodes) ? workflow.nodes : []) {
-    if (node && typeof node.name === 'string' && !out.has(node.name)) out.set(node.name, JSON.stringify(node))
+    if (node && typeof node.name === 'string' && !out.has(node.name)) out.set(node.name, JSON.stringify(stable(node)))
   }
   return out
 }
@@ -96,15 +109,13 @@ export interface RunN8nWorkflowUpdateInput {
   baseUrl: string
   apiKey: string
   recorder: ConnectorWriteRecorder
-  // When given, a written write marks the nodes it names.
-  graph?: NeatGraph
   fetchImpl?: typeof fetch
   timeoutMs?: number
 }
 
 /** Propose to the gate and, only on a pass for this exact request, send it. */
 export async function runN8nWorkflowUpdate(input: RunN8nWorkflowUpdateInput): Promise<ConnectorWriteResult> {
-  const result = await runGatedConnectorWrite({
+  return runGatedConnectorWrite({
     request: input.request,
     gate: input.gate,
     writer: createN8nWorkflowWriter(input.baseUrl),
@@ -115,6 +126,4 @@ export async function runN8nWorkflowUpdate(input: RunN8nWorkflowUpdateInput): Pr
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
   })
-  if (input.graph && result.outcome === 'written') markNeatWrite(input.graph, result.record)
-  return result
 }

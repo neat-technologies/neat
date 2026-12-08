@@ -18,7 +18,8 @@ import { extractFromDirectory } from '../src/extract.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
-import { createN8nConnector, scrubN8nText } from '../src/connectors/n8n/index.js'
+import { createN8nConnector, createN8nResolveTarget, N8nConnector, scrubN8nText, type N8nExecution } from '../src/connectors/n8n/index.js'
+import { startConnectorPollLoop as realStartLoop } from '../src/connectors/index.js'
 import { getProviderDispatch } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
 import type { startConnectorPollLoop } from '../src/connectors/index.js'
@@ -50,6 +51,9 @@ function fixture(name: string): string {
 let server: Server
 let baseUrl = ''
 let received: Array<{ method: string; url: string; apiKey: string | undefined }> = []
+// A test can answer a path itself; null falls through to the recorded fixtures.
+let scenario: ((url: URL) => string | null) | null = null
+const listCalls = () => received.filter((r) => /^\/api\/v1\/executions(\?|$)/.test(r.url))
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -60,8 +64,10 @@ beforeAll(async () => {
       res.end('{"message":"unauthorized"}')
       return
     }
-    let body: string | null = null
-    if (req.method === 'GET' && url.pathname === '/api/v1/executions') {
+    let body: string | null = scenario ? scenario(url) : null
+    if (body !== null) {
+      // answered by the test's scenario
+    } else if (req.method === 'GET' && url.pathname === '/api/v1/executions') {
       const cursor = url.searchParams.get('cursor')
       body =
         cursor === null
@@ -92,6 +98,7 @@ afterAll(async () => {
 
 afterEach(() => {
   received = []
+  scenario = null
 })
 
 const SERVICE = 'n8n-kit'
@@ -138,10 +145,11 @@ describe('n8n Cloud connector: executions fuse onto the extracted workflow (ADR-
 
   it('reads executions unredacted, with the key in X-N8N-API-KEY only, and pages until the window closes', async () => {
     await poll(graph)
-    const listCalls = received.filter((r) => r.url.startsWith('/api/v1/executions'))
     // Page 3 holds an execution that started before the window, so page 4 is never asked for.
-    expect(listCalls).toHaveLength(3)
-    for (const call of listCalls) {
+    expect(listCalls()).toHaveLength(3)
+    // Execution 1005 was still running and was on a page read, so it is tracked, not fetched again.
+    expect(received.filter((r) => r.url.startsWith('/api/v1/executions/'))).toHaveLength(0)
+    for (const call of received) {
       expect(call.apiKey).toBe(API_KEY)
       expect(call.url).toContain('includeData=true')
       expect(call.url).not.toContain('redact')
@@ -240,8 +248,8 @@ describe('n8n Cloud connector: executions fuse onto the extracted workflow (ADR-
       resolveTarget,
     )
     expect(result.signalCount).toBe(0)
-    // Page 1 already starts before the window, so one request is all it takes.
-    expect(received.filter((r) => r.url.startsWith('/api/v1/executions'))).toHaveLength(1)
+    // Page 1 already starts before the window, so one list request is all it takes.
+    expect(listCalls()).toHaveLength(1)
   })
 })
 
@@ -311,5 +319,118 @@ describe('n8n on hosted (connection shape from #1913)', () => {
     expect(started[0]!.credentials).toEqual({ apiKey: API_KEY })
     expect(received.some((r) => r.url.startsWith('/api/v1/executions') && r.apiKey === API_KEY)).toBe(true)
     stop()
+  })
+})
+
+// Executions for the window tests: one Webhook run each, on the scanned workflow.
+function exec(id: string, startedAt: string, stoppedAt: string | null, status = stoppedAt ? 'success' : 'running'): N8nExecution {
+  const start = Date.parse(startedAt)
+  return {
+    id,
+    workflowId: 'wfLeadIntake01',
+    mode: 'webhook',
+    status,
+    startedAt,
+    stoppedAt,
+    data: stoppedAt ? { resultData: { runData: { Webhook: [{ startTime: start, executionTime: 5, executionStatus: 'success', source: [] }] } } } : { resultData: { runData: {} } },
+  }
+}
+
+describe('n8n poll window: each execution is counted once (ADR-299 decision 2)', () => {
+  let graph: NeatGraph
+  const WIDE = 10 * 365 * 24 * 60 * 60 * 1000
+
+  beforeEach(async () => {
+    resetJunctionRateLimiters()
+    resetGraph()
+    graph = getGraph()
+    await extractFromDirectory(graph, KIT)
+  })
+
+  const webhookRuns = () => observed(graph, EdgeType.CONTAINS, WF, step('Webhook'))?.signal?.spanCount ?? 0
+
+  async function tick(
+    built: ReturnType<typeof createN8nConnector>,
+    since: string,
+    until: string,
+  ): Promise<void> {
+    await runConnectorPoll(built.connector, { projectDir: KIT, credentials: { apiKey: API_KEY }, since, until }, graph, built.resolveTarget)
+  }
+
+  it('an execution stopping between the tick start and the list read is counted in the next tick only', async () => {
+    // It stopped at 12:00:30; tick 1 started at 12:00:20 and read the list after that.
+    const page = JSON.stringify({ data: [exec('2001', '2026-12-01T12:00:25.000Z', '2026-12-01T12:00:30.000Z')], nextCursor: null })
+    scenario = (url) => (url.pathname === '/api/v1/executions' || url.pathname === '/api/v1/executions/2001' ? (url.pathname.endsWith('2001') ? JSON.stringify(exec('2001', '2026-12-01T12:00:25.000Z', '2026-12-01T12:00:30.000Z')) : page) : null)
+    const built = createN8nConnector(graph, { baseUrl, maxLookbackMs: WIDE })
+    await tick(built, '2026-12-01T12:00:00.000Z', '2026-12-01T12:00:20.000Z')
+    expect(webhookRuns()).toBe(0)
+    await tick(built, '2026-12-01T12:00:20.000Z', '2026-12-01T12:01:20.000Z')
+    expect(webhookRuns()).toBe(1)
+    await tick(built, '2026-12-01T12:01:20.000Z', '2026-12-01T12:02:20.000Z')
+    expect(webhookRuns()).toBe(1)
+  })
+
+  it('an execution running for hours is read by id once it finishes, then never again', async () => {
+    let finished = false
+    const longRun = () =>
+      finished ? exec('3001', '2026-12-01T08:30:00.000Z', '2026-12-01T14:59:00.000Z') : exec('3001', '2026-12-01T08:30:00.000Z', null)
+    scenario = (url) => {
+      if (url.pathname === '/api/v1/executions/3001') return JSON.stringify(longRun())
+      if (url.pathname !== '/api/v1/executions') return null
+      // Late in the day the list reaches only a newer run and one from before the window.
+      if (finished) {
+        return JSON.stringify({
+          data: [exec('3002', '2026-12-01T15:00:10.000Z', '2026-12-01T15:00:12.000Z'), exec('2999', '2026-12-01T09:00:00.000Z', '2026-12-01T09:00:01.000Z')],
+          nextCursor: 'more',
+        })
+      }
+      return JSON.stringify({ data: [longRun()], nextCursor: null })
+    }
+    const built = createN8nConnector(graph, { baseUrl, maxLookbackMs: WIDE })
+    await tick(built, '2026-12-01T09:00:00.000Z', '2026-12-01T09:01:00.000Z')
+    expect(webhookRuns()).toBe(0)
+    finished = true
+    // Six hours on: the long run started far outside this window's grace and isn't on the page.
+    await tick(built, '2026-12-01T15:00:00.000Z', '2026-12-01T15:01:00.000Z')
+    expect(webhookRuns()).toBe(2) // 3001, read by id, and 3002 from the list
+    expect(received.filter((r) => r.url.startsWith('/api/v1/executions/3001'))).toHaveLength(1)
+    await tick(built, '2026-12-01T15:01:00.000Z', '2026-12-01T15:02:00.000Z')
+    expect(webhookRuns()).toBe(2)
+    expect(received.filter((r) => r.url.startsWith('/api/v1/executions/3001'))).toHaveLength(1)
+  })
+
+  it('says so when the page cap stops paging inside the window', async () => {
+    scenario = (url) =>
+      url.pathname === '/api/v1/executions'
+        ? JSON.stringify({ data: [exec('4001', '2026-12-01T12:00:01.000Z', '2026-12-01T12:00:02.000Z')], nextCursor: 'more' })
+        : null
+    const warnings: string[] = []
+    const connector = new N8nConnector({ baseUrl, maxLookbackMs: WIDE, maxPages: 1 }, undefined, undefined, (l) => warnings.push(l))
+    await runConnectorPoll(
+      connector,
+      { projectDir: KIT, credentials: { apiKey: API_KEY }, since: '2026-12-01T12:00:00.000Z', until: '2026-12-01T12:01:00.000Z' },
+      graph,
+      createN8nResolveTarget(graph),
+    )
+    expect(connector.lastReport).toMatchObject({ pagesRead: 1, truncated: true })
+    expect(warnings.join('\n')).toContain('page cap')
+    expect(warnings.join('\n')).not.toContain(API_KEY)
+  })
+
+  it('the poll loop hands each tick its own start as until, and the next tick starts there', async () => {
+    const seen: Array<{ since?: string; until?: string }> = []
+    const recording = {
+      provider: 'n8n',
+      async poll(ctx: ConnectorContext) {
+        seen.push({ since: ctx.since, until: ctx.until })
+        return []
+      },
+    }
+    const stop = realStartLoop(recording, { projectDir: KIT, credentials: {} }, graph, () => null, { intervalMs: 20 })
+    await new Promise((r) => setTimeout(r, 70))
+    stop()
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    expect(seen[0]!.until).toBeDefined()
+    expect(seen[1]!.since).toBe(seen[0]!.until)
   })
 })

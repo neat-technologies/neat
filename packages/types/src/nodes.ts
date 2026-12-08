@@ -535,7 +535,7 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
-// NEAT's own connector write, marked on each node it changed (ADR-295 decision 8,
+// NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
 // ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
 // it. No payload and no credential.
 export const NeatWriteMarkSchema = z.object({

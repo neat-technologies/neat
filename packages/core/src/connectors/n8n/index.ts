@@ -8,7 +8,7 @@
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
-import { DEFAULT_N8N_MAX_LOOKBACK_MS, fetchExecutionsSince } from './client.js'
+import { DEFAULT_N8N_MAX_LOOKBACK_MS, readExecutionWindow, type N8nPollReport } from './client.js'
 import { mapExecutionsToSignals, type N8nServiceLookup } from './map.js'
 import { createN8nResolveTarget, findN8nWorkflow } from './resolve.js'
 import { N8N_PROVIDER, readN8nCredentials, type N8nConnectorConfig } from './types.js'
@@ -30,18 +30,41 @@ export function n8nWindowStart(since: string | undefined, now: Date, maxLookback
 
 export class N8nConnector implements ObservedConnector {
   readonly provider = N8N_PROVIDER
+  // Executions seen unfinished (or finished after the window), read by id on later
+  // ticks until they finish inside one (ADR-299 decision 2). In memory: a restarted
+  // daemon starts with none.
+  private readonly pending = new Set<string>()
+  // What the last poll found besides its executions: pages, truncation, tracked and
+  // lost executions. Secret-free counts.
+  lastReport: N8nPollReport | null = null
 
   constructor(
     private readonly config: N8nConnectorConfig,
     private readonly serviceOf: N8nServiceLookup = () => undefined,
     // Test seam for the junction's fetch. Production leaves it undefined.
     private readonly fetchImpl?: typeof fetch,
+    private readonly warn: (line: string) => void = (line) => console.warn(line),
   ) {}
 
   async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
     const { apiKey } = readN8nCredentials(ctx.credentials)
-    const sinceIso = n8nWindowStart(ctx.since, new Date(), this.config.maxLookbackMs ?? DEFAULT_N8N_MAX_LOOKBACK_MS)
-    const executions = await fetchExecutionsSince(apiKey, this.config, sinceIso, this.fetchImpl)
+    const now = new Date()
+    const sinceIso = n8nWindowStart(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_N8N_MAX_LOOKBACK_MS)
+    const untilIso = ctx.until && Number.isFinite(Date.parse(ctx.until)) ? ctx.until : now.toISOString()
+    const { executions, report } = await readExecutionWindow(
+      apiKey,
+      this.config,
+      { sinceIso, untilIso },
+      this.pending,
+      this.fetchImpl,
+    )
+    this.lastReport = report
+    if (report.truncated) {
+      this.warn(`[neatd] n8n poll read ${report.pagesRead} pages and stopped at the page cap; older executions in the window were not read`)
+    }
+    if (report.lost > 0) {
+      this.warn(`[neatd] n8n poll lost ${report.lost} tracked execution(s): pruned by the instance or over the tracking cap`)
+    }
     return mapExecutionsToSignals(executions, this.serviceOf)
   }
 }

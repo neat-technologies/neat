@@ -1,7 +1,7 @@
 import type { NeatWriteMark } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 
-// The graph mark for NEAT's own connector writes (ADR-295 decision 8, ADR-299
+// The graph mark for NEAT's own connector writes (ADR-295 decision 9, ADR-299
 // decision 9). The write seam (connectors/write.ts) never touches the graph; once a
 // write's outcome is `written`, its record comes here and each node it names gets a
 // `neatWrite` attribute, so a later divergence or incident on that node can say NEAT

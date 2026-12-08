@@ -38,6 +38,7 @@ import {
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
 import { observeK8sPoll } from '../healthy-baseline.js'
+import { markNeatWrite, type NeatWriteRecordLike } from '../ingest/connector-write.js'
 import path from 'node:path'
 
 export type {
@@ -447,7 +448,7 @@ export function startConnectorPollLoop(
         // token is still fresh). Local profile leaves ctx.credentials untouched. A broker failure throws
         // here and is recorded as an error tick below — the poll never runs on a stale or absent credential.
         const credentials = options.refreshCredentials ? await options.refreshCredentials() : ctx.credentials
-        const result = await runConnectorPoll(connector, { ...ctx, credentials, since }, graph, resolveTarget)
+        const result = await runConnectorPoll(connector, { ...ctx, credentials, since, until: tickStartedAt }, graph, resolveTarget)
         since = tickStartedAt
         // Record the successful tick for the status endpoint (ADR-136). This is
         // additive to the poll — it never changes what the tick mints or how
@@ -509,4 +510,14 @@ export interface ConnectorRegistration {
   // it to the poll loop's `refreshCredentials` option so a long-running local GCP connector never polls with
   // a dead token. Absent for a static credential (the common case), which the loop reuses unchanged per tick.
   refreshCredentials?: CredentialSource
+}
+
+/**
+ * Mark the graph after a connector write (ADR-295 decision 9, ADR-299 decision 9).
+ * The plane holds the mutation authority a provider module doesn't (connectors.md
+ * section 4a, ADR-030), so whoever runs a write hands its record here; only a
+ * `written` record marks anything. Provider-agnostic: any writer's record works.
+ */
+export function markConnectorWrite(graph: NeatGraph, record: NeatWriteRecordLike): number {
+  return markNeatWrite(graph, record)
 }
