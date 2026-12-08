@@ -124,7 +124,15 @@ export function cardLine(card, covered = false) {
   const sev = card.advisory.severity?.label || 'unknown'
   const dep = card.dependency
   const scope = dep.scope === 'transitive' ? 'transitive' : 'direct'
-  const level = LEVEL_TEXT[card.reachability?.level] || card.reachability?.level || 'matched'
+  const reached = LEVEL_TEXT[card.reachability?.level] || card.reachability?.level || 'matched'
+  // An advisory limited to some operating systems says so, and whether it applies here.
+  const p = card.reachability?.platform
+  const os = p?.goos?.length
+    ? p.applies === false
+      ? `; ${p.goos.join('/')} only, not counted: this service builds for ${p.target.os}`
+      : `; ${p.goos.join('/')} only`
+    : ''
+  const level = reached + os
   const text = (card.advisory.summary || '').trim().replace(/\s+/g, ' ').replace(/\.+$/, '')
   const summary = text ? ` ${text}.` : ''
   return (
@@ -224,9 +232,10 @@ export function renderSecurity(result) {
       L.push('')
     }
     L.push(`<sub>Base and head checked against one advisory snapshot, so every difference comes from this PR. ${sourceNote(result)}</sub>`)
-    // A card whose every call site fails the fix's option precondition is listed but
-    // never fails the check (security-card.md §2d).
-    const gating = introduced.filter((c) => c.reachability?.level !== 'precondition-unmet').length
+    // A card whose every call site fails the fix's option precondition (§2d), or whose
+    // advisory is limited to an OS this service doesn't build for (§2e), is listed but
+    // never fails the check.
+    const gating = introduced.filter((c) => c.reachability?.level !== 'precondition-unmet' && c.reachability?.platform?.applies !== false).length
     return { marker: SECURITY_MARKER, body: L.join('\n'), introduced: gating, present: still.length, checked: true }
   }
 

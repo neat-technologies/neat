@@ -66,6 +66,12 @@ export const MCP_TOOL_NAMES = [
   'get_edges',
   'connector_health',
   'policy_read',
+  // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
+  // `sessions` family: a read-only tool for which recorded sessions touched a file,
+  // and a submit tool through which an agent hands the daemon its own session (the
+  // daemon scrubs and ingests it; the MCP server calls no graph mutation itself).
+  'get_file_sessions',
+  'submit_session',
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]
