@@ -249,6 +249,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -271,11 +284,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -553,6 +561,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -575,11 +596,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -893,6 +909,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -915,11 +944,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -1258,6 +1282,19 @@
                                 ]
                               }
                             },
+                            "importSites": {
+                              "_optional": {
+                                "_array": {
+                                  "_object": {
+                                    "bindings": {
+                                      "_array": "_string"
+                                    },
+                                    "line": "_number",
+                                    "specifier": "_string"
+                                  }
+                                }
+                              }
+                            },
                             "line": {
                               "_optional": {
                                 "_number": [
@@ -1280,11 +1317,6 @@
                             },
                             "specifier": {
                               "_optional": "_string"
-                            },
-                            "specifiers": {
-                              "_optional": {
-                                "_array": "_string"
-                              }
                             }
                           }
                         }
@@ -1730,6 +1762,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -1752,11 +1797,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -2259,6 +2299,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2281,11 +2334,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -2563,6 +2611,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2585,11 +2646,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -2903,6 +2959,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2925,11 +2994,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -3268,6 +3332,19 @@
                           ]
                         }
                       },
+                      "importSites": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "bindings": {
+                                "_array": "_string"
+                              },
+                              "line": "_number",
+                              "specifier": "_string"
+                            }
+                          }
+                        }
+                      },
                       "line": {
                         "_optional": {
                           "_number": [
@@ -3290,11 +3367,6 @@
                       },
                       "specifier": {
                         "_optional": "_string"
-                      },
-                      "specifiers": {
-                        "_optional": {
-                          "_array": "_string"
-                        }
                       }
                     }
                   }
@@ -3740,6 +3812,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -3762,11 +3847,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -4280,6 +4360,19 @@
                 ]
               }
             },
+            "importSites": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "bindings": {
+                      "_array": "_string"
+                    },
+                    "line": "_number",
+                    "specifier": "_string"
+                  }
+                }
+              }
+            },
             "line": {
               "_optional": {
                 "_number": [
@@ -4302,11 +4395,6 @@
             },
             "specifier": {
               "_optional": "_string"
-            },
-            "specifiers": {
-              "_optional": {
-                "_array": "_string"
-              }
             }
           }
         }

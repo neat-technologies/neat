@@ -262,13 +262,12 @@ export async function addDependencyImports(
         continue
       }
 
-      // One edge per (file, dependency): the earliest line, every binding, every specifier.
+      // One edge per (file, dependency): the earliest line, every binding, and each
+      // import's own specifier, line and bindings.
       const perDep = new Map<string, Hit>()
-      const specifiersOf = new Map<string, Set<string>>()
+      const sitesOf = new Map<string, Hit[]>()
       for (const h of hits) {
-        const specs = specifiersOf.get(h.depId) ?? new Set<string>()
-        specs.add(h.specifier)
-        specifiersOf.set(h.depId, specs)
+        sitesOf.set(h.depId, [...(sitesOf.get(h.depId) ?? []), h])
         const prev = perDep.get(h.depId)
         if (!prev) {
           perDep.set(h.depId, { ...h, bindings: [...h.bindings] })
@@ -281,7 +280,16 @@ export async function addDependencyImports(
 
       for (const depId of [...perDep.keys()].sort()) {
         const h = perDep.get(depId)!
-        const specifiers = [...specifiersOf.get(depId)!].sort()
+        // Each specifier once, at its earliest line, with all its bindings.
+        const bySpec = new Map<string, { specifier: string; line: number; bindings: string[] }>()
+        for (const s of sitesOf.get(depId)!) {
+          const prev = bySpec.get(s.specifier)
+          if (!prev) bySpec.set(s.specifier, { specifier: s.specifier, line: s.line, bindings: [...s.bindings] })
+          else bySpec.set(s.specifier, { specifier: s.specifier, line: Math.min(prev.line, s.line), bindings: [...prev.bindings, ...s.bindings] })
+        }
+        const importSites = [...bySpec.values()]
+          .map((s) => ({ ...s, bindings: [...new Set(s.bindings)].sort() }))
+          .sort((a, b) => (a.specifier < b.specifier ? -1 : a.specifier > b.specifier ? 1 : 0))
         const edgeId = extractedEdgeId(importer, depId, EdgeType.IMPORTS)
         const edge: GraphEdge = {
           id: edgeId,
@@ -295,7 +303,7 @@ export async function addDependencyImports(
             line: h.line,
             snippet: h.snippet,
             specifier: h.specifier,
-            ...(specifiers.length > 1 ? { specifiers } : {}),
+            ...(importSites.length > 1 ? { importSites } : {}),
             bindings: [...new Set(h.bindings)].sort(),
           },
         }
