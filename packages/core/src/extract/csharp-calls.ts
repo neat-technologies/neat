@@ -24,7 +24,7 @@ import { SYMBOL_GRAMMAR_BY_EXT, parseSource } from './symbols.js'
 import { declared } from './declare.js'
 
 // Outbound HTTP from C# services: System.Net.Http `HttpClient`. A call names its
-// target through the request method and the URL — `client.GetAsync("http://cart/api/x")`,
+// target through the request method and the URL: `client.GetAsync("http://cart/api/x")`,
 // `PostAsync` / `PutAsync` / `DeleteAsync` / `PatchAsync` and the `*AsJsonAsync`
 // extensions, the `GetStringAsync` / `GetByteArrayAsync` / `GetStreamAsync` shortcuts.
 // Each resolved call becomes:
@@ -35,8 +35,8 @@ import { declared } from './declare.js'
 //
 // First cut, precision-first: the URL is read only when it is a single string literal.
 // An absolute literal (`http(s)://host/path`) resolves host + path; anything built at
-// runtime — a `BaseAddress` + relative path (the typed-client shape), string
-// interpolation, `+` concatenation, a const or helper — is left unclaimed rather than
+// runtime (a `BaseAddress` + relative path, the typed-client shape; string
+// interpolation; `+` concatenation; a const or helper) is left unclaimed rather than
 // guessed. Cross-reference of a named `AddHttpClient(...)` BaseAddress to its relative
 // calls, and the Refit interface shape, are named follow-ons.
 
@@ -62,18 +62,18 @@ interface CsharpCallSite {
   line: number
 }
 
-// The first plain string literal's value inside a node (interpolated strings aren't
-// `string_literal`, so a `$"…"` URL returns undefined and is left unclaimed).
-function firstStringLiteral(node: Parser.SyntaxNode): string | undefined {
-  if (node.type === 'string_literal') {
-    const content = node.namedChildren.find((c) => c.type === 'string_literal_content')
-    return content ? content.text : node.text.replace(/^[@$]*"/, '').replace(/"$/, '')
-  }
-  for (const c of node.namedChildren) {
-    const v = firstStringLiteral(c)
-    if (v !== undefined) return v
-  }
-  return undefined
+// The URL argument's value, only when the call's first argument is one plain string
+// literal (positional, or named `requestUri:`). An interpolated `$"…"` string isn't a
+// `string_literal`, and a concatenation, a `new Uri(...)`, a const or a helper call is
+// something else, so each returns undefined and the call is left unclaimed.
+function literalUrlArgument(call: Parser.SyntaxNode): string | undefined {
+  const first = call.childForFieldName('arguments')?.namedChildren.find((c) => c.type === 'argument')
+  if (!first) return undefined
+  const kids = first.namedChildren
+  const lit = kids.length === 1 ? kids[0] : kids.length === 2 && kids[0]!.text === 'requestUri' ? kids[1] : undefined
+  if (lit?.type !== 'string_literal') return undefined
+  const content = lit.namedChildren.find((c) => c.type === 'string_literal_content')
+  return content ? content.text : lit.text.replace(/^[@$]*"/, '').replace(/"$/, '')
 }
 
 // Host + path from a literal URL. An absolute `http(s)://` URL gives both; a relative
@@ -98,8 +98,7 @@ export function csharpCallSitesFromSource(content: string, root: Parser.SyntaxNo
         const name = fn.childForFieldName('name')?.text ?? ''
         const method = METHOD_BY_CALL[name]
         if (method) {
-          const firstArg = node.childForFieldName('arguments')?.namedChildren[0]
-          const literal = firstArg ? firstStringLiteral(firstArg) : undefined
+          const literal = literalUrlArgument(node)
           const parts = literal !== undefined ? urlParts(literal) : null
           if (parts) {
             out.push({ host: parts.host, pathTemplate: parts.path, method, line: node.startPosition.row + 1 })

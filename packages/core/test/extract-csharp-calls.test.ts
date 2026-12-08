@@ -85,3 +85,35 @@ namespace Caller
     expect(t.filter((x) => x.startsWith('service:'))).toEqual([serviceId('callee')])
   })
 })
+
+// #1501 review: the URL is read only when the first argument is one plain string
+// literal, never the first string found anywhere inside it.
+describe('C# HttpClient URL argument', async () => {
+  const Parser = (await import('tree-sitter')).default
+  const { SYMBOL_GRAMMAR_BY_EXT, parseSource } = await import('../src/extract/symbols.js')
+  const { csharpCallSitesFromSource } = await import('../src/extract/csharp-calls.js')
+  const sites = (body: string): string[] => {
+    const src = `class C { async void M(System.Net.Http.HttpClient client, string id) { ${body} } }`
+    const parser = new Parser()
+    parser.setLanguage(SYMBOL_GRAMMAR_BY_EXT['.cs']!)
+    return csharpCallSitesFromSource(src, parseSource(parser, src).rootNode).map((s) => `${s.method} ${s.host}${s.pathTemplate}`)
+  }
+
+  it('reads a single literal, positional or requestUri:', () => {
+    expect(sites('await client.GetAsync("http://cart/api/orders");')).toEqual(['GET cart/api/orders'])
+    expect(sites('await client.DeleteAsync(requestUri: "http://cart/api/orders/1");')).toEqual(['DELETE cart/api/orders/1'])
+  })
+
+  it('leaves a URL built from anything else unclaimed', () => {
+    for (const body of [
+      'await client.GetAsync("http://cart/api/" + id);',
+      'await client.GetAsync(Base + "http://cart/api/orders");',
+      'await client.GetAsync(new System.Uri("http://cart/api/orders"));',
+      'await client.GetAsync(Build("http://cart/api/orders"));',
+      'await client.GetAsync($"http://cart/api/{id}");',
+      'await client.PostAsync(Url, new StringContent("http://cart/api/orders"));',
+    ]) {
+      expect(sites(body), body).toEqual([])
+    }
+  })
+})
