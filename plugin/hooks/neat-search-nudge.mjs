@@ -48,6 +48,12 @@
 // forces nudge-only. Debug-loud is independent, via NEAT_SEARCH_DEBUG_LOUD or
 // ~/.neat/hooks/debug-loud.
 //
+//   DEBUG MODE (#878, `neat debug on`) — while ~/.neat/debug/enabled exists (or
+//     NEAT_DEBUG_MODE=1; =0 forces off), each search, ops probe and NEAT query
+//     the hook sees is appended as one JSON line to ~/.neat/debug/events.ndjson:
+//     the kind, whether the graph had been consulted yet, and what the hook did.
+//     It changes nothing the agent sees. `neat debug report` reads it.
+//
 // Wired by `neat hooks --apply`, which copies this script under ~/.neat/hooks/
 // and adds a PreToolUse entry to ~/.claude/settings.json. The hook is
 // Claude-Code-specific; agents on other harnesses get the same steer from the
@@ -138,6 +144,29 @@ function touchMarker(p) {
     fs.writeFileSync(p, new Date().toISOString())
   } catch {
     // best-effort — a missing marker just means the mode stays in its default
+  }
+}
+
+// Debug mode (#878): the same two paths as packages/core/src/debug-mode.ts.
+function debugModeOn() {
+  const env = process.env.NEAT_DEBUG_MODE
+  if (env === '0') return false
+  if (env === '1') return true
+  try {
+    return fs.existsSync(path.join(neatHome(), 'debug', 'enabled'))
+  } catch {
+    return false
+  }
+}
+function recordDebug(sessionId, tool, kind, consulted, action) {
+  if (!debugModeOn()) return
+  try {
+    const dir = path.join(neatHome(), 'debug')
+    fs.mkdirSync(dir, { recursive: true })
+    const row = { ts: new Date().toISOString(), source: 'hook', session: sessionId || 'nosession', tool, kind, consulted, action }
+    fs.appendFileSync(path.join(dir, 'events.ndjson'), JSON.stringify(row) + '\n')
+  } catch {
+    // best-effort — a missing row never changes what the hook does
   }
 }
 
@@ -360,6 +389,7 @@ const bashCommand = toolName === 'Bash' && typeof toolInput.command === 'string'
 const isNeatQuery =
   toolName.startsWith('mcp__neat__') || bareName === 'ask' || (bashCommand && ASK_BASH.test(bashCommand))
 if (isNeatQuery) {
+  recordDebug(sessionId, bareName === 'Bash' ? 'neat (Bash)' : bareName, 'neat', markerExists(consultedMarker(sessionId)), 'none')
   touchMarker(consultedMarker(sessionId))
   if (INVESTIGATION.has(bareName) || (bashCommand && DEBUG_BASH.test(bashCommand))) {
     touchMarker(debugMarker(sessionId))
@@ -375,9 +405,13 @@ const opsProbe = !isSearch && toolName === 'Bash' ? bashOpsProbe(toolInput.comma
 
 if (!isSearch && !opsProbe) process.exit(0)
 const consulted = markerExists(consultedMarker(sessionId))
-// An ops probe is steered only until the graph has been consulted.
-if (opsProbe && consulted) process.exit(0)
 const subject = opsProbe ?? toolName
+const kind = isSearch ? 'search' : 'ops'
+// An ops probe is steered only until the graph has been consulted.
+if (opsProbe && consulted) {
+  recordDebug(sessionId, subject, kind, consulted, 'quiet')
+  process.exit(0)
+}
 
 // 3. INCIDENT-LOUD (ADR-261): before the graph has been consulted, a live
 //    incident makes the note lead with what NEAT sees. =block denies the first
@@ -390,6 +424,7 @@ if (!consulted && loudSetting !== '0') {
     const message = incidentLoud(live, subject)
     if (loudSetting === 'block' && !markerExists(blockedMarker(sessionId))) {
       touchMarker(blockedMarker(sessionId))
+      recordDebug(sessionId, subject, kind, consulted, 'deny')
       process.stdout.write(
         JSON.stringify({
           hookSpecificOutput: {
@@ -401,6 +436,7 @@ if (!consulted && loudSetting !== '0') {
       )
       process.exit(0)
     }
+    recordDebug(sessionId, subject, kind, consulted, 'incident')
     process.stdout.write(
       JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: message } }),
     )
@@ -412,6 +448,7 @@ if (!consulted && loudSetting !== '0') {
 //    agent what to do instead. Proven to fire even under
 //    --dangerously-skip-permissions. Ops probes are never gated.
 if (isSearch && gateEnabled() && !consulted) {
+  recordDebug(sessionId, subject, kind, consulted, 'deny')
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
@@ -430,10 +467,14 @@ if (isSearch && gateEnabled() && !consulted) {
 //    mode the plain nudge speaks once per session (#1610).
 const loudNote = isSearch && debugLoudEnabled() && markerExists(debugMarker(sessionId))
 if (!loudNote && nudgeOnceEnabled()) {
-  if (markerExists(nudgedMarker(sessionId))) process.exit(0)
+  if (markerExists(nudgedMarker(sessionId))) {
+    recordDebug(sessionId, subject, kind, consulted, 'quiet')
+    process.exit(0)
+  }
   touchMarker(nudgedMarker(sessionId))
 }
 const note = loudNote ? loudNudge(toolName) : nudge(subject)
+recordDebug(sessionId, subject, kind, consulted, loudNote ? 'loud' : 'nudge')
 process.stdout.write(
   JSON.stringify({
     hookSpecificOutput: {

@@ -1,4 +1,4 @@
-import type { AgentKind } from '@neat.is/types'
+import type { AgentKind, TouchAction } from '@neat.is/types'
 
 // The agent-session graph source (ADR-287, docs/contracts/agent-sessions.md).
 // A recorded agent coding session becomes an AgentSessionNode linked to the
@@ -8,8 +8,8 @@ import type { AgentKind } from '@neat.is/types'
 // What an agent did to a file within a session. `read` is a Read tool call,
 // `edited` an Edit (or a Codex fileChange that modified an existing file), and
 // `wrote` a Write (a create or overwrite, or a Codex fileChange that added a
-// file).
-export type TouchAction = 'read' | 'edited' | 'wrote'
+// file). Defined once in @neat.is/types (sessions.ts), next to the wire schemas.
+export type { TouchAction }
 
 // One file an agent session touched, as an absolute path on the machine the
 // session ran on, with a per-action tool-call count. The absolute path is used
