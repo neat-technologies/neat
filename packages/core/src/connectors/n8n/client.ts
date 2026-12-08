@@ -26,6 +26,24 @@ export const DEFAULT_N8N_MAX_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 export const DEFAULT_N8N_START_GRACE_MS = 60 * 60 * 1000
 // Unfinished executions tracked across ticks, at most.
 export const N8N_MAX_PENDING = 500
+// Executions already counted as lost for not fitting under N8N_MAX_PENDING, kept so
+// one is counted once however many ticks see it. Oldest forgotten first past this.
+export const N8N_MAX_UNTRACKED_REMEMBERED = 5000
+
+/**
+ * The follow state a poll carries between ticks: executions being followed by id,
+ * and those that didn't fit and were already counted as lost. A read never changes
+ * the state it is given; it returns the next one, and the caller keeps it only once
+ * the tick that read it has succeeded.
+ */
+export interface N8nFollowState {
+  pending: ReadonlySet<string>
+  untracked: ReadonlySet<string>
+}
+
+export function emptyN8nFollowState(): N8nFollowState {
+  return { pending: new Set(), untracked: new Set() }
+}
 
 /** The junction's per-account key: the instance host. An identifier, never a secret. */
 export function n8nAccountKey(baseUrl: string): string {
@@ -78,8 +96,9 @@ export interface N8nPollReport {
   truncated: boolean
   // Executions not finished inside the window, tracked to be read by id later.
   pending: number
-  // Tracked executions the instance no longer has (pruned), or that didn't fit
-  // under the tracking cap. Their runs are not counted.
+  // Executions this tick found it can't follow: tracked ones the instance no longer
+  // has (pruned), and ones that didn't fit under the tracking cap. Each execution is
+  // counted once, on the tick that first finds it lost.
   lost: number
 }
 
@@ -96,18 +115,22 @@ export interface N8nExecutionWindow {
  * that reaches an execution started more than `startGraceMs` before `since`, at the
  * end of the list, or at the page cap (reported as `truncated`).
  *
- * An execution seen unfinished, or finished after `until`, is put in `pending`
- * (owned by the caller and kept across ticks) and is read by id on later ticks until
- * it has finished inside a window, however long it runs. It is counted once, then
- * dropped from `pending`. One the instance no longer has is dropped and counted lost.
+ * An execution seen unfinished, or finished after `until`, is followed: put in the
+ * returned state's `pending` and read by id on later ticks until it has finished
+ * inside a window, however long it runs. It is counted once, then dropped from
+ * `pending`. One the instance no longer has is dropped and counted lost. The state
+ * passed in is never changed, so a tick that fails after this read leaves every
+ * followed execution in place for the retry.
  */
 export async function readExecutionWindow(
   apiKey: string,
   config: N8nConnectorConfig,
   window: N8nExecutionWindow,
-  pending: Set<string>,
+  state: N8nFollowState,
   fetchImpl?: typeof fetch,
-): Promise<{ executions: N8nExecution[]; report: N8nPollReport }> {
+): Promise<{ executions: N8nExecution[]; report: N8nPollReport; next: N8nFollowState }> {
+  const pending = new Set(state.pending)
+  const untracked = new Set(state.untracked)
   const pageSize = Math.min(Math.max(1, config.pageSize ?? DEFAULT_N8N_PAGE_SIZE), N8N_MAX_PAGE_SIZE)
   const maxPages = config.maxPages ?? DEFAULT_N8N_MAX_PAGES
   const sinceMs = Date.parse(window.sinceIso)
@@ -120,9 +143,14 @@ export async function readExecutionWindow(
   const track = (id: string): void => {
     if (pending.has(id)) return
     if (pending.size >= N8N_MAX_PENDING) {
+      // Counted once: a later tick that sees it again knows it is already lost.
+      if (untracked.has(id)) return
+      untracked.add(id)
+      if (untracked.size > N8N_MAX_UNTRACKED_REMEMBERED) untracked.delete(untracked.values().next().value as string)
       report.lost++
       return
     }
+    untracked.delete(id)
     pending.add(id)
   }
 
@@ -132,6 +160,7 @@ export async function readExecutionWindow(
       track(id)
       return
     }
+    untracked.delete(id)
     const wasPending = pending.delete(id)
     // A tracked execution was never counted, so it counts whenever it finishes.
     if (wasPending || finishedAt(execution) > sinceMs) out.push(execution)
@@ -175,7 +204,7 @@ export async function readExecutionWindow(
     consider({ ...execution, id })
   }
   report.pending = pending.size
-  return { executions: out, report }
+  return { executions: out, report, next: { pending, untracked } }
 }
 
 /** One page of workflows: the cheapest read the key authenticates against. */
