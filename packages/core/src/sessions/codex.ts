@@ -46,6 +46,33 @@ interface FileChangeItem {
 }
 
 const MESSAGE_ITEM_TYPES = new Set(['userMessage', 'agentMessage'])
+/** The item types counted as messages, for a reader that counts them in SQL. */
+export const CODEX_MESSAGE_ITEM_TYPES: readonly string[] = [...MESSAGE_ITEM_TYPES]
+
+/**
+ * What the reader takes from the thread store: one summary per thread (first and last
+ * item time, message count, all computed in SQL) and the `fileChange` rows only. No
+ * message body is ever read out of the store.
+ */
+export interface CodexThreadData {
+  threads: Array<{ thread_id: string; first_ms: number | null; last_ms: number | null; message_count: number }>
+  fileChanges: CodexThreadItem[]
+}
+
+/** The same summary built from whole rows, for a caller that already holds them. */
+export function codexThreadDataFromItems(items: CodexThreadItem[]): CodexThreadData {
+  const threads = new Map<string, CodexThreadData['threads'][number]>()
+  for (const item of items) {
+    const t = threads.get(item.thread_id) ?? { thread_id: item.thread_id, first_ms: null, last_ms: null, message_count: 0 }
+    if (typeof item.created_at_ms === 'number' && Number.isFinite(item.created_at_ms)) {
+      if (t.first_ms === null || item.created_at_ms < t.first_ms) t.first_ms = item.created_at_ms
+      if (t.last_ms === null || item.created_at_ms > t.last_ms) t.last_ms = item.created_at_ms
+    }
+    if (MESSAGE_ITEM_TYPES.has(item.item_type)) t.message_count++
+    threads.set(item.thread_id, t)
+  }
+  return { threads: [...threads.values()], fileChanges: items.filter((i) => i.item_type === 'fileChange') }
+}
 
 function addTouch(byPath: Map<string, Partial<Record<TouchAction, number>>>, absPath: string, action: TouchAction): void {
   if (!absPath || !path.isAbsolute(absPath)) return
@@ -73,27 +100,29 @@ export function parseCodexThreadItems(
   items: CodexThreadItem[],
   titles: ReadonlyMap<string, string> = new Map(),
 ): ParsedSession[] {
-  const byThread = new Map<string, CodexThreadItem[]>()
-  for (const item of items) {
-    const list = byThread.get(item.thread_id) ?? []
-    list.push(item)
-    byThread.set(item.thread_id, list)
+  return parseCodexThreadData(codexThreadDataFromItems(items), titles)
+}
+
+// One session per thread summary, its touches from that thread's `fileChange` rows,
+// read in `rollout_ordinal` order.
+export function parseCodexThreadData(
+  data: CodexThreadData,
+  titles: ReadonlyMap<string, string> = new Map(),
+): ParsedSession[] {
+  const changesByThread = new Map<string, CodexThreadItem[]>()
+  for (const row of data.fileChanges) {
+    if (row.item_type !== 'fileChange') continue
+    const list = changesByThread.get(row.thread_id) ?? []
+    list.push(row)
+    changesByThread.set(row.thread_id, list)
   }
 
   const sessions: ParsedSession[] = []
-  for (const [threadId, rows] of byThread) {
-    rows.sort((a, b) => a.rollout_ordinal - b.rollout_ordinal)
+  for (const thread of data.threads) {
+    const threadId = thread.thread_id
+    const rows = (changesByThread.get(threadId) ?? []).sort((a, b) => a.rollout_ordinal - b.rollout_ordinal)
     const byPath = new Map<string, Partial<Record<TouchAction, number>>>()
-    let messageCount = 0
-    let minMs: number | undefined
-    let maxMs: number | undefined
     for (const row of rows) {
-      if (typeof row.created_at_ms === 'number' && Number.isFinite(row.created_at_ms)) {
-        if (minMs === undefined || row.created_at_ms < minMs) minMs = row.created_at_ms
-        if (maxMs === undefined || row.created_at_ms > maxMs) maxMs = row.created_at_ms
-      }
-      if (MESSAGE_ITEM_TYPES.has(row.item_type)) messageCount++
-      if (row.item_type !== 'fileChange') continue
       let parsed: FileChangeItem
       try {
         parsed = JSON.parse(row.item_json) as FileChangeItem
@@ -102,6 +131,8 @@ export function parseCodexThreadItems(
       }
       touchesFromFileChange(parsed, byPath)
     }
+    const minMs = typeof thread.first_ms === 'number' && Number.isFinite(thread.first_ms) ? thread.first_ms : undefined
+    const maxMs = typeof thread.last_ms === 'number' && Number.isFinite(thread.last_ms) ? thread.last_ms : undefined
 
     const sessionId = scrubSessionId(threadId)
     if (!sessionId) continue
@@ -113,7 +144,7 @@ export function parseCodexThreadItems(
       ...(title ? { title: scrubTitle(title) } : {}),
       ...(minMs !== undefined ? { startedAt: new Date(minMs).toISOString() } : {}),
       ...(maxMs !== undefined ? { endedAt: new Date(maxMs).toISOString() } : {}),
-      messageCount,
+      messageCount: Number(thread.message_count) || 0,
       touches,
     })
   }

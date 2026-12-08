@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import { listCodexSessions, type CodexFsDeps } from '../src/sessions/codex-reader.js'
-import type { CodexThreadItem } from '../src/sessions/codex.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { listCodexSessions, readThreadItemsViaNodeSqlite, type CodexFsDeps } from '../src/sessions/codex-reader.js'
+import { codexThreadDataFromItems, type CodexThreadItem } from '../src/sessions/codex.js'
 
 // listCodexSessions composes the SQLite thread store and the archived rollout
 // files into ParsedSessions. The SQLite read is injected (readThreadItems), so the
@@ -40,7 +44,7 @@ function makeDeps(over: Partial<CodexFsDeps> = {}): CodexFsDeps {
       if (p.endsWith('.jsonl') && p.includes('archived_sessions')) return ROLLOUT
       throw new Error(`no file ${p}`)
     }),
-    readThreadItems: vi.fn(async () => THREAD_ROWS),
+    readThreadItems: vi.fn(async () => codexThreadDataFromItems(THREAD_ROWS)),
     ...over,
   }
 }
@@ -83,5 +87,42 @@ describe('listCodexSessions', () => {
   it('returns [] when ~/.codex is absent', async () => {
     const deps = makeDeps({ readdir: vi.fn(async () => { throw new Error('ENOENT') }) })
     expect(await listCodexSessions({ home: '/nope', deps })).toEqual([])
+  })
+})
+
+// The recorder reads the store every 5 minutes, so it must not pull message bodies:
+// per-thread times and counts come from SQL, item_json only from fileChange rows. Runs
+// where node:sqlite exists (Node 22.5+); the Node 20 reader returns null anyway.
+const sqlite = (() => {
+  try {
+    return createRequire(import.meta.url)('node:sqlite') as unknown
+  } catch {
+    return null
+  }
+})()
+describe.skipIf(!sqlite)('readThreadItemsViaNodeSqlite (a real SQLite file)', () => {
+  it('reads summaries and fileChange rows only, never a message body', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'neat-codex-sqlite-'))
+    const file = path.join(dir, 'thread_history_1.sqlite')
+    try {
+      const { DatabaseSync } = sqlite as { DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...a: unknown[]): void }; close(): void } }
+      const db = new DatabaseSync(file)
+      db.exec('CREATE TABLE thread_items (thread_id TEXT, rollout_ordinal INTEGER, created_at_ms INTEGER, item_type TEXT, item_json TEXT)')
+      const insert = db.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)')
+      insert.run('t1', 0, 1_000, 'userMessage', JSON.stringify({ text: 'message-body-marker-41' }))
+      insert.run('t1', 1, 2_000, 'agentMessage', JSON.stringify({ text: 'message-body-marker-42' }))
+      insert.run('t1', 2, 3_000, 'commandExecution', JSON.stringify({ output: 'command-output-marker-43' }))
+      insert.run('t1', 3, 4_000, 'fileChange', fileChangeJson('/repo/a.ts', 'update'))
+      db.close()
+
+      const data = await readThreadItemsViaNodeSqlite(file)
+      expect(data).not.toBeNull()
+      const text = JSON.stringify(data)
+      expect(text).not.toContain('marker-4')
+      expect(data!.fileChanges.map((r) => r.item_type)).toEqual(['fileChange'])
+      expect(data!.threads).toEqual([{ thread_id: 't1', first_ms: 1_000, last_ms: 4_000, message_count: 2 }])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

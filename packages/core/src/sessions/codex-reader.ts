@@ -3,9 +3,11 @@ import path from 'node:path'
 import { promises as nodeFs } from 'node:fs'
 import type { ParsedSession } from './model.js'
 import {
+  CODEX_MESSAGE_ITEM_TYPES,
   parseCodexRollout,
   parseCodexSessionIndex,
-  parseCodexThreadItems,
+  parseCodexThreadData,
+  type CodexThreadData,
   type CodexThreadItem,
 } from './codex.js'
 
@@ -26,9 +28,10 @@ import {
 export interface CodexFsDeps {
   readdir(p: string, opts: { withFileTypes: true }): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>>
   readFile(p: string, enc: 'utf8'): Promise<string>
-  // Reads the Codex thread_items rows from a SQLite db, or null when SQLite is not
-  // readable on this runtime. Injectable so a test drives the parse without a db.
-  readThreadItems(dbPath: string): Promise<CodexThreadItem[] | null>
+  // Reads the per-thread summaries and the fileChange rows from a Codex SQLite db, or
+  // null when SQLite is not readable on this runtime. Injectable so a test drives the
+  // parse without a db.
+  readThreadItems(dbPath: string): Promise<CodexThreadData | null>
 }
 
 // The minimal shape of node:sqlite the reader uses. node:sqlite is a built-in
@@ -37,29 +40,48 @@ export interface CodexFsDeps {
 // against this local shape rather than against its module types, and the specifier
 // is held in a variable so the typechecker does not try to resolve the module.
 interface NodeSqliteDatabase {
-  prepare(sql: string): { all(): unknown[] }
+  prepare(sql: string): { all(...params: unknown[]): unknown[] }
   close(): void
 }
 interface NodeSqliteModule {
   DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => NodeSqliteDatabase
 }
 
-// The default thread-items reader: node:sqlite if the runtime has it, else null.
-// Read-only, and it reads the rows the parse needs and nothing else.
-export async function readThreadItemsViaNodeSqlite(dbPath: string): Promise<CodexThreadItem[] | null> {
+// The SQL the default reader runs. The recorder reads every 5 minutes, so it never
+// pulls message bodies: per-thread times and message counts are aggregated in SQL, and
+// item_json is read only for fileChange rows.
+export const CODEX_THREAD_SUMMARY_SQL =
+  `SELECT thread_id, MIN(created_at_ms) AS first_ms, MAX(created_at_ms) AS last_ms, ` +
+  `SUM(CASE WHEN item_type IN (${CODEX_MESSAGE_ITEM_TYPES.map(() => '?').join(', ')}) THEN 1 ELSE 0 END) AS message_count ` +
+  `FROM thread_items GROUP BY thread_id`
+export const CODEX_FILE_CHANGES_SQL =
+  "SELECT thread_id, rollout_ordinal, created_at_ms, item_type, item_json FROM thread_items WHERE item_type = 'fileChange'"
+
+// The default thread-store reader: node:sqlite if the runtime has it, else null.
+// Read-only, and it reads the summaries and the fileChange rows and nothing else.
+export async function readThreadItemsViaNodeSqlite(dbPath: string): Promise<CodexThreadData | null> {
   const specifier = 'node:sqlite'
-  let mod: NodeSqliteModule
+  // process.getBuiltinModule reaches a built-in without going through a bundler's
+  // module resolution; the dynamic import covers a runtime that lacks it.
+  const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule
+  let mod: NodeSqliteModule | undefined
   try {
-    mod = (await import(specifier)) as unknown as NodeSqliteModule
+    mod = getBuiltin?.(specifier) as NodeSqliteModule | undefined
   } catch {
-    return null // Node < 22.5: no built-in SQLite. Fall back to rollout archives.
+    mod = undefined
+  }
+  if (!mod) {
+    try {
+      mod = (await import(specifier)) as unknown as NodeSqliteModule
+    } catch {
+      return null // Node < 22.5: no built-in SQLite. Fall back to rollout archives.
+    }
   }
   const db = new mod.DatabaseSync(dbPath, { readOnly: true })
   try {
-    const stmt = db.prepare(
-      'SELECT thread_id, rollout_ordinal, created_at_ms, item_type, item_json FROM thread_items',
-    )
-    return stmt.all() as unknown as CodexThreadItem[]
+    const threads = db.prepare(CODEX_THREAD_SUMMARY_SQL).all(...CODEX_MESSAGE_ITEM_TYPES) as unknown as CodexThreadData['threads']
+    const fileChanges = db.prepare(CODEX_FILE_CHANGES_SQL).all() as unknown as CodexThreadItem[]
+    return { threads, fileChanges }
   } finally {
     db.close()
   }
@@ -113,14 +135,14 @@ export async function listCodexSessions(opts: ListCodexOptions = {}): Promise<Pa
 
   // Current: SQLite thread store(s).
   for (const dbPath of await threadDbPaths(codexDir, deps)) {
-    let rows: CodexThreadItem[] | null
+    let data: CodexThreadData | null
     try {
-      rows = await deps.readThreadItems(dbPath)
+      data = await deps.readThreadItems(dbPath)
     } catch {
-      rows = null
+      data = null
     }
-    if (!rows) continue
-    for (const session of parseCodexThreadItems(rows, titles)) byId.set(session.sessionId, session)
+    if (!data) continue
+    for (const session of parseCodexThreadData(data, titles)) byId.set(session.sessionId, session)
   }
 
   // Archived: rollout-*.jsonl. Skip one whose session is already read from SQLite.
