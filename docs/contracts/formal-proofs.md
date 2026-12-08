@@ -61,7 +61,7 @@ Proofs are a library (`packages/core/src/formal/`), called inside the features t
 
 ## 6. Conditions an agent states (ADR-281 target 4)
 
-An agent states what its change keeps true, and the gate holds the change to it. This section lands with the #1885 code PR. Until then the gate reads only `--conditions`, and an empty list is not refused.
+An agent states what its change keeps true, and the gate holds the change to it. The gate reads `.neat/conditions.json` as well as `--conditions` and refuses an empty list (#1893).
 
 **Where the conditions come from.**
 
