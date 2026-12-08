@@ -1,0 +1,162 @@
+{
+  "_note": "HubSpot API responses for one portal, keyed by request path. Built from the shapes in HubSpot's developer docs (CRM v3 objects and properties, object schemas v3, Automation v4 flows). Not captured from a live portal: replace with a recorded capture from the staging test account. Every person, address, number and token below is invented test data. {{PRIVATE_APP_TOKEN}} is filled in by the test, so no token-shaped literal is committed.",
+  "GET /crm-object-schemas/v3/schemas": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "id": "9001",
+          "objectTypeId": "2-9001",
+          "name": "vehicles",
+          "fullyQualifiedName": "p123456_vehicles",
+          "labels": { "singular": "Vehicle", "plural": "Vehicles" },
+          "archived": false
+        },
+        {
+          "id": "9002",
+          "objectTypeId": "2-9002",
+          "name": "old_things",
+          "fullyQualifiedName": "p123456_old_things",
+          "labels": { "singular": "Old thing", "plural": "Old things" },
+          "archived": true
+        }
+      ]
+    }
+  },
+  "GET /crm/v3/properties/contacts": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "name": "email", "label": "Email", "type": "string", "fieldType": "text", "groupName": "contactinformation", "hubspotDefined": true },
+        { "name": "phone", "label": "Phone number", "type": "string", "fieldType": "phonenumber", "groupName": "contactinformation", "hubspotDefined": true },
+        { "name": "firstname", "label": "First name", "type": "string", "fieldType": "text", "groupName": "contactinformation", "hubspotDefined": true },
+        {
+          "name": "lifecyclestage",
+          "label": "Lifecycle stage",
+          "type": "enumeration",
+          "fieldType": "radio",
+          "groupName": "contactinformation",
+          "hubspotDefined": true,
+          "options": [
+            { "label": "Lead", "value": "lead", "displayOrder": 0, "hidden": false },
+            { "label": "Customer", "value": "customer", "displayOrder": 1, "hidden": false }
+          ]
+        },
+        {
+          "name": "integration_token",
+          "label": "Integration token",
+          "type": "string",
+          "fieldType": "text",
+          "groupName": "integrations",
+          "description": "Ask ops-owner@example.com or ring 020 7946 0958 before changing this."
+        },
+        { "name": "support_notes", "label": "Support notes", "type": "string", "fieldType": "textarea", "groupName": "support" },
+        { "name": "hs_object_id", "label": "Record ID", "type": "number", "fieldType": "number", "hubspotDefined": true, "modificationMetadata": { "readOnlyValue": true } }
+      ]
+    }
+  },
+  "GET /crm/v3/objects/contacts": {
+    "status": 200,
+    "body": {
+      "results": [
+        {
+          "id": "101",
+          "properties": {
+            "email": "jane.fixture@example.com",
+            "phone": "4155552671",
+            "firstname": "Jane",
+            "lifecyclestage": "customer",
+            "integration_token": "fixture-int-token-0001",
+            "support_notes": "Call +44 20 7946 0958 or write to jane.backup@example.org. Old key: {{PRIVATE_APP_TOKEN}}, Authorization: Bearer neatfixturetoken0123456789abcdef",
+            "hs_object_id": "101"
+          },
+          "createdAt": "2026-11-01T09:00:00.000Z",
+          "updatedAt": "2026-11-30T10:00:00.000Z",
+          "archived": false
+        },
+        {
+          "id": "102",
+          "properties": {
+            "email": "sam.fixture@example.net",
+            "phone": "(415) 555-0123",
+            "firstname": "Sam",
+            "lifecyclestage": "lead",
+            "integration_token": null,
+            "support_notes": "password=hunter2fixture was sent by mistake",
+            "hs_object_id": "102"
+          },
+          "createdAt": "2026-11-02T09:00:00.000Z",
+          "updatedAt": "2026-11-29T10:00:00.000Z",
+          "archived": false
+        }
+      ],
+      "paging": { "next": { "after": "103" } }
+    }
+  },
+  "GET /crm/v3/properties/companies": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "name": "name", "label": "Company name", "type": "string", "fieldType": "text", "hubspotDefined": true },
+        { "name": "domain", "label": "Company domain", "type": "string", "fieldType": "text", "hubspotDefined": true },
+        { "name": "phone", "label": "Phone number", "type": "string", "fieldType": "phonenumber", "hubspotDefined": true }
+      ]
+    }
+  },
+  "GET /crm/v3/objects/companies": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "id": "201", "properties": { "name": "Fixture Ltd", "domain": "fixture.example", "phone": "+1 415 555 0100" }, "createdAt": "2026-10-01T09:00:00.000Z", "updatedAt": "2026-11-01T09:00:00.000Z", "archived": false }
+      ]
+    }
+  },
+  "GET /crm/v3/properties/deals": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "name": "dealname", "label": "Deal name", "type": "string", "fieldType": "text", "hubspotDefined": true },
+        { "name": "amount", "label": "Amount", "type": "number", "fieldType": "number", "hubspotDefined": true },
+        { "name": "dealstage", "label": "Deal stage", "type": "enumeration", "fieldType": "radio", "hubspotDefined": true, "options": [{ "label": "Closed won", "value": "closedwon" }] }
+      ]
+    }
+  },
+  "GET /crm/v3/objects/deals": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "id": "301", "properties": { "dealname": "Renewal for jane.fixture@example.com", "amount": "1200.50", "dealstage": "closedwon" }, "createdAt": "2026-10-05T09:00:00.000Z", "updatedAt": "2026-11-05T09:00:00.000Z", "archived": false }
+      ]
+    }
+  },
+  "GET /crm/v3/properties/tickets": {
+    "status": 403,
+    "body": { "status": "error", "message": "This app hasn't been granted all required scopes to make this call.", "category": "MISSING_SCOPES" }
+  },
+  "GET /crm/v3/properties/p123456_vehicles": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "name": "vin", "label": "VIN", "type": "string", "fieldType": "text" },
+        { "name": "owner_contact", "label": "Owner contact", "type": "string", "fieldType": "text" }
+      ]
+    }
+  },
+  "GET /crm/v3/objects/p123456_vehicles": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "id": "401", "properties": { "vin": "1FIXTURE0VIN00001", "owner_contact": "owner: sam.fixture@example.net, 07700 900123" }, "createdAt": "2026-09-01T09:00:00.000Z", "updatedAt": "2026-09-02T09:00:00.000Z", "archived": false }
+      ]
+    }
+  },
+  "GET /automation/v4/flows": {
+    "status": 200,
+    "body": {
+      "results": [
+        { "id": "5001", "name": "Welcome new contacts", "isEnabled": true, "flowType": "WORKFLOW", "type": "CONTACT_FLOW", "objectTypeId": "0-1", "revisionId": "7", "createdAt": "2026-08-01T09:00:00.000Z", "updatedAt": "2026-11-20T09:00:00.000Z" },
+        { "id": "5002", "name": "Escalate to ops-owner@example.com", "isEnabled": false, "flowType": "WORKFLOW", "type": "PLATFORM_FLOW", "objectTypeId": "2-9001", "revisionId": "3", "createdAt": "2026-08-02T09:00:00.000Z", "updatedAt": "2026-11-21T09:00:00.000Z" }
+      ]
+    }
+  }
+}

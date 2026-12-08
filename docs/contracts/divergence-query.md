@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
   - "packages/mcp/src/index.ts"
-adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297]
+adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301]
 enforcement: [lint, breaker, review]
 ---
 
@@ -143,6 +143,8 @@ Static extraction now reaches route grain: the HTTP client↔route matcher mints
 `missing-extracted` fires when an OBSERVED edge has no EXTRACTED twin on the same `(source, target, type)`. That is the right signal for a CALLS-family edge whose target is a durably-declared artifact — a service, a route, a database — where a static twin *could* exist and its absence is the finding. It is the wrong signal when the **target node is OBSERVED-only by design**: a node that is minted from a span and has no static producer at all can never have an EXTRACTED twin, so flagging its edge as `missing-extracted` reports a gap that no code change could ever close — noise, not signal.
 
 `computeDivergences` therefore suppresses `missing-extracted` when the target is such a node. Two exclusions exist, both keyed on the target so the intent is legible at the point of decision:
+
+Beyond the three listed below, one more is keyed on the source (ADR-301): `missing-extracted` is suppressed when the edge's source is a **platform-sourced `WorkflowNode`**, one with no `file` (a HubSpot workflow read from its API). Its edges, such as `workflow ──DEPENDS_ON──▶ hubspot-object`, have no static producer, so an EXTRACTED twin can never exist.
 
 On main, the three cases listed below are all applied (`packages/core/src/divergences.ts:276`, `:280`, `:338`). `missing-observed` also skips FrontierNode and ServerActionNode targets and compares only `CALLS`, `CONNECTS_TO`, `PUBLISHES_TO` and `CONSUMES_FROM` edges (`packages/core/src/divergences.ts:259`).
 

@@ -183,6 +183,13 @@ export const JUNCTION_DEFAULT_RATE_LIMITS: Record<string, TokenBucketConfig> = {
   // pinned here to a single confirmed number — this is a conservative
   // placeholder pending a live project, matching the other pull providers.
   render: { capacity: 30, refillMs: 10_000 },
+  // HubSpot's published burst limit is 100 requests per 10 seconds per app for a
+  // Free or Starter portal's private app, and 110 per 10 seconds per account for a
+  // public OAuth app (developers.hubspot.com usage guidelines, read 2026-12-08). This
+  // bucket allows a 50-request burst, then one token every 400ms: at most 75
+  // requests in any 10 seconds (the burst plus 25 refills), and 25 per 10 seconds
+  // sustained, both under the lower published figure.
+  hubspot: { capacity: 50, refillMs: 400 },
 }
 
 // Fallback for any provider not named above (a future connector that hasn't

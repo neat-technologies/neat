@@ -4958,6 +4958,16 @@
             "namespace": {
               "_optional": "_string"
             },
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
             "observedSpec": {
               "_optional": {
                 "_record": "_unknown"
@@ -5457,7 +5467,9 @@
                 ]
               }
             },
-            "file": "_string",
+            "file": {
+              "_optional": "_string"
+            },
             "id": "_string",
             "key": "_string",
             "keyKind": {
@@ -5477,8 +5489,15 @@
                 }
               }
             },
+            "observedSpec": {
+              "_optional": {
+                "_record": "_unknown"
+              }
+            },
             "platform": "_string",
-            "service": "_string",
+            "service": {
+              "_optional": "_string"
+            },
             "type": {
               "_literal": "WorkflowNode"
             }

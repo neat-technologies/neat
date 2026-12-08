@@ -61,6 +61,7 @@ import {
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
+import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
 import {
   EnvRefUnsetError,
   readProjectConnectors,
@@ -580,6 +581,30 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
         if (/answered 40[13]\b/.test(message)) return { ok: false, reason: 'n8n rejected the credential' }
         return { ok: false, reason: `n8n auth check failed: ${message}` }
       }
+    },
+  },
+  hubspot: {
+    provider: 'hubspot',
+    // A private-app token (local) or the CP's minted OAuth access token (hosted).
+    // `portalId` is the hub id the token belongs to (docs/connectors/hubspot.md).
+    primaryCredentialKey: 'token',
+    requiredCredentialFields: ['token'],
+    requiredOptionFields: ['portalId'],
+    build(_graph, options) {
+      return createHubspotConnector(options as unknown as HubspotConnectorConfig)
+    },
+    // GET one contact: a read every HubSpot grant NEAT asks for includes, so a 2xx
+    // confirms the token and a 401/403 says it was refused.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<HubspotConnectorConfig>
+      const baseUrl = (cfg.apiUrl ?? DEFAULT_HUBSPOT_API_URL).replace(/\/+$/, '')
+      return authProbe({
+        provider: 'hubspot',
+        accountKey: cfg.portalId ?? 'validate',
+        url: `${baseUrl}/crm/v3/objects/contacts?limit=1`,
+        token: String(credentials.token ?? ''),
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
     },
   },
 }

@@ -162,6 +162,16 @@ function nodeIsFrontier(graph: NeatGraph, nodeId: string): boolean {
 // `missing-extracted`. Suppressing it where the target is a channel node is
 // signal-preserving — there is no static edge that "should" exist — not
 // signal-hiding. See docs/contracts/divergence-query.md.
+// A workflow read from its platform's API with no export file (a HubSpot workflow,
+// ADR-301). Its edges have no static producer, so an EXTRACTED twin can never
+// exist: a source-keyed exclusion from missing-extracted, beside the WebSocket
+// channel target exclusion. See docs/contracts/divergence-query.md section 5d.
+function nodeIsPlatformWorkflow(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  return attrs.type === NodeType.WorkflowNode && attrs.file === undefined
+}
+
 function nodeIsWebsocketChannel(graph: NeatGraph, nodeId: string): boolean {
   if (!graph.hasNode(nodeId)) return false
   const attrs = graph.getNodeAttributes(nodeId) as GraphNode
@@ -335,7 +345,12 @@ function detectMissingDivergences(
     }
   }
 
-  if (bucket.observed && !bucket.extracted && !nodeIsWebsocketChannel(graph, bucket.target)) {
+  if (
+    bucket.observed &&
+    !bucket.extracted &&
+    !nodeIsWebsocketChannel(graph, bucket.target) &&
+    !nodeIsPlatformWorkflow(graph, bucket.source)
+  ) {
     // ADR-066 §4 — cascade from the OBSERVED edge's graded confidence.
     // OBSERVED-led finding; the headline divergence type. A WebSocketChannelNode
     // target is skipped: it is OBSERVED-only by design (ADR-125), so an
