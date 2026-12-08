@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291]
 enforcement: [lint, review]
 ---
 
@@ -51,7 +51,17 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 - **No live OBSERVED graph.** A CI run has no connected daemon, so observed breaks are empty here. A runtime break is a Sniper target on the hosted path, never a gate condition (ADR-277).
 - **Security is the one network step** (the advisory lookup). A failure, or advisories off, leaves the security condition `unknown`, never a pass.
 - **A `precondition-unmet` card doesn't count** (security-card.md §2d, ADR-292). An introduced vulnerability whose every call site fails the fix's option guard is not a security failure and not a finding.
+- **Nor does a card whose advisory is limited to an OS the service doesn't build for** (`platform.applies` false, security-card.md §2e).
 - **Exit codes.** 0 means the gate passed. 1 means it did not (a verdict is printed either way), or the graphs could not be built (no verdict, read as unevaluable). 2 means malformed usage. Fail-closed: a caller treats a missing or non-pass verdict as not passed.
+
+## 3a. What the built-in conditions measure (ADR-291)
+
+Ruled by Deniz on 2026-12-07. This lands with the "Implement ADR-291 in the gate" code PR; the "On main" lines say what the gate does until then.
+
+- **`security` covers dependency advisories only, and says so.** The name stays `security` on the wire. Its detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", and the CLI, `neat gate --help` and the action each show "dependency advisories only" beside it. On main, the detail reads "no known vulnerability introduced" and the CLI prints the bare name.
+- **`blast-radius` is changed files plus one hop of EXTRACTED dependents.** A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, the changed files excluded; OBSERVED edges don't count. The file ceiling applies to that total and the service ceiling to their services, and the detail gives both numbers. On main it counts changed files only (`pr-verdict.ts:380`).
+- **An unlinked workspace import is a coverage note, not `unknown`.** When a changed service imports a workspace package NEAT didn't link, `coverage` says "N imports couldn't be linked; radius may be larger" and blast radius is judged on what NEAT counted. A change NEAT has no node for stays `unknown` (#1855).
+- **Runtime evidence is findings.** When the ref form reaches this project's daemon, OBSERVED edges into the changed files and their services are added to `findings`. They inform the verdict and never fail it on their own; without a daemon the verdict is unchanged. On main, `observedBreaks` is always empty (`pr-verdict.ts:631`).
 
 ## 4. The action input
 

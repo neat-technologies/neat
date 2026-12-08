@@ -150,6 +150,11 @@ export const NodeType = {
   // divergences, policies, incidents), so adding it changes none of them. The
   // whole session layer is opt-in, scrubbed and local only.
   AgentSessionNode: 'AgentSessionNode',
+  // An automation workflow (ADR-293): `workflow:<platform>:<key>`, EXTRACTED from
+  // a workflow export (n8n today; later other platforms' native automations). Owned
+  // by its file through `file ──CONTAINS──▶ workflow`; its steps are SymbolNodes of
+  // kind `workflow-step` under the same file, named by `workflow ──CONTAINS──▶ step`.
+  WorkflowNode: 'WorkflowNode',
 } as const
 
 export type NodeTypeValue = (typeof NodeType)[keyof typeof NodeType]
@@ -174,4 +179,5 @@ export const NodeTypeSchema = z.enum([
   NodeType.ServerActionNode,
   NodeType.DependencyNode,
   NodeType.AgentSessionNode,
+  NodeType.WorkflowNode,
 ])

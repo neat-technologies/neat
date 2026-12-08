@@ -19,7 +19,7 @@ import { discoverServices } from '../src/extract/services.js'
 import { extractDependencyCode } from '../src/extract/dependency-symbols/index.js'
 import type { Advisory, AdvisorySnapshot } from '../src/advisories/index.js'
 import type { FixDiff } from '../src/advisories/fixdiff.js'
-import { buildSecurityCard, rankSecurityCards } from '../src/security-card.js'
+import { PRECONDITIONS_UNCHECKED, buildSecurityCard, rankSecurityCards } from '../src/security-card.js'
 import { isReachable } from '../src/security-scan.js'
 
 // security-card.md §2: `reachable-static` is an EXTRACTED CALLS path from the
@@ -133,7 +133,8 @@ describe('reachable-static (security-card.md §2)', () => {
     expect(card.reachability.path!.every((h) => h.provenance === 'EXTRACTED')).toBe(true)
     expect(card.reachability.changedInFix).toEqual([{ symbol: 'exports.parseComparator', file: 'parse.js', namedInAdvisory: true }])
     expect(card.reachability.fixScope).toBe('release')
-    expect(card.reachability.limits).toEqual([])
+    // A reachable card says the advisory's preconditions aren't checked (#1840).
+    expect(card.reachability.limits).toEqual([PRECONDITIONS_UNCHECKED])
     expect(card.headline).toContain('is reachable from shop: check (app.js) calls satisfies (satisfies.js), which reaches exports.parseComparator (parse.js), changed in the fix release')
   })
 
@@ -142,6 +143,7 @@ describe('reachable-static (security-card.md §2)', () => {
     // Range.test is called as range.test(): method dispatch on a value, not resolved
     const card = buildSecurityCard(g, match, snapshot(diff(['range.js', 'Range.test', 'modified'])), serviceId('shop'))!
     expect(card.reachability.level).toBe('imported')
+    expect(card.reachability.limits).not.toContain(PRECONDITIONS_UNCHECKED)
     expect(card.reachability.path).toBeNull()
     expect(card.reachability.grainSource).toBe('fix-diff')
     expect(card.reachability.limits[0]).toContain('No call path from first-party code to code changed in the fix was found')
@@ -253,6 +255,7 @@ describe('the changed set, scoped to the fix commit (security-card.md §2c)', ()
     expect(card.reachability.fixScope).toBe('release')
     expect(card.reachability.path!.at(-1)!.to).toBe(dsym('range.js', 'Range.constructor'))
     expect(card.reachability.limits[0]).toContain('names no fix commit')
+    expect(card.reachability.limits.at(-1)).toBe(PRECONDITIONS_UNCHECKED)
     expect(card.headline).toContain('into code changed in the fix release, fix commit unknown')
     expect(card.headline).not.toContain('vulnerable function')
   })
