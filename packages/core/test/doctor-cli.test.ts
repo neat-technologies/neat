@@ -285,3 +285,25 @@ describe('neat doctor: where vulnerability lookups send the dependency list (adv
     expect(await line({ NEAT_ADVISORIES: 'off' })).toBe('Advisories: off (NEAT_ADVISORIES=off); no vulnerability check runs.')
   })
 })
+
+// A hosted relay serves a project under a path (neat-infra#359). A pinned
+// endpoint with a trailing slash must still probe <path>/health, not <path>//health.
+describe('neat doctor against an endpoint with a path', () => {
+  it('probes <path>/health with or without a trailing slash', async () => {
+    for (const endpoint of ['https://cp.example.test/me/projects/p1/agent', 'https://cp.example.test/me/projects/p1/agent/']) {
+      const seen: string[] = []
+      const fetchImpl = ((url: string) => {
+        seen.push(String(url))
+        return okHealth()
+      }) as unknown as typeof fetch
+      const checks = await runDoctorChecks({
+        nodeVersion: '20.11.0',
+        env: { NEAT_CORE_URL: endpoint, NEAT_AUTH_TOKEN: 't' },
+        readRecord: async () => null,
+        fetchImpl,
+      })
+      expect(byName(checks, 'daemon').ok).toBe(true)
+      expect(seen[0]).toBe('https://cp.example.test/me/projects/p1/agent/health')
+    }
+  })
+})

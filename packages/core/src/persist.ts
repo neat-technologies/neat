@@ -2,10 +2,12 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
   ENV_UNKNOWN,
+  EdgeType,
   NodeType,
   Provenance,
   databaseId,
   inferredEdgeId,
+  isAgentSessionNodeId,
   legacyDatabaseId,
   normalizeEnv,
   observedEdgeId,
@@ -17,7 +19,7 @@ import { canonicalEngine } from './compat.js'
 import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export interface PersistedGraph {
   schemaVersion: number
@@ -446,6 +448,10 @@ export async function saveGraphToDisk(graph: NeatGraph, outPath: string): Promis
     exportedAt: new Date().toISOString(),
     graph: withoutLiveOnlyAttributes(graph.export()),
   }
+  // The agent-session layer never enters graph.json (agent-sessions.md §6): it is
+  // split off here and kept in its own local file, written below.
+  const sessions = splitAgentSessionLayer(payload.graph)
+  payload.graph = sessions.rest
   // Atomic write: drop into <name>.tmp first, then rename. A crash mid-write
   // leaves the previous snapshot intact instead of a half-truncated file.
   const tmp = `${outPath}.tmp`
@@ -464,6 +470,7 @@ export async function saveGraphToDisk(graph: NeatGraph, outPath: string): Promis
     await handle.close()
   }
   await fs.rename(tmp, outPath)
+  await saveAgentSessionLayer(graph, sessions.layer, outPath)
 }
 
 /**
@@ -526,6 +533,14 @@ function migrateV11ToV12(payload: PersistedGraph): PersistedGraph {
   return { ...payload, schemaVersion: 12 }
 }
 
+// v12 → v13: the node union gains `WorkflowNode`, an automation workflow
+// (ADR-293), and `SymbolKind` gains `workflow-step`. A v12 snapshot carries
+// neither and re-extraction mints them on the next pass, so this is a
+// version-only bump, the same shape as ADR-158's v4 → v5. Idempotent.
+function migrateV12ToV13(payload: PersistedGraph): PersistedGraph {
+  return { ...payload, schemaVersion: 13 }
+}
+
 export function migrateSnapshot(input: PersistedGraph): PersistedGraph {
   return migrateAndScrub(input).payload
 }
@@ -565,6 +580,9 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   if (payload.schemaVersion === 11) {
     payload = migrateV11ToV12(payload)
   }
+  if (payload.schemaVersion === 12) {
+    payload = migrateV12ToV13(payload)
+  }
   if (payload.schemaVersion !== SCHEMA_VERSION) {
     throw new Error(
       `persist: unsupported snapshot schemaVersion ${payload.schemaVersion} (expected ${SCHEMA_VERSION})`,
@@ -577,7 +595,18 @@ function migrateAndScrub(input: PersistedGraph): { payload: PersistedGraph; scru
   return { payload: { ...payload, graph }, scrubbed }
 }
 
-export async function loadGraphFromDisk(graph: NeatGraph, outPath: string): Promise<void> {
+export interface LoadGraphOptions {
+  // Load the agent-session layer from its own file beside the snapshot. Off by
+  // default, so a caller that doesn't record sessions never reads it; the daemon
+  // turns it on only when NEAT_RECORD_SESSIONS is set (agent-sessions.md §4, §6).
+  agentSessions?: boolean
+}
+
+export async function loadGraphFromDisk(
+  graph: NeatGraph,
+  outPath: string,
+  opts: LoadGraphOptions = {},
+): Promise<void> {
   let raw: string
   try {
     raw = await fs.readFile(outPath, 'utf8')
@@ -587,11 +616,15 @@ export async function loadGraphFromDisk(graph: NeatGraph, outPath: string): Prom
   }
   const { payload, scrubbed } = migrateAndScrub(JSON.parse(raw) as PersistedGraph)
   graph.clear()
-  graph.import(payload.graph)
+  // A snapshot never carries the session layer; one written before the split
+  // existed has it dropped here rather than loaded from a file that may be synced.
+  const split = splitAgentSessionLayer(payload.graph)
+  graph.import(split.rest)
+  if (opts.agentSessions) await loadAgentSessionLayer(graph, outPath)
   // A snapshot written before the edge scrub existed still holds the raw text on
   // disk. Save it back once so the file at rest is clean too, not only the graph
   // in memory; a clean snapshot is left untouched.
-  if (scrubbed > 0) await saveGraphToDisk(graph, outPath)
+  if (scrubbed > 0 || split.layer.nodes.length > 0) await saveGraphToDisk(graph, outPath)
 }
 
 export interface PersistLoopOptions {
@@ -673,3 +706,128 @@ export function startPersistLoop(
 // merge is a form of ingestion: an external snapshot lands on the live graph
 // the same way an OTel span does, preserving the EXTRACTED + OBSERVED
 // coexistence contract along the way.
+
+// The agent-session layer's own store (ADR-287, agent-sessions.md §6). Session
+// nodes and their TOUCHED edges are local only, so they never go into graph.json,
+// which sits in neat-out/ where it can be pushed by `neat sync`, copied, or
+// mounted into a hosted volume. They live in a sibling file instead,
+// `<snapshot>.agent-sessions.json` (`graph.agent-sessions.json` for the default
+// project), written with owner-only permissions, never pushed and never read by
+// anything but loadGraphFromDisk when the caller asks for the layer.
+
+interface ExportedLayer {
+  nodes: Array<{ key: string; attributes?: Record<string, unknown> }>
+  edges: Array<{ key?: string; source: string; target: string; attributes?: Record<string, unknown> }>
+}
+
+const AGENT_SESSIONS_FILE_VERSION = 1
+
+// Graphs that have held the session layer this process: loaded it from its file
+// or had a session ingested. Saving such a graph rewrites the session file even
+// when the layer is now empty, so an expired session leaves the file too. A graph
+// that never held one (a fresh extract, a CLI run) leaves an existing file alone.
+const SESSION_GRAPHS = new WeakSet<object>()
+
+/** Note that `graph` holds the agent-session layer, so its saves keep the session file in step. */
+export function markAgentSessionGraph(graph: NeatGraph): void {
+  SESSION_GRAPHS.add(graph)
+}
+
+/** The session layer's file for a snapshot path: `<dir>/<name>.agent-sessions.json`. */
+export function agentSessionsPath(snapshotPath: string): string {
+  const parsed = path.parse(snapshotPath)
+  return path.join(parsed.dir, `${parsed.name}.agent-sessions.json`)
+}
+
+function isSessionLayerNode(id: string, attributes?: Record<string, unknown>): boolean {
+  return isAgentSessionNodeId(id) || attributes?.type === NodeType.AgentSessionNode
+}
+
+/**
+ * Split a serialized graph into the agent-session layer and everything else. A
+ * node is in the layer by its id or its type; an edge is in it when either end is
+ * a session node or it is a TOUCHED edge. Returns a new top-level object for the
+ * rest, with everything but the node and edge arrays carried through.
+ */
+export function splitAgentSessionLayer<T>(exported: T): { rest: T; layer: ExportedLayer } {
+  const src = exported as { nodes?: ExportedLayer['nodes']; edges?: ExportedLayer['edges'] }
+  const layer: ExportedLayer = { nodes: [], edges: [] }
+  if (!src || typeof src !== 'object') return { rest: exported, layer }
+  const sessionIds = new Set<string>()
+  const nodes = Array.isArray(src.nodes)
+    ? src.nodes.filter((n) => {
+        if (!isSessionLayerNode(n.key, n.attributes)) return true
+        sessionIds.add(n.key)
+        layer.nodes.push(n)
+        return false
+      })
+    : src.nodes
+  const edges = Array.isArray(src.edges)
+    ? src.edges.filter((e) => {
+        const inLayer =
+          sessionIds.has(e.source) ||
+          sessionIds.has(e.target) ||
+          isAgentSessionNodeId(e.source) ||
+          isAgentSessionNodeId(e.target) ||
+          e.attributes?.type === EdgeType.TOUCHED
+        if (inLayer) layer.edges.push(e)
+        return !inLayer
+      })
+    : src.edges
+  return { rest: { ...src, nodes, edges } as T, layer }
+}
+
+async function saveAgentSessionLayer(graph: NeatGraph, layer: ExportedLayer, snapshotPath: string): Promise<void> {
+  if (layer.nodes.length === 0 && !SESSION_GRAPHS.has(graph)) return
+  const target = agentSessionsPath(snapshotPath)
+  const tmp = `${target}.tmp`
+  const body = JSON.stringify({ version: AGENT_SESSIONS_FILE_VERSION, savedAt: new Date().toISOString(), ...layer })
+  await fs.writeFile(tmp, body, { encoding: 'utf8', mode: 0o600 })
+  await fs.rename(tmp, target)
+}
+
+async function loadAgentSessionLayer(graph: NeatGraph, snapshotPath: string): Promise<void> {
+  markAgentSessionGraph(graph)
+  let raw: string
+  try {
+    raw = await fs.readFile(agentSessionsPath(snapshotPath), 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw err
+  }
+  let parsed: Partial<ExportedLayer>
+  try {
+    parsed = JSON.parse(raw) as Partial<ExportedLayer>
+  } catch {
+    // A torn or hand-edited file costs the recorded sessions, never the boot. The
+    // recorder rebuilds the layer from the transcripts on its next pass.
+    return
+  }
+  // The layer goes back in through graph.import, the same door the snapshot itself
+  // uses, so persistence stays out of the per-node mutation methods (ADR-030). Each
+  // entry is checked first, so the import can only bring back session nodes and
+  // TOUCHED edges between nodes the graph holds.
+  const nodes = new Map<string, ExportedLayer['nodes'][number]>()
+  for (const n of Array.isArray(parsed.nodes) ? parsed.nodes : []) {
+    // Only session nodes come back from this file, so it can't plant anything else.
+    if (!n || typeof n.key !== 'string' || !isSessionLayerNode(n.key, n.attributes)) continue
+    if (n.attributes?.type !== NodeType.AgentSessionNode) continue
+    // The last entry for a key wins, as a replace would.
+    nodes.set(n.key, { key: n.key, attributes: n.attributes })
+  }
+  const edges = new Map<string, ExportedLayer['edges'][number]>()
+  for (const e of Array.isArray(parsed.edges) ? parsed.edges : []) {
+    if (!e || typeof e.source !== 'string' || typeof e.target !== 'string') continue
+    if (!isAgentSessionNodeId(e.source) || e.attributes?.type !== EdgeType.TOUCHED) continue
+    // A TOUCHED edge links only to a file still in the graph; one whose file is gone
+    // since the last save is dropped rather than minting the file back.
+    const sourceKnown = nodes.has(e.source) || graph.hasNode(e.source)
+    if (!sourceKnown || !graph.hasNode(e.target)) continue
+    const key = e.key ?? (e.attributes?.id as string | undefined)
+    if (!key || graph.hasEdge(key) || edges.has(key)) continue
+    edges.set(key, { key, source: e.source, target: e.target, attributes: e.attributes })
+  }
+  // loadGraphFromDisk clears the graph and strips any session node before this runs,
+  // so merge only matters to a caller that loads twice; there it updates in place.
+  graph.import({ nodes: [...nodes.values()], edges: [...edges.values()] } as never, true)
+}

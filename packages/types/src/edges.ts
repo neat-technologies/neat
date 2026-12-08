@@ -71,10 +71,11 @@ export const EdgeEvidenceSchema = z.object({
   // `specifier` is the import string as written (`lodash/template`,
   // `jinja2.filters`); `bindings` the names it binds locally. Present only on a
   // `file ──IMPORTS──▶ dep:` edge. One edge stands for every import of the package in
-  // the file: `specifier` is the earliest, and `specifiers` lists them all, sorted,
-  // when there is more than one (`crypto/x509` and `net/http` into the Go stdlib).
+  // the file: `specifier` is the earliest, and `importSites` lists each import, sorted
+  // by specifier, with its own line and bindings, when there is more than one
+  // (`crypto/x509` and `net/http` into the Go stdlib).
   specifier: z.string().optional(),
-  specifiers: z.array(z.string()).optional(),
+  importSites: z.array(z.object({ specifier: z.string(), line: z.number(), bindings: z.array(z.string()) })).optional(),
   bindings: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
@@ -247,5 +248,12 @@ export const GraphEdgeSchema = z.object({
   // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
   // passed, one entry per call site, capped (#1840, ADR-292).
   callOptions: z.array(CallOptionsSchema).optional(),
+  // On a workflow step ──CALLS──▶ step edge (ADR-293): the source step's output
+  // index for a `main` connection (an `if` node's true branch is 0, false is 1;
+  // the meaning is not modelled), the connection type for an `ai_*` connection,
+  // and `disabled` when either end is a disabled step.
+  outputIndex: z.number().int().nonnegative().optional(),
+  connectionType: z.string().optional(),
+  disabled: z.boolean().optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>

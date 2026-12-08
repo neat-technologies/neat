@@ -90,59 +90,66 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
     required: true,
     section: 'sandbox',
     async run(ctx) {
-      const none = { steps: [], bootMs: null }
-      const sourced: Array<{ step: QaStep; from: StepSource }> = []
-      const seen = new Set<string>()
-      const add = (list: QaStep[], from: StepSource): void => {
-        for (const step of list) {
-          // A step head kept exactly as base had it runs once.
-          const key = JSON.stringify(step)
-          if (seen.has(key)) continue
-          seen.add(key)
-          sourced.push({ step, from })
+      const notes = new Set<string>()
+      const out = await (async (): Promise<GateProviderResult> => {
+        const none = { steps: [], bootMs: null }
+        const sourced: Array<{ step: QaStep; from: StepSource }> = []
+        const seen = new Set<string>()
+        const add = (list: QaStep[], from: StepSource): void => {
+          for (const step of list) {
+            // A step head kept exactly as base had it runs once.
+            const key = JSON.stringify(step)
+            if (seen.has(key)) continue
+            seen.add(key)
+            sourced.push({ step, from })
+          }
         }
-      }
-      for (const from of ['base', 'head'] as const) {
-        const qa = await readQaConfig(from === 'base' ? ctx.baseDir : ctx.headDir)
-        if (!qa.ok) return result('unknown', `${qa.reason} (${from})`, { ...none, outcome: 'bad-qa-config' })
-        add(qa.config.steps ?? [], from)
-      }
-      if (options.steps !== undefined) {
-        const parsed = QaStepSchema.array().max(STEPS_LIMIT).safeParse(options.steps)
-        if (!parsed.success) {
-          return result('unknown', 'the supplied steps do not match the expected shape', { ...none, outcome: 'bad-steps' })
+        for (const from of ['base', 'head'] as const) {
+          const qa = await readQaConfig(from === 'base' ? ctx.baseDir : ctx.headDir)
+          if (!qa.ok) return result('unknown', `${qa.reason} (${from})`, { ...none, outcome: 'bad-qa-config' })
+          add(qa.config.steps ?? [], from)
         }
-        add(parsed.data, 'caller')
-      }
-      const steps = sourced.map((s) => s.step)
-      if (steps.length === 0) {
-        return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
-      }
+        if (options.steps !== undefined) {
+          const parsed = QaStepSchema.array().max(STEPS_LIMIT).safeParse(options.steps)
+          if (!parsed.success) {
+            return result('unknown', 'the supplied steps do not match the expected shape', { ...none, outcome: 'bad-steps' })
+          }
+          add(parsed.data, 'caller')
+        }
+        const steps = sourced.map((s) => s.step)
+        if (steps.length === 0) {
+          return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
+        }
 
-      const requests = steps.map(toRequest)
-      const ran = await withSandboxedApp(
-        ctx.headDir,
-        { exec, limits, installScripts: options.installScripts },
-        async (app) => ({ responses: await sendAll(app, requests), bootMs: app.bootMs }),
-      )
-      if (!ran.ok) {
-        return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
-      }
-      const { responses, bootMs } = ran.value
-      if (responses === null) {
-        return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
-      }
-      const graded = sourced.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
-      const failed = graded.filter((step) => step.status === 'fail')
-      const noun = steps.length === 1 ? 'step' : 'steps'
-      if (failed.length === 0) {
-        return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed' })
-      }
-      return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
-        steps: graded,
-        bootMs,
-        outcome: 'failed',
-      })
+        const requests = steps.map(toRequest)
+        const ran = await withSandboxedApp(
+          ctx.headDir,
+          { exec, limits, installScripts: options.installScripts },
+          async (app) => ({ responses: await sendAll(app, requests), bootMs: app.bootMs }),
+        )
+        for (const n of ran.notes) notes.add(n)
+        if (!ran.ok) {
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+        }
+        const { responses, bootMs } = ran.value
+        if (responses === null) {
+          return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
+        }
+        const graded = sourced.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
+        const failed = graded.filter((step) => step.status === 'fail')
+        const noun = steps.length === 1 ? 'step' : 'steps'
+        if (failed.length === 0) {
+          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed' })
+        }
+        return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
+          steps: graded,
+          bootMs,
+          outcome: 'failed',
+        })
+      })()
+      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+      // without stage labels).
+      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }

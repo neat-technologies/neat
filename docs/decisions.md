@@ -6843,6 +6843,68 @@ Measured on 2026-11-30:
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
 
+## ADR-291: The gate says what it measures: dependency advisories, direct dependents, and runtime evidence as findings
+
+### Status
+
+Decided by Deniz on 2026-12-07 (relayed on #1862): he took 1(b), 2(b) and 3(b) and answered the coverage question. The contract text lands with this ADR; the code lands under the issue "Implement ADR-291 in the gate", as its own PR from main.
+
+### Contracts
+
+`no-regression-gate.md` (what each built-in condition measures, a new section), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
+
+### Context
+
+Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks, GrowthBook, Langfuse; report at `Neat-box-runbook/results/gate-five-commits.md`). The independent check concluded the output could not carry an outreach message. Two of its findings are bugs, fixed in #1860 (a changed file matched other services' files by path suffix) and in #1855's PR (blast radius passed on a change NEAT had no node for). Three are about what the conditions claim:
+
+1. **`security` claims more than it measures.** It diffs dependency advisories between the base and head lockfiles. On Novu it printed "no known vulnerability introduced" on a commit that fixes an authorization vulnerability. No dependency changed, so the condition could not have said anything else.
+2. **`blast-radius` counts changed files, not reach.** It is the number of changed files NEAT has a node for, and their services. Nothing that depends on them is counted.
+3. **Runtime evidence never reaches the gate.** `gateFromCheckouts` builds both graphs from source and passes no OBSERVED evidence. The daemons that ran beside these services held runtime edges that appear nowhere in the verdict.
+
+### Options
+
+**1. The security condition.**
+- (a) Rename the condition (`security` becomes `dependency-advisories`). This is honest, but the name is on the wire: the `@neat.is/types` gate schema, neat-action, ADR-277, stored gate runs, and the Lean model's golden table all carry `security`.
+- (b) Keep the name and make what it measures explicit in every place it is shown. The detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", and the label the CLI and the action render reads "dependency advisories".
+- (c) Add a code-level security condition. NEAT has no such check today, so this is out of reach for this ADR.
+
+**2. Blast radius.**
+- (a) Keep changed files only, and rename the detail to "changed files".
+- (b) Count changed files plus their direct dependents: files with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, one hop. The ceiling applies to that total, and the detail gives both numbers.
+- (c) A bounded transitive traversal (two or three hops) against the ceiling.
+
+**3. Runtime evidence.**
+- (a) None in the gate, as today.
+- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8; `pr-verdict.ts:464`).
+- (c) Make OBSERVED evidence a condition.
+
+### Decision
+
+Deniz (2026-12-07), verbatim:
+
+1. **Security condition:** "keep the name `security`, and everywhere it's shown, say 'dependency advisories only'." The wire name stays `security` (the `@neat.is/types` gate schema, neat-action, stored gate runs and `Golden.lean` keep it). Every place a person reads it says what it covers: the detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", the CLI prints a "dependency advisories only" label beside the name (today it prints the bare wire name, `gate-cli.ts:387`), the action's label map says the same, and `neat gate --help` (`gate-cli.ts:39`) stops saying "no known vulnerability introduced".
+2. **Blast radius:** "changed files plus one hop of EXTRACTED dependents." A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or into one of its symbols, the changed files excluded. OBSERVED edges don't count toward it. The file ceiling applies to changed files plus dependents, the service ceiling to their services, and the detail gives both numbers ("N changed, M depend on them").
+3. **Runtime evidence:** "OBSERVED edges show up as findings when a daemon is reachable. They inform the verdict but don't fail it on their own." When the ref form can reach this project's daemon (the one it already posts its run to), it asks for OBSERVED edges into the changed files and their services and adds them to `findings`. No condition reads them, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8, Deniz 2026-11-15; `pr-verdict.ts:464`). With no daemon reachable, the verdict is what it would be without them.
+4. **An unlinked workspace import:** "adds a coverage note ('N imports couldn't be linked; radius may be larger'). It doesn't make the blast radius `unknown`." When a changed service imports a workspace package NEAT didn't link, blast radius is judged on what NEAT could count, and the verdict's `coverage` carries that note. This is not the #1855 rule (a change NEAT has no node for), which stays `unknown`.
+
+### Evidence
+
+Read on `origin/main` at `cf65dd4e`:
+
+- `security` is `scanDiffGraphs` over the base and head graphs and reads "no known vulnerability introduced" whenever no dependency advisory is introduced (`packages/core/src/pr-verdict.ts:503-519`). On Novu `74271c76`, a commit fixing an authorization vulnerability with no dependency change, it printed that line (#1856).
+- `blast-radius` is `changedFiles.length` and their services against a 50-file, 10-service default (`pr-verdict.ts:380`, `:479`, `:632-633`). No dependent is counted.
+- `gateFromCheckouts` passes `observedBreaks: []` (`pr-verdict.ts:631`); the ref form already posts its run to the daemon (`gate-cli.ts:361-366`).
+- The name `security` is in `GateConditionNameSchema`, `Golden.lean` and the action's label map. The Lean gate model has statuses and no counts, so 2 changes nothing there.
+
+The dependent counts that #1856's five-commit run reported (and the ceiling headroom they suggest) were measured on Jed's PC from saved graphs and a script that aren't in the repo, so they aren't recorded here as evidence. The implementation issue measures 2's quantity exactly as defined above (EXTRACTED only, file or symbol targets) on a reproducible input, and the code PR records those numbers.
+
+### Consequences
+
+- `security` stays on the wire, and every rendering says it covers dependency advisories only.
+- Blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
+- The ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
+- A workspace import NEAT couldn't link can hide reach. The coverage note says so instead of failing closed, so a monorepo with unlinked packages still gets a verdict.
+
 ## ADR-292: A reachable fix is checked against the option guard it runs under
 
 ### Status
@@ -7046,6 +7108,55 @@ From the spike on 2026-12-06 on Docker 28.3.2 (Docker Desktop, Windows), with `n
 - Coverage is honest: a node the stub can't serve is counted as unknown in the detail and never reads as a regression. On n8n Cloud kits that mostly call HTTP and vendor APIs the stub covers most nodes. Database, mail and queue nodes stay unknown until the stub learns their protocols.
 - A run costs one image build plus one n8n boot per workflow on each side, since every `n8n execute` is a full boot. The layer cache shortens the build, not the boots.
 - `sandbox-qa.md` §1 gains one network shape. It stays internal with no route out, and no other rule moves.
+
+## ADR-296: The MCP server also speaks streamable HTTP, so an agent on any laptop reaches a NEAT that runs elsewhere
+
+### Status
+
+Proposed. The evidence below is reproduced on Jed's PC on 2026-12-06 with the scripted end-to-end check in `scripts/e2e-mcp-hosted.mjs` and the tests in `packages/mcp/test/hosted-transport.test.ts`. It is the core half of #1919 item 5. The hosted endpoint and its per-project tokens are neat-infra#349 and are not decided here.
+
+### Contracts
+
+`mcp-tools.md` ("Stdio only" becomes "Transports"), with `client-profiles.md` and `project-identity.md` unchanged: the server resolves its daemon the same way in either transport. Builds on ADR-039 (the MCP surface), ADR-073 (bearer auth), ADR-102 (one profile seam), ADR-107 (hosted wraps, never forks), ADR-260 (the session-start lead, which asked for a per-request story before any HTTP transport) and ADR-273 (resolution and the binding line).
+
+### Context
+
+#1919 item 5 asks that an agent on any laptop can reach a hosted NEAT project, either through stdio `npx @neat.is/mcp` with a hosted login or token, or through a remote HTTP transport.
+
+The stdio half already works on main and needed no change. `neat login` writes a profile (`~/.neat/profiles.json`, mode 0600) holding the hosted endpoint and its bearer; `NEAT_PROFILE=<name>` makes the MCP server use it from any directory (project-identity.md level 1), and the env pin `NEAT_CORE_URL` + `NEAT_AUTH_TOKEN` does the same without a profile. The logged-in `active` profile alone does not route, by ADR-273, so the setup line names the profile.
+
+The HTTP half did not exist: `mcp-tools.md` said "Stdio only. HTTP / SSE / WebSocket transports remain post-MVP." A remote MCP endpoint is what lets a laptop with nothing installed reach hosted NEAT, and Claude Code and Codex both connect to one natively. If neat-infra had to build that endpoint without a core transport, it would reimplement the tool surface, which is the fork ADR-107 rules out.
+
+### Decision
+
+1. **`@neat.is/mcp` serves MCP streamable HTTP when `NEAT_MCP_HTTP_PORT` is set.** The endpoint is `/mcp` on `NEAT_MCP_HTTP_HOST` (default `127.0.0.1`; a container sets `0.0.0.0`). Unset, the server runs over stdio exactly as before. Same entry point, same tool registry, same resolution of the daemon and the same binding line.
+2. **The HTTP transport never runs without a bearer.** Every request must carry `Authorization: Bearer <NEAT_MCP_HTTP_TOKEN>`, compared in constant time; anything else gets `401` with a `WWW-Authenticate: Bearer` challenge. With `NEAT_MCP_HTTP_PORT` set and no token, the server refuses to start and says why.
+3. **The inbound token stops at the MCP server.** It is checked and dropped: never forwarded to the daemon, never logged, never written anywhere, and so never in the graph. The server reaches its daemon with its own resolved bearer (the profile's or `NEAT_AUTH_TOKEN`), the same way the stdio server does. The endpoint token and the daemon token are separate secrets.
+4. **One MCP session is one server.** A session opens on an `initialize` request, gets a fresh `McpServer` with its own session-start lead (ADR-260's per-request story), and closes on `DELETE`, on server shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream; any of those stops its incidents poll. The idle close is what reclaims most sessions, because an SDK client's `close()` sends no `DELETE` and a killed client can't. An `initialize` the transport refuses (a wrong `Accept`, say) gets no session, and the server built for it is stopped at once. Open sessions, counting ones still being built, are capped (`NEAT_MCP_HTTP_MAX_SESSIONS`, default 64); past the cap a new session gets `503`.
+5. **The extend tools are off by default over HTTP, and `check_conditions` writes nothing there.** They write the project's files on the server's disk, which over HTTP is not the caller's machine (client-profiles.md §5 keeps them local-only). The extend tools ride only when `NEAT_MCP_TOOLS` names them. `check_conditions` stays on, but over HTTP it ignores `dir` and returns the file's contents, as it does when no `dir` is given, for the agent to commit in its own working tree.
+6. **Setup is one line per agent.** Documented in `packages/mcp/README.md`: for stdio, `claude mcp add neat -e NEAT_PROFILE=hosted -- npx -y @neat.is/mcp` (and the Codex equivalent); for HTTP, `claude mcp add --transport http neat <url>/mcp --header "Authorization: Bearer <token>"` (and the Codex equivalent).
+
+### Evidence
+
+- `node scripts/e2e-mcp-hosted.mjs` on 2026-12-06 starts a real neat-core daemon (`packages/core/dist/server.cjs`) over the repo's demo with `NEAT_AUTH_TOKEN` set, then: the daemon refuses an unauthenticated `GET /graph` (401); `neat login --endpoint <url> --token-stdin` exits 0; the stdio server with `NEAT_PROFILE=hosted`, started from a directory with no NEAT project, answers `get_dependencies` for `service:service-a` and `ask`, and the binding line names the daemon's URL; the HTTP server refuses an `initialize` with no bearer (401), lists 26 tools without `neat_apply_extension`, and answers `get_dependencies` with text identical to the stdio answer; neither token appears in any process's output or in the daemon's snapshot. 11 of 11 steps pass.
+- Sinan's PC's review (2026-12-07) reproduced two gaps: closed SDK clients held their sessions until restart, so the cap locked the endpoint and each dead session kept polling the daemon, and `check_conditions` with `dir` wrote `.neat/conditions.json` on the server's disk. `hosted-transport.test.ts` now drives `startHttpTransport` with a real `McpServer` per session: a client that closes without `DELETE` frees the cap after the idle timeout and its session is stopped, and a refused `initialize` leaves nothing running and takes no slot. `check-conditions-tool.test.ts` checks that a remote call with `dir` writes nothing and returns the contents.
+- `packages/mcp/test/hosted-transport.test.ts` (12 tests, against a stand-in daemon that records every `Authorization` header it gets): the profile and env-pin routes send the daemon bearer; a refused token is not echoed; over HTTP every daemon request carries the daemon bearer and none carries the endpoint token; two sessions run side by side; no bearer, a wrong bearer, a non-initialize request without a session (400) and an unknown session (404) are refused; the settings parser refuses a missing token and a bad port.
+
+### Consequences
+
+- neat-infra can run `@neat.is/mcp` in HTTP mode in front of a tenant daemon and put its own routing in front of it, with no second implementation of the tools.
+- A self-hoster can expose their own daemon to agents elsewhere the same way.
+- One token per server. If hosted wants several live tokens per project (rotation, one per teammate), that is either a gateway in front or a later change here; it is an open question for neat-infra#349, not assumed.
+- TLS is the deployment's job (Cloud Run, a reverse proxy). The server speaks plain HTTP on the address it binds, which is loopback unless told otherwise.
+- The endpoint token is not scoped to a project. A caller's `project` argument passes through, so a token holder reaches every project the server's daemon bearer reaches. With one daemon per tenant project that can't cross tenants; a multi-project self-host or a shared daemon should not assume per-project isolation from this token.
+
+### Open questions for neat-infra#349
+
+1. Does hosted run this transport in front of each tenant daemon, or build a gateway that validates its own per-project tokens and forwards to it?
+2. Is the per-project MCP token the same secret as the tenant daemon's `NEAT_AUTH_TOKEN`, or separate (this ADR keeps them separate)?
+3. What URL does a project's MCP endpoint live at, so the setup line can be printed by `neat login` or the dashboard?
+4. Does `neat login --browser` keep writing a profile named `hosted`, so `NEAT_PROFILE=hosted` stays the stdio setup line?
+
 
 ## ADR-298: Proofs are a library called inside features, not a verb
 

@@ -108,84 +108,92 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     required: true,
     section: 'sandbox',
     async run(ctx) {
-      const calls = routeCalls(ctx.headGraph, options.methods)
-      const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
-      if (calls.length === 0) {
-        // Nothing to call is not a failure: a library has no server. The contract has no
-        // "not applicable" status yet, so this is a pass that says so in its detail.
-        return result('pass', 'none extracted, not applicable', { ...none, outcome: 'no-routes' })
-      }
-      const appOptions = { exec, limits, installScripts: options.installScripts }
-      const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
-      const isError = (status: number | null): boolean => status === null || status >= 500
+      const notes = new Set<string>()
+      const out = await (async (): Promise<GateProviderResult> => {
+        const calls = routeCalls(ctx.headGraph, options.methods)
+        const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
+        if (calls.length === 0) {
+          // Nothing to call is not a failure: a library has no server. The contract has no
+          // "not applicable" status yet, so this is a pass that says so in its detail.
+          return result('pass', 'none extracted, not applicable', { ...none, outcome: 'no-routes' })
+        }
+        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+        const isError = (status: number | null): boolean => status === null || status >= 500
 
-      const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
-        statuses: await app.call(wire(calls)),
-        bootMs: app.bootMs,
-      }))
-      if (!ran.ok) {
-        return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
-      }
-      const { statuses, bootMs } = ran.value
-      if (statuses === null) {
-        return result('unknown', 'the app booted, but the route calls could not be made', {
-          ...none,
-          bootMs,
-          outcome: 'calls-failed',
-        })
-      }
-      const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs }
-      const noun = calls.length === 1 ? 'route' : 'routes'
-      const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
-      if (onHead.length === 0) {
-        return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'passed',
-        })
-      }
+        const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
+          statuses: await app.call(wire(calls)),
+          bootMs: app.bootMs,
+        }))
+        for (const n of ran.notes) notes.add(n)
+        if (!ran.ok) {
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+        }
+        const { statuses, bootMs } = ran.value
+        if (statuses === null) {
+          return result('unknown', 'the app booted, but the route calls could not be made', {
+            ...none,
+            bootMs,
+            outcome: 'calls-failed',
+          })
+        }
+        const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs }
+        const noun = calls.length === 1 ? 'route' : 'routes'
+        const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+        if (onHead.length === 0) {
+          return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'passed',
+          })
+        }
 
-      // Something errors on head. Ask base the same calls to see which of them are new.
-      const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => app.call(wire(onHead.map((r) => r.call))))
-      if (!base.ok) {
-        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'base-not-bootable',
-          baseFailure: base.failure,
-        })
-      }
-      const baseStatuses = base.value
-      if (baseStatuses === null) {
-        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'base-calls-failed',
-        })
-      }
-      const compared = onHead.map(({ call, status }, i) => ({
-        method: call.method,
-        pathTemplate: call.pathTemplate,
-        status,
-        baseStatus: baseStatuses[i] ?? null,
-        standIn: call.standIn,
-      }))
-      const errored = compared.filter((r) => !isError(r.baseStatus))
-      const alreadyErroring = compared.length - errored.length
-      const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
-      if (errored.length === 0) {
-        return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+        // Something errors on head. Ask base the same calls to see which of them are new.
+        const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => app.call(wire(onHead.map((r) => r.call))))
+        for (const n of base.notes) notes.add(n)
+        if (!base.ok) {
+          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'base-not-bootable',
+            baseFailure: base.failure,
+          })
+        }
+        const baseStatuses = base.value
+        if (baseStatuses === null) {
+          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'base-calls-failed',
+          })
+        }
+        const compared = onHead.map(({ call, status }, i) => ({
+          method: call.method,
+          pathTemplate: call.pathTemplate,
+          status,
+          baseStatus: baseStatuses[i] ?? null,
+          standIn: call.standIn,
+        }))
+        const errored = compared.filter((r) => !isError(r.baseStatus))
+        const alreadyErroring = compared.length - errored.length
+        const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
+        if (errored.length === 0) {
+          return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+            ...evidence,
+            outcome: 'passed',
+          })
+        }
+        return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`, {
           ...evidence,
-          outcome: 'passed',
+          outcome: 'failed',
         })
-      }
-      return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`, {
-        ...evidence,
-        outcome: 'failed',
-      })
+      })()
+      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+      // without stage labels).
+      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }

@@ -54,7 +54,7 @@ import {
   compatPairs,
   deprecatedApis,
 } from './compat.js'
-import { confidenceForEdge } from './traverse.js'
+import { confidenceForEdge, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 
@@ -426,10 +426,17 @@ function detectCompatDivergences(
 ): Divergence[] {
   const out: Divergence[] = []
   const deps = svc.dependencies ?? {}
+  // One divergence per (rule, target), however many of the service's edges reach it.
+  const seen = new Set<string>()
+  const once = (key: string): boolean => {
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }
 
-  for (const edgeId of graph.outboundEdges(svcId)) {
+  // The service's own edges and its files' (§5l): a database edge is usually file-first.
+  for (const edgeId of serviceConnectsToEdges(graph, svcId)) {
     const edge = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (edge.type !== EdgeType.CONNECTS_TO) continue
     if (edge.provenance !== Provenance.OBSERVED) continue
     const target = graph.getNodeAttributes(edge.target) as GraphNode
     if (target.type !== NodeType.DatabaseNode) continue
@@ -446,7 +453,7 @@ function detectCompatDivergences(
         target.engine,
         target.engineVersion,
       )
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`version-mismatch:${pair.driver}:${edge.target}`)) {
         out.push({
           type: 'version-mismatch',
           source: svcId,
@@ -471,7 +478,7 @@ function detectCompatDivergences(
       const declared = deps[rule.package]
       if (!declared) continue
       const result = checkDeprecatedApi(rule, declared)
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`compat-violation:${rule.package}:${edge.target}`)) {
         const ruleRef: CompatRuleRef = {
           kind: rule.kind ?? 'deprecated-api',
           reason: result.reason,

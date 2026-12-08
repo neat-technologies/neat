@@ -26,7 +26,7 @@ On main, a named project's snapshot is `<name>.json` in the same `neat-out/` dir
 
 `SCHEMA_VERSION = 11` today. Migration chain:
 
-On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`). It is now 13: v12 → v13 adds `WorkflowNode` and the `workflow-step` symbol kind (ADR-293), also a version-only bump (`migrateV12ToV13`).
 
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
@@ -59,6 +59,10 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 - **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
 
 Nothing else reads `graph.json` per Rule 6.
+
+## The agent-session file (ADR-287)
+
+The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent-sessions.md) §6). `saveGraphToDisk` splits it off (`splitAgentSessionLayer`) and writes it to its own file beside the snapshot, `<snapshot>.agent-sessions.json` (`graph.agent-sessions.json` for the default project), atomically and with owner-only permissions. A graph that never held the layer leaves an existing file alone, so a fresh extract or a CLI run does not wipe it. `loadGraphFromDisk` reads it back only when the caller passes `agentSessions: true`, which the daemon does only with recording on; it takes back only AgentSessionNodes and their TOUCHED edges, and an edge whose file is no longer in the graph is dropped. Like `env-hash.key`, it is not a sidecar and nothing syncs it. A `graph.json` written before the split has its session nodes dropped on load and is saved back without them. Not a shape change; `SCHEMA_VERSION` is unchanged.
 
 ## Append-only ndjson sidecars
 
