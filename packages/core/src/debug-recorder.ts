@@ -1,8 +1,8 @@
 // The daemon side of debug mode (#878, debug-mode.ts). While the switch is on,
 // each REST query the daemon answers becomes one row in the debug log: the
 // route, who asked (the `x-neat-client` header the MCP server and the CLI send),
-// the status, how long it took, and a few counts read from the answer — the
-// blast radius size, and how many items each top-level list held — so an empty
+// the status, how long it took, and a few counts read from the answer (the
+// blast radius size, and how many items each top-level list held), so an empty
 // or failed answer shows up without the answer itself being stored.
 //
 // Off is the default, and off costs one cached flag check per response. The

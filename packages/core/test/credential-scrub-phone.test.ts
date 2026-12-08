@@ -201,6 +201,9 @@ describe('redactPhoneNumbers: things that are not phone numbers', () => {
     ['known miss: after a zip code', 'San Francisco, CA 94105 415-555-0123'],
     ['known miss: after a single digit', '2 415-555-0123'],
     ['an IBAN stays', 'DE89 3704 0044 0532 0130 00'],
+    // Pinned as it behaves: a 00-led run reads as an exit code, which needs 9 digits,
+    // so an 8-digit id with letters glued on is left alone.
+    ['00-led id with letters glued on', '0012-3456ab'],
   ]
   for (const [name, input] of cases) {
     it(name, () => {
