@@ -11,7 +11,8 @@
 // shared seam, records the attempt, and returns the write's record. Marking the graph
 // is the plane's job (`markConnectorWrite` in connectors/index.ts), since a provider
 // module has no mutation authority (connectors.md section 4a, ADR-030). The HubSpot
-// gate refuses every write until the n8n sandbox replay exists (gate.ts).
+// gate's `tests` comes only from the n8n sandbox replay (replay.ts, ADR-303); with no
+// replay, or with the other three CRM conditions still unruled, the write is refused.
 
 import type { ResolveConnectorTarget } from '../index.js'
 import { bearerAuthHeader } from '../junction.js'
@@ -19,6 +20,7 @@ import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../typ
 import { runGatedConnectorWrite, type ConnectorWriteRecorder, type ConnectorWriteRequest, type ConnectorWriteResult } from '../write.js'
 import { readHubspotPortal } from './client.js'
 import { createHubspotWriteGate } from './gate.js'
+import type { HubspotReplayDeps } from './replay.js'
 import { mapHubspotPortalToSignals } from './map.js'
 import { createHubspotResolveTarget } from './resolve.js'
 import {
@@ -32,6 +34,7 @@ import { createHubspotWriter } from './write.js'
 export * from './client.js'
 export * from './gate.js'
 export * from './map.js'
+export * from './replay.js'
 export * from './resolve.js'
 export * from './scrub.js'
 export * from './types.js'
@@ -80,19 +83,22 @@ export interface RunHubspotWriteInput {
   apiUrl?: string
   recorder: ConnectorWriteRecorder
   fetchImpl?: typeof fetch
+  // The n8n sandbox replay for `tests` (ADR-303). Without it, `tests` is unknown.
+  replay?: HubspotReplayDeps
 }
 
 /**
  * Propose one HubSpot write through the HubSpot gate and, only if it passes, send it.
- * The gate isn't a parameter: a HubSpot write is judged by the HubSpot gate, which
- * refuses every write until the n8n sandbox replay exists. The caller hands the
- * returned record to `markConnectorWrite` to mark the graph.
+ * The gate isn't a parameter: a HubSpot write is judged by the HubSpot gate, whose
+ * `tests` comes only from the n8n sandbox replay, and whose other CRM conditions aren't
+ * ruled yet, so on main every write is refused. The caller hands the returned record
+ * to `markConnectorWrite` to mark the graph.
  */
 export function runHubspotWrite(input: RunHubspotWriteInput): Promise<ConnectorWriteResult> {
   const apiUrl = input.apiUrl ?? DEFAULT_HUBSPOT_API_URL
   return runGatedConnectorWrite({
     request: input.request,
-    gate: createHubspotWriteGate(),
+    gate: createHubspotWriteGate(input.replay ? { replay: input.replay } : {}),
     writer: createHubspotWriter({ apiUrl }),
     authHeaders: bearerAuthHeader(input.token),
     accountKey: input.portalId,
