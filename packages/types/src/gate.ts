@@ -5,7 +5,9 @@
 // identifiers and loci only, never messages or snippets.
 //
 // Observed-break findings are a Sniper target but NOT a gate condition, so they ride the
-// findings list and never affect `passed`.
+// findings list and never affect `passed`. Observed-edge findings (ADR-291) are runtime
+// evidence a reachable daemon holds about the changed files and their services; they
+// inform the verdict and never affect `passed` either.
 
 import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
@@ -28,7 +30,7 @@ export const GateConditionSchema = z.object({
 })
 export type GateCondition = z.infer<typeof GateConditionSchema>
 
-export const GateFindingKindSchema = z.enum(['vulnerability', 'divergence', 'observed-break'])
+export const GateFindingKindSchema = z.enum(['vulnerability', 'divergence', 'observed-break', 'observed-edge'])
 export type GateFindingKind = z.infer<typeof GateFindingKindSchema>
 
 export const GateFindingLocusSchema = z.object({
@@ -45,7 +47,8 @@ export const GateFindingSchema = z.object({
   findingId: z.string().regex(/^[0-9a-f]{64}$/),
   kind: GateFindingKindSchema,
   // A node id in the head graph: the side to edit (divergence), the importing service or
-  // file (vulnerability), or the broken node (observed-break).
+  // file (vulnerability), the broken node (observed-break), or the changed file or
+  // service an OBSERVED edge reaches (observed-edge).
   affectedNode: z.string(),
   // The code locus on the head tree, or null when none is known (never guessed).
   locus: GateFindingLocusSchema.nullable(),

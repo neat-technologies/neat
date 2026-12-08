@@ -204,6 +204,6 @@ While debug mode is on (`neat debug on`, [`cli-surface.md`](./cli-surface.md) §
 
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
 
-On main, `/snapshot` merges the incoming snapshot into the live graph through `mergeSnapshot` (packages/core/src/api.ts:1382), and the other write routes write ledgers, files or scratch graphs.
+On main, `/snapshot` replaces the project's static layer with the incoming snapshot through `replaceStaticLayer` (ADR-300, [`sync.md`](./sync.md) §1), and the other write routes write ledgers, files or scratch graphs.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

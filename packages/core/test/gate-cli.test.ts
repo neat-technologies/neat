@@ -266,6 +266,27 @@ describe('runGateCommand, the ref form', () => {
     expect(out.join('')).toMatch(/did not pass: 1 condition/)
   })
 
+  // ADR-291: the wire name stays `security`; the human summary says what it measures,
+  // and the ref form hands the gate the daemon lookup for runtime findings.
+  it('labels security as dependency advisories only and passes the daemon lookup through', async () => {
+    const out: string[] = []
+    let lookup: ((ids: string[]) => Promise<unknown>) | undefined
+    const code = await runGateCommand(['--base', 'main'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: () => undefined,
+      observed: async (ids) => ids.map((id) => ({ id: `e:${id}`, node: id })),
+      gate: async (input) => {
+        lookup = input.observedInto
+        return { conditions: [{ name: 'security', status: 'pass', detail: 'd' }], findings: [], passed: true }
+      },
+    })
+    expect(code).toBe(0)
+    expect(out.join('')).toContain('security (dependency advisories only)')
+    expect(await lookup!(['file:app:a.ts'])).toEqual([{ id: 'e:file:app:a.ts', node: 'file:app:a.ts' }])
+  })
+
   it('fails closed (exit 1) when the verdict cannot be built', async () => {
     const err: string[] = []
     const code = await runGateCommand(['--base', 'main'], {

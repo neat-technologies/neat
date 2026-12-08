@@ -4,7 +4,7 @@ description: `neat sync` is the third top-level verb. Re-runs the orchestrator s
 governs:
   - "packages/core/src/cli.ts"
   - "packages/core/src/orchestrator.ts"
-adr: [ADR-074, ADR-073, ADR-046, ADR-048, ADR-049]
+adr: [ADR-074, ADR-073, ADR-046, ADR-048, ADR-049, ADR-300]
 enforcement: [lint, review]
 ---
 
@@ -21,7 +21,13 @@ Five sections, one rule each.
 1. **Discovery + extraction** (per [`static-extraction.md`](./static-extraction.md)). Walks the registered project root, rebuilds the static slice of the graph.
 2. **SDK install apply** (per [`sdk-install.md`](./sdk-install.md) and [`framework-installers.md`](./framework-installers.md)). Picks up any new services introduced since the last run; idempotent on packages already instrumented.
 3. **Daemon notify**. Signals the running daemon (per [`daemon.md`](./daemon.md)) to reload the project's graph from the freshly written snapshot.
-   On main, `runSync` pushes the snapshot to the daemon's `POST /snapshot`, which merges it into the live graph (packages/core/src/cli-verbs.ts:268).
+   On main, `runSync` pushes the snapshot to the daemon's `POST /snapshot`.
+   The push **replaces the project's static layer** (ADR-300, `replaceStaticLayer` in `ingest.ts`). It doesn't merge into it:
+   - The static layer is the EXTRACTED edges and the nodes extraction mints. What the snapshot holds is written as it says, so a changed manifest's new pin lands. What it no longer holds is retired.
+   - OBSERVED, INFERRED, STALE and FRONTIER edges are never touched, and a node any edge still holds stays.
+   - A restated node keeps the fields the snapshot doesn't carry, such as what runtime wrote on it. `columns` and `flags` keep their OBSERVED side and take the snapshot's declared side.
+   - Only the project's own declarations (`declaredBy`, ADR-233) are retired. Anything another source also declares stays without this one.
+   - Validation stays all or nothing (#693). The response adds `nodesUpdated`, `edgesUpdated`, `nodesRemoved` and `edgesRemoved`.
 
 The verb is **distinct from `neat <path>`**: its consent shape is "the project has moved, catch up the graph," not the first-run "make this work end-to-end." It shares primitives with the orchestrator but not the first-run-only steps named in §2.
 
@@ -43,7 +49,7 @@ On main, the daemon is resolved through `resolveClientTarget` (packages/core/src
 - `neat sync` writes the new snapshot to `<projectDir>/neat-out/graph.json` (per [`persistence.md`](./persistence.md)).
   On main, the snapshot goes to the project's own snapshot path from `pathsForProject` (`graph.json` for `default`, `<project>.json` otherwise; packages/core/src/projects.ts:34).
 - Signals the daemon to reload via the existing project-reload path (the same path `neat watch` uses on snapshot rewrites).
-  On main, see the `POST /snapshot` push under §1; a merge the daemon rejects is a warning with exit `2` (packages/core/src/cli-verbs.ts:280).
+  On main, see the `POST /snapshot` push under §1; a push the daemon rejects is a warning with exit `2` (packages/core/src/cli-verbs.ts:280).
 - Exit code `0` on clean reload.
 
 **Daemon down** (no response, or the response is non-200):
