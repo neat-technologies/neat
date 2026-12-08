@@ -29,6 +29,7 @@ import type {
   TransitiveDependenciesResult,
 } from '@neat.is/types'
 import { Provenance } from '@neat.is/types'
+import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
 import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase } from './incidents-render.js'
 
@@ -990,23 +991,97 @@ export async function resolveRemoteProjectName(
 export const PUSH_ATTEMPTS = 5
 const PUSH_MAX_WAIT_MS = 15_000
 
+// A push the daemon refused as too large (413), with the sizes that were sent so
+// the CLI can say how big the snapshot was rather than echo a status line.
+export class SnapshotTooLargeError extends HttpError {
+  constructor(
+    base: HttpError,
+    // Bytes of JSON in the snapshot.
+    public readonly jsonBytes: number,
+    // Bytes of the request that drew the 413 (the gzipped body, or the JSON
+    // itself when the push had fallen back to sending it plain).
+    public readonly sentBytes: number,
+    public readonly gzipped: boolean,
+  ) {
+    super(base.status, base.message, base.responseBody, base.retryAfterSeconds)
+    this.name = 'SnapshotTooLargeError'
+  }
+}
+
+// A daemon from before #1963 has no idea what `Content-Encoding: gzip` means: it
+// reads the compressed bytes as UTF-8 text for its JSON parser, so it answers
+// 400 FST_ERR_CTP_INVALID_CONTENT_LENGTH (the decoded text no longer matches the
+// byte count) or FST_ERR_CTP_INVALID_JSON_BODY. A daemon that knows the header
+// but not the encoding answers 415. Either way the push goes again as plain
+// JSON, which is what that daemon has always taken. Any other 400 (a schema the
+// daemon can't migrate, a node that fails validation) is about the snapshot,
+// not the encoding, and is not retried.
+const ENCODING_REFUSED_CODES = ['FST_ERR_CTP_INVALID_CONTENT_LENGTH', 'FST_ERR_CTP_INVALID_JSON_BODY']
+function encodingRefused(err: HttpError): boolean {
+  if (err.status === 415) return true
+  return err.status === 400 && ENCODING_REFUSED_CODES.some((code) => err.responseBody.includes(code))
+}
+
+async function postSnapshotBody(
+  input: PushSnapshotInput,
+  body: Buffer,
+  gzipped: boolean,
+  fetchImpl: typeof fetch,
+): Promise<PushSnapshotResult> {
+  const root = input.baseUrl.replace(/\/$/, '')
+  const path = `/projects/${encodeURIComponent(input.project)}/snapshot`
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'x-neat-client': 'cli',
+    ...(gzipped ? { 'content-encoding': 'gzip' } : {}),
+    ...(input.token && input.token.length > 0 ? { authorization: `Bearer ${input.token}` } : {}),
+  }
+  let res: Response
+  try {
+    res = await fetchImpl(`${root}${path}`, { method: 'POST', headers, body })
+  } catch (err) {
+    throw new TransportError(`cannot reach neat-core at ${root}: ${(err as Error).message}`)
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    const retryAfter = Number(res.headers?.get?.('retry-after') ?? NaN)
+    throw new HttpError(
+      res.status,
+      `${res.status} ${res.statusText} on POST ${path}: ${text}`,
+      text,
+      Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter : undefined,
+    )
+  }
+  return (await res.json()) as PushSnapshotResult
+}
+
+// The push is gzipped (#1963): a snapshot's JSON compresses about sixteenfold, so
+// a repo that would overrun the daemon's limit, or Cloud Run's 32 MiB request
+// cap, as plain JSON travels in a few MiB. If the daemon turns the encoding down
+// (an older daemon; see encodingRefused) the push falls back to plain JSON for
+// the rest of this call. A 413 surfaces as SnapshotTooLargeError carrying sizes.
 export async function pushSnapshotToRemote(
   input: PushSnapshotInput,
   deps: { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<PushSnapshotResult> {
-  const client = createSnapshotPushClient(input.baseUrl, input.token, deps.fetchImpl)
-  if (typeof client.post !== 'function') {
-    throw new Error('HttpClient does not support POST — required for snapshot push')
-  }
+  const fetchImpl = deps.fetchImpl ?? fetch
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const json = Buffer.from(JSON.stringify({ snapshot: input.snapshot }), 'utf8')
+  const compressed = gzipSync(json)
+  let gzipped = true
   for (let attempt = 1; ; attempt++) {
+    const body = gzipped ? compressed : json
     try {
-      return await client.post<PushSnapshotResult>(
-        `/projects/${encodeURIComponent(input.project)}/snapshot`,
-        { snapshot: input.snapshot },
-      )
+      return await postSnapshotBody(input, body, gzipped, fetchImpl)
     } catch (err) {
-      if (!(err instanceof HttpError) || err.status !== 503 || attempt >= PUSH_ATTEMPTS) throw err
+      if (!(err instanceof HttpError)) throw err
+      if (gzipped && encodingRefused(err)) {
+        gzipped = false
+        attempt-- // the fallback is not a retry of the same request
+        continue
+      }
+      if (err.status === 413) throw new SnapshotTooLargeError(err, json.length, body.length, gzipped)
+      if (err.status !== 503 || attempt >= PUSH_ATTEMPTS) throw err
       const asked = err.retryAfterSeconds !== undefined ? err.retryAfterSeconds * 1000 : 1000 * 2 ** (attempt - 1)
       await sleep(Math.min(asked, PUSH_MAX_WAIT_MS))
     }
