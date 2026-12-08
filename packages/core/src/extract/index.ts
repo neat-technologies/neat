@@ -40,6 +40,7 @@ import { addGrpcMethods } from './proto.js'
 import { addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
+import { addCsharpCallEdges } from './csharp-calls.js'
 import { addTableEdges } from './table-edges.js'
 import { addInfra } from './infra/index.js'
 import { addDockerfileRuntimes } from './infra/dockerfile.js'
@@ -276,6 +277,8 @@ async function runCountedExtractionPass(
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
   // RouteNode it names.
   const javaCallPhase = securityOnly ? SKIPPED : await addJavaCallEdges(graph, services)
+  // C# HttpClient outbound calls, same file→service / file→route CALLS shape.
+  const csharpCallPhase = securityOnly ? SKIPPED : await addCsharpCallEdges(graph, services)
   // Foreign-key table→table edges (ADR-161). Runs after addCallEdges so the
   // column/table read has already minted both endpoints' `infra:sql-table:<name>`
   // InfraNodes; it mints the `child ──REFERENCES──▶ parent` edges the data-axis
@@ -415,6 +418,7 @@ async function runCountedExtractionPass(
       grpcPhase.nodesAdded +
       phase4.nodesAdded +
       javaCallPhase.nodesAdded +
+      csharpCallPhase.nodesAdded +
       tableEdges.nodesAdded +
       phase5.nodesAdded +
       zodPhase.nodesAdded +
@@ -440,6 +444,7 @@ async function runCountedExtractionPass(
       grpcPhase.edgesAdded +
       phase4.edgesAdded +
       javaCallPhase.edgesAdded +
+      csharpCallPhase.edgesAdded +
       tableEdges.edgesAdded +
       phase5.edgesAdded +
       zodPhase.edgesAdded +
