@@ -92,6 +92,10 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
     case 'n8n':
       // The pasted API key, sent only as X-N8N-API-KEY (ADR-299).
       return { apiKey: cred.accessToken }
+    case 'cloudflare':
+      // The Cloudflare connector reads its bearer as `apiToken` (registry.ts). A hosted grant delivers a
+      // short-lived OAuth access token, sent the same way an API token is.
+      return { apiToken: cred.accessToken }
     case 'gcp':
       // One Google grant serves the GCP-scoped connectors, and they all read the same `{ projectId,
       // accessToken }` off the credential; the picked GCP project id rides in `projectRef`. Without it there
@@ -125,6 +129,14 @@ function hostedOptions(
       // project's own service, the origin of the observed edge. If the app connects to a custom host, the
       // edge simply doesn't resolve — an honest miss, exactly as the local profile's would be.
       return { apiProjectRef: ref, nodeRef: `${ref}.supabase.co`, serviceName }
+    }
+    case 'cloudflare': {
+      // A Cloudflare connection is bound to one account: the picked account id rides in `projectRef`, and it
+      // is the connector's one required option. Which Worker maps to which file comes from the graph's own
+      // platform tag (ADR-133), so there is nothing else for a tenant to set up.
+      const accountId = summary.projectRef
+      if (!accountId) return null
+      return { accountId }
     }
     case 'railway': {
       // Railway's pull target is an (environmentId, serviceId) pair, not a single ref — the picker packs both
