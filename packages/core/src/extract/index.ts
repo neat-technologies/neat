@@ -37,6 +37,7 @@ import { addJavaRoutes } from './java-routes.js'
 import { addTornadoRoutes } from './tornado-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
+import { addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
 import { addTableEdges } from './table-edges.js'
@@ -264,6 +265,12 @@ async function runCountedExtractionPass(
   // phase — it reads the proto contract surface, not JS/TS call sites — and mints
   // the same method nodes an OBSERVED gRPC span lands on, so declared and observed
   // methods fuse.
+  // n8n workflow exports (ADR-293): workflows, their steps and the CALLS between
+  // them. After routes and before calls, so later pieces' webhook routes exist
+  // when the cross-service matcher runs.
+  const n8nPhase = securityOnly
+    ? { ...SKIPPED, workflows: 0, rootOwned: false }
+    : await addN8nWorkflows(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
   const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
@@ -315,8 +322,9 @@ async function runCountedExtractionPass(
   // loaded snapshot describes, and sweeping against it would empty the graph's
   // whole EXTRACTED layer.
   declaring.finish()
+  // A scan root that owns n8n workflows (no manifest anywhere) has source too.
   const ghostsRetired =
-    services.length === 0
+    services.length === 0 && !n8nPhase.rootOwned
       ? 0
       : retireExtractedEdgesByMissingFile(
           liveGraph,
@@ -403,6 +411,7 @@ async function runCountedExtractionPass(
       javaRoutePhase.nodesAdded +
       tornadoRoutePhase.nodesAdded +
       gatewayPhase.nodesAdded +
+      n8nPhase.nodesAdded +
       grpcPhase.nodesAdded +
       phase4.nodesAdded +
       javaCallPhase.nodesAdded +
@@ -427,6 +436,7 @@ async function runCountedExtractionPass(
       javaRoutePhase.edgesAdded +
       tornadoRoutePhase.edgesAdded +
       gatewayPhase.edgesAdded +
+      n8nPhase.edgesAdded +
       grpcPhase.edgesAdded +
       phase4.edgesAdded +
       javaCallPhase.edgesAdded +
