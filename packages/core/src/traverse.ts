@@ -255,6 +255,28 @@ function cleanlinessWeight(spanCount: number | undefined, errorCount: number | u
   return 1 - rate * 1.4
 }
 
+/**
+ * Every `CONNECTS_TO` edge id out of a service and out of each FileNode the service
+ * `CONTAINS`. A database edge is usually file-first (ADR-089), so the compat walks read
+ * both (divergence-query.md §5l, #1935).
+ */
+export function serviceConnectsToEdges(graph: NeatGraph, svcId: string): string[] {
+  const out: string[] = []
+  const take = (nodeId: string): void => {
+    for (const id of graph.outboundEdges(nodeId)) {
+      if ((graph.getEdgeAttributes(id) as GraphEdge).type === EdgeType.CONNECTS_TO) out.push(id)
+    }
+  }
+  take(svcId)
+  for (const id of graph.outboundEdges(svcId)) {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    if (e.type !== EdgeType.CONTAINS) continue
+    const child = graph.getNodeAttributes(e.target) as GraphNode
+    if (child.type === NodeType.FileNode) take(e.target)
+  }
+  return out
+}
+
 export function confidenceForEdge(edge: GraphEdge, now = Date.now()): number {
   const ceiling = PROVENANCE_CEILING[edge.provenance] ?? 0.5
 

@@ -58,65 +58,73 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
     required: true,
     section: 'sandbox',
     async run(ctx) {
-      const none = { replayed: 0, changed: [] }
-      const requests: AppRequest[] = []
-      const seen = new Set<string>()
-      for (const side of ['base', 'head'] as const) {
-        const traffic = await readTraffic(side === 'base' ? ctx.baseDir : ctx.headDir)
-        if (!traffic.ok) return result('unknown', `${traffic.reason} (${side})`, { ...none, outcome: 'bad-traffic' })
-        for (const recorded of traffic.requests) {
-          const request = toRequest(recorded)
-          // A request head kept exactly as base had it is sent once.
-          const key = JSON.stringify(request)
-          if (seen.has(key)) continue
-          seen.add(key)
-          requests.push(request)
+      const notes = new Set<string>()
+      const out = await (async (): Promise<GateProviderResult> => {
+        const none = { replayed: 0, changed: [] }
+        const requests: AppRequest[] = []
+        const seen = new Set<string>()
+        for (const side of ['base', 'head'] as const) {
+          const traffic = await readTraffic(side === 'base' ? ctx.baseDir : ctx.headDir)
+          if (!traffic.ok) return result('unknown', `${traffic.reason} (${side})`, { ...none, outcome: 'bad-traffic' })
+          for (const recorded of traffic.requests) {
+            const request = toRequest(recorded)
+            // A request head kept exactly as base had it is sent once.
+            const key = JSON.stringify(request)
+            if (seen.has(key)) continue
+            seen.add(key)
+            requests.push(request)
+          }
         }
-      }
-      if (requests.length === 0) {
-        return result('unknown', 'no recorded traffic, so there was nothing to replay', { ...none, outcome: 'no-traffic' })
-      }
+        if (requests.length === 0) {
+          return result('unknown', 'no recorded traffic, so there was nothing to replay', { ...none, outcome: 'no-traffic' })
+        }
 
-      const appOptions = { exec, limits, installScripts: options.installScripts }
-      const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, requests))
-      if (!base.ok) {
-        return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
-          ...none,
-          outcome: 'base-not-bootable',
-          baseFailure: base.failure,
-        })
-      }
-      const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
-      if (!head.ok) {
-        return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure })
-      }
-      if (base.value === null || head.value === null) {
-        return result('unknown', 'the apps booted, but the recorded requests could not be sent', { ...none, outcome: 'calls-failed' })
-      }
+        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, requests))
+        for (const n of base.notes) notes.add(n)
+        if (!base.ok) {
+          return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
+            ...none,
+            outcome: 'base-not-bootable',
+            baseFailure: base.failure,
+          })
+        }
+        const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
+        for (const n of head.notes) notes.add(n)
+        if (!head.ok) {
+          return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure })
+        }
+        if (base.value === null || head.value === null) {
+          return result('unknown', 'the apps booted, but the recorded requests could not be sent', { ...none, outcome: 'calls-failed' })
+        }
 
-      const baseAnswers = base.value
-      const headAnswers = head.value
-      const changed = requests
-        .map((request, i) => ({
-          method: request.method,
-          path: request.path.slice(0, PATH_CAP),
-          baseStatus: baseAnswers[i]?.status ?? null,
-          headStatus: headAnswers[i]?.status ?? null,
-        }))
-        .filter((r) => r.baseStatus !== r.headStatus)
-      const noun = requests.length === 1 ? 'request' : 'requests'
-      if (changed.length === 0) {
-        return result('pass', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
+        const baseAnswers = base.value
+        const headAnswers = head.value
+        const changed = requests
+          .map((request, i) => ({
+            method: request.method,
+            path: request.path.slice(0, PATH_CAP),
+            baseStatus: baseAnswers[i]?.status ?? null,
+            headStatus: headAnswers[i]?.status ?? null,
+          }))
+          .filter((r) => r.baseStatus !== r.headStatus)
+        const noun = requests.length === 1 ? 'request' : 'requests'
+        if (changed.length === 0) {
+          return result('pass', `replayed ${requests.length} recorded ${noun} in the sandbox, head answered each as base did`, {
+            replayed: requests.length,
+            changed: [],
+            outcome: 'passed',
+          })
+        }
+        return result('fail', `head answered ${changed.length} of ${requests.length} recorded ${noun} with a different status than base`, {
           replayed: requests.length,
-          changed: [],
-          outcome: 'passed',
+          changed: changed.slice(0, CHANGED_CAP),
+          outcome: 'failed',
         })
-      }
-      return result('fail', `head answered ${changed.length} of ${requests.length} recorded ${noun} with a different status than base`, {
-        replayed: requests.length,
-        changed: changed.slice(0, CHANGED_CAP),
-        outcome: 'failed',
-      })
+      })()
+      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+      // without stage labels).
+      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }
