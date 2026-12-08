@@ -8,7 +8,7 @@ governs:
   - "packages/core/src/otel-logs.ts"
   - "packages/core/src/incident-retry.ts"
   - "packages/core/src/stacktrace.ts"
-adr: [ADR-280, ADR-274, ADR-033, ADR-113, ADR-117, ADR-118, ADR-121, ADR-122, ADR-123, ADR-124, ADR-125, ADR-132, ADR-029, ADR-030, ADR-068, ADR-152, ADR-157, ADR-179, ADR-190, ADR-191, ADR-208, ADR-210, ADR-211, ADR-216, ADR-236, ADR-248, ADR-251, ADR-253, ADR-272]
+adr: [ADR-280, ADR-274, ADR-033, ADR-113, ADR-117, ADR-118, ADR-121, ADR-122, ADR-123, ADR-124, ADR-125, ADR-132, ADR-029, ADR-030, ADR-068, ADR-152, ADR-157, ADR-179, ADR-190, ADR-191, ADR-208, ADR-210, ADR-211, ADR-216, ADR-236, ADR-248, ADR-251, ADR-253, ADR-272, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -159,6 +159,8 @@ An inbound HTTP `SERVER` span names the route it served in `http.route` (the tem
 Exactly one matching route joins, with the same OBSERVED `CONTAINS` the template path mints and the span as its evidence. With zero matches, or with several (`/users/me` against both `/users/me` and `/users/{id}`), nothing joins: a request two declared routes could serve is never guessed at. A URL never mints a RouteNode. A template on the span always wins over the path, and the same serving-side gate applies, so a CLIENT span never joins a route by its URL.
 
 **Next.js API routes name their template in `next.span_name`, not `http.route` (ADR-204).** A Next.js API-route serving span carries the matched template in `next.span_name` (mirrored on the span name) as `executing api route (pages) /api/products/[productId]` (Pages Router) or `executing api route (app) /api/products/[productId]` (App Router), while the same request's `http.target` carries only the concrete path (`/api/products/L9ECAV7KIM`). So `http.route` alone leaves every Next route cold. `nextApiRouteTemplate` reads that phrase and returns the templated route, and the fusion prefers it over `http.route` (`nextApiRouteTemplate(span) ?? span.httpRoute`). The Next bracket syntax in that template (dynamic `[id]`, catch-all `[...slug]`, optional-catch-all `[[...slug]]`) collapses under `normalizePathTemplate` to the same `:param` key the declared `RouteNode` reduces to, so the two fuse onto one node. This is additive: a span without the phrase falls back to `http.route` and every other framework fuses unchanged, and a Next template NEAT never extracted still lands on no node, the served-but-undeclared floor above holds.
+
+**The route edge counts its response status codes (ADR-297).** The OBSERVED `CONTAINS` edge from a service to a route carries an optional `statusCodes: { [code]: count }`, a bounded count of the HTTP response status codes its serving spans reported (`http.response.status_code`, else `http.status_code`), on clean and failing spans alike. At most 16 distinct codes are kept per edge, and any further code is counted under `other`. It is optional schema growth (ADR-031), and is the runtime side of the `spec-violated` divergence ([`divergence-query.md`](./divergence-query.md) §5k). No request or response body is read. This lands with the #1920 code PRs; on main, a status code reaches an edge only through a failing span's exemplar (`packages/core/src/ingest.ts:356`).
 
 ## A sibling `/v1/logs` receiver feeds the logs surface, never the graph (ADR-132)
 
