@@ -18,7 +18,7 @@ import { SYMBOL_GRAMMAR_BY_EXT, parseSource } from './symbols.js'
 import { upsertRouteNode } from './route-node.js'
 import { declared } from './declare.js'
 
-// ASP.NET Core route extraction — the C# rung of the route producer family beside
+// ASP.NET Core route extraction: the C# rung of the route producer family beside
 // java-routes.ts (Spring) and routes.ts (the JS/Python/Go/… routers). A C# HTTP
 // surface is declared two ways, both read here:
 //
@@ -27,9 +27,9 @@ import { declared } from './declare.js'
 //     `[HttpPatch]` (optionally with a template `[HttpGet("{id}")]`), or a bare
 //     `[Route("x")]` on the method (any verb → `ALL`). The class prefix composes
 //     with the method template, `[controller]` expands to the class name without its
-//     `Controller` suffix and `[action]` to the method name — ASP.NET's own tokens.
+//     `Controller` suffix and `[action]` to the method name, ASP.NET's own tokens.
 //   - Minimal API: `app.MapGet("/path", …)` / `MapPost` / `MapPut` / `MapDelete` /
-//     `MapPatch` with a literal path.
+//     `MapPatch` with a literal path, under the prefixes of any `MapGroup` it hangs off.
 //
 // Each (method, path) pair becomes a RouteNode owned by its service through
 // `service ──CONTAINS──▶ route`, the same shape every other router mints (ADR-119),
@@ -61,18 +61,39 @@ const MAP_VERB: Record<string, string> = {
 const ASPNET_MARKER =
   /Microsoft\.AspNetCore|\[Http|\[ApiController|ControllerBase|\[Route|\.Map(Get|Post|Put|Delete|Patch)\b/
 
-// The first *plain* string literal value inside a node — the interpolated-string node
-// type isn't `string_literal`, so an interpolated template returns undefined and is
-// left unclaimed rather than minting a route with a C# `{expr}` hole in it.
-function firstStringLiteral(node: Parser.SyntaxNode): string | undefined {
-  if (node.type === 'string_literal') {
-    const content = node.namedChildren.find((c) => c.type === 'string_literal_content')
-    return content ? content.text : node.text.replace(/^[@$]*"/, '').replace(/"$/, '')
-  }
-  for (const c of node.namedChildren) {
-    const v = firstStringLiteral(c)
-    if (v !== undefined) return v
-  }
+// A plain string literal's value. The interpolated-string node type isn't
+// `string_literal`, so an interpolated template is not one.
+function stringLiteralValue(node: Parser.SyntaxNode | undefined): string | undefined {
+  if (node?.type !== 'string_literal') return undefined
+  const content = node.namedChildren.find((c) => c.type === 'string_literal_content')
+  return content ? content.text : node.text.replace(/^[@$]*"/, '').replace(/"$/, '')
+}
+
+// An attribute's route template: its first positional argument, read only when that
+// argument is one plain string literal. Named arguments (`Name = "GetOrder"`,
+// `Order = 1`) are never a template. Returns `none` when the attribute has no
+// positional argument, `unknown` when the positional one is anything else (a constant,
+// a concatenation, an interpolation), so the route is skipped rather than guessed.
+function attributeTemplate(attr: Parser.SyntaxNode): string | 'none' | 'unknown' {
+  const list = attr.namedChildren.find((c) => c.type === 'attribute_argument_list')
+  const positional = (list?.namedChildren ?? []).filter(
+    (a) => a.type === 'attribute_argument' && !a.namedChildren.some((c) => c.type === 'assignment_expression' || c.type === 'name_equals' || c.type === 'name_colon'),
+  )
+  const first = positional[0]
+  if (!first) return 'none'
+  const kids = first.namedChildren
+  const value = kids.length === 1 ? stringLiteralValue(kids[0]) : undefined
+  return value ?? 'unknown'
+}
+
+// A call's route-pattern argument: the first argument, when it is one plain string
+// literal, positional or named `pattern:`.
+function patternArgument(call: Parser.SyntaxNode): string | undefined {
+  const first = call.childForFieldName('arguments')?.namedChildren.find((c) => c.type === 'argument')
+  if (!first) return undefined
+  const kids = first.namedChildren
+  if (kids.length === 1) return stringLiteralValue(kids[0])
+  if (kids.length === 2 && kids[0]!.text === 'pattern') return stringLiteralValue(kids[1])
   return undefined
 }
 
@@ -100,7 +121,10 @@ function classLevelRoute(cls: Parser.SyntaxNode): string | undefined {
   for (const al of cls.namedChildren) {
     if (al.type !== 'attribute_list') continue
     for (const a of al.namedChildren) {
-      if (a.type === 'attribute' && attrName(a).toLowerCase() === 'route') return firstStringLiteral(a)
+      if (a.type === 'attribute' && attrName(a).toLowerCase() === 'route') {
+        const t = attributeTemplate(a)
+        return t === 'none' || t === 'unknown' ? undefined : t
+      }
     }
   }
   return undefined
@@ -129,20 +153,19 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
             if (!isVerb && name !== 'route') continue
             if (isVerb) verb = VERB_ATTR[name]
             else if (!verb) verb = 'ALL' // a `[Route]` with no verb attribute serves every method
-            // Resolve this attribute's template, when it carries one. An attribute
-            // with arguments but no plain string literal is an interpolated or
-            // computed template — unresolvable, so the whole route is skipped rather
-            // than minting a misleading prefix-only path.
-            if (a.text.includes('(')) {
-              const s = firstStringLiteral(a)
-              if (s === undefined) skip = true
-              else leaf = s
-            }
+            // Resolve this attribute's template, when it carries one: the first
+            // positional argument, a plain string literal. Any other positional
+            // argument is a computed template, unresolvable, so the whole route is
+            // skipped rather than minting a misleading prefix-only path. Named
+            // arguments only are no template.
+            const t = attributeTemplate(a)
+            if (t === 'unknown') skip = true
+            else if (t !== 'none') leaf = t
           }
         }
         if (!verb || skip) continue
         const composed = joinRoute(classPrefix, leaf)
-        if (composed === undefined) continue // convention-only route — unknown, unclaimed
+        if (composed === undefined) continue // convention-only route: unknown, unclaimed
         const tpl = expandTokens(composed, controller, m.childForFieldName('name')?.text ?? '')
         out.push({
           method: verb,
@@ -156,18 +179,52 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
   }
   visit(root)
 
-  // 2) Minimal API: `app.MapGet("/x", …)` and siblings.
+  // 2) Minimal API: `app.MapGet("/x", …)` and siblings, under any `MapGroup` prefixes.
+  // A receiver's prefix is read through `X.MapGroup("/p")` calls, other fluent calls on
+  // a group (`.WithTags(...)`), and a local bound once in the file to such an
+  // expression. A group whose prefix isn't a plain literal, or a local bound more than
+  // once, makes the route unknown, and it is skipped rather than minted without it.
+  const bindings = new Map<string, Parser.SyntaxNode[]>()
+  const collect = (node: Parser.SyntaxNode): void => {
+    if (node.type === 'variable_declarator') {
+      const name = node.childForFieldName('name')?.text
+      const init = node.namedChildren[1]
+      if (name && init) bindings.set(name, [...(bindings.get(name) ?? []), init])
+    }
+    for (const c of node.namedChildren) collect(c)
+  }
+  collect(root)
+  const prefixOf = (expr: Parser.SyntaxNode | null | undefined, depth = 0): string | undefined => {
+    if (!expr || depth > 16) return undefined
+    if (expr.type === 'invocation_expression') {
+      const fn = expr.childForFieldName('function')
+      if (fn?.type !== 'member_access_expression') return undefined
+      const inner = prefixOf(fn.childForFieldName('expression'), depth + 1)
+      if (inner === undefined) return undefined
+      if (fn.childForFieldName('name')?.text !== 'MapGroup') return inner
+      const seg = patternArgument(expr)
+      return seg === undefined ? undefined : `${inner.replace(/\/$/, '')}/${seg.replace(/^\//, '')}`
+    }
+    if (expr.type === 'identifier') {
+      const bound = bindings.get(expr.text)
+      if (!bound) return '' // `app`, a parameter: not a group
+      if (bound.length > 1) return undefined
+      return prefixOf(bound[0], depth + 1)
+    }
+    return expr.type === 'member_access_expression' || expr.type === 'this_expression' ? '' : undefined
+  }
   const visitMinimal = (node: Parser.SyntaxNode): void => {
     if (node.type === 'invocation_expression') {
       const fn = node.childForFieldName('function')
       if (fn?.type === 'member_access_expression') {
         const verb = MAP_VERB[fn.childForFieldName('name')?.text ?? '']
-        const firstArg = node.childForFieldName('arguments')?.namedChildren[0]
-        const literal = firstArg ? firstStringLiteral(firstArg) : undefined
-        if (verb && literal !== undefined && literal.startsWith('/')) {
+        const literal = verb ? patternArgument(node) : undefined
+        const prefix = verb && literal !== undefined ? prefixOf(fn.childForFieldName('expression')) : undefined
+        if (verb && literal !== undefined && prefix !== undefined && (literal.startsWith('/') || prefix !== '')) {
+          const full = prefix === '' ? literal : `${prefix.replace(/\/$/, '')}/${literal.replace(/^\//, '')}`
           out.push({
             method: verb,
-            pathTemplate: canonicalizeTemplate(literal),
+            pathTemplate: canonicalizeTemplate(full.startsWith('/') ? full : `/${full}`),
             line: node.startPosition.row + 1,
             framework: 'aspnetcore',
           })

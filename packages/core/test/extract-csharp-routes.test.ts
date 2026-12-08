@@ -92,3 +92,51 @@ app.Run();
     ])
   })
 })
+
+// #1498 review: only the positional string literal is a template, and MapGroup
+// prefixes compose onto the routes under them.
+describe('ASP.NET Core route templates and groups', async () => {
+  const Parser = (await import('tree-sitter')).default
+  const { SYMBOL_GRAMMAR_BY_EXT, parseSource } = await import('../src/extract/symbols.js')
+  const { aspnetRoutesFromSource } = await import('../src/extract/csharp-routes.js')
+  const routesOf = (src: string): string[] => {
+    const parser = new Parser()
+    parser.setLanguage(SYMBOL_GRAMMAR_BY_EXT['.cs']!)
+    return aspnetRoutesFromSource(src, parseSource(parser, src).rootNode).map((r) => `${r.method} ${r.pathTemplate}`).sort()
+  }
+
+  it('never reads a named argument or a concatenation as the route', () => {
+    const src = `using Microsoft.AspNetCore.Mvc;
+[Route("api/orders")]
+public class OrdersController : ControllerBase {
+  const string Prefix = "x";
+  [HttpGet(Name = "GetOrder")] public void Get() {}
+  [HttpGet("{id}", Name = "ById")] public void ById() {}
+  [HttpPost(Prefix + "/make")] public void Make() {}
+  [HttpPut("a" + Prefix)] public void Put() {}
+}`
+    expect(routesOf(src)).toEqual(['GET /api/orders', 'GET /api/orders/{id}'])
+  })
+
+  it('composes MapGroup prefixes, through locals and fluent calls', () => {
+    const src = `var app = builder.Build();
+var api = app.MapGroup("/api");
+api.MapGet("/orders", h);
+var v1 = api.MapGroup("v1").WithTags("v1");
+v1.MapPost("items", h);
+app.MapGroup("/admin").MapDelete("/users/{id}", h);
+app.MapGet(pattern: "/health", h);
+app.MapGet("/plain", h);`
+    expect(routesOf(src)).toEqual(['DELETE /admin/users/{id}', 'GET /api/orders', 'GET /health', 'GET /plain', 'POST /api/v1/items'])
+  })
+
+  it('skips a route under a group it cannot read', () => {
+    const src = `var g = app.MapGroup(BasePath);
+g.MapGet("/x", h);
+var twice = app.MapGroup("/a");
+twice = app.MapGroup("/b");
+var r = app.MapGroup("/r"); var r = app.MapGroup("/s");
+r.MapGet("/y", h);`
+    expect(routesOf(src)).toEqual([])
+  })
+})
