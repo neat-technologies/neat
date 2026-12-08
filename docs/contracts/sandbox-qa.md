@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
   - "packages/types/src/sandbox.ts"
-adr: [ADR-286, ADR-282, ADR-277, ADR-294]
+adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297]
 enforcement: [review]
 ---
 
@@ -81,6 +81,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
 - **`n8n-workflows`** (ADR-294) imports the checkout's workflows with `n8n import:workflow --separate` into an image planned from `n8nio/n8n` (the repo's exact version when it pins one, else NEAT's default pinned by digest), and runs each with `n8n execute --id` from base and from head, each side from an empty instance. It reads each workflow's completed or errored status and each node's ran-or-not and output item count, and never compares output bodies. It fails when a workflow that completed on base errors on head, or a covered node ran on base and doesn't on head or changes its item count. A node the index says the stub can't serve (no alias for its host, a non-HTTP protocol, a Python Code node) and a workflow `n8n execute` can't start are unknown, counted in the detail, and never a fail; the check passes when nothing covered regressed. It is unknown as a whole when it couldn't run (no Docker, no image, no instance, a timeout). Pinned data plays no part: `n8n execute` ignores it. It is added to a run only when the base or head graph holds an n8n `WorkflowNode`.
 - **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
+- **`openapi`** (ADR-297, lands with the #1920 code PRs) is added to a run when the head's `policy.json` has an `openapi` rule whose checks include `violated`. For each operation of a spec the rule names it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does, for GET and HEAD unless `routes.methods` in the base checkout names more, and validates the response's status and body against the operation's declared response. It passes when no operation violates its spec on head that didn't on base, fails when one does, and is `unknown` under the same conditions as `routes`. Its evidence names the operation, the status and the schema path that failed, never body content (section 2). It is the only place body shapes are checked: runtime judges method, path and status code only ([`divergence-query.md`](./divergence-query.md) §5k). Bodies are validated with a proven JSON Schema dependency that reads OpenAPI 3.0 and 3.1 (Ajv or equivalent), named with its reason in the code PR (Deniz, ADR-297, 2026-12-07). The sandbox that runs it is Recon (neat#1932), and a hosted pull request gets a Recon run.
 
 ## 6. Not built
 

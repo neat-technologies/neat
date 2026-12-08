@@ -25,9 +25,9 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 - Transcripts stay local only.
 - Transcripts expire after a retention period. The working default is 30 days, configurable. That number is a default, not a ruling.
 
-**What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. The Codex reader lands in PR 3. Each is marked below.
+**What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. PR 3 adds the Codex reader (§7). Each is marked below.
 
-On main, the graph model, the Claude Code reader and ingest, and the read queries are built, but nothing calls `recordAgentSessions` from the daemon or the CLI (packages/core/src/sessions/ingest.ts:189). The transcript store, the REST and MCP surface, and the Codex reader are not built.
+On main, the graph model, the Claude Code and Codex readers, the ingest and the read queries are built; the daemon recorder (`packages/core/src/sessions/recorder-loop.ts`) calls `recordAgentSessions`, and the REST routes and MCP tools are built. The transcript store is not built.
 
 ## 2. The node and its edges
 
@@ -70,7 +70,7 @@ On main, the window is 30 days unless `NEAT_SESSION_RETENTION_DAYS` holds a posi
 ## 7. Sources
 
 - Claude Code: one JSONL per session under `~/.claude/projects/<slug>/<sessionId>.jsonl`. File touches come from `tool_use` entries named Read, Edit and Write (`input.file_path`), resolved against the session's `cwd`; a relative path with no `cwd` is dropped rather than resolved against the daemon's own directory.
-- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `rollout-*.jsonl`. The adapter that reads both lands in PR 3; this PR reads Claude Code only.
+- Codex: current versions keep a SQLite store (`~/.codex/thread_history_*.sqlite`, `thread_items`, `item_type` including `fileChange`); older and archived sessions are `~/.codex/archived_sessions/rollout-*.jsonl`. The adapter reads both (PR 3): a session is one thread, its title from `session_index.jsonl`, its touches the `fileChange` items in the SQLite store and, best-effort, the `apply_patch` edits in the archived rollouts (the older format, whose touch shape varies by version). From the SQLite store it reads only per-thread summaries (first and last item time, message count, computed in SQL) and the `fileChange` rows, never a message body. The store is read through `node:sqlite`, a built-in loaded by a guarded import, not a third-party dependency; on a runtime without it (Node 20, the current engine floor) the reader degrades to the rollout archives rather than failing, so a Node-20 daemon records Codex's archived sessions but not its live SQLite ones.
 - MCP: an agent submits its own session through the submit tool (lands in PR 2).
 
 Fixtures are synthetic, hand-written in the real shapes. A real session is never copied, trimmed or anonymised into the repo.

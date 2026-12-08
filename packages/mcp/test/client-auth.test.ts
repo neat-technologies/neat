@@ -58,7 +58,7 @@ describe('MCP createHttpClient bearer auth (ADR-073 §3)', () => {
     expect(cap.headersFor(0).get('authorization')).toBeNull()
   })
 
-  // #878 — the daemon's debug recorder tells the agent's queries from a person's
+  // #878: the daemon's debug recorder tells the agent's queries from a person's
   // by this header.
   it('names itself to the daemon as x-neat-client: mcp, with or without a token', async () => {
     const cap = stubFetch()

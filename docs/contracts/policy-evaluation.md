@@ -1,12 +1,12 @@
 ---
 name: policy-evaluation
-description: evaluateAllPolicies is pure. Triggers post-ingest, post-extract, post-stale-transition. Per-type evaluator dispatch. Violations append to policy-violations.ndjson; ids are deterministic.
+description: evaluateAllPolicies is pure. Triggers post-ingest, post-extract, post-stale-transition, and on a policy-source change, in neatd and on hosted as well as under watch (ADR-297). Per-type evaluator dispatch. Violations append to policy-violations.ndjson as history; the current set is computed on read. Ids are deterministic.
 governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/ingest.ts"
   - "packages/core/src/extract/index.ts"
   - "packages/core/src/persist.ts"
-adr: [ADR-043, ADR-042, ADR-030, ADR-093, ADR-095, ADR-105]
+adr: [ADR-043, ADR-042, ADR-030, ADR-093, ADR-095, ADR-105, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -39,7 +39,13 @@ On main, the third parameter is named `ctx` and `scope` is typed `PolicyEnvironm
 
 On main, only `startWatch` (`neat watch`) wires the three `onPolicyTrigger` callbacks (packages/core/src/watch.ts:486). The `neatd` daemon that bare `neat` spawns wires none (packages/core/src/daemon.ts:653, packages/core/src/daemon.ts:664), so it never evaluates policies or writes `policy-violations.ndjson`.
 
+- **Policy-source change (ADR-297)**: after `policy.json` or a discovered OpenAPI file changes and is reloaded.
+
+**Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. When a hosted project binds several repos, the project holds the union of their policies, and two repos declaring the same policy id are one policy with the stricter `onViolation` (`block` over `alert` over `log`), each repo's rule evaluated under it (Deniz, ADR-297, 2026-12-07: "union, strictest wins"). Hosted pull requests are held to the same policies through `POST /pr-verdict` (ADR-297 decision 6). This lands with the #1920 code PRs.
+
 Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the same function; not separate triggers.
+
+**Current violations on read (ADR-297).** `GET /policies/violations`, and so `check_policies` with no argument, returns `evaluateAllPolicies(liveGraph, policies, ctx, 'all')` with the loaded policy sources, cached on the graph's version and a hash of the policy sources. `policy-violations.ndjson` is the history of what was ever raised, served at `?history=1`; it is never read as the current state. Daemon reads use this TypeScript evaluator; Lean runs at the gate ([`formal-proofs.md`](./formal-proofs.md)), and every answer that carries a status says whether it was evaluated or proven.
 
 On main, MCP `check_policies` reads the ledger through `GET /policies/violations` unless it is given a `hypotheticalAction` (packages/mcp/src/tools/policy.ts:79). `canPromoteFrontier` and `assess.ts` also call `evaluateAllPolicies` (packages/core/src/policy.ts:452, packages/core/src/assess.ts:150).
 
@@ -79,7 +85,11 @@ const policyEvaluators: Record<RuleType, Evaluator> = {
 }
 ```
 
-Adding a rule type means one new entry plus the schema entry from `policy-schema.md`.
+Adding a rule type means one new entry plus the schema entry from `policy-schema.md`. ADR-297 adds `openapi` and `condition`.
+
+**`openapi` (ADR-297).** For each service the rule covers, it reads the parsed operations of the rule's specs and the graph's RouteNodes, and reports each divergence of a type the rule's `checks` name (`spec-unimplemented`, `spec-undeclared`, `spec-violated`, computed as [`divergence-query.md`](./divergence-query.md) §5k says) as one violation, id `${policyId}:${check}:${service}:${METHOD} ${normalised template}`. The subject is the route when there is one, else the service, and the message names the spec's file and line.
+
+**`condition` (ADR-297).** A state condition (`no-path`, `no-path-avoiding`, `keeps-edge`) is evaluated on the graph it is given: a path that exists, or an edge that is missing, is one violation whose subject is that path or edge. `no-new-edge` and `no-new-node-of-type` mean something only over a base and a head, so on a single graph they raise nothing and report `gate-only` in `GET /policies/status`; the gate holds them ([`formal-proofs.md`](./formal-proofs.md) section 7).
 
 On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility` and `evaluateFieldGuard` (packages/core/src/policy.ts:422).
 
@@ -110,4 +120,4 @@ On main, `divergences.ts` computes divergences without the policy evaluator, and
 
 Lives in `packages/core/src/policy.ts`. Reads the live graph; calls `compat.ts`; never mutates the graph. The gate path reads a proposed-state copy; it is still read-only over the graph it evaluates.
 
-Full rationale: [ADR-043](../decisions.md#adr-043--policy-evaluation-contract).
+Full rationale: [ADR-043](../decisions.md#adr-043--policy-evaluation-contract). Daemon and hosted triggers, current violations and the two new evaluators: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).
