@@ -6,22 +6,25 @@
 // read the changed object replayed in the sandbox through ADR-294's stub path, base
 // value against head value. Until that replay exists, HubSpot writes stay refused.
 //
-// So this gate's `tests` condition is `unknown`, always, and nothing a caller passes can
-// change that: the replay lands as its own change (#1944 step 4), which is where `tests`
-// gets a way to pass. Every HubSpot write is refused until then, before any request.
+// So `tests` comes only from that replay (replay.ts, ADR-303), never from a caller's
+// check. With no replay handed in, `tests` is `unknown` and the write is refused. With
+// one, `tests` passes only when no covered workflow regressed, and is `unknown` when the
+// replay couldn't run.
 //
 // What blast radius, no new divergence and security mean for a CRM write isn't ruled
-// yet either. They are `unknown` unless a caller supplies a check for them (the replay
-// work is expected to), and a check that throws is `unknown` too. A fifth condition,
-// `write-scope`, fails a write outside contacts, companies, deals and tickets.
+// yet either. They are `unknown` unless a caller supplies a check for them, and a check
+// that throws is `unknown` too. So on main a HubSpot write is still refused even when
+// its replay passes. A fifth condition, `write-scope`, fails a write outside contacts,
+// companies, deals and tickets.
 
 import type { GateCondition, NoRegressionGateVerdict } from '@neat.is/types'
 import type { ConnectorWriteGate, ConnectorWriteRequest } from '../write.js'
 import { HUBSPOT_PROVIDER } from './types.js'
+import { replayHubspotWrite, type HubspotReplayDeps } from './replay.js'
 import { HUBSPOT_UPDATE_RECORD, hubspotUpdateRefusal } from './write.js'
 
 export const HUBSPOT_TESTS_UNAVAILABLE =
-  'no sandbox replay of the n8n workflows that read this object yet; HubSpot writes stay refused until it exists (ADR-295 decision 8)'
+  'no sandbox replay of the n8n workflows that read this object was run for this write, so HubSpot refuses it (ADR-295 decision 8, ADR-303)'
 
 type OverridableCondition = 'blast-radius' | 'no-new-divergence' | 'security'
 export type HubspotConditionCheck = (request: ConnectorWriteRequest) => Promise<Omit<GateCondition, 'name'>>
@@ -30,6 +33,8 @@ export interface HubspotWriteGateOptions {
   // Checks for the conditions whose meaning for a CRM write is still open. `tests` is
   // deliberately not here.
   checks?: Partial<Record<OverridableCondition, HubspotConditionCheck>>
+  // The n8n sandbox replay (ADR-303). The only way `tests` can pass.
+  replay?: HubspotReplayDeps
 }
 
 async function runCheck(
@@ -66,7 +71,9 @@ export function createHubspotWriteGate(options: HubspotWriteGateOptions = {}): C
     const checks = options.checks ?? {}
     const conditions: GateCondition[] = [
       await runCheck('blast-radius', checks['blast-radius'], request),
-      { name: 'tests', status: 'unknown', detail: HUBSPOT_TESTS_UNAVAILABLE },
+      options.replay
+        ? (await replayHubspotWrite(request, options.replay)).condition
+        : { name: 'tests', status: 'unknown', detail: HUBSPOT_TESTS_UNAVAILABLE },
       await runCheck('no-new-divergence', checks['no-new-divergence'], request),
       await runCheck('security', checks.security, request),
       writeScope(request),

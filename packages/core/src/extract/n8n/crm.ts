@@ -12,7 +12,7 @@ import type { NeatGraph } from '../../graph.js'
 import { declared } from '../declare.js'
 
 // n8n steps that read or write a HubSpot object (ADR-304, static-extraction.md "n8n
-// workflow extraction", connectors.md section 14).
+// workflow extraction", connectors.md section 15).
 //
 // The extractor reads a HubSpot step's `resource` and `operation` (or a trigger's
 // event names) through a closed table into the step's `crmAccess`. `linkN8nCrmSteps`

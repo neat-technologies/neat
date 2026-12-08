@@ -9,7 +9,13 @@ import type { SymbolNode } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
-import { DEFAULT_N8N_MAX_LOOKBACK_MS, readExecutionWindow, type N8nPollReport } from './client.js'
+import {
+  DEFAULT_N8N_MAX_LOOKBACK_MS,
+  emptyN8nFollowState,
+  readExecutionWindow,
+  type N8nFollowState,
+  type N8nPollReport,
+} from './client.js'
 import { mapExecutionsToSignals, type N8nCrmLookup, type N8nServiceLookup } from './map.js'
 import { createN8nResolveTarget, findN8nWorkflow, n8nStepsByName } from './resolve.js'
 import { N8N_PROVIDER, readN8nCredentials, type N8nConnectorConfig } from './types.js'
@@ -33,8 +39,12 @@ export class N8nConnector implements ObservedConnector {
   readonly provider = N8N_PROVIDER
   // Executions seen unfinished (or finished after the window), read by id on later
   // ticks until they finish inside one (ADR-299 decision 2). In memory: a restarted
-  // daemon starts with none.
-  private readonly pending = new Set<string>()
+  // daemon starts with none. `followed` is the state of the last tick known to have
+  // succeeded. A windowed tick's result waits in `staged` until the next tick starts
+  // where it ended, which the poll loop does only after the tick succeeded; a failed
+  // tick's result is dropped, so a run it removed is still followed on the retry.
+  private followed: N8nFollowState = emptyN8nFollowState()
+  private staged: { until: string; state: N8nFollowState } | null = null
   // What the last poll found besides its executions: pages, truncation, tracked and
   // lost executions. Secret-free counts.
   lastReport: N8nPollReport | null = null
@@ -53,13 +63,19 @@ export class N8nConnector implements ObservedConnector {
     const now = new Date()
     const sinceIso = n8nWindowStart(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_N8N_MAX_LOOKBACK_MS)
     const untilIso = ctx.until && Number.isFinite(Date.parse(ctx.until)) ? ctx.until : now.toISOString()
-    const { executions, report } = await readExecutionWindow(
+    if (this.staged && ctx.since === this.staged.until) this.followed = this.staged.state
+    this.staged = null
+    const { executions, report, next } = await readExecutionWindow(
       apiKey,
       this.config,
       { sinceIso, untilIso },
-      this.pending,
+      this.followed,
       this.fetchImpl,
     )
+    // A one-shot caller (no `until`) has no next tick to confirm it, so its result
+    // stands at once.
+    if (ctx.until) this.staged = { until: untilIso, state: next }
+    else this.followed = next
     this.lastReport = report
     if (report.truncated) {
       this.warn(`[neatd] n8n poll read ${report.pagesRead} pages and stopped at the page cap; older executions in the window were not read`)

@@ -14164,6 +14164,17 @@ describe('Connectors plane contract (ADR-124)', () => {
     expect(seam).toMatch(/const minted = new WeakMap<GatePass, string>\(\)/)
     expect(seam).toMatch(/maxAttempts: 1/)
   })
+
+  it('§14: the CRM write replay reaches no network itself (ADR-303)', () => {
+    // The replay hands record values to a stub in memory and runs workflows through the
+    // runner it is given. It never imports the junction, an HTTP or socket client, or the
+    // HubSpot read client, and never calls fetch.
+    const src = readFileSync(join(CONNECTORS_SRC, 'hubspot', 'replay.ts'), 'utf8')
+    expect(src).not.toMatch(/junction(\.js)?['"]|\bjunctionFetch\b/)
+    expect(src).not.toMatch(/(^|[^.\w])fetch\s*\(|\bglobalThis\s*\.\s*fetch\b/m)
+    expect(src).not.toMatch(/['"](node:)?(https?|net|tls|dgram|child_process)['"]|['"]undici['"]/)
+    expect(src).not.toMatch(/from '\.\/client(\.js)?'/)
+  })
 })
 
 // ──────────────────────────────────────────────────────────────────────────
