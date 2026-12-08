@@ -48,6 +48,11 @@ export interface ConnectorContext {
   // window the provider's own API caps (README.md §Poll cadence and
   // backfill) — never an unbounded full-history query.
   since?: string
+  // ISO8601, the tick's own start, which becomes the next tick's `since`. A
+  // connector that windows by the provider's event time reads `(since, until]`, so
+  // an event that lands while the tick is reading falls in the next window, never
+  // in both (ADR-299 decision 2). Absent for a one-shot caller, which reads to now.
+  until?: string
   // The project's incident ledger (`errors.ndjson`), for the incident-emitting
   // shape (connectors.md §10, ADR-185). Threaded from the daemon slot's paths
   // so `runConnectorPoll` knows where to append an incident-bearing signal's

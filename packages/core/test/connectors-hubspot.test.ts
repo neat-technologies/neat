@@ -9,7 +9,7 @@ import { EdgeType, Provenance, type GraphEdge, type GraphNode, type InfraNode, t
 import { computeDivergences } from '../src/divergences.js'
 import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
-import { runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
+import { markConnectorWrite, runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { getProviderDispatch } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
@@ -32,7 +32,6 @@ import {
   HUBSPOT_TESTS_UNAVAILABLE,
   runHubspotWrite,
   scrubHubspotString,
-  withNeatWriteMark,
   type HubspotConnectorConfig,
 } from '../src/connectors/hubspot/index.js'
 
@@ -510,7 +509,7 @@ describe('HubSpot write path (ADR-295)', () => {
   it('refuses every HubSpot write at the gate on tests, and the API gets zero requests', async () => {
     const graph = await graphWithContacts()
     const rec = recorder()
-    const result = await runHubspotWrite({ graph, request: update(), token: TOKEN, portalId: PORTAL, apiUrl: baseUrl, recorder: rec.fn })
+    const result = await runHubspotWrite({ request: update(), token: TOKEN, portalId: PORTAL, apiUrl: baseUrl, recorder: rec.fn })
     expect(result.outcome).toBe('refused')
     expect(result.reason).toContain('tests: unknown')
     expect(received).toHaveLength(0)
@@ -520,6 +519,7 @@ describe('HubSpot write path (ADR-295)', () => {
     expect(verdict.conditions.find((c) => c.name === 'tests')).toEqual({ name: 'tests', status: 'unknown' })
     expect(verdict.conditions.find((c) => c.name === 'write-scope')).toEqual({ name: 'write-scope', status: 'pass' })
     // Nothing was written, so nothing is marked.
+    expect(markConnectorWrite(graph, result.record)).toBe(0)
     expect((graph.getNodeAttributes(hubspotObjectNodeId(PORTAL, 'contacts')) as InfraNode).neatWrite).toBeUndefined()
   })
 
@@ -649,9 +649,10 @@ describe('HubSpot write path (ADR-295)', () => {
         authHeaders: { Authorization: `Bearer ${TOKEN}` },
         accountKey: PORTAL,
         origin: baseUrl,
-        recorder: withNeatWriteMark(graph, connectorWriteLedger(ledger)),
+        recorder: connectorWriteLedger(ledger),
       })
       expect(result.outcome).toBe('written')
+      expect(markConnectorWrite(graph, result.record)).toBe(1)
       expect(received).toHaveLength(1)
       expect(received[0]).toMatchObject({ method: 'PATCH', path: '/crm/v3/objects/contacts/101', auth: `Bearer ${TOKEN}` })
       expect(JSON.parse(received[0]!.body)).toEqual({ properties: { lifecyclestage: 'payload-marker-7' } })
@@ -685,9 +686,10 @@ describe('HubSpot write path (ADR-295)', () => {
       authHeaders: { Authorization: `Bearer ${TOKEN}` },
       accountKey: PORTAL,
       origin: baseUrl,
-      recorder: withNeatWriteMark(graph, () => {}),
+      recorder: () => {},
     })
     expect(result.outcome).toBe('failed')
+    expect(markConnectorWrite(graph, result.record)).toBe(0)
     expect(received).toHaveLength(1)
     expect((graph.getNodeAttributes(hubspotObjectNodeId(PORTAL, 'contacts')) as InfraNode).neatWrite).toBeUndefined()
   })

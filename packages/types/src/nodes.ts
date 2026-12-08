@@ -542,8 +542,8 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
-// NEAT's own connector write, marked on each node it changed (ADR-295 decision
-// 9). `writeId` is the write record's id; a later write replaces
+// NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
+// ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
 // it. No payload and no credential.
 export const NeatWriteMarkSchema = z.object({
   writeId: z.string(),
@@ -569,7 +569,7 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
-  // Set when a NEAT connector write changed this step (ADR-295 decision 9).
+  // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
@@ -685,7 +685,7 @@ export const WorkflowNodeSchema = z.object({
   active: z.boolean().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
   observedSpec: z.record(z.unknown()).optional(),
-  // Set when a NEAT connector write changed this workflow (ADR-295 decision 9).
+  // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>

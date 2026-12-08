@@ -80,7 +80,8 @@ One operation, `update-record`: set properties on one record of contacts, compan
 tickets, the only HubSpot write scopes (Deniz, ADR-295 decision 11). `hubspotRecordUpdate` builds
 the request (target `hubspot:<portalId>:<objectType>:<recordId>`, a summary that names the
 property names and never a value), and `runHubspotWrite` sends it through `runGatedConnectorWrite`
-with the HubSpot gate, the HubSpot writer and a recorder that marks the graph.
+with the HubSpot gate and the HubSpot writer, and returns the write's record. The module never
+touches the graph.
 
 The HubSpot gate (`connectors/hubspot/gate.ts`) is where the ruling "until that replay exists,
 HubSpot writes stay refused" lives. Its `tests` condition is `unknown` on every write, and no
@@ -89,9 +90,10 @@ n8n sandbox replay (#1944 step 4) is what gives `tests` a way to pass. Blast rad
 divergence and security are `unknown` unless a check is supplied, because what they mean for a
 CRM write isn't ruled yet. A fifth condition, `write-scope`, fails a write outside the four types.
 
-When a write does come back `written`, each node the request named (by default the object type's
-node) gets `neatWrite: { writeId, at, provider, operation }` through the ingest primitive
-`markNeatWrite` (ADR-295 decision 9). No payload and no credential reach the node or the write log.
+The caller hands that record to `markConnectorWrite` (`connectors/index.ts`, over the ingest
+primitive `markNeatWrite`). When the write came back `written`, each node the request named (by
+default the object type's node) gets `neatWrite: { writeId, at, provider, operation }` (ADR-295
+decision 9). No payload and no credential reach the node or the write log.
 
 ## Credential
 

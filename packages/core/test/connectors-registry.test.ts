@@ -154,6 +154,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'firebase',
       'gcp-lb',
       'hubspot',
+      'n8n',
       'neon',
       'planetscale',
       'railway',

@@ -8,11 +8,11 @@
 // nothing.
 //
 // Write: `runHubspotWrite` proposes one record update through the HubSpot gate and the
-// shared seam, records the attempt, and marks the changed nodes when it was written.
-// The HubSpot gate refuses every write until the n8n sandbox replay exists (gate.ts).
+// shared seam, records the attempt, and returns the write's record. Marking the graph
+// is the plane's job (`markConnectorWrite` in connectors/index.ts), since a provider
+// module has no mutation authority (connectors.md section 4a, ADR-030). The HubSpot
+// gate refuses every write until the n8n sandbox replay exists (gate.ts).
 
-import type { NeatGraph } from '../../graph.js'
-import { markNeatWrite } from '../../ingest/connector-write.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import { bearerAuthHeader } from '../junction.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
@@ -72,19 +72,7 @@ export function createHubspotConnector(
   return { connector: new HubspotConnector(config, deps), resolveTarget: createHubspotResolveTarget() }
 }
 
-/**
- * A recorder that also marks the graph (ADR-295 decision 9): when a record comes back
- * `written`, each node it names gets `neatWrite`, through the ingest primitive.
- */
-export function withNeatWriteMark(graph: NeatGraph, recorder: ConnectorWriteRecorder): ConnectorWriteRecorder {
-  return async (record) => {
-    await recorder(record)
-    markNeatWrite(graph, record)
-  }
-}
-
 export interface RunHubspotWriteInput {
-  graph: NeatGraph
   request: ConnectorWriteRequest
   // The HubSpot access token. Handed to the seam's transport only, never the writer.
   token: string
@@ -97,7 +85,8 @@ export interface RunHubspotWriteInput {
 /**
  * Propose one HubSpot write through the HubSpot gate and, only if it passes, send it.
  * The gate isn't a parameter: a HubSpot write is judged by the HubSpot gate, which
- * refuses every write until the n8n sandbox replay exists.
+ * refuses every write until the n8n sandbox replay exists. The caller hands the
+ * returned record to `markConnectorWrite` to mark the graph.
  */
 export function runHubspotWrite(input: RunHubspotWriteInput): Promise<ConnectorWriteResult> {
   const apiUrl = input.apiUrl ?? DEFAULT_HUBSPOT_API_URL
@@ -108,7 +97,7 @@ export function runHubspotWrite(input: RunHubspotWriteInput): Promise<ConnectorW
     authHeaders: bearerAuthHeader(input.token),
     accountKey: input.portalId,
     origin: apiUrl,
-    recorder: withNeatWriteMark(input.graph, input.recorder),
+    recorder: input.recorder,
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   })
 }

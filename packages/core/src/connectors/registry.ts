@@ -60,6 +60,7 @@ import {
   type PlanetscaleConnectorConfig,
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
+import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
 import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
 import {
   EnvRefUnsetError,
@@ -553,6 +554,32 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
         return { ok: true }
       } catch (err) {
         return { ok: false, reason: `eas auth check failed: ${(err as Error).message}` }
+      }
+    },
+  },
+  n8n: {
+    provider: 'n8n',
+    // The secret is the instance's API key; a single-string credential maps to it.
+    // `baseUrl` is the instance URL without `/api/v1` (ADR-299).
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: ['baseUrl'],
+    build(graph, options) {
+      return createN8nConnector(graph, options as unknown as N8nConnectorConfig)
+    },
+    // GET /api/v1/workflows?limit=1, the cheapest read the key authenticates against.
+    // The key goes only in X-N8N-API-KEY; a bad one answers 401.
+    async validate({ credentials, options, fetchImpl }) {
+      const baseUrl = String((options as Partial<N8nConnectorConfig>).baseUrl ?? '')
+      if (!baseUrl) return { ok: false, reason: 'n8n: baseUrl is required to validate' }
+      try {
+        new URL(n8nApiBase(baseUrl))
+        await fetchWorkflowPage(String(credentials.apiKey ?? ''), { baseUrl }, 1, fetchImpl)
+        return { ok: true }
+      } catch (err) {
+        const message = (err as Error).message
+        if (/answered 40[13]\b/.test(message)) return { ok: false, reason: 'n8n rejected the credential' }
+        return { ok: false, reason: `n8n auth check failed: ${message}` }
       }
     },
   },
