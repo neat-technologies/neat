@@ -513,7 +513,9 @@ export type WebSocketChannelNode = z.infer<typeof WebSocketChannelNodeSchema>
 // for an extracted symbol and `'otel'` for one a runtime call landed on that
 // static never produced (the symbol-grain missing-extracted signal, ADR-158
 // point 5); static fields override on the next extract pass.
-export const SymbolKindSchema = z.enum(['function', 'method', 'constructor', 'class'])
+// `workflow-step` is one step of an automation workflow (ADR-293): the workflow
+// file's primitive, the way a function is a source file's.
+export const SymbolKindSchema = z.enum(['function', 'method', 'constructor', 'class', 'workflow-step'])
 export type SymbolKind = z.infer<typeof SymbolKindSchema>
 
 export const SymbolSpanSchema = z
@@ -543,6 +545,12 @@ export const SymbolNodeSchema = z.object({
   service: z.string(),
   relPath: z.string(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // A `workflow-step` symbol's platform node type and its version
+  // (`n8n-nodes-base.httpRequest`, 4.2), and whether the step is disabled in the
+  // export (ADR-293). Absent on every other kind.
+  stepType: z.string().optional(),
+  typeVersion: z.number().optional(),
+  disabled: z.boolean().optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 
@@ -630,6 +638,29 @@ export const AgentSessionNodeSchema = z.object({
 })
 export type AgentSessionNode = z.infer<typeof AgentSessionNodeSchema>
 
+// WorkflowNode: an automation workflow (ADR-293, docs/contracts/identity.md,
+// file-awareness.md, static-extraction.md). Kept minimal on purpose: the workflow
+// is a grouping over its steps, which are SymbolNodes of kind `workflow-step`
+// under the same file. `platform` names the automation platform (`n8n`). `key` is
+// the platform's own workflow id when exactly one file in the scan carries it
+// (`keyKind: 'platform-id'`), else `<service>/<relPath>` (`keyKind: 'path'`).
+// `name` is the export's display name, or the file's basename when it has none.
+// `file` is the service-relative path of the export.
+export const WorkflowNodeSchema = z.object({
+  declaredBy: DeclaredBySchema,
+  id: z.string(),
+  type: z.literal(NodeType.WorkflowNode),
+  platform: z.string(),
+  name: z.string(),
+  key: z.string(),
+  keyKind: z.enum(['platform-id', 'path']),
+  service: z.string(),
+  file: z.string(),
+  active: z.boolean().optional(),
+  discoveredVia: DiscoveredViaSchema.optional(),
+})
+export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
+
 export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServiceNodeSchema,
   DatabaseNodeSchema,
@@ -645,5 +676,6 @@ export const GraphNodeSchema = z.discriminatedUnion('type', [
   ServerActionNodeSchema,
   DependencyNodeSchema,
   AgentSessionNodeSchema,
+  WorkflowNodeSchema,
 ])
 export type GraphNode = z.infer<typeof GraphNodeSchema>
