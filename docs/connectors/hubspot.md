@@ -22,8 +22,9 @@ For each type it calls `GET /crm/v3/properties/{objectType}` and then
 type that answers 403 or 404 (its scope wasn't granted, or the portal's tier doesn't have it) is
 listed as unreadable on the portal node; it never fails the poll.
 
-Workflows come from `GET /automation/v4/flows`, only when the `automation` scope is granted.
-That scope is optional, so its absence is handled: with the granted scopes known (hosted
+Workflows come from `GET /automation/v4/flows`, only when a workflow read scope is granted:
+`workflows.all.read`, or `automation` on a grant made before HubSpot retired that name (its
+granular-scopes migration maps `automation` to `workflows.all.*`). The scope is optional, so its absence is handled: with the granted scopes known (hosted
 delivers them), the call is skipped; otherwise a 403 or a 404 from the flows endpoint is read
 the same way, and the object types still land. The portal node then says
 `workflowsRead: false` rather than showing an empty list.
@@ -51,7 +52,7 @@ Each workflow is owned by its portal through an OBSERVED `portal CONTAINS workfl
 every read, and depends on the object type it enrolls through an OBSERVED
 `workflow DEPENDS_ON hubspot-object`. So the blast radius of an object type reaches the workflows
 that enroll its records, and a workflow's reaches its portal. A workflow a full read no longer
-returns is dropped; a read without the `automation` scope drops nothing. A platform-sourced
+returns is dropped; a read without a workflow read scope drops nothing. A platform-sourced
 workflow's edges never raise `missing-extracted` (ADR-301, `divergence-query.md` section 5d). The
 flows list carries no actions, so there are no step nodes yet, and no runtime is read, so no
 incident lands on a HubSpot workflow yet. The edges from n8n steps to HubSpot objects are #1944

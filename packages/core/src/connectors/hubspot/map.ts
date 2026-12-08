@@ -4,7 +4,7 @@
 // properties as OBSERVED columns (column grain, ADR-157's attribute shape) and an
 // `observedSpec` holding each property's metadata and a small scrubbed record sample.
 // The portal becomes one spec signal for its `hubspot-portal` InfraNode, listing the
-// object types it read and the ones it couldn't. When the `automation` scope is
+// object types it read and the ones it couldn't. When a workflow read scope is
 // granted, a last signal carries the portal's workflows, which become WorkflowNodes
 // owned by the portal node, each depending on the object type it enrolls (ADR-301).
 // No signal mints a traffic edge: callCount is 0.
@@ -130,7 +130,7 @@ function portalSignal(read: HubspotPortalRead): ObservedSignal {
     portalId: read.portalId,
     objectTypes: read.objects.map((o) => o.objectType).sort(),
     unreadable: [...read.unreadable].sort(),
-    // `automation` is optional (Deniz, ADR-295 decision 11). Without it the workflows
+    // The workflow read scope is optional (Deniz, ADR-295 decision 11). Without it the workflows
     // are unread, which is said here rather than shown as an empty list.
     workflowsRead: read.workflows !== null,
     ...(read.workflows !== null ? { workflowCount: read.workflows.length } : {}),
