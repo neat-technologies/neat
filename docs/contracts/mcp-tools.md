@@ -17,10 +17,10 @@ The registered tool set is whatever `MCP_TOOL_NAMES` exports from `@neat.is/type
 
 **Lean session and tool families (opt-in, #1610, #1675, #1694).** Switches keep a session's setup small and identical from one session to the next. The default surface is the manifest minus any opt-in family.
 
-- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, extend, connectors, ops), and a family map in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security) without extend, connectors, or ops; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
+- `NEAT_MCP_TOOLS` selects which tool families register. Every tool belongs to one family (investigation, navigation, policy, security, extend, connectors, ops, sessions), and a family map in `session-surface.ts` covers the manifest exactly. Unset registers the default families; `all` registers every family, including opt-in ones; `core` registers the graph-read families (investigation, navigation, policy, security) without extend, connectors, ops, or sessions; a comma-list registers exactly the named families. A value that names no real family falls back to the default, so a typo never blanks the surface. The manifest is unchanged and the audit still reads every registration.
 
   On main, the families also include `gate`, which is on by default and part of `core` (`TOOL_FAMILIES`, `packages/mcp/src/session-surface.ts:36-79`).
-- A family left out of the default set is opt-in: its tools are hidden unless named (or with `all`), so the per-turn tool schema stays flat as the surface grows. `ops` is such a family (the read-only operational tools below).
+- A family left out of the default set is opt-in: its tools are hidden unless named (or with `all`), so the per-turn tool schema stays flat as the surface grows. `ops` and `sessions` are such families (the read-only operational tools below, and the agent-session tools).
 - `NEAT_SESSION_LEAD=0` keeps the server `instructions` to the static protocol. The ADR-260 session-start lead is neither read nor prepended, so the instructions are byte-identical across sessions and a client's prompt cache can reuse them. A live incident still reaches the agent through the search hook's incident-loud note, the monitor and `ask`.
 
 Whether any of these becomes a default waits on bench evidence (neat-bench#23), recorded in an ADR at that point.
@@ -35,6 +35,13 @@ Seven read-only tools surface what the daemon already serves over REST but no to
 - `policy_read` (`GET /policies`) joins the default `policy` family, returning the authored policy set; the current violations and the rules governing a node stay with `check_policies`. Under ADR-297 (Deniz, 2026-12-07: "Fold `policy_read` into `check_policies`, so agents get one policy tool") `check_policies` takes over the authored-set read and `policy_read` is removed, with the #1920 code PRs. Under ADR-297 `check_policies` with no argument returns the current violations and a status line per policy ([`policy-tools.md`](./policy-tools.md)).
 
 Each answer is capped (lines and characters for logs, a page or bucket for the rest) and names the exact follow-up call for more, the same compact-first rule the security tools follow ([`security-card.md`](./security-card.md)).
+
+## Agent-session tools (ADR-287, [`agent-sessions.md`](./agent-sessions.md))
+
+The opt-in `sessions` family, off the default surface, for the recorded agent-session layer:
+
+- `get_file_sessions` (`GET /graph/file-sessions/:nodeId`) reads which recorded sessions touched a file and what they did (read, edited, wrote), most recent first. Read-only, skip-layer, hard-capped like the rest.
+- `submit_session` (`POST /graph/sessions`) hands the daemon this agent's own session; the daemon scrubs and ingests it as the `mcp` agent. The server mutates no graph itself; the write is a session-layer write in core, the sibling of the connector tools' control-plane writes. Both are gated on `NEAT_RECORD_SESSIONS`: with recording off, or on a public-read daemon, a read answers empty and a submit is refused. Their input and answer shapes come from `@neat.is/types` (sessions.ts), and a TOUCHED edge is reported with the `Provenance.EXTRACTED` constant.
 
 ## `gate_verdict` (ADR-282)
 
@@ -164,5 +171,7 @@ HTTP / SSE / WebSocket transports remain post-MVP.
 ## Authority
 
 The enforced invariant is **no graph mutation**: the mutation-authority scan in `contracts.test.ts` asserts `packages/mcp/src/` never calls a graph mutation method (`addNode`, `addEdge`, `mergeNodeAttributes`, …). The graph tools are read-only end to end. The hosted connector tools (ADR-228) may write **control-plane connection state** over REST (as the `/neat extend` tools already write local files over REST), but neither touches the graph, so the invariant holds. `check_conditions` writes one local file itself, `.neat/conditions.json` at the root of the agent's git working tree, under the guards in its section above; that is the one exception to reaching state only over REST (ADR-281, amended 2026-12-04). The file is the agent's statement about its change, not graph state, and the tool resolves and previews through `POST /gate/conditions/check`, so the invariant holds. `check_conditions` (from the #1885 code PR) writes one local file itself, `.neat/conditions.json` at the root of the git working tree that holds the `dir` the agent names, under the guards in its section. That is an exception to ADR-039's REST-only path, recorded in ADR-281's amendment. The file is the agent's own statement about its change, not graph state, so the invariant holds there too.
+
+`submit_session` (ADR-287, [`agent-sessions.md`](./agent-sessions.md) §8) is the one tool whose request ends in a graph write, and the write is not the MCP server's. The tool POSTs the agent's own session to `POST /graph/sessions`; the daemon validates it against `SubmittedSessionSchema` (`@neat.is/types`), scrubs it, and ingests it into the agent-session layer as the `mcp` agent. That layer is a skipped layer: it sits outside every first-party query, so a submission moves no divergence, root cause, blast radius, policy or incident answer. The write is gated on `NEAT_RECORD_SESSIONS` and refused (403) without it, and refused on a public-read daemon. `packages/mcp/src/` still calls no graph mutation method, so the scan above holds unchanged; `get_file_sessions` is read-only.
 
 Full rationale: [ADR-039](../decisions.md#adr-039--mcp-tool-surface-contract), [ADR-228](../decisions.md#adr-228--hosted-connector-control-over-mcp).
