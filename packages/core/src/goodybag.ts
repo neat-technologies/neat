@@ -14,6 +14,7 @@
 
 import {
   IncidentCardSchema,
+  NodeType,
   Provenance,
   incidentKindOf,
   serviceId,
@@ -255,6 +256,21 @@ function serviceOfNode(graph: NeatGraph, nodeId: string): string | null {
   return typeof n.service === 'string' && n.service.length > 0 ? n.service : null
 }
 
+// The ServiceNode that owns a file or symbol node, or null for any other node, or when
+// the graph holds no node for the owning service.
+function owningServiceOf(graph: NeatGraph, nodeId: string): string | null {
+  const n = graph.getNodeAttributes(nodeId) as { type?: string }
+  if (n.type !== NodeType.FileNode && n.type !== NodeType.SymbolNode) return null
+  const name = serviceOfNode(graph, nodeId)
+  if (!name) return null
+  const id = serviceId(name)
+  return id !== nodeId && graph.hasNode(id) ? id : null
+}
+
+function nodeKindWord(graph: NeatGraph, nodeId: string): string {
+  return (graph.getNodeAttributes(nodeId) as { type?: string }).type === NodeType.SymbolNode ? 'symbol' : 'file'
+}
+
 export const NO_INCIDENT_REASON =
   'composed from the graph; no recorded incident for this node, so the fields only an incident supplies (id, at, incidentKind, message) are null'
 
@@ -409,8 +425,19 @@ function composeCard(
     .slice(0, BLAST_NEAREST_LIMIT)
     .map((n) => ({ node: n.nodeId, distance: n.distance, provenance: n.edgeProvenance }))
 
-  // The rules that govern the node (soft guardrail, ADR-108).
+  // The rules that govern the node (soft guardrail, ADR-108). An incident on a file or a
+  // symbol also carries the policies of the service that owns it (Deniz, 2026-12-07,
+  // #1936): a compatibility rule governs the service's manifest, and a fix at the file
+  // has to keep it.
   const applicable = inGraph ? selectApplicablePolicies(graph, policies, affected) : []
+  const owner = inGraph ? owningServiceOf(graph, affected) : null
+  if (owner) {
+    const have = new Set(applicable.map((p) => p.policyId))
+    for (const p of selectApplicablePolicies(graph, policies, owner)) {
+      if (have.has(p.policyId)) continue
+      applicable.push({ ...p, match: 'region', reason: `governs ${owner}, which owns this ${nodeKindWord(graph, affected)}: ${p.reason}` })
+    }
+  }
   const policyCards = applicable.map((p) => ({
     policyName: p.policyName,
     severity: p.severity,
