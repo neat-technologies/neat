@@ -135,6 +135,20 @@ describe('buildGateVerdict (ADR-277)', () => {
     expect(v.passed).toBe(true)
   })
 
+  it("a vulnerability limited to an OS the service doesn't build for is never a gate fail or a finding (security-card.md §2e)", () => {
+    const elsewhere = vulnEntry('GO-2099-0006', 'stdlib', {
+      reachability: { level: 'reachable-static', importers: [], path: [], observed: [], supporting: [], platform: { goos: ['windows'], target: { os: 'linux', image: 'golang:1.22' }, applies: false } },
+    })
+    const v = buildGateVerdict(input({ securityDiff: sdiff({ introduced: [elsewhere] }) }))
+    expect(v.conditions.find((c) => c.name === 'security')!.status).toBe('pass')
+    expect(v.findings.filter((fi) => fi.kind === 'vulnerability')).toEqual([])
+    // Without a known OS it still counts.
+    const unknownOs = vulnEntry('GO-2099-0006', 'stdlib', {
+      reachability: { level: 'reachable-static', importers: [], path: [], observed: [], supporting: [], platform: { goos: ['windows'] } },
+    })
+    expect(buildGateVerdict(input({ securityDiff: sdiff({ introduced: [unknownOs] }) })).conditions.find((c) => c.name === 'security')!.status).toBe('fail')
+  })
+
   // Where a vulnerability finding points depends on how it is fixed (#1751, ruled 2026-11-21).
   describe('a vulnerability finding points at code by fix type', () => {
     const finding = (card: Record<string, unknown>) =>

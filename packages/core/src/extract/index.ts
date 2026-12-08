@@ -40,6 +40,7 @@ import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
 import { addTableEdges } from './table-edges.js'
 import { addInfra } from './infra/index.js'
+import { addDockerfileRuntimes } from './infra/dockerfile.js'
 import { addZodShapes } from './zod-shapes.js'
 import { addFirestoreRules } from './firestore-rules.js'
 import { addDependencies } from './dependencies/index.js'
@@ -269,7 +270,10 @@ async function runCountedExtractionPass(
   // InfraNodes; it mints the `child ──REFERENCES──▶ parent` edges the data-axis
   // traversal walks. The data-axis sibling of symbol-edges (ADR-158 §3).
   const tableEdges = securityOnly ? SKIPPED : await addTableEdges(graph, services)
-  const phase5 = securityOnly ? SKIPPED : await addInfra(graph, scanPath, services)
+  // A security pass still reads each service's Dockerfile, one file per service: its
+  // image is the service's target OS, which an OS-limited advisory is graded against
+  // (security-card.md §2e).
+  const phase5 = securityOnly ? await addDockerfileRuntimes(graph, services, scanPath) : await addInfra(graph, scanPath, services)
   // Zod declared shapes (ADR-170). A standalone, self-contained phase (it reads
   // its own files, gated per service on the `zod` dep) minting an
   // `infra:zod-schema:<name>` InfraNode + EXTRACTED columns per top-level
