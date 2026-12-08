@@ -79,6 +79,7 @@ import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
 import { replaceStaticLayer, SnapshotValidationError } from './ingest.js'
+import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
 import type { SearchIndex } from './search.js'
 import type { Projects, ProjectContext } from './projects.js'
@@ -189,6 +190,10 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // ADR-302: commits a graph write before it is acknowledged, on a durable hosted
+  // tenant. Absent, it comes from the environment (NEAT_GRAPH_DURABLE=1); `null`
+  // turns it off. A local daemon has none and acknowledges as before.
+  graphCommit?: GraphCommitter | null
   // #871 — test seam for the manual poll trigger (POST /connectors/:id/poll).
   // Defaults to runConnectorPoll; tests inject a stub so the trigger's wiring
   // is verifiable without a live provider round-trip.
@@ -452,9 +457,28 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  // ADR-302: set on a durable hosted tenant only.
+  graphCommit?: GraphCommitter
   // #871 — the poll executor the manual trigger runs; defaults to
   // runConnectorPoll, overridable for tests.
   runPoll: typeof runConnectorPoll
+}
+
+// ADR-302: on a durable hosted tenant a graph write is acknowledged only once the
+// graph it produced is saved and the snapshot sidecar has committed it. A refused
+// commit (the fence: a newer instance owns the archive) answers 503 with
+// Retry-After, so the client retries and lands on the instance that owns it. The
+// write stays applied in memory; a retry restates it. No committer, no change.
+async function committed(ctx: RouteContext, proj: ProjectContext, reply: FastifyReply): Promise<boolean> {
+  if (!ctx.graphCommit) return true
+  const outcome = await ctx.graphCommit({ project: proj.name, graph: proj.graph, snapshotPath: proj.paths.snapshotPath })
+  if (outcome.ok) return true
+  console.warn(`neat: graph write for project "${proj.name}" not acknowledged: ${outcome.reason}`)
+  void reply
+    .code(503)
+    .header('retry-after', String(GRAPH_COMMIT_RETRY_AFTER_SECONDS))
+    .send({ error: 'graph write not committed; retry', project: proj.name, reason: outcome.reason })
+  return false
 }
 
 // Registers every project-scoped route on `scope`. Called twice from
@@ -1464,6 +1488,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
     try {
       const result = replaceStaticLayer(proj.graph, migrated, proj.name)
+      if (!(await committed(ctx, proj, reply))) return reply
       return {
         project: proj.name,
         nodesAdded: result.nodesAdded,
@@ -1687,6 +1712,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
     const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
       scanned: proj.scanPath,
@@ -2129,6 +2155,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
   const trustProxy = opts.trustProxy ?? env.trustProxy
   const publicRead = opts.publicRead ?? env.publicRead
   const incidentStreamToken = opts.incidentStreamToken ?? process.env.NEAT_INCIDENT_STREAM_TOKEN
+  const graphCommit = opts.graphCommit === null ? undefined : (opts.graphCommit ?? graphCommitterFromEnv())
   const incidentReplayDurable = opts.incidentReplayDurable ??
     (process.env.NEAT_INCIDENT_REPLAY_DURABLE === '1' &&
       Buffer.byteLength(process.env.NEAT_INCIDENT_DURABLE_TOKEN ?? '', 'utf8') >= 32)
@@ -2214,6 +2241,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
   }
 

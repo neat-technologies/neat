@@ -7493,3 +7493,46 @@ Reproduced on 2026-12-08 in the `1944-hubspot-connector` worktree, from `package
 - HubSpot workflows are nodes that blast radius, divergence and, once a runtime source exists, incidents read, with no invented file or service.
 - A reader of `WorkflowNode.file` or `.service` handles their absence. On main the only producer and readers are ADR-293's export path, which always sets them.
 - A live-only n8n workflow (ADR-299's open question) can use the same rule if Deniz chooses: key by the platform id, owned by the instance's node.
+
+## ADR-302: On a durable hosted tenant, a graph write is committed before it is acknowledged
+
+### Status
+
+Accepted. Deniz ruled option A of neat-infra #401 on 2026-12-08, relayed by the orchestrator: a graph write is acknowledged only after it's saved and the backup sidecar has committed it. A commit the fence refuses answers 503. During a revision overlap the old instance answers graph writes with 503. A2 (the daemon asking for a commit after each periodic save) is not taken. The infra half, the sidecar's `POST /graph-commit` and the template flag, is neat-infra's and ships first.
+
+**Contracts:** [`persistence.md`](contracts/persistence.md) §Durable hosted tenants, [`rest-api.md`](contracts/rest-api.md) §Write-side endpoints, [`sync.md`](contracts/sync.md) §3.
+
+### Context
+
+A hosted tenant's graph reaches its archive through two buffers. The daemon writes `graph.json` every 60 seconds and on SIGTERM. The snapshot sidecar backs `/data` up every 60 seconds and on SIGTERM. Cloud Run sends the old instance SIGTERM only after the new revision is ready, and by then the new sidecar has claimed the archive, so the old one's last push is refused. On staging, 55 nodes a `neat sync --to` push had been acknowledged for were in the old daemon's memory when the new revision claimed, and the new revision restored none of them (neat-infra #396; `test/backup/revision-handoff.test.ts` in #401 replays it). Runtime incidents already avoid this: core commits each through the sidecar's `/incident-append` before acknowledging it (`durable-incident.ts`).
+
+### Decision
+
+1. **The signal.** A daemon is on a durable tenant when `NEAT_GRAPH_DURABLE=1`. The tenant template sets it only where the sidecar serves `/graph-commit`, so a daemon never calls an endpoint its sidecar lacks. Without it, nothing in this ADR applies and a local or self-hosted daemon behaves as before.
+2. **Commit before acknowledge.** With the flag set, `POST /snapshot` and `POST /graph/scan` apply the write, then do three things before they answer:
+   - save the project's `graph.json`;
+   - call the sidecar's `POST http://127.0.0.1:8081/graph-commit` with the revision-local `NEAT_INCIDENT_DURABLE_TOKEN` as the bearer and `{ project }` as the body;
+   - wait for the sidecar's 204.
+3. **Anything else is a 503, not an acknowledgement.** That covers a sidecar answer other than 204 (503 when the fence refuses or the write fails, 409 when there's no graph file), an unreachable sidecar, a failed save, or the flag set without a token of at least 32 bytes. Each answers 503 with `Retry-After: 5` and the reason. The write stays applied in the daemon's memory, and a retry restates it: both routes are idempotent.
+4. **The old instance refuses during an overlap.** Once the new revision has claimed the archive, every commit the old sidecar attempts is refused by the fence, so every graph write to the old instance answers 503 until traffic moves. The client's retry lands on the new revision.
+5. **One save at a time.** Saves to the same path are serialized, so the persist loop and a graph write never interleave into the `.tmp` file that is renamed into place.
+6. **Clients retry.** `neat sync --to` retries a 503 up to five attempts in all. It waits the `Retry-After` it is given, or 1, 2, 4 and 8 seconds without one, with each wait capped at 15 seconds. Then it fails as before.
+7. **Derived state keeps a window.** Graph state the daemon derives on its own (OBSERVED edges from spans, staleness) still reaches the archive on the periodic cycle, so up to one cycle of it can be lost to a crash or a revision change, and re-observing rebuilds it. A2 would have narrowed that and is not taken. Graph writes other than the two routes (the hosted repo sync, connector polls) are derived or re-runnable and stay on the periodic cycle.
+
+### Evidence
+
+- neat-infra #401's `revision-handoff.test.ts` pins the fence against the backup fakes. A graph on the old disk but not committed restores 0 of 55 nodes. A commit before the claim is restored. A commit between the read and the claim makes the claim retry and is restored. A commit after the claim is refused and the old instance stays fenced. #401 records `npx vitest run test/backup` at 37 passed.
+- Read on neat `main` at `ec322827`: `POST /snapshot` and `POST /graph/scan` answered without saving (`api.ts`); `startPersistLoop` saves every 60 seconds (`persist.ts`); `saveGraphToDisk` writes `<outPath>.tmp` then renames, with nothing stopping two saves running at once.
+- `packages/core/test/durable-graph-write.test.ts` covers this side:
+  - the sidecar is called only after `graph.json` holds the write, and the route answers only after the 204;
+  - a refused commit is a 503 with `Retry-After` and no acknowledgement body;
+  - without the flag nothing is saved or called;
+  - two concurrent saves don't interleave;
+  - `pushSnapshotToRemote` retries a 503 and stops at the cap.
+
+### Consequences
+
+- Every graph write on a durable tenant waits for a save, a KMS encrypt and a GCS write.
+- A revision change costs clients a few retries, under 14 s on staging, instead of an acknowledged write that is then lost.
+- A durable tenant with the flag but no sidecar token refuses every graph write. That fails closed, matching the incident path.
+
