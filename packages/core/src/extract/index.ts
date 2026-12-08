@@ -35,6 +35,7 @@ import { addFlagStores } from './flags.js'
 import { addRoutes } from './routes.js'
 import { addJavaRoutes } from './java-routes.js'
 import { addTornadoRoutes } from './tornado-routes.js'
+import { addCsharpRoutes } from './csharp-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
 import { addN8nWorkflows } from './n8n/index.js'
@@ -259,6 +260,9 @@ async function runCountedExtractionPass(
   const javaRoutePhase = securityOnly ? SKIPPED : await addJavaRoutes(graph, services)
   // Tornado's literal handler table (Python), same RouteNode shape.
   const tornadoRoutePhase = securityOnly ? SKIPPED : await addTornadoRoutes(graph, services)
+  // ASP.NET Core routes (C#), same RouteNode shape from controller attributes and
+  // minimal-API Map calls.
+  const csharpRoutePhase = securityOnly ? SKIPPED : await addCsharpRoutes(graph, services)
   // Spring Cloud Gateway's routing table (config as a source): gateway routes and
   // the config file's CALLS to each routed service.
   const gatewayPhase = securityOnly ? SKIPPED : await addGatewayRoutes(graph, services)
@@ -413,6 +417,7 @@ async function runCountedExtractionPass(
       routePhase.nodesAdded +
       javaRoutePhase.nodesAdded +
       tornadoRoutePhase.nodesAdded +
+      csharpRoutePhase.nodesAdded +
       gatewayPhase.nodesAdded +
       n8nPhase.nodesAdded +
       grpcPhase.nodesAdded +
@@ -439,6 +444,7 @@ async function runCountedExtractionPass(
       routePhase.edgesAdded +
       javaRoutePhase.edgesAdded +
       tornadoRoutePhase.edgesAdded +
+      csharpRoutePhase.edgesAdded +
       gatewayPhase.edgesAdded +
       n8nPhase.edgesAdded +
       grpcPhase.edgesAdded +
