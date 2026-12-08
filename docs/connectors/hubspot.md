@@ -84,11 +84,14 @@ with the HubSpot gate and the HubSpot writer, and returns the write's record. Th
 touches the graph.
 
 The HubSpot gate (`connectors/hubspot/gate.ts`) is where the ruling "until that replay exists,
-HubSpot writes stay refused" lives. Its `tests` condition is `unknown` on every write, and no
-caller can change that, so every HubSpot write is refused before any request reaches HubSpot. The
-n8n sandbox replay (#1944 step 4) is what gives `tests` a way to pass. Blast radius, no new
-divergence and security are `unknown` unless a check is supplied, because what they mean for a
-CRM write isn't ruled yet. A fifth condition, `write-scope`, fails a write outside the four types.
+HubSpot writes stay refused" lives. Its `tests` condition comes only from the n8n sandbox replay
+(`connectors/hubspot/replay.ts`, ADR-303): the n8n workflows in the scan that read the changed
+object are run against a stub, once with the record's current values and once with the proposed
+ones, and `tests` passes only when no covered workflow regressed. With no replay handed in, or a
+replay that couldn't run, `tests` is `unknown`. Blast radius, no new divergence and security are
+`unknown` unless a check is supplied, because what they mean for a CRM write isn't ruled yet, so
+every HubSpot write is still refused before any request reaches HubSpot. A fifth condition,
+`write-scope`, fails a write outside the four types.
 
 The caller hands that record to `markConnectorWrite` (`connectors/index.ts`, over the ingest
 primitive `markNeatWrite`). When the write came back `written`, each node the request named (by
