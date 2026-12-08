@@ -15,7 +15,7 @@ const CONDITION_LABEL = {
   'blast-radius': 'Blast radius bounded',
   tests: 'Test suite green',
   'no-new-divergence': 'No new divergence',
-  security: 'Security scan clear',
+  security: 'Security (dependency advisories only)',
 }
 
 /**

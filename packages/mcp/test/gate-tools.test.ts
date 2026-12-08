@@ -43,6 +43,8 @@ describe('gate_verdict', () => {
     expect(paths).toEqual(['/projects/shop/gate/verdict'])
     expect(text).toMatch(/last neat gate run passed \(base abcdef1, head the working tree, at 2026-11-30T12:00:00.000Z\)/)
     expect(text).toContain('attested by the caller')
+    // ADR-291: the wire name stays `security`; what the agent reads says its scope.
+    expect(text).toContain('security (dependency advisories only): no known vulnerability introduced')
   })
 
   it('leads with not shipping when the run did not pass, and lists conditions not run', async () => {

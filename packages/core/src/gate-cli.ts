@@ -4,7 +4,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
-import { gateFromCheckouts } from './pr-verdict.js'
+import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
@@ -35,8 +35,10 @@ const USAGE = [
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
-  '  One pass or fail verdict for a change: blast radius bounded, tests green, no new',
-  '  divergence, no known vulnerability introduced. A check that could not run fails.',
+  '  One pass or fail verdict for a change: blast radius bounded (the changed files',
+  '  plus the files that import or call them), tests green, no new divergence, and',
+  '  security, which checks dependency advisories only: no known-vulnerable dependency',
+  '  introduced. The change\'s own code is not analysed. A check that could not run fails.',
   '',
   '  --base <ref>        what to compare against (default: where this branch forked',
   '                      from the default branch)',
@@ -47,7 +49,8 @@ const USAGE = [
   '                      every extracted route, the QA steps in .neat/qa.json, and a replay',
   '                      of .neat/traffic.json. The app has no network and nothing persists',
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
-  '  --max-files <N>     blast-radius ceiling on changed files (default 50)',
+  '  --max-files <N>     blast-radius ceiling on changed files plus their direct',
+  '                      dependents (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
   '  --budget <seconds>  stop extracting after this long and report partial coverage',
   '                      (default 900; 0 for none). Partial coverage is a note, except',
@@ -84,6 +87,10 @@ export interface GateCommandDeps {
   // decision 8). Best-effort: whatever it returns or throws, the verdict and the
   // exit code stand. cli.ts supplies it; absent, nothing is posted.
   post?: (run: GateRunRecord, cwd: string) => Promise<{ stored: boolean; reason?: string }>
+  // Asks the daemon this directory resolves to for the OBSERVED edges into the given
+  // nodes, in the ref form (ADR-291 ruling 3). Best-effort: findings only, never a
+  // condition; absent or failing, the verdict is what it would be without them.
+  observed?: (nodeIds: string[], cwd: string) => Promise<ObservedEdgeEvidence[]>
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
@@ -363,7 +370,14 @@ async function runRefForm(a: {
     const headConditions = await refHeadConditions(repoRoot, headSha, tmp)
     const providers = await a.providersFor(baseDir, headDir, headConditions)
     verdict = await silenced(() =>
-      a.gate({ baseDir, headDir, gate: a.gateInput, providers, onEvaluated: (e) => void (evaluated = e) }),
+      a.gate({
+        baseDir,
+        headDir,
+        gate: a.gateInput,
+        providers,
+        onEvaluated: (e) => void (evaluated = e),
+        ...(a.deps.observed ? { observedInto: (ids: string[]) => a.deps.observed!(ids, cwd) } : {}),
+      }),
     )
   } catch {
     err('neat gate: could not build the gate verdict, so the gate does not pass\n')
@@ -411,11 +425,13 @@ const STATUS_COLOR = { pass: green, fail: red, unknown: amber } as const
 
 function renderHuman(run: GateRun, baseLabel: string, headLabel: string): string {
   const v = run.verdict
-  const width = Math.max(...v.conditions.map((c) => c.name.length))
+  // The wire name stays `security`; what a person reads says what it measures (ADR-291).
+  const label = (name: string): string => (name === 'security' ? `security (${SECURITY_SCOPE})` : name)
+  const width = Math.max(...v.conditions.map((c) => label(c.name).length))
   const lines = [
     `${bold('neat gate')} ${dim(`base ${(run.baseSha ?? "").slice(0, 7)} (${baseLabel}), head ${headLabel}`)}`,
     '',
-    ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${c.name.padEnd(width)}  ${dim(c.detail)}`),
+    ...v.conditions.map((c) => `  ${STATUS_COLOR[c.status](c.status.padEnd(7))} ${label(c.name).padEnd(width)}  ${dim(c.detail)}`),
     '',
   ]
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s). --json lists them.`, '')
@@ -435,6 +451,8 @@ const SECURITY_CUT_DETAIL = 'the time budget ran out before NEAT finished readin
 function withCoverage(verdict: NoRegressionGateVerdict, err: (s: string) => void): NoRegressionGateVerdict {
   const coverage = scanCoverage()
   if (!coverage) return verdict
+  // Keep any notes the verdict already carries (unlinked workspace imports, ADR-291).
+  if (verdict.coverage?.notes?.length) coverage.notes = [...(coverage.notes ?? []), ...verdict.coverage.notes]
   const note = coverageNote(coverage)
   if (note) err(`neat gate: ${note}\n`)
   if (!coverage.budget) return { ...verdict, coverage }
