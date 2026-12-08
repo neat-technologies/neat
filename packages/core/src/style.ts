@@ -37,12 +37,6 @@ let enabled = computeEnabled()
 export function setColorEnabled(value: boolean): void {
   enabled = value
 }
-export function refreshColorEnabled(env?: NodeJS.ProcessEnv): void {
-  enabled = computeEnabled(env)
-}
-export function colorEnabled(): boolean {
-  return enabled
-}
 
 function wrap(open: string, s: string): string {
   return enabled ? `${open}${s}${RESET}` : s
@@ -51,8 +45,6 @@ function wrap(open: string, s: string): string {
 // ── Weights ────────────────────────────────────────────────────────────────
 export const bold = (s: string): string => wrap('\x1b[1m', s)
 export const dim = (s: string): string => wrap('\x1b[2m', s)
-export const italic = (s: string): string => wrap('\x1b[3m', s)
-export const underline = (s: string): string => wrap('\x1b[4m', s)
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 // Truecolor for the brand green (the design-system's #5fcf9e) and the two
@@ -96,12 +88,6 @@ export const sym = {
 // text they were rather than gaining decorative glyphs.
 export function heading(label: string): string {
   return bold(label)
-}
-
-// An aligned `label   value` line. The label is dimmed and padded to `width`
-// so a column of them lines up.
-export function keyval(label: string, value: string, width: number): string {
-  return `${dim(label.padEnd(width))}  ${value}`
 }
 
 // Color a single provenance token by what it means. The heart of the scheme:

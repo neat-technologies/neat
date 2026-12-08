@@ -147,13 +147,6 @@ export function emitDockerRunSnippet(): string {
   ].join('\n')
 }
 
-export interface RenderDeployBlockOptions {
-  substrate: Substrate
-  // Host the operator's services will reach NEAT at. Defaults to a
-  // placeholder so the operator notices and fills it in.
-  host?: string
-}
-
 // The OTel env-vars block the operator pastes into their deploy platform.
 // Format matches the orchestrator summary so the two never drift.
 export function renderOtelEnvBlock(token: string, host: string = '<host>'): string {

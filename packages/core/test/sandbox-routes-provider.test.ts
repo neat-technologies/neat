@@ -10,7 +10,6 @@ import { readQaConfig } from '../src/sandbox/qa-config.js'
 import {
   fillPathTemplate,
   routeCalls,
-  routesApplicable,
   sandboxRoutesProvider,
   type SandboxRoutesEvidence,
 } from '../src/sandbox/routes-provider.js'
@@ -231,9 +230,9 @@ describe('turning extracted routes into calls', () => {
   })
 
   it('does not apply to a graph with no route it would call', () => {
-    expect(routesApplicable(graphOf([]))).toBe(false)
-    expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
-    expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
+    expect(routeCalls(graphOf([])).length > 0).toBe(false)
+    expect(routeCalls(graphOf([['POST', '/a']])).length > 0).toBe(false)
+    expect(routeCalls(graphOf([['GET', '/a']])).length > 0).toBe(true)
   })
 })
 

@@ -5,7 +5,6 @@ import {
   commitKey,
   mutationCount,
   parseRefKey,
-  worktreeKey,
   type StaticLayer,
 } from '../src/ref-registry.js'
 import { NodeType, type GraphNode } from '@neat.is/types'
@@ -36,7 +35,8 @@ describe('ref keys', () => {
   it('reads commit and worktree keys, and nothing else', () => {
     expect(parseRefKey(commitKey(sha('a')))).toEqual({ state: 'commit', sha: sha('a') })
     const digest = 'd'.repeat(64)
-    expect(parseRefKey(worktreeKey(sha('a'), digest))).toEqual({
+    // A dirty working tree's key: `worktree:<sha>+<digest>`.
+    expect(parseRefKey(`worktree:${sha('a')}+${digest}`)).toEqual({
       state: 'worktree',
       sha: sha('a'),
       dirtyDigest: digest,

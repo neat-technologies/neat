@@ -124,4 +124,6 @@ That's the part worth dwelling on. The agent's answer distinguishes **"your code
 ## Next
 
 - **[Querying the graph](./querying.md)**: the same questions from the command line, so you can sanity-check what the agent reports.
+- **[What an agent can do with NEAT](../agent-facing/capabilities.md)**: the full list of what an agent can ask, and which code backs each answer.
+- **[Wire incidents into your agent](../recipes/incident-dispatch.md)**: pipe `neat monitor --json` into an agent so every new incident card arrives as a task.
 - **[Troubleshooting](./troubleshooting.md)**: if the agent's answers are all `EXTRACTED` and never `OBSERVED`, your spans aren't landing; start here.

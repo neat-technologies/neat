@@ -11,7 +11,7 @@ import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
 import { markConnectorWrite, runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
-import { getProviderDispatch } from '../src/connectors/registry.js'
+import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
 import {
   connectorWriteLedger,
@@ -321,7 +321,7 @@ describe('HubSpot read path', () => {
   })
 
   it('registers in the provider dispatch table', () => {
-    const d = getProviderDispatch('hubspot')
+    const d = PROVIDER_DISPATCH['hubspot']
     expect(d?.requiredOptionFields).toEqual(['portalId'])
     expect(d?.requiredCredentialFields).toEqual(['token'])
   })

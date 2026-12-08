@@ -9,7 +9,7 @@ import type { NeatGraph } from '../src/graph.js'
 import { normalizeOsv, type OsvRecord } from '../src/advisories/index.js'
 import type { FixDiff } from '../src/advisories/fixdiff.js'
 import { runSecurityCommand } from '../src/security-cli.js'
-import { baseSymbolName, changedTargets } from '../src/security/fix-diff-targets.js'
+import { baseSymbolName, changedTargetSets } from '../src/security/fix-diff-targets.js'
 
 // The fix-diff is taken over the release pair around the fix (1.12.0 -> 1.12.1
 // for underscore), and an installed 1.9.1 is laid out differently: its
@@ -138,8 +138,12 @@ describe('a fix target resolves by name when the installed version is laid out d
   })
 })
 
-describe('changedTargets', () => {
+describe('changedTargetSets', () => {
   const dep = { ecosystem: 'npm', name: 'underscore', version: '1.9.1' } as DependencyNode
+  const changedTargets = (g: NeatGraph, d: DependencyNode, fd: FixDiff): Set<string> => {
+    const { strong, weak } = changedTargetSets(g, d, fd)
+    return new Set([...strong, ...weak])
+  }
   const graphWith = (ids: string[]): NeatGraph => {
     const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
     for (const id of ids) g.addNode(id, { id } as unknown as GraphNode)

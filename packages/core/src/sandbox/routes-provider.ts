@@ -70,11 +70,6 @@ export function fillPathTemplate(template: string): string {
 
 const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)
 
-/** Whether a graph has any route the check would call. With none, the check does not apply. */
-export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): boolean {
-  return routeCalls(graph, methods).length > 0
-}
-
 /** The calls to make for a graph: one per distinct method and path, for the allowed methods. */
 export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): RouteCall[] {
   const allowed = new Set(methods.map((m) => m.toUpperCase()))

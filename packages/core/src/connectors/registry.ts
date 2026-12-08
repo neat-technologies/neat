@@ -609,10 +609,6 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
   },
 }
 
-export function getProviderDispatch(provider: string): ProviderDispatch | undefined {
-  return PROVIDER_DISPATCH[provider]
-}
-
 // Read the two secrets a Vercel drain needs out of an already-resolved
 // credential record (registry keeps them env-refs until this point, §2/§6).
 function vercelCredsFrom(credentials: Record<string, unknown>): VercelCredentials {

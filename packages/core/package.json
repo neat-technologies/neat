@@ -80,8 +80,6 @@
     "chokidar": "^4.0.3",
     "fastify": "^5.0.0",
     "graphology": "^0.25.4",
-    "graphology-shortest-path": "^2.1.0",
-    "graphology-traversal": "^0.3.1",
     "ignore": "^7.0.0",
     "isomorphic-git": "^1.42.2",
     "jsonc-parser": "^3.3.1",

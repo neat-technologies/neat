@@ -38,11 +38,6 @@ export function commitKey(sha: string): string {
   return `commit:${sha}`
 }
 
-/** A dirty working tree's key. A clean one is its commit, so it has no key of its own. */
-export function worktreeKey(sha: string, dirtyDigest: string): string {
-  return `worktree:${sha}+${dirtyDigest}`
-}
-
 /** Read a state key. Null for anything that is not one, a branch or tag name included. */
 export function parseRefKey(key: string): RefState | null {
   const commit = /^commit:([0-9a-f]{40})$/.exec(key)

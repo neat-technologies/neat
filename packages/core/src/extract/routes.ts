@@ -393,18 +393,14 @@ function gorillaChain(call: Parser.SyntaxNode): GorillaChain {
 // What a file's gorilla routers are: the names the file shows to be a `*mux.Router`.
 // A route chain counts only when it starts from one of them, so `http.HandleFunc(…)` on the
 // default ServeMux in the same file is never read as a gorilla route.
-interface GorillaRead {
+export interface GorillaRead {
   routes: ExtractedRoute[]
   // The lines of every chain rooted at a gorilla router, read or skipped. The net/http
   // reader leaves these lines alone, so a gorilla registration is never counted twice.
   routerLines: Set<number>
 }
 
-export function gorillaRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
-  return readGorilla(source, parser).routes
-}
-
-function readGorilla(source: string, parser: Parser): GorillaRead {
+export function readGorilla(source: string, parser: Parser): GorillaRead {
   const none: GorillaRead = { routes: [], routerLines: new Set() }
   if (!source.includes(GORILLA_IMPORT)) return none
   const tree = parseSource(parser, source)
@@ -1196,11 +1192,6 @@ export function pythonRoutesFromSource(
     }
   })
   return out
-}
-
-// Back-compat alias — FastAPI is the framework-labelled specialisation.
-export function fastapiRoutesFromSource(source: string, parser: Parser): ExtractedRoute[] {
-  return pythonRoutesFromSource(source, parser, 'fastapi')
 }
 
 // Django URLconf routes — `urlpatterns = [path('orders/<int:pk>/', view), …]`.

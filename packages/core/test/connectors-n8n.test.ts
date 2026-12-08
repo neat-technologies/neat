@@ -27,7 +27,7 @@ import {
   type N8nExecution,
 } from '../src/connectors/n8n/index.js'
 import { startConnectorPollLoop as realStartLoop } from '../src/connectors/index.js'
-import { getProviderDispatch } from '../src/connectors/registry.js'
+import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import { startHostedConnectors } from '../src/connectors/hosted.js'
 import type { startConnectorPollLoop } from '../src/connectors/index.js'
 
@@ -272,7 +272,7 @@ describe('n8n scrub (ADR-295 section 12)', () => {
 
 describe('n8n dispatch entry', () => {
   it('validates a key against the workflows list and refuses a bad one without echoing it', async () => {
-    const dispatch = getProviderDispatch('n8n')!
+    const dispatch = PROVIDER_DISPATCH['n8n']!
     expect(await dispatch.validate({ credentials: { apiKey: API_KEY }, options: { baseUrl } })).toEqual({ ok: true })
     const bad = await dispatch.validate({ credentials: { apiKey: 'wrong-key-0002' }, options: { baseUrl } })
     expect(bad.ok).toBe(false)

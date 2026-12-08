@@ -690,15 +690,6 @@ export async function isPortFree(port: number, host = '127.0.0.1'): Promise<bool
   return true
 }
 
-export async function probePortsFree(): Promise<
-  { free: true } | { free: false; held: number }
-> {
-  for (const port of NEAT_PORTS) {
-    if (!(await isPortFree(port))) return { free: false, held: port }
-  }
-  return { free: true }
-}
-
 export function formatPortCollisionMessage(port: number): string[] {
   return [
     `neat: port ${port} is in use; the NEAT daemon needs it.`,

@@ -14,15 +14,6 @@ export function baseSymbolName(qualname: string): string {
   return qualname.replace(/~\d+$/, '').split('.').pop() ?? qualname
 }
 
-// The symbols the fix changed, as this installed version's SymbolNodes. A symbol
-// new in the fixed release isn't in an affected version and can't be a target.
-// One with no exact node here (the package was restructured between the
-// installed version and the fix pair) resolves by base name within its file,
-// but only when the advisory names it.
-export function changedTargets(graph: NeatGraph, dep: DependencyNode, fixDiff: FixDiff): Set<string> {
-  return resolveChanged(graph, dep, fixDiff.changed)
-}
-
 /**
  * The fix-diff's targets split by how sure the card can be that they are the
  * advisory's own change (security-card.md §2c):
@@ -48,6 +39,11 @@ export function changedTargetSets(
   return { strong, weak }
 }
 
+// The symbols the fix changed, as this installed version's SymbolNodes. A symbol
+// new in the fixed release isn't in an affected version and can't be a target.
+// One with no exact node here (the package was restructured between the
+// installed version and the fix pair) resolves by base name within its file,
+// but only when `byNameOk` allows it (by default, when the advisory names it).
 function resolveChanged(
   graph: NeatGraph,
   dep: DependencyNode,
