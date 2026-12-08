@@ -53,6 +53,8 @@ When neither env var is set, the server resolves the **per-project daemon** for 
 
 `NEAT_CORE_TIMEOUT_MS`: per-request deadline for every call to the daemon. Default `30000`. A daemon that has bound its port but isn't answering yet (mid-boot, wedged mid-extraction, or behind a proxy that black-holes the request) would otherwise hold a tool call open until undici's 5-minute headers timeout, which reads as a hang. The deadline turns that into a clean, bounded `isError` response the agent can act on. Raise it for a genuinely slow or large-graph daemon.
 
+`NEAT_MCP_HTTP_PORT`: serve MCP streamable HTTP on this port at `/mcp` instead of stdio (ADR-296). Needs `NEAT_MCP_HTTP_TOKEN`, the bearer every request must carry; the server won't start without it. `NEAT_MCP_HTTP_HOST` sets the bind address (default `127.0.0.1`), `NEAT_MCP_HTTP_MAX_SESSIONS` caps open sessions (default 64). The inbound token is never forwarded to the daemon or logged; the daemon is reached with the server's own resolved bearer. The extend family is off in HTTP mode unless `NEAT_MCP_TOOLS` names it.
+
 `NEAT_DEFAULT_PROJECT`: the project this MCP instance reports against when a tool call doesn't pass `project`. Unset means "the core's `default` project" via legacy unprefixed URLs (back-compat with pre-#83 cores). Set this when one neat-core hosts multiple projects and a given Claude Code session should pin to one.
 
 ## Multi-project

@@ -17,6 +17,9 @@ export interface ToolContext {
   client: HttpClient
   projectFor: (input: { project?: string }) => string | undefined
   connectorDeps: ConnectorDeps | null
+  // Served over HTTP (ADR-296): a tool that would write the caller's files
+  // returns the contents instead, since this server's disk isn't the caller's.
+  remote?: boolean
 }
 
 // One registered tool, as data. `build` closes over the context to produce the

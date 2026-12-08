@@ -194,6 +194,10 @@ Four paths were renamed from drifted backend variants to match the canonical tab
 
 No backward-compat aliases. The drifted paths were never on the contract; no non-test consumer called them.
 
+## Debug recording
+
+While debug mode is on (`neat debug on`, [`cli-surface.md`](./cli-surface.md) §neat debug), an `onSend` hook appends one row per answered query to `~/.neat/debug/events.ndjson`: route, status, time, caller and a few counts read from the answer. It never changes a response, and off it is a cached flag check.
+
 ## Authority
 
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
