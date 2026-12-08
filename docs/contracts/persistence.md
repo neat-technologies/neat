@@ -26,7 +26,7 @@ On main, a named project's snapshot is `<name>.json` in the same `neat-out/` dir
 
 `SCHEMA_VERSION = 11` today. Migration chain:
 
-On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`). It is now 13: v12 → v13 adds `WorkflowNode` and the `workflow-step` symbol kind (ADR-293), also a version-only bump (`migrateV12ToV13`).
 
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
