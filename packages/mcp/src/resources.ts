@@ -225,6 +225,10 @@ export interface RegisterResourcesOptions {
   // neat://status. Resolved once at startup (index.ts, WO-0.4 step 2). Unset
   // → the status read renders an "unresolved" placeholder.
   bindingLine?: string
+  // The client the background poll reads through. It tags itself
+  // `x-neat-client: mcp-poll`, so the daemon's debug recorder (#878) doesn't
+  // count the poll as the agent's usage. Unset → the main client.
+  pollClient?: HttpClient
 }
 
 export interface ResourceRegistration {
@@ -240,6 +244,7 @@ export function registerResources(
 ): ResourceRegistration {
   const pollMs = options.incidentsPollMs ?? 5000
   const project = options.project
+  const pollClient = options.pollClient ?? client
 
   // neat://node/<id> — templated. The list callback enumerates current nodes;
   // the read callback resolves a specific id.
@@ -314,7 +319,7 @@ export function registerResources(
     if (stopped) return
     // Incidents poll.
     try {
-      const incidents = await client.get<{ count: number; total: number; events: ErrorEvent[] }>(
+      const incidents = await pollClient.get<{ count: number; total: number; events: ErrorEvent[] }>(
         `${corePrefix(project)}/incidents`,
       )
       const events = incidents.events
@@ -333,7 +338,7 @@ export function registerResources(
     // resources/updated for neat://policies/violations subscribers per
     // ADR-044 §alert. Same change-detection shape as incidents.
     try {
-      const polBody = await client.get<{ violations: PolicyViolation[] }>(
+      const polBody = await pollClient.get<{ violations: PolicyViolation[] }>(
         `${corePrefix(project)}/policies/violations`,
       )
       const violations = polBody.violations

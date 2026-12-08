@@ -6843,6 +6843,68 @@ Measured on 2026-11-30:
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
 
+## ADR-291: The gate says what it measures: dependency advisories, direct dependents, and runtime evidence as findings
+
+### Status
+
+Decided by Deniz on 2026-12-07 (relayed on #1862): he took 1(b), 2(b) and 3(b) and answered the coverage question. The contract text lands with this ADR; the code lands under the issue "Implement ADR-291 in the gate", as its own PR from main.
+
+### Contracts
+
+`no-regression-gate.md` (what each built-in condition measures, a new section), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
+
+### Context
+
+Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks, GrowthBook, Langfuse; report at `Neat-box-runbook/results/gate-five-commits.md`). The independent check concluded the output could not carry an outreach message. Two of its findings are bugs, fixed in #1860 (a changed file matched other services' files by path suffix) and in #1855's PR (blast radius passed on a change NEAT had no node for). Three are about what the conditions claim:
+
+1. **`security` claims more than it measures.** It diffs dependency advisories between the base and head lockfiles. On Novu it printed "no known vulnerability introduced" on a commit that fixes an authorization vulnerability. No dependency changed, so the condition could not have said anything else.
+2. **`blast-radius` counts changed files, not reach.** It is the number of changed files NEAT has a node for, and their services. Nothing that depends on them is counted.
+3. **Runtime evidence never reaches the gate.** `gateFromCheckouts` builds both graphs from source and passes no OBSERVED evidence. The daemons that ran beside these services held runtime edges that appear nowhere in the verdict.
+
+### Options
+
+**1. The security condition.**
+- (a) Rename the condition (`security` becomes `dependency-advisories`). This is honest, but the name is on the wire: the `@neat.is/types` gate schema, neat-action, ADR-277, stored gate runs, and the Lean model's golden table all carry `security`.
+- (b) Keep the name and make what it measures explicit in every place it is shown. The detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", and the label the CLI and the action render reads "dependency advisories".
+- (c) Add a code-level security condition. NEAT has no such check today, so this is out of reach for this ADR.
+
+**2. Blast radius.**
+- (a) Keep changed files only, and rename the detail to "changed files".
+- (b) Count changed files plus their direct dependents: files with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, one hop. The ceiling applies to that total, and the detail gives both numbers.
+- (c) A bounded transitive traversal (two or three hops) against the ceiling.
+
+**3. Runtime evidence.**
+- (a) None in the gate, as today.
+- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the same rule ADR-277 gives observed-break findings.
+- (c) Make OBSERVED evidence a condition.
+
+### Decision
+
+Deniz (2026-12-07), verbatim:
+
+1. **Security condition:** "keep the name `security`, and everywhere it's shown, say 'dependency advisories only'." The wire name stays `security` (the `@neat.is/types` gate schema, neat-action, stored gate runs and `Golden.lean` keep it). Every place a person reads it says what it covers: the detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", the CLI prints a "dependency advisories only" label beside the name (today it prints the bare wire name, `gate-cli.ts:387`), the action's label map says the same, and `neat gate --help` (`gate-cli.ts:39`) stops saying "no known vulnerability introduced".
+2. **Blast radius:** "changed files plus one hop of EXTRACTED dependents." A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or into one of its symbols, the changed files excluded. OBSERVED edges don't count toward it. The file ceiling applies to changed files plus dependents, the service ceiling to their services, and the detail gives both numbers ("N changed, M depend on them").
+3. **Runtime evidence:** "OBSERVED edges show up as findings when a daemon is reachable. They inform the verdict but don't fail it on their own." When the ref form can reach this project's daemon (the one it already posts its run to), it asks for OBSERVED edges into the changed files and their services and adds them to `findings`. No condition reads them, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8, Deniz 2026-11-15; `pr-verdict.ts:464`). With no daemon reachable, the verdict is what it would be without them.
+4. **An unlinked workspace import:** "adds a coverage note ('N imports couldn't be linked; radius may be larger'). It doesn't make the blast radius `unknown`." When a changed service imports a workspace package NEAT didn't link, blast radius is judged on what NEAT could count, and the verdict's `coverage` carries that note. This is not the #1855 rule (a change NEAT has no node for), which stays `unknown`.
+
+### Evidence
+
+Read on `origin/main` at `cf65dd4e`:
+
+- `security` is `scanDiffGraphs` over the base and head graphs and reads "no known vulnerability introduced" whenever no dependency advisory is introduced (`packages/core/src/pr-verdict.ts:503-519`). On Novu `74271c76`, a commit fixing an authorization vulnerability with no dependency change, it printed that line (#1856).
+- `blast-radius` is `changedFiles.length` and their services against a 50-file, 10-service default (`pr-verdict.ts:380`, `:479`, `:632-633`). No dependent is counted.
+- `gateFromCheckouts` passes `observedBreaks: []` (`pr-verdict.ts:631`); the ref form already posts its run to the daemon (`gate-cli.ts:361-366`).
+- The name `security` is in `GateConditionNameSchema`, `Golden.lean` and the action's label map. The Lean gate model has statuses and no counts, so 2 changes nothing there.
+
+The dependent counts that #1856's five-commit run reported (and the ceiling headroom they suggest) were measured on Jed's PC from saved graphs and a script that aren't in the repo, so they aren't recorded here as evidence. The implementation issue measures 2's quantity exactly as defined above (EXTRACTED only, file or symbol targets) on a reproducible input, and the code PR records those numbers.
+
+### Consequences
+
+- `security` stays on the wire, and every rendering says it covers dependency advisories only.
+- Blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
+- The ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
+- A workspace import NEAT couldn't link can hide reach. The coverage note says so instead of failing closed, so a monorepo with unlinked packages still gets a verdict.
+
 ## ADR-292: A reachable fix is checked against the option guard it runs under
 
 ### Status
