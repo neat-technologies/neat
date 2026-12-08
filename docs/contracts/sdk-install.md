@@ -118,7 +118,7 @@ The Node installer's apply phase may write only to:
 - `<package-dir>/package.json`: dependency additions, no version bumps on existing entries.
   On main, the Node installer emits a `kind: 'upgrade'` edit when an existing entry's range doesn't intersect the expected one (`needsVersionUpgrade`, packages/core/src/installers/javascript.ts:792), and source-edit writes `otel-init.{cjs,mjs,ts}`.
 - `<package-dir>/otel-init.{js,ts}`: generated SDK setup.
-- `<package-dir>/.env.neat`: by attachment, `OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL` and `NODE_OPTIONS`, with no endpoint (the preload resolves the project's daemon itself); under `--source-edit`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as an advisory default the generated `otel-init` overrides from `neat-out/daemon.json`, and `OTEL_EXPORTER_OTLP_PROTOCOL` (`renderEnvNeat`, `installers/templates.ts`).
+- `<package-dir>/.env.neat`: by attachment, `OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `NEAT_OTEL_INSTRUMENTATIONS` when the service needs instrumentations outside the auto bundle (`<package>#<export>`, comma-separated, loaded by the preload), and `NODE_OPTIONS`, with no endpoint (the preload resolves the project's daemon itself); under `--source-edit`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as an advisory default the generated `otel-init` overrides from `neat-out/daemon.json`, and `OTEL_EXPORTER_OTLP_PROTOCOL` (`renderEnvNeat`, `installers/templates.ts`).
 
 Any other write from an installer module is a contract violation. The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
 
