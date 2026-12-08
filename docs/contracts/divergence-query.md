@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
   - "packages/mcp/src/index.ts"
-adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301]
+adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301, ADR-304]
 enforcement: [lint, breaker, review]
 ---
 
@@ -151,6 +151,8 @@ On main, the three cases listed below are all applied (`packages/core/src/diverg
 - **`CONTAINS` edge type** — structural ownership (service → file / operation / method), never a declared-vs-observed relationship (file-awareness.md §2).
 - **`WebSocketChannelNode` target** — a WebSocket channel is minted OBSERVED-only from the HTTP upgrade span (ADR-125, [otel-ingest.md](./otel-ingest.md)); its edge reuses `CONNECTS_TO`, which is in the observable allowlist, so without this exclusion an OBSERVED-only `service ──CONNECTS_TO──▶ ws-channel` would flag a spurious `missing-extracted`.
 - **`SymbolNode` endpoint** — a symbol-grained *edge* (static heritage, or a symbol→symbol EXTRACTED `CALLS` from ADR-158 §3) lives one grain below the file/service grain this query compares (file-awareness.md §7 — compare at the shared grain), and a static intra-process symbol call has no boundary-observed twin by construction (observed CALLS are boundary-grained, ADR-158 §5). Comparing them here would report every declared heritage link and every static call as a spurious `missing-observed`. This edge-bucket exclusion stands independently of §5f: symbol/field-grain divergence (ADR-215) is surfaced from the incident store, not by comparing symbol edge buckets, so it does not reopen this exclusion — a symbol→symbol edge with no observed twin still stays out of this surface.
+
+  The one symbol source this exclusion doesn't cover is a `workflow-step` that carries `crmAccess` (ADR-304), on its edge to a node that isn't a symbol: a HubSpot step's `CALLS` to the object it reads or writes. That call leaves the workflow, and the n8n connector observes it per run (connectors.md section 15), so its OBSERVED twin can exist and both `missing-*` types compare it. Step-to-step edges stay excluded.
 
 All three are **signal-preserving, not signal-hiding**: there is no static edge that *should* exist (or the comparison belongs at a grain this pass does not yet cover), so suppressing the finding removes a false positive without hiding a real gap. Adding a future OBSERVED-only node type — or wiring symbol-grain divergence — is the moment to revisit these exclusions; the allowlist stays deliberate.
 

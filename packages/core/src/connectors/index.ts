@@ -36,6 +36,7 @@ import {
   type CallSite,
 } from '../ingest.js'
 import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
+import { CRM_OBJECT_KIND, linkN8nCrmSteps } from '../extract/n8n/crm.js'
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
 import { observeK8sPoll } from '../healthy-baseline.js'
@@ -206,6 +207,9 @@ export async function runConnectorPoll(
   let edgesCreated = 0
   let edgesUpdated = 0
   let unresolved = 0
+  // A CRM object node was stamped this tick, so n8n steps that read or write it can
+  // now resolve (ADR-304).
+  let crmObjectsRead = false
 
   for (const signal of signals) {
     // Inventory (#1484) — clear the spec off nodes whose object is gone. It names
@@ -275,6 +279,7 @@ export async function runConnectorPoll(
       }
       const { kind, name, provider } = resolved.ensureInfraNode
       ensureInfraNode(graph, kind, name, provider)
+      if (kind === CRM_OBJECT_KIND) crmObjectsRead = true
       mergeObservedInfraSpec(graph, resolved.targetNodeId, signal.infraSpec)
       // A spec read can carry the object's columns too (a HubSpot object type's
       // properties); a no-op for a kind that holds none.
@@ -405,6 +410,10 @@ export async function runConnectorPoll(
     if (created) edgesCreated++
     else edgesUpdated++
   }
+
+  // The export's HubSpot steps join the object nodes this read put in the graph. The
+  // edges are EXTRACTED, from the export; extract/n8n/crm.ts mints them (ADR-304).
+  if (crmObjectsRead) linkN8nCrmSteps(graph)
 
   // The healthy baseline (ADR-270): after a poll that read live object specs,
   // record what it read and roll the baseline while the system is healthy. Kept

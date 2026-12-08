@@ -210,6 +210,14 @@ function nodeIsSymbol(graph: NeatGraph, nodeId: string): boolean {
   return attrs.type === NodeType.SymbolNode
 }
 
+// A `workflow-step` that reads or writes a CRM object (ADR-304). Its edge to that
+// object leaves the workflow, and the n8n connector observes it per run.
+function isCrmStep(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  return attrs.type === NodeType.SymbolNode && attrs.kind === 'workflow-step' && (attrs.crmAccess?.objectTypes.length ?? 0) > 0
+}
+
 function clampConfidence(n: number): number {
   if (!Number.isFinite(n)) return 0
   return Math.max(0, Math.min(1, n))
@@ -287,7 +295,10 @@ function detectMissingDivergences(
 
   // Symbol-grained buckets (heritage, symbol→symbol CALLS) are out of scope for
   // the file/service-grain divergence surface — see nodeIsSymbol.
-  if (nodeIsSymbol(graph, bucket.source) || nodeIsSymbol(graph, bucket.target)) return out
+  // One symbol source is compared: a workflow step's call to the CRM object it reads or
+  // writes, which n8n executions observe (ADR-304), so its OBSERVED twin can exist.
+  const crmStepCall = isCrmStep(graph, bucket.source) && !nodeIsSymbol(graph, bucket.target)
+  if (!crmStepCall && (nodeIsSymbol(graph, bucket.source) || nodeIsSymbol(graph, bucket.target))) return out
 
   if (bucket.extracted && !bucket.observed && OBSERVABLE_EDGE_TYPES.has(bucket.type)) {
     // Skip when the would-be target is a FrontierNode — those represent

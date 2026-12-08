@@ -18,6 +18,7 @@ import { ensureFileNode, extractionSource } from '../calls/shared.js'
 import { declared } from '../declare.js'
 import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
 import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
+import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
 // extraction"). A workflow export becomes:
@@ -27,10 +28,12 @@ import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 //                      workflow ──CONTAINS──▶ step
 //                          step ──CALLS──▶ step         (main, with outputIndex)
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
+//                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
 //
 // Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
-// version sources are later pieces. Parameters and pinData are never read: the
-// parse schema drops them before they reach this module.
+// version sources are later pieces. pinData and every parameter outside the
+// allowlist are never read: the parse schema drops them before they reach this
+// module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
 
 const PLATFORM = 'n8n'
 
@@ -138,6 +141,7 @@ export async function addN8nWorkflows(
         stepIds.set(step.name, sid)
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
+        const crmAccess = crmAccessOf(step)
         declared(graph, 'node', sid)
         const stepNode: SymbolNode = {
           id: sid,
@@ -150,9 +154,10 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          ...(crmAccess ? { crmAccess } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess'])
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
@@ -200,6 +205,9 @@ export async function addN8nWorkflows(
   // The pass's source (a repo), when it names one: stale workflow edges are withdrawn
   // only when it is their only declarer (ADR-233, #1729).
   reconcileWorkflowKeys(graph, minted, extractionSource())
+  // HubSpot steps to the object nodes a HubSpot read already put in the graph
+  // (ADR-304). It mints no node and counts what doesn't resolve.
+  edgesAdded += linkN8nCrmSteps(graph).linked
   return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
 }
 

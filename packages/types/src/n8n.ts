@@ -1,8 +1,9 @@
 import { z } from 'zod'
 
 // n8n workflow exports (ADR-293). The schema names only the fields the producer
-// reads. zod strips everything else, so a node's `parameters`, `credentials` and
-// the workflow's `pinData` never reach the producer, let alone the graph.
+// reads. zod strips everything else, so a node's `credentials`, every parameter
+// outside the allowlist below and the workflow's `pinData` never reach the
+// producer, let alone the graph.
 
 const N8nEndpointSchema = z.object({
   node: z.string(),
@@ -15,11 +16,34 @@ const N8nEndpointSchema = z.object({
 // or an empty array.
 const N8nOutputsSchema = z.array(z.array(N8nEndpointSchema).nullable())
 
+// The only parameters read (ADR-304): a HubSpot step's `resource` and `operation`,
+// and a HubSpot trigger's event names. Each is kept only when it is a string and is
+// dropped otherwise, so another node's parameter of the same name, whatever its
+// shape, never fails the parse. The producer reads them for HubSpot steps alone.
+const literal = z.string().optional().catch(undefined)
+const N8nStepParametersSchema = z
+  .object({
+    resource: literal,
+    operation: literal,
+    eventsUi: z
+      .object({
+        eventValues: z
+          .array(z.object({ name: literal }).catch({ name: undefined }))
+          .optional()
+          .catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined)
+
 export const N8nStepSchema = z.object({
   name: z.string(),
   type: z.string(),
   typeVersion: z.number(),
   disabled: z.boolean().optional(),
+  parameters: N8nStepParametersSchema,
 })
 
 export const N8nWorkflowSchema = z.object({
