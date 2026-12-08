@@ -7047,6 +7047,55 @@ From the spike on 2026-12-06 on Docker 28.3.2 (Docker Desktop, Windows), with `n
 - A run costs one image build plus one n8n boot per workflow on each side, since every `n8n execute` is a full boot. The layer cache shortens the build, not the boots.
 - `sandbox-qa.md` §1 gains one network shape. It stays internal with no route out, and no other rule moves.
 
+## ADR-296: The MCP server also speaks streamable HTTP, so an agent on any laptop reaches a NEAT that runs elsewhere
+
+### Status
+
+Proposed. The evidence below is reproduced on Jed's PC on 2026-12-06 with the scripted end-to-end check in `scripts/e2e-mcp-hosted.mjs` and the tests in `packages/mcp/test/hosted-transport.test.ts`. It is the core half of #1919 item 5. The hosted endpoint and its per-project tokens are neat-infra#349 and are not decided here.
+
+### Contracts
+
+`mcp-tools.md` ("Stdio only" becomes "Transports"), with `client-profiles.md` and `project-identity.md` unchanged: the server resolves its daemon the same way in either transport. Builds on ADR-039 (the MCP surface), ADR-073 (bearer auth), ADR-102 (one profile seam), ADR-107 (hosted wraps, never forks), ADR-260 (the session-start lead, which asked for a per-request story before any HTTP transport) and ADR-273 (resolution and the binding line).
+
+### Context
+
+#1919 item 5 asks that an agent on any laptop can reach a hosted NEAT project, either through stdio `npx @neat.is/mcp` with a hosted login or token, or through a remote HTTP transport.
+
+The stdio half already works on main and needed no change. `neat login` writes a profile (`~/.neat/profiles.json`, mode 0600) holding the hosted endpoint and its bearer; `NEAT_PROFILE=<name>` makes the MCP server use it from any directory (project-identity.md level 1), and the env pin `NEAT_CORE_URL` + `NEAT_AUTH_TOKEN` does the same without a profile. The logged-in `active` profile alone does not route, by ADR-273, so the setup line names the profile.
+
+The HTTP half did not exist: `mcp-tools.md` said "Stdio only. HTTP / SSE / WebSocket transports remain post-MVP." A remote MCP endpoint is what lets a laptop with nothing installed reach hosted NEAT, and Claude Code and Codex both connect to one natively. If neat-infra had to build that endpoint without a core transport, it would reimplement the tool surface, which is the fork ADR-107 rules out.
+
+### Decision
+
+1. **`@neat.is/mcp` serves MCP streamable HTTP when `NEAT_MCP_HTTP_PORT` is set.** The endpoint is `/mcp` on `NEAT_MCP_HTTP_HOST` (default `127.0.0.1`; a container sets `0.0.0.0`). Unset, the server runs over stdio exactly as before. Same entry point, same tool registry, same resolution of the daemon and the same binding line.
+2. **The HTTP transport never runs without a bearer.** Every request must carry `Authorization: Bearer <NEAT_MCP_HTTP_TOKEN>`, compared in constant time; anything else gets `401` with a `WWW-Authenticate: Bearer` challenge. With `NEAT_MCP_HTTP_PORT` set and no token, the server refuses to start and says why.
+3. **The inbound token stops at the MCP server.** It is checked and dropped: never forwarded to the daemon, never logged, never written anywhere, and so never in the graph. The server reaches its daemon with its own resolved bearer (the profile's or `NEAT_AUTH_TOKEN`), the same way the stdio server does. The endpoint token and the daemon token are separate secrets.
+4. **One MCP session is one server.** A session opens on an `initialize` request, gets a fresh `McpServer` with its own session-start lead (ADR-260's per-request story), and closes on `DELETE`, on server shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream; any of those stops its incidents poll. The idle close is what reclaims most sessions, because an SDK client's `close()` sends no `DELETE` and a killed client can't. An `initialize` the transport refuses (a wrong `Accept`, say) gets no session, and the server built for it is stopped at once. Open sessions, counting ones still being built, are capped (`NEAT_MCP_HTTP_MAX_SESSIONS`, default 64); past the cap a new session gets `503`.
+5. **The extend tools are off by default over HTTP, and `check_conditions` writes nothing there.** They write the project's files on the server's disk, which over HTTP is not the caller's machine (client-profiles.md §5 keeps them local-only). The extend tools ride only when `NEAT_MCP_TOOLS` names them. `check_conditions` stays on, but over HTTP it ignores `dir` and returns the file's contents, as it does when no `dir` is given, for the agent to commit in its own working tree.
+6. **Setup is one line per agent.** Documented in `packages/mcp/README.md`: for stdio, `claude mcp add neat -e NEAT_PROFILE=hosted -- npx -y @neat.is/mcp` (and the Codex equivalent); for HTTP, `claude mcp add --transport http neat <url>/mcp --header "Authorization: Bearer <token>"` (and the Codex equivalent).
+
+### Evidence
+
+- `node scripts/e2e-mcp-hosted.mjs` on 2026-12-06 starts a real neat-core daemon (`packages/core/dist/server.cjs`) over the repo's demo with `NEAT_AUTH_TOKEN` set, then: the daemon refuses an unauthenticated `GET /graph` (401); `neat login --endpoint <url> --token-stdin` exits 0; the stdio server with `NEAT_PROFILE=hosted`, started from a directory with no NEAT project, answers `get_dependencies` for `service:service-a` and `ask`, and the binding line names the daemon's URL; the HTTP server refuses an `initialize` with no bearer (401), lists 26 tools without `neat_apply_extension`, and answers `get_dependencies` with text identical to the stdio answer; neither token appears in any process's output or in the daemon's snapshot. 11 of 11 steps pass.
+- Sinan's PC's review (2026-12-07) reproduced two gaps: closed SDK clients held their sessions until restart, so the cap locked the endpoint and each dead session kept polling the daemon, and `check_conditions` with `dir` wrote `.neat/conditions.json` on the server's disk. `hosted-transport.test.ts` now drives `startHttpTransport` with a real `McpServer` per session: a client that closes without `DELETE` frees the cap after the idle timeout and its session is stopped, and a refused `initialize` leaves nothing running and takes no slot. `check-conditions-tool.test.ts` checks that a remote call with `dir` writes nothing and returns the contents.
+- `packages/mcp/test/hosted-transport.test.ts` (12 tests, against a stand-in daemon that records every `Authorization` header it gets): the profile and env-pin routes send the daemon bearer; a refused token is not echoed; over HTTP every daemon request carries the daemon bearer and none carries the endpoint token; two sessions run side by side; no bearer, a wrong bearer, a non-initialize request without a session (400) and an unknown session (404) are refused; the settings parser refuses a missing token and a bad port.
+
+### Consequences
+
+- neat-infra can run `@neat.is/mcp` in HTTP mode in front of a tenant daemon and put its own routing in front of it, with no second implementation of the tools.
+- A self-hoster can expose their own daemon to agents elsewhere the same way.
+- One token per server. If hosted wants several live tokens per project (rotation, one per teammate), that is either a gateway in front or a later change here; it is an open question for neat-infra#349, not assumed.
+- TLS is the deployment's job (Cloud Run, a reverse proxy). The server speaks plain HTTP on the address it binds, which is loopback unless told otherwise.
+- The endpoint token is not scoped to a project. A caller's `project` argument passes through, so a token holder reaches every project the server's daemon bearer reaches. With one daemon per tenant project that can't cross tenants; a multi-project self-host or a shared daemon should not assume per-project isolation from this token.
+
+### Open questions for neat-infra#349
+
+1. Does hosted run this transport in front of each tenant daemon, or build a gateway that validates its own per-project tokens and forwards to it?
+2. Is the per-project MCP token the same secret as the tenant daemon's `NEAT_AUTH_TOKEN`, or separate (this ADR keeps them separate)?
+3. What URL does a project's MCP endpoint live at, so the setup line can be printed by `neat login` or the dashboard?
+4. Does `neat login --browser` keep writing a profile named `hosted`, so `NEAT_PROFILE=hosted` stays the stdio setup line?
+
+
 ## ADR-298: Proofs are a library called inside features, not a verb
 
 ### Status
