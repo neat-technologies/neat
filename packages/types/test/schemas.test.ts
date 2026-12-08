@@ -34,7 +34,7 @@ describe('runtime constants', () => {
     // one session→file edge per file a session read, edited or wrote.
     expect(Object.values(EdgeType)).toHaveLength(13)
   })
-  it('NodeType has 14 values', () => {
+  it('NodeType has 15 values', () => {
     // FileNode joined the set with the file-first graph (ADR-089); RouteNode
     // joined with server-route extraction (ADR-119); GraphQLOperationNode joined
     // with operation-grain GraphQL observation (ADR-122); GrpcMethodNode joined
@@ -47,8 +47,9 @@ describe('runtime constants', () => {
     // "use server" directive; DependencyNode joined with lockfile inventory
     // (ADR-274), one node per resolved third-party package version;
     // AgentSessionNode joined with agent coding sessions as a graph source
-    // (ADR-287), one node per recorded session.
-    expect(Object.values(NodeType)).toHaveLength(14)
+    // (ADR-287), one node per recorded session; WorkflowNode joined with n8n
+    // workflow extraction (ADR-293), one node per automation workflow.
+    expect(Object.values(NodeType)).toHaveLength(15)
   })
 })
 
