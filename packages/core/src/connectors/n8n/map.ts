@@ -10,6 +10,7 @@ import { scrubN8nText } from './scrub.js'
 import {
   N8N_EXECUTION_ERROR,
   N8N_STEP_CALL,
+  N8N_STEP_CRM,
   N8N_STEP_ERROR,
   N8N_STEP_RUN,
   packN8nTarget,
@@ -22,6 +23,10 @@ import {
 // graph by the caller; undefined when the workflow isn't in the scan (the incident
 // then resolves to nothing and drops).
 export type N8nServiceLookup = (workflowId: string) => string | undefined
+
+// The CRM object types a step reads or writes, from the step's `crmAccess` in the
+// graph (ADR-304). Empty for any other step.
+export type N8nCrmLookup = (workflowId: string, stepName: string) => readonly string[]
 
 interface Tally {
   parts: string[]
@@ -67,7 +72,11 @@ function baseAttributes(execution: N8nExecution, workflowId: string): SpanAttrib
 }
 
 /** Map a batch of finished executions onto signals. */
-export function mapExecutionsToSignals(executions: N8nExecution[], serviceOf: N8nServiceLookup): ObservedSignal[] {
+export function mapExecutionsToSignals(
+  executions: N8nExecution[],
+  serviceOf: N8nServiceLookup,
+  crmObjectTypesOf: N8nCrmLookup = () => [],
+): ObservedSignal[] {
   const tallies = new Map<string, Tally>()
   const incidents: ObservedSignal[] = []
 
@@ -94,6 +103,10 @@ export function mapExecutionsToSignals(executions: N8nExecution[], serviceOf: N8
         const failed = runFailed(run)
         const endMs = runEndMs(run, execution)
         count(N8N_STEP_RUN, [workflowId, stepName], failed, endMs)
+        // A HubSpot step's run is a call to each object type it reads or writes.
+        for (const objectType of crmObjectTypesOf(workflowId, stepName)) {
+          count(N8N_STEP_CRM, [workflowId, stepName, objectType], failed, endMs)
+        }
         for (const source of Array.isArray(run.source) ? run.source : []) {
           const previous = source?.previousNode
           if (typeof previous === 'string' && previous.length > 0) {

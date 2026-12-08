@@ -5,12 +5,13 @@
 // built. The shared pipeline (connectors/index.ts) mints the OBSERVED edges and
 // incidents; this module never mutates the graph (ADR-030).
 
+import type { SymbolNode } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import { DEFAULT_N8N_MAX_LOOKBACK_MS, readExecutionWindow, type N8nPollReport } from './client.js'
-import { mapExecutionsToSignals, type N8nServiceLookup } from './map.js'
-import { createN8nResolveTarget, findN8nWorkflow } from './resolve.js'
+import { mapExecutionsToSignals, type N8nCrmLookup, type N8nServiceLookup } from './map.js'
+import { createN8nResolveTarget, findN8nWorkflow, n8nStepsByName } from './resolve.js'
 import { N8N_PROVIDER, readN8nCredentials, type N8nConnectorConfig } from './types.js'
 
 export * from './client.js'
@@ -44,6 +45,7 @@ export class N8nConnector implements ObservedConnector {
     // Test seam for the junction's fetch. Production leaves it undefined.
     private readonly fetchImpl?: typeof fetch,
     private readonly warn: (line: string) => void = (line) => console.warn(line),
+    private readonly crmObjectTypesOf: N8nCrmLookup = () => [],
   ) {}
 
   async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
@@ -65,7 +67,7 @@ export class N8nConnector implements ObservedConnector {
     if (report.lost > 0) {
       this.warn(`[neatd] n8n poll lost ${report.lost} tracked execution(s): pruned by the instance or over the tracking cap`)
     }
-    return mapExecutionsToSignals(executions, this.serviceOf)
+    return mapExecutionsToSignals(executions, this.serviceOf, this.crmObjectTypesOf)
   }
 }
 
@@ -79,8 +81,15 @@ export function createN8nConnector(
     throw new Error('n8n connector: options.baseUrl is required')
   }
   const serviceOf: N8nServiceLookup = (workflowId) => findN8nWorkflow(graph, workflowId)?.service
+  // A step's CRM object types, read off the step the extractor wrote (ADR-304).
+  const crmObjectTypesOf: N8nCrmLookup = (workflowId, stepName) => {
+    const workflow = findN8nWorkflow(graph, workflowId)
+    const step = workflow ? n8nStepsByName(graph, workflow).get(stepName) : undefined
+    if (!step) return []
+    return (graph.getNodeAttributes(step) as SymbolNode).crmAccess?.objectTypes ?? []
+  }
   return {
-    connector: new N8nConnector(config, serviceOf, fetchImpl),
+    connector: new N8nConnector(config, serviceOf, fetchImpl, undefined, crmObjectTypesOf),
     resolveTarget: createN8nResolveTarget(graph),
   }
 }

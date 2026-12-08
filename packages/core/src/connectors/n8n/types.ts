@@ -116,6 +116,8 @@ export const N8N_STEP_RUN = 'n8n-step-run'
 export const N8N_STEP_CALL = 'n8n-step-call'
 export const N8N_STEP_ERROR = 'n8n-step-error'
 export const N8N_EXECUTION_ERROR = 'n8n-execution-error'
+// A run of a step that reads or writes a CRM object: `[workflowId, step, objectType]` (ADR-304).
+export const N8N_STEP_CRM = 'n8n-step-crm'
 
 export function packN8nTarget(parts: string[]): string {
   return JSON.stringify(parts)

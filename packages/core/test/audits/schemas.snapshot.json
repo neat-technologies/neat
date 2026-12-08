@@ -5231,6 +5231,30 @@
         },
         "SymbolNode": {
           "_object": {
+            "crmAccess": {
+              "_optional": {
+                "_object": {
+                  "access": {
+                    "_optional": {
+                      "_enum": [
+                        "read",
+                        "write"
+                      ]
+                    }
+                  },
+                  "objectTypes": {
+                    "_array": "_string"
+                  },
+                  "operation": {
+                    "_optional": "_string"
+                  },
+                  "platform": "_string",
+                  "unknown": {
+                    "_optional": "_string"
+                  }
+                }
+              }
+            },
             "declaredBy": {
               "_optional": {
                 "_array": {

@@ -553,6 +553,17 @@ export const NeatWriteMarkSchema = z.object({
 })
 export type NeatWriteMark = z.infer<typeof NeatWriteMarkSchema>
 
+// A workflow step's CRM reach (ADR-304). `access` and `operation` are what the step
+// does; `objectTypes` the platform's object types it does it to.
+export const CrmAccessSchema = z.object({
+  platform: z.string(),
+  access: z.enum(['read', 'write']).optional(),
+  operation: z.string().optional(),
+  objectTypes: z.array(z.string()),
+  unknown: z.string().optional(),
+})
+export type CrmAccess = z.infer<typeof CrmAccessSchema>
+
 export const SymbolNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -569,6 +580,10 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // What a `workflow-step` reads or writes in a CRM (ADR-304): set on an n8n HubSpot
+  // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
+  // export doesn't say literally. Absent on every other symbol.
+  crmAccess: CrmAccessSchema.optional(),
   // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })

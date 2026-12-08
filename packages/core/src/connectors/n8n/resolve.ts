@@ -14,11 +14,13 @@ import {
   type WorkflowNode,
 } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
+import { crmObjectNodeFor, soleCrmPortal } from '../../extract/n8n/crm.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import {
   N8N_EXECUTION_ERROR,
   N8N_PROVIDER,
   N8N_STEP_CALL,
+  N8N_STEP_CRM,
   N8N_STEP_ERROR,
   N8N_STEP_RUN,
   unpackN8nTarget,
@@ -65,6 +67,18 @@ export function createN8nResolveTarget(graph: NeatGraph): ResolveConnectorTarget
         return { targetNodeId: step, serviceName, edgeType: EdgeType.CALLS }
       }
       return { targetNodeId: step, serviceName, edgeType: EdgeType.CONTAINS, sourceNodeId: workflow.id }
+    }
+    if (signal.targetKind === N8N_STEP_CRM && parts.length === 3) {
+      // A HubSpot step's run onto the object it reads or writes (ADR-304): only an
+      // object type the step's export names, in the project's one portal, on a node
+      // a HubSpot read already made.
+      const step = steps.get(parts[1]!)
+      if (!step) return null
+      const attrs = graph.getNodeAttributes(step) as SymbolNode
+      if (!attrs.crmAccess?.objectTypes.includes(parts[2]!)) return null
+      const object = crmObjectNodeFor(graph, soleCrmPortal(graph), parts[2]!)
+      if (!object) return null
+      return { targetNodeId: object, serviceName, edgeType: EdgeType.CALLS, sourceNodeId: step }
     }
     if (signal.targetKind === N8N_STEP_CALL && parts.length === 3) {
       const from = steps.get(parts[1]!)

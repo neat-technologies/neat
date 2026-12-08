@@ -79,6 +79,7 @@ import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
 import { replaceStaticLayer, SnapshotValidationError } from './ingest.js'
+import { linkN8nCrmSteps } from './extract/n8n/crm.js'
 import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
 import type { SearchIndex } from './search.js'
@@ -1488,6 +1489,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
     try {
       const result = replaceStaticLayer(proj.graph, migrated, proj.name)
+      // The CLI extracts without the daemon's HubSpot nodes, so its snapshot never
+      // holds the n8n step to HubSpot object edges: rejoin them here (ADR-304).
+      linkN8nCrmSteps(proj.graph)
       if (!(await committed(ctx, proj, reply))) return reply
       return {
         project: proj.name,
