@@ -16,10 +16,10 @@ describe('lean session switches', () => {
     expect([...hiddenTools({ NEAT_MCP_TOOLS: '' })].sort()).toEqual([...def].sort())
   })
 
-  it('core exposes the read families and hides extend, connectors, and the opt-in ops', () => {
+  it('core exposes the read families and hides extend, connectors, and the opt-in ops and sessions', () => {
     const hidden = hiddenTools({ NEAT_MCP_TOOLS: 'core' })
     expect([...hidden].sort()).toEqual(
-      [...TOOL_GROUPS.extend, ...TOOL_GROUPS.connectors, ...TOOL_FAMILIES.ops].sort(),
+      [...TOOL_GROUPS.extend, ...TOOL_GROUPS.connectors, ...TOOL_FAMILIES.ops, ...TOOL_FAMILIES.sessions].sort(),
     )
     for (const name of hidden) expect(MCP_TOOL_NAMES).toContain(name)
     for (const kept of ['ask', 'investigate', 'get_incident_card', 'get_root_cause', 'policy_read']) {
