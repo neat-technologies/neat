@@ -8,7 +8,7 @@ governs:
   - "packages/core/src/ingest.ts"
   - "packages/core/src/extract/index.ts"
   - "packages/core/src/persist.ts"
-adr: [ADR-049, ADR-063, ADR-112, ADR-048, ADR-026, ADR-027, ADR-071, ADR-072, ADR-130]
+adr: [ADR-049, ADR-063, ADR-112, ADR-048, ADR-026, ADR-027, ADR-071, ADR-072, ADR-130, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -45,6 +45,8 @@ Per project, daemon watches:
 - **`policy.json` mtime** — reload policies per [policy-schema.md](./policy-schema.md).
 
   On main, `policy.json` is not watched; the policy routes read it on each request (`packages/core/src/api.ts:1576`).
+
+  Under ADR-297 the daemon also watches every discovered OpenAPI file, and on either change reloads the policy sources and re-evaluates. Its extraction, staleness loop, span paths and hosted repo sync run the policy triggers of [policy-evaluation.md](./policy-evaluation.md), and the hosted repo sync reads `policy.json` and the specs from each clone before removing it. On main, the daemon wires no policy trigger (`packages/core/src/daemon.ts:653`, `packages/core/src/daemon.ts:664`).
 - **`compat.json` mtime** in NEAT's install dir — reload matrix; re-evaluate compatibility policies.
 
   On main, `compat.json` is imported into the build and not watched (`packages/core/src/compat.ts:5`).
