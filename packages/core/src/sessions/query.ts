@@ -1,22 +1,21 @@
-import { EdgeType, NodeType, type AgentSessionNode, type GraphEdge } from '@neat.is/types'
+import {
+  EdgeType,
+  NodeType,
+  type AgentSessionNode,
+  type GraphEdge,
+  type SessionFileTouch,
+  type SessionTouchSummary,
+} from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import type { TouchAction } from './model.js'
+
+// The answer shapes live in @neat.is/types (sessions.ts) so the REST route and
+// the MCP tool read the same definition.
+export type { SessionFileTouch, SessionTouchSummary }
 
 // The read surface over the agent-session layer (ADR-287,
 // docs/contracts/agent-sessions.md): which agent sessions touched a file and what
 // they did, and the inverse. Pure graph reads; PR 2 exposes them as a REST route
 // and a read-only MCP tool.
-
-export interface SessionTouchSummary {
-  sessionNodeId: string
-  agent: string
-  sessionId: string
-  title?: string
-  gitBranch?: string
-  startedAt?: string
-  endedAt?: string
-  actions: Array<{ action: TouchAction; count: number }>
-}
 
 // Which agent sessions touched a file, and what they did, most recent first.
 // Reads the TOUCHED edges landing on the FileNode and the session nodes behind
@@ -42,12 +41,6 @@ export function sessionsTouchingFile(graph: NeatGraph, fileNodeId: string): Sess
   })
   out.sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))
   return out
-}
-
-export interface SessionFileTouch {
-  fileNodeId: string
-  path: string
-  actions: Array<{ action: TouchAction; count: number }>
 }
 
 // The files one agent session touched, and what it did to each.
