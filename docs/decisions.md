@@ -7369,3 +7369,35 @@ ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. T
 
 - `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
 - ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
+
+## ADR-300: `neat sync` replaces the synced project's static layer instead of merging into it
+
+### Status
+
+Proposed. The ruling is Deniz's, relayed by the orchestrator on #1930 on 2026-12-07 (ruling C): "`neat sync` replaces the static layer for the synced project instead of merging it." Amends ADR-074 §1 as `sync.md` states it.
+
+**Contracts:** amends [`sync.md`](contracts/sync.md) sections 1 and 3.
+
+### Context
+
+`neat sync` re-extracts the project and pushes the snapshot to the daemon's `POST /snapshot`, which ran it through `mergeSnapshot`. `mergeSnapshot` skips every node and edge the live graph already holds and retires nothing. So after a commit that changes a dependency pin or deletes a file, the running daemon kept declaring the old pin, kept the old dependency node and kept the deleted file until something called `POST /graph/scan`. #1930 found this end to end; `sync.md` called the push a merge.
+
+### Decision
+
+1. **The push replaces the static layer.** The static layer is the EXTRACTED edges and the nodes extraction mints (a node marked `discoveredVia: 'static'`, a dependency node, or a node a source declared with no runtime sighting). Within it, what the snapshot holds is written as the snapshot says, and what it no longer holds is retired.
+2. **Runtime evidence is never touched.** OBSERVED, INFERRED, STALE and FRONTIER edges stay. A node any edge still holds stays, so an OBSERVED edge whose static endpoint the sync no longer declares keeps that endpoint; the endpoint is retired by a later sync once nothing holds it.
+3. **A restated node keeps what runtime wrote on it.** Each field the snapshot sets replaces the live one whole (a manifest's new `dependencies` replaces the old map); a field the snapshot doesn't carry is kept, so `observedDeployContext`, `streaming` and a runtime sighting's `discoveredVia` survive (`'merged'` when runtime also saw it). The two attributes holding both sides on one node keep their OBSERVED side and take the snapshot's declared side: `columns` (ADR-157) and `flags` (ADR-242, as `foldDeclaredFlags` already does for an extraction pass).
+4. **Only the synced project's declarations are retired.** The push lands as the project's own source (ADR-233's `declaredBy`, the name the daemon's boot pass extracts under). An element another source also declares (a bound repo) stays and loses only this source's declaration; one only another source declares is never retired. On a hosted tenant, whose static layer comes from bound repos, a sync therefore adds and restates but retires none of the repos' facts.
+5. **Validation is unchanged.** Every node and edge is checked against the canonical schemas before anything is written, and one bad entry rejects the whole snapshot (#693). The agent-session layer never rides a push and is never retired by one.
+6. **The response says what changed.** `POST /snapshot` returns `nodesUpdated`, `edgesUpdated`, `nodesRemoved` and `edgesRemoved` beside `nodesAdded` and `edgesAdded`.
+
+### Evidence
+
+Reproduced on `main` at `6a62f0cf`, in-process: a graph extracted from a one-service tree under source `shop` (`service-b`, `pg` at `8.11.3`, an `old.js` that requires `index.js`), then `mergeSnapshot` of a sourceless extraction of the same tree after pinning `pg` to `7.4.0` and deleting `old.js`. The result was `{ nodesAdded: 1, edgesAdded: 2 }`; `service:service-b`'s `dependencies` still read `{"pg":"8.11.3"}`, both `dep:npm:pg@8.11.3` and `dep:npm:pg@7.4.0` were in the graph, and `file:service-b:old.js` was still there. `packages/core/test/sync-replaces-static.test.ts` keeps that as its first case and shows the replacing push landing `7.4.0`, leaving one dependency node and no `old.js`, through `replaceStaticLayer` and through `POST /projects/:project/snapshot`.
+
+### Consequences
+
+- `neat sync` catches the live graph up to the tree without `POST /graph/scan`.
+- A push is now authoritative for the project's static layer: pushing a partial snapshot retires what it leaves out, where the merge used to ignore the gap. `neat sync` always pushes a whole extraction, so this only matters to another caller of `/snapshot`.
+- A static field a later extraction stops emitting altogether stays on the node until the node is re-extracted by the daemon; a field that is emitted with a new value is replaced.
+- `mergeSnapshot` stays exported for its other test callers; the route no longer uses it.

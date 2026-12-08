@@ -78,7 +78,7 @@ import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
-import { mergeSnapshot, SnapshotValidationError } from './ingest.js'
+import { replaceStaticLayer, SnapshotValidationError } from './ingest.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
 import type { SearchIndex } from './search.js'
 import type { Projects, ProjectContext } from './projects.js'
@@ -1420,9 +1420,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     },
   )
 
-  // Snapshot push (ADR-074 §1). `neat sync` POSTs a snapshot here; we merge
-  // it into the live graph through `mergeSnapshot`, which preserves any
-  // accumulated OBSERVED edges per the Rule 2 coexistence contract. Body
+  // Snapshot push (ADR-074 §1). `neat sync` POSTs a snapshot here, and it replaces
+  // the project's static layer (ADR-300, `replaceStaticLayer`): what the snapshot
+  // holds is written as it says, what it no longer holds is retired, and OBSERVED,
+  // INFERRED, STALE and FRONTIER edges are kept per the Rule 2 coexistence contract,
+  // as is anything another source declares. Body
   // shape is the same JSON `persist.ts` writes to disk. Dual-mounted at
   // `/snapshot` and `/projects/:project/snapshot` via registerRoutes.
   scope.post<{
@@ -1461,18 +1463,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       })
     }
     try {
-      const result = mergeSnapshot(proj.graph, migrated)
+      const result = replaceStaticLayer(proj.graph, migrated, proj.name)
       return {
         project: proj.name,
         nodesAdded: result.nodesAdded,
         edgesAdded: result.edgesAdded,
+        nodesUpdated: result.nodesUpdated,
+        edgesUpdated: result.edgesUpdated,
+        nodesRemoved: result.nodesRemoved,
+        edgesRemoved: result.edgesRemoved,
         nodeCount: proj.graph.order,
         edgeCount: proj.graph.size,
       }
     } catch (err) {
       // A malformed node/edge (wrong `type` literal, missing required field,
       // ...) fails GraphNodeSchema/GraphEdgeSchema validation inside
-      // mergeSnapshot and rejects the whole snapshot rather than merging the
+      // replaceStaticLayer and rejects the whole snapshot rather than merging the
       // valid entries and silently dropping the rest. `issues` carries one
       // entry per invalid node/edge so the caller can see exactly what was
       // wrong instead of guessing from a single summary string.
