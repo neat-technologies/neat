@@ -296,14 +296,19 @@ export function divergenceCandidates(graph: NeatGraph, incidents: readonly Error
   }))
 }
 
-/** The cards that qualify: `reachable-static`, `reachable-release-change` and `reachable-observed`. `imported` and `present` do not. */
+/**
+ * The cards that qualify: `reachable-static`, `reachable-release-change` and `reachable-observed`.
+ * `imported` and `present` do not, and neither does a card whose advisory is limited to an OS the
+ * service doesn't build for (`platform.applies` false, security-card.md §2e).
+ */
 export function vulnerabilityCandidates(scan: Pick<SecurityScanResult, 'findings'>): FindingCandidate[] {
   return scan.findings
     .filter(
       (c) =>
-        c.reachability.level === 'reachable-static' ||
-        c.reachability.level === 'reachable-release-change' ||
-        c.reachability.level === 'reachable-observed',
+        (c.reachability.level === 'reachable-static' ||
+          c.reachability.level === 'reachable-release-change' ||
+          c.reachability.level === 'reachable-observed') &&
+        c.reachability.platform?.applies !== false,
     )
     .map((c) => {
       const target = vulnerabilityTarget(c)

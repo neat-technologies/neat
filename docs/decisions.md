@@ -6875,7 +6875,7 @@ Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks
 
 **3. Runtime evidence.**
 - (a) None in the gate, as today.
-- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the same rule ADR-277 gives observed-break findings.
+- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8; `pr-verdict.ts:464`).
 - (c) Make OBSERVED evidence a condition.
 
 ### Decision

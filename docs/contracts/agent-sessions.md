@@ -27,6 +27,8 @@ NEAT does the investigation for a coding agent. This contract adds the agent's o
 
 **What the PRs build.** PR 1 built the graph model (the session nodes and their TOUCHED edges, below), the Claude Code ingest, and the read query. PR 2 adds the read and submit surface (REST and MCP), the daemon recorder that runs the ingest when recording is on and keeps the session layer in the local graph under retention, and the hosted-snapshot exclusion §6 requires. The Codex reader lands in PR 3. Each is marked below.
 
+On main, the graph model, the Claude Code reader and ingest, and the read queries are built, but nothing calls `recordAgentSessions` from the daemon or the CLI (packages/core/src/sessions/ingest.ts:189). The transcript store, the REST and MCP surface, and the Codex reader are not built.
+
 ## 2. The node and its edges
 
 A recorded session is one `AgentSessionNode`, `session:<agent>:<sessionId>`, built via `agentSessionId(agent, sessionId)`. `agent` is `claude-code`, `codex`, or `mcp`. The node carries the session's `gitBranch` and `title` (both credential-scrubbed), `startedAt` / `endedAt`, `messageCount`, and `touchesOutsideGraph`. No absolute path is stored: the working directory the session ran in is used only to resolve touches and is not kept on the node. Ids are constructed only through the `@neat.is/types/identity` helpers, never literals (identity.md).
@@ -45,6 +47,8 @@ The agent-session layer sits outside every first-party query, exactly as the dep
 
 Recording is off unless the user enables it (`sessionRecordingEnabled`, fail-closed). The ingest reads that flag before it opens `~/.claude` or `~/.codex`: with recording off, no session file is read. A test proves no filesystem read happens when recording is off.
 
+On main, the flag is `NEAT_RECORD_SESSIONS`, on only for `1`, `true` or `on` (packages/core/src/sessions/config.ts:12).
+
 ## 5. Scrub and `.env`
 
 Every stored string (the session id, the git branch and the title) passes the full session scrub (`scrubSessionString`, scrub.ts) before it is written, and no absolute path is stored. The full scrub is the credential value redaction (`redactSecretValues`, credential-scrub.ts), then `redactEmails`, which replaces an email address with `[email]`, then `relativizeHomePaths`, which rewrites an absolute home path to `~` so a string that quotes one carries no username. All three run on every stored string, not only the title: a branch or an id can carry a username or an address as easily as a title can. The home-path helper is boundary-anchored and case-insensitive: it catches the Unix `/Users/<user>` and `/home/<user>` forms, `/root`, and the Windows `<drive>:\Users\<user>` form, bare or with a path tail, and the same homes inside a URL (`vscode://file/Users/<user>/...`, `file:///C:/Users/<user>/...`, or percent-encoded into a query), while a home-like segment inside a longer non-home path (`/var/Users/shared`) is left alone. The scrub runs at the one place a session node is written (`ingestSession` calls `scrubParsedSession`), so it runs identically whether a session is read from a transcript or submitted over MCP, and a source that forgets to scrub still stores nothing raw. The email redaction is session-only: an email is not a credential, so the ledgers and edge snippets the value scrub serves are unchanged. NEAT never stores `.env` contents (CLAUDE.md): the session model carries file paths and action counts, never file contents, so an `.env` read is recorded as a path-only touch. Known limit: the scrub matches credential-shaped values and known credential names; it misses a positional secret that carries no credential name and no recognisable shape.
@@ -60,6 +64,8 @@ A session whose last activity is older than the retention window is not ingested
 - **Never on public read.** A public-read daemon (`NEAT_PUBLIC_READ`) never records: `sessionRecordingEnabled` is false there whatever `NEAT_RECORD_SESSIONS` says, so the layer is never built and no anonymous GET can serve it. As a second guard, a daemon built with public read on serves no session data from any route: the two session reads answer empty, `GET /graph` and `GET /graph/edges/:id` leave the layer out, and `GET /graph/node/:id` answers 404 for a session node.
 
 Meeting these exclusions is the precondition the daemon recorder waits on: the recorder runs only now that a session cannot leave the machine. Known limit: with recording off, the session file is neither read nor rewritten, so sessions recorded earlier stay in it until recording is turned back on (when expiry runs on the next pass) or the user deletes the file.
+
+On main, the window is 30 days unless `NEAT_SESSION_RETENTION_DAYS` holds a positive integer (packages/core/src/sessions/config.ts:21).
 
 ## 7. Sources
 
