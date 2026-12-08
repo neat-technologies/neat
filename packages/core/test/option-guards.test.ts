@@ -213,6 +213,12 @@ describe('readFixPreconditions, tier 2', () => {
       expect(hasIncludes(pinned(base("tagAllowed(tag) && tag == 'textarea'")))).toBe(false)
     })
 
+    it('does not pin a strict comparison against null or undefined', () => {
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === null")))).toBe(false)
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === undefined")))).toBe(false)
+      expect(hasIncludes(pinned(base("tagAllowed(tag) && null === tag")))).toBe(false)
+    })
+
     it('does not pin through a string literal with an escape sequence', () => {
       expect(hasIncludes(pinned(base("tagAllowed(tag) && tag === 'te\\x78tarea'")))).toBe(false)
     })

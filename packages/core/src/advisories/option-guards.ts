@@ -468,7 +468,9 @@ function dnfOf(n: Parser.SyntaxNode, ctx: ReadContext, depth = 0): Dnf {
       if (a?.type !== 'identifier') continue
       const arg = argOf(a, ctx)
       const lit = literalOf(b)
-      if (arg && 'local' in arg && lit !== '?' && ctx.pinnable(arg.local)) return [{ guards: [], pins: { [arg.local]: lit } }]
+      // A null or undefined literal pins nothing: a literal null, `undefined` and an
+      // absent option all reach the call-site check as null, so it can't tell them apart.
+      if (arg && 'local' in arg && lit !== '?' && lit !== null && ctx.pinnable(arg.local)) return [{ guards: [], pins: { [arg.local]: lit } }]
     }
   }
   // A local helper's body, one level deep, with its parameters bound to the arguments.

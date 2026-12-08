@@ -6867,7 +6867,7 @@ Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched,
 
 **Amendment, 2026-12-07: when in doubt, not gated.** Deniz approved #1917's narrowing of decision 1 and #1875's extra rules for decision 5. A conjunct the reader can't be sure of counts as no guard at all, since a guard read wrongly could grade a site that does run the fixed code `precondition-unmet` and hide a real exposure. So, in both tiers:
 - a local destructured with a default (`const { k = true } = options`, `{ k: local = d }`) doesn't stand for `options.k`, because when the caller leaves `k` out the local holds the default; this narrows decision 1's "a local destructured or assigned from one";
-- a local bound more than once in its function doesn't stand for its option, and doesn't pin;
+- a local bound more than once in its function no longer stands for its option;
 - a string literal with an escape sequence, and a number `Number()` can't parse (`1_000`), aren't literals;
 - loose `==` and `!=` are read only against null, where they mean exactly "null or undefined";
 - a strict `===` or `!==` against null or undefined isn't read, since a literal, `undefined` and an absent option all reach the call-site check as null.
