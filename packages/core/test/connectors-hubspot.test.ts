@@ -207,7 +207,7 @@ describe('HubSpot read path', () => {
     expect(spec.unreadable).toContain('line_items')
   })
 
-  it('skips workflows when the granted scopes leave out automation', async () => {
+  it('skips workflows when the granted scopes leave out both workflow read scopes', async () => {
     const graph = newGraph()
     await poll(graph, config(), { token: TOKEN, scopes: ['crm.objects.contacts.read', 'crm.schemas.contacts.read'] })
     expect(received.some((r) => r.path.startsWith('/automation/'))).toBe(false)
@@ -215,6 +215,24 @@ describe('HubSpot read path', () => {
     expect(spec.workflowsRead).toBe(false)
     expect(spec.workflowCount).toBeUndefined()
     expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5001'))).toBe(false)
+  })
+
+  // HubSpot retired `automation` for new apps; `workflows.all.read` is its granular
+  // replacement. Either one reads workflows, so older grants keep working.
+  for (const scope of ['workflows.all.read', 'automation']) {
+    it(`reads workflows when the granted scopes include ${scope}`, async () => {
+      const graph = newGraph()
+      await poll(graph, config(), { token: TOKEN, scopes: ['crm.objects.contacts.read', scope] })
+      expect(received.filter((r) => r.path === '/automation/v4/flows')).toHaveLength(1)
+      expect((node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as Record<string, unknown>).workflowsRead).toBe(true)
+      expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5001'))).toBe(true)
+    })
+  }
+
+  it('does not take another workflows scope as a read grant', async () => {
+    const graph = newGraph()
+    await poll(graph, config(), { token: TOKEN, scopes: ['crm.objects.contacts.read', 'workflows.all.write', 'automation.sequences.read'] })
+    expect(received.some((r) => r.path.startsWith('/automation/'))).toBe(false)
   })
 
   it('reads a 403 from workflows as the automation scope being absent when the scopes are unknown', async () => {

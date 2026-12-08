@@ -7,7 +7,7 @@
 //   GET /crm-object-schemas/v3/schemas            custom object types
 //   GET /crm/v3/properties/{objectType}           an object type's properties
 //   GET /crm/v3/objects/{objectType}?limit=&properties=   a bounded record sample
-//   GET /automation/v4/flows?limit=&after=        workflows, `automation` scope only
+//   GET /automation/v4/flows?limit=&after=        workflows, `workflows.all.read` (or `automation`) only
 //   GET /crm/v3/objects/{objectType}/{id}?properties=     one record's current values,
 //                                                 the base of a write's replay (ADR-303)
 
@@ -18,7 +18,7 @@ import {
   DEFAULT_HUBSPOT_MAX_SAMPLED_PROPERTIES,
   DEFAULT_HUBSPOT_MAX_WORKFLOW_PAGES,
   DEFAULT_HUBSPOT_RECORD_SAMPLE,
-  HUBSPOT_AUTOMATION_SCOPE,
+  HUBSPOT_WORKFLOW_READ_SCOPES,
   HUBSPOT_PROVIDER,
   HUBSPOT_STANDARD_OBJECT_TYPES,
   type HubspotConnectorConfig,
@@ -157,12 +157,13 @@ export function hubspotRecordBaseReader(ctx: ReadContext): HubspotBaseReader {
 
 /**
  * The portal's workflows, or null when they can't be read. With the granted scopes
- * known (hosted), an absent `automation` scope skips the call. Otherwise a 403 or a
+ * known (hosted), a grant with neither `workflows.all.read` nor the older `automation`
+ * skips the call. Otherwise a 403 or a
  * 404 from the flows endpoint means the same, so the rest of the read still lands.
  */
 export async function fetchHubspotWorkflows(ctx: ReadContext): Promise<HubspotFlow[] | null> {
   const scopes = ctx.credentials.scopes
-  if (scopes && !scopes.includes(HUBSPOT_AUTOMATION_SCOPE)) return null
+  if (scopes && !HUBSPOT_WORKFLOW_READ_SCOPES.some((s) => scopes.includes(s))) return null
   const maxPages = ctx.config.maxWorkflowPages ?? DEFAULT_HUBSPOT_MAX_WORKFLOW_PAGES
   const flows: HubspotFlow[] = []
   let after: string | undefined

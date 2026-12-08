@@ -2,7 +2,7 @@
 //
 // The connector reads a portal's CRM at column grain: every object type the token can
 // see (standard and custom), its properties, a small bounded sample of records, and,
-// when the `automation` scope is granted, the portal's workflows. Record values are
+// when a workflow read scope is granted, the portal's workflows. Record values are
 // stored only after the full scrub (scrub.ts). Writes go through the gated seam
 // (connectors/write.ts), limited to contacts, companies, deals and tickets.
 
@@ -59,8 +59,11 @@ export const HUBSPOT_STANDARD_OBJECT_TYPES: readonly string[] = [
 // HubSpot write scopes are contacts, companies, deals and tickets).
 export const HUBSPOT_WRITE_OBJECT_TYPES: readonly string[] = ['contacts', 'companies', 'deals', 'tickets']
 
-// The OAuth scope that gates workflows. Optional: a customer can untick it.
-export const HUBSPOT_AUTOMATION_SCOPE = 'automation'
+// The OAuth scopes that let the connector read workflows; any one is enough. Optional:
+// a customer can untick it. HubSpot retired `automation` for new apps in favour of the
+// granular `workflows.all.read` (its granular-scopes migration maps one to the other);
+// `automation` stays for grants made before the rename.
+export const HUBSPOT_WORKFLOW_READ_SCOPES: readonly string[] = ['workflows.all.read', 'automation']
 
 export const DEFAULT_HUBSPOT_RECORD_SAMPLE = 5
 // The most properties asked for on one record read. The list rides in the query
@@ -88,7 +91,7 @@ export interface HubspotCredentials {
   token: string
   // The scopes the portal granted, when known (hosted delivers them). Absent for a
   // local private-app token: then a 403 from the workflows endpoint is read as the
-  // `automation` scope being absent.
+  // workflow read scope (`workflows.all.read`, or the older `automation`) being absent.
   scopes?: string[]
 }
 
@@ -175,7 +178,7 @@ export interface HubspotPortalRead {
   objects: HubspotObjectRead[]
   // Object types the token couldn't read (403/404), by name.
   unreadable: string[]
-  // Null when the `automation` scope isn't granted, so workflows weren't read.
+  // Null when no workflow read scope is granted, so workflows weren't read.
   workflows: HubspotFlow[] | null
   readAt: string
 }

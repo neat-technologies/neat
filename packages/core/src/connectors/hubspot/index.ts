@@ -3,9 +3,9 @@
 //
 // Read: every CRM object type the token can see, at column grain (one column per
 // property), a small scrubbed record sample per type, and the portal's workflows when
-// the optional `automation` scope is granted. A full read runs at most every
-// `readEveryMs`, since a portal's schema changes slowly; a poll in between returns
-// nothing.
+// an optional workflow read scope is granted (`workflows.all.read`, or the older
+// `automation`). A full read runs at most every `readEveryMs`, since a portal's schema
+// changes slowly; a poll in between returns nothing.
 //
 // Write: `runHubspotWrite` proposes one record update through the HubSpot gate and the
 // shared seam, records the attempt, and returns the write's record. Marking the graph
