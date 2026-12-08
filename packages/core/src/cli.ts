@@ -2107,7 +2107,7 @@ async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: b
   }
 }
 
-// The OBSERVED edges the daemon this directory resolves to holds into the given nodes
+// The OBSERVED edges the daemon this directory resolves to holds into the given nodes,
 // (ADR-291 ruling 3): one GET /graph/edges/:id per node, at most 40 nodes, each bounded.
 // Best-effort: a node the daemon doesn't have, or a daemon that doesn't answer, adds
 // nothing.
@@ -2127,8 +2127,9 @@ async function fetchObservedEdges(nodeIds: string[], cwd: string): Promise<Obser
       try {
         const res = await fetch(`${root}/graph/edges/${encodeURIComponent(node)}`, { headers, signal: AbortSignal.timeout(3000) })
         if (!res.ok) return
-        const body = (await res.json()) as { inbound?: GraphEdge[]; outbound?: GraphEdge[] }
-        for (const e of [...(body.inbound ?? []), ...(body.outbound ?? [])]) {
+        // Edges into the node only (ADR-291 ruling 3).
+        const body = (await res.json()) as { inbound?: GraphEdge[] }
+        for (const e of body.inbound ?? []) {
           if (e.provenance === Provenance.OBSERVED && typeof e.id === 'string' && !seen.has(e.id)) seen.set(e.id, { id: e.id, node })
         }
       } catch {

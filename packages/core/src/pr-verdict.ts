@@ -516,7 +516,14 @@ export function unlinkedWorkspaceImports(graph: NeatGraph, changedFiles: readonl
     for (const e of graph.outboundEdges(sid)) {
       if ((graph.getEdgeAttributes(e) as { type?: string }).type !== EdgeType.CONTAINS) continue
       const file = graph.target(e)
-      const owned = [file, ...graph.outboundNeighbors(file)]
+      // The file and its own symbols only: a file's other outbound neighbours are what it
+      // imports or calls, whose edges are not this service's.
+      const owned = [file]
+      for (const ce of graph.outboundEdges(file)) {
+        if ((graph.getEdgeAttributes(ce) as { type?: string }).type !== EdgeType.CONTAINS) continue
+        const child = graph.target(ce)
+        if ((graph.getNodeAttributes(child) as { type?: string }).type === NodeType.SymbolNode) owned.push(child)
+      }
       for (const node of owned) {
         for (const oe of graph.outboundEdges(node)) {
           const edge = graph.getEdgeAttributes(oe) as { type?: string; provenance?: string }
@@ -548,12 +555,12 @@ export interface ObservedEdgeEvidence {
   node: string
 }
 
-/** The OBSERVED edges into or out of each node a graph holds, one per edge id. */
+/** The OBSERVED edges into each node a graph holds (ADR-291 ruling 3), one per edge id. */
 export function observedEdgesAt(graph: NeatGraph, nodeIds: readonly string[]): ObservedEdgeEvidence[] {
   const out = new Map<string, ObservedEdgeEvidence>()
   for (const node of nodeIds) {
     if (!graph.hasNode(node)) continue
-    for (const e of [...graph.inboundEdges(node), ...graph.outboundEdges(node)]) {
+    for (const e of graph.inboundEdges(node)) {
       if ((graph.getEdgeAttributes(e) as { provenance?: string }).provenance !== Provenance.OBSERVED) continue
       if (!out.has(e)) out.set(e, { id: e, node })
     }

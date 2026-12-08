@@ -106,6 +106,9 @@ describe('runtime evidence: OBSERVED edges are findings, never a fail', () => {
     const seen = edge(g, caller, changed, EdgeType.CALLS, Provenance.OBSERVED)
     edge(g, caller, changed, EdgeType.IMPORTS)
     const svcEdge = edge(g, serviceId('web'), serviceId('api'), EdgeType.CALLS, Provenance.OBSERVED)
+    // An edge out of a changed node is not runtime evidence about it (ruling 3: "into").
+    const db = file(g, 'db', 'schema.sql')
+    edge(g, changed, db, EdgeType.CONNECTS_TO, Provenance.OBSERVED)
     expect(observedEdgesAt(g, [changed, serviceId('api')])).toEqual([
       { id: seen, node: changed },
       { id: svcEdge, node: serviceId('api') },
@@ -135,6 +138,24 @@ describe('an unlinked workspace import is a coverage note, not unknown', () => {
     expect(unlinkedWorkspaceImports(g, [changed])).toEqual(['shared'])
     expect(unlinkedImportsNote(['shared'])).toBe("1 imports couldn't be linked; radius may be larger (shared)")
     expect(unlinkedImportsNote([])).toBeNull()
+  })
+
+  it("doesn't count another service's imports as this service linking a workspace package", () => {
+    const g = graph()
+    const changed = file(g, 'backend', 'src/app.ts')
+    g.mergeNodeAttributes(serviceId('backend'), { dependencies: { shared: 'workspace:*' } } as never)
+    // backend imports ui's file; ui's file (not backend's) imports shared. backend itself
+    // never reaches shared, so shared is still unlinked from backend.
+    const uiFile = file(g, 'ui', 'src/button.ts')
+    const sharedFile = file(g, 'shared', 'src/dialects.ts')
+    edge(g, changed, uiFile, EdgeType.IMPORTS)
+    edge(g, uiFile, sharedFile, EdgeType.IMPORTS)
+    expect(unlinkedWorkspaceImports(g, [changed])).toEqual(['shared'])
+    // A call from one of backend's own symbols does link it.
+    const fn = symbol(g, 'backend', 'src/app.ts', 'boot')
+    const dialect = symbol(g, 'shared', 'src/dialects.ts', 'dialect')
+    edge(g, fn, dialect, EdgeType.CALLS)
+    expect(unlinkedWorkspaceImports(g, [changed])).toEqual([])
   })
 
   it('keeps blast radius judged on what NEAT counted, with the note on coverage', () => {
@@ -190,6 +211,30 @@ describe('gateFromCheckouts applies all four rulings end to end', async () => {
       expect(verdict.findings.map((f) => f.kind)).toEqual(['observed-edge'])
       expect(verdict.passed).toBe(true)
       expect(verdict.coverage?.notes).toEqual(["1 imports couldn't be linked; radius may be larger (shared)"])
+    } finally {
+      await Promise.all(roots.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
+    }
+  })
+
+  it('fails open: a daemon lookup that rejects gives the verdict of a run with no lookup', async () => {
+    const baseDir = await tree(app('exports.save = () => 1\n'))
+    const headDir = await tree(app('exports.save = () => 2\n'))
+    const run = (observedInto?: (ids: string[]) => Promise<never>) =>
+      gateFromCheckouts({
+        baseDir,
+        headDir,
+        gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+        providers: [],
+        deps: { scanDiff: async () => sdiff },
+        ...(observedInto ? { observedInto } : {}),
+      })
+    try {
+      const without = await run()
+      const failing = await run(async () => {
+        throw new Error('daemon unreachable')
+      })
+      expect(failing).toEqual(without)
+      expect(failing.findings.some((f) => f.kind === 'observed-edge')).toBe(false)
     } finally {
       await Promise.all(roots.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
     }
