@@ -432,12 +432,15 @@ function hunksOfText(text: string): string[][] {
   return out
 }
 
-// A line that carries no behaviour on its own: blank, a `//` comment, or only closers.
-// `#` starts a comment only in Python; in JS it's a private name. A line that starts
+// A line that carries no behaviour on its own: blank or a `//` comment. A closer-only
+// line (`}`, `);`) is not inert: moving one moves which statements a block holds, so
+// it counts unless it pairs with an equivalent line on the other side (a formatting
+// change, which behaviouralChanges drops). `#` starts a comment only in Python; in JS
+// it's a private name. A line that starts
 // with `*` or `/*` isn't decided by its text: in Go it can be a pointer write (`*p = v`),
 // in Python an unpacking (`*args,`), in JS a multiplication carried over a line break.
 // Placement asks the parsed release whether such a line sits in a comment (commentRow).
-const INERT_LINE = /^\s*(?:$|\/\/|[})\];,]+\s*$)/
+const INERT_LINE = /^\s*(?:$|\/\/)/
 const inert = (line: string, python: boolean) => INERT_LINE.test(line) || (python && /^\s*#/.test(line))
 
 // A changed line as compared for a formatting-only change: whitespace outside string

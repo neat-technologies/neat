@@ -166,6 +166,34 @@ describe('scopeToFixCommits with the releases', () => {
     expect(marked(scopeToFixCommits(changedIn(['isBuffer', 'combine', 'merge']), [{ url, patch: p }]))).toEqual(['combine', 'isBuffer'])
   })
 
+  it('credits the function a moved closing brace is in', () => {
+    // The fix moves an if's closing brace, so a statement now runs inside the guard.
+    // Its only changed lines are lone braces, which used to credit nothing.
+    const fixed = utilsV.replace(
+      '        return false;\n    }\n\n    return !!(obj.constructor && obj.constructor.isBuffer && obj.constructor.isBuffer(obj));\n',
+      '        return false;\n\n    return !!(obj.constructor && obj.constructor.isBuffer && obj.constructor.isBuffer(obj));\n    }\n',
+    )
+    expect(fixed).not.toBe(utilsV)
+    const p = filePatch([
+      '@@ -17,5 +17,5 @@ var isBuffer = function isBuffer(obj) {',
+      '         return false;',
+      '-    }',
+      ' ',
+      '     return !!(obj.constructor && obj.constructor.isBuffer && obj.constructor.isBuffer(obj));',
+      '+    }',
+      ' };',
+    ])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', fixed]]) }
+    expect(marked(scopeToFixCommits(changedIn(['isBuffer', 'combine', 'merge']), [{ url, patch: p }], releases))).toEqual(['isBuffer'])
+  })
+
+  it('still credits nothing for a brace that only changed its formatting', () => {
+    const fixed = utilsV.replace('    return str;\n};', '    return str;\n} ;')
+    const p = filePatch(['@@ -2,3 +2,3 @@ var decode = function (str) {', '     return str;', '-};', '+} ;', ' '])
+    const releases = { vulnerable: new Map([['lib/utils.js', utilsV]]), fixed: new Map([['lib/utils.js', fixed]]) }
+    expect(marked(scopeToFixCommits(changedIn(['decode', 'merge']), [{ url, patch: p }], releases))).toEqual([])
+  })
+
   it('falls back to the name rule when a hunk matches two look-alike blocks', () => {
     // A prototype-pollution fix adds the same guard to two loops with the same body.
     const loop = (name: string, guarded: boolean) => [
