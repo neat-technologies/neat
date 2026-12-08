@@ -346,13 +346,14 @@ export function scrubLedgerRow<T>(row: T): T {
 // The rule, exactly. Separators are read after normalising: a no-break, figure,
 // thin or narrow no-break space is a space, and U+2010 to U+2013 and U+2212 are a
 // hyphen. A candidate is a run of digit groups joined by separators (one or two
-// spaces, a hyphen with or without a space either side, `.`, or one `/` closing an
-// area code), optionally led by `+`, where a group may hold
+// spaces, a hyphen with or without a space either side, or `.`), optionally led by
+// `+` and optionally opened by one area code closed with `/` (`030/`, `+49 30/`), where a group may hold
 // one parenthesised part (`(415)`, `(0)20`), optionally followed by an extension
 // (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The run must not touch a
 // word character or `+#$@%` on its left, a letter followed by `./-` on its left
-// (a path segment like `/orders/555-1234`), a word character on its right, or a
-// digit joined by `.:/,-` on either side (an IP's port, a time, a longer run). The
+// (a path segment like `/orders/555-1234`), a digit or `_` on its right, or a
+// digit joined by `.:/,-` on either side. A letter glued to its end (`0958Fax`, text
+// stripped of its markup) ends the run without trimming it (an IP's port, a time, a longer run). The
 // candidate is taken whole and then judged, never trimmed into a smaller match,
 // except that an unpaired bracket at either end (`Bob (415-555-0123)`) is handed
 // back to the prose around it, and a run that is no number as a whole is judged
@@ -391,9 +392,13 @@ export function scrubLedgerRow<T>(row: T): T {
 // (`4155552671`) and a spaced number with no trunk 0 outside the NANP shape
 // (`6123 4567`) are missed, so a connector also redacts phone-typed fields by
 // name. The other way, a dotted figure of three or more groups (`12.345.678`)
-// reads as a number and is redacted: a 9-digit dotted number can be a phone.
+// reads as a number and is redacted: a 9-digit dotted number can be a phone. So are a
+// ZIP+4 with a leading 0 (`02134-5678`) and a Japanese postal code (`100-0001`). A
+// number one space away from another digit group (`415-555-0123 650-555-0199`,
+// `CA 94105 415-555-0123`) is read as one run that is no number, and is missed;
+// re-judging such runs piece by piece would start redacting IBAN and card groups.
 const PHONE_CANDIDATE =
-  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)(\(?\d[\d()]*(?:(?: ?- ?| {1,2}|[./])\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\w]|[.:/,-]\d)/gi
+  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)((?:(?<=\+)\d{1,3}[ -]\d{1,4}\/|(?<!\+)\(?0\d{1,4}\/)?\(?\d[\d()]*(?:(?: ?- ?| {1,2}|\.)\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\d_]|[.:/,-]\d)/gi
 
 // Separators the rule reads the same as an ASCII space or hyphen. A no-break
 // space is what an HTML `&nbsp;` decodes to, and some locales group a number with
@@ -542,7 +547,7 @@ function judgePhoneCandidate(
     const pieceBefore = i === 0 ? before : norm.slice(Math.max(0, bodyStart + ps - 40), bodyStart + ps)
     const piecePlus = i === 0 && plus === '+'
     if (i > 0) result += text.slice(bodyStart + pieces[i - 1]![1], bodyStart + ps)
-    if (piece.length > 0 && !/[()]/.test(piece) && looksLikePhone(piecePlus, canonicalPhoneBody(piece), pieceBefore)) {
+    if (piece.length > 0 && looksLikePhone(piecePlus, canonicalPhoneBody(piece), pieceBefore)) {
       result += '[phone]'
       any = true
     } else {

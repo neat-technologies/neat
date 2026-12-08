@@ -79,6 +79,23 @@ describe('redactPhoneNumbers: numbers it replaces', () => {
     // Redacted on purpose: a dotted figure of three or more groups can be a
     // 9-digit number, and a missed number costs more than a lost amount.
     ['dotted thousands', 'amount: 12.345.678', 'amount: [phone]'],
+    // Redacted on purpose, pinned: postal codes shaped like a national number.
+    ['ZIP+4 with a leading 0', '02134-5678', '[phone]'],
+    ['Japanese postal code', '100-0001', '[phone]'],
+    // #1929 re-review: a slash elsewhere in the text doesn't join the run (N1).
+    ['after 24/7', 'Open 24/7 415-555-0123', 'Open 24/7 [phone]'],
+    ['after a slashed date', '01/15/2024 415-555-0123', '01/15/2024 [phone]'],
+    ['before 24/7', '+1 415 555 0123 24/7', '[phone] 24/7'],
+    ['before a fraction', '020 7946 0958 1/2', '[phone] 1/2'],
+    ['Swiss slash', '+41 44/123 45 67', '[phone]'],
+    // Bracketed pieces of a wide-separated run are judged too (N2).
+    ['two bracketed numbers, two spaces', '(415) 555-0123  (650) 555-0199', '[phone]  [phone]'],
+    ['a zip, two spaces, a bracketed number', '94105  (415) 555-0123', '94105  [phone]'],
+    ['a bracketed number, a spaced hyphen, a digit', '(415) 555-0123 - 2', '[phone] - 2'],
+    // A letter glued to the end ends the run whole (N3).
+    ['glued Fax label', 'Tel: 020 7946 0958Fax: 020 7946 0959', 'Tel: [phone]Fax: [phone]'],
+    ['glued city', '+33 1 23 45 67 89Paris', '[phone]Paris'],
+    ['glued word', 'Call +44 20 7946 0958or email', 'Call [phone]or email'],
   ]
   for (const [name, input, expected] of cases) {
     it(name, () => {
@@ -178,6 +195,12 @@ describe('redactPhoneNumbers: things that are not phone numbers', () => {
     ['dates joined by a spaced hyphen', '01/15/2024 - 02/15/2024'],
     ['coordinates with a spaced minus', '37.7749 \u2212122.4194'],
     ['user_id', 'user_id: 415-555-0123'],
+    // Known misses, pinned (#1929 re-review N4): a number one space from another digit
+    // group reads as one run that is no number.
+    ['known miss: two numbers one space apart', 'Phones: 415-555-0123 650-555-0199'],
+    ['known miss: after a zip code', 'San Francisco, CA 94105 415-555-0123'],
+    ['known miss: after a single digit', '2 415-555-0123'],
+    ['an IBAN stays', 'DE89 3704 0044 0532 0130 00'],
   ]
   for (const [name, input] of cases) {
     it(name, () => {
