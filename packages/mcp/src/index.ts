@@ -10,6 +10,7 @@ import { setBindingLine } from './format.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import { createConnectorDeps } from './connectors.js'
+import { readHttpTransportConfig, startHttpTransport } from './http-transport.js'
 
 // ADR-273 — what this server talks to, resolved once at start: the project this
 // session is in (or NEAT_PROJECT / an env pin), routed by its binding. When nothing
@@ -73,7 +74,7 @@ const serverInstructions = [
 // session-start instructions can be composed from a guarded daemon read BEFORE
 // the server is built — a stdio MCP server is a fresh process per Claude Code
 // session, so "at construction" is "per connection" in practice.
-function buildServer(instructions: string): {
+function buildServer(instructions: string, remote = false): {
   server: McpServer
   resourceRegistration: ReturnType<typeof registerResources>
 } {
@@ -92,8 +93,8 @@ function buildServer(instructions: string): {
   // groups session-surface.ts names; every defineTool entry stays in source, so
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the resolved client / project resolver / connector deps.
-  const hidden = hiddenTools()
-  const ctx: ToolContext = { client, projectFor, connectorDeps }
+  const hidden = hiddenTools(process.env, { remote })
+  const ctx: ToolContext = { client, projectFor, connectorDeps, ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))
@@ -157,7 +158,27 @@ async function composeInstructions(): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  // ADR-296: NEAT_MCP_HTTP_PORT serves the same surface over streamable HTTP
+  // instead of stdio. A setting that can't work (no token, a bad port) stops the
+  // server here with the reason, before anything binds.
+  const httpConfig = readHttpTransportConfig()
   await guardEndpoint()
+
+  if (httpConfig) {
+    // One McpServer per MCP session, each with its own session-start lead.
+    const running = await startHttpTransport(httpConfig, async () => {
+      const { server, resourceRegistration } = buildServer(await composeInstructions(), true)
+      return { server, stop: () => resourceRegistration.stop() }
+    })
+    console.error(`neat-mcp: serving MCP over HTTP at ${running.url}`)
+    const shutdown = (): void => {
+      running.close().finally(() => process.exit(0))
+    }
+    process.on('SIGTERM', shutdown)
+    process.on('SIGINT', shutdown)
+    return
+  }
+
   const instructions = await composeInstructions()
   const { server, resourceRegistration } = buildServer(instructions)
   const stopPolling = (): void => {
