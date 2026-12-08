@@ -136,7 +136,28 @@ g.MapGet("/x", h);
 var twice = app.MapGroup("/a");
 twice = app.MapGroup("/b");
 var r = app.MapGroup("/r"); var r = app.MapGroup("/s");
-r.MapGet("/y", h);`
+r.MapGet("/y", h);
+var re = app.MapGroup("/one");
+re = app.MapGroup("/two");
+re.MapGet("/z", h);`
     expect(routesOf(src)).toEqual([])
+  })
+
+  it('leaves routes on a group handed in by a caller unclaimed', () => {
+    const src = `app.MapGroup("/todos").MapTodosApi();
+public static class TodoEndpoints {
+  public static RouteGroupBuilder MapTodosApi(this RouteGroupBuilder group) {
+    group.MapGet("/", h);
+    group.MapGet("/{id}", h);
+    return group;
+  }
+  public static void MapMore(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder routes) {
+    routes.MapPost("/more", h);
+  }
+  public static void MapApp(WebApplication web) {
+    web.MapGet("/root", h);
+  }
+}`
+    expect(routesOf(src)).toEqual(['GET /root'])
   })
 })

@@ -182,14 +182,22 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
   // 2) Minimal API: `app.MapGet("/x", …)` and siblings, under any `MapGroup` prefixes.
   // A receiver's prefix is read through `X.MapGroup("/p")` calls, other fluent calls on
   // a group (`.WithTags(...)`), and a local bound once in the file to such an
-  // expression. A group whose prefix isn't a plain literal, or a local bound more than
-  // once, makes the route unknown, and it is skipped rather than minted without it.
+  // expression. A group whose prefix isn't a plain literal, a local bound more than
+  // once (a declaration or an assignment), or a parameter or field typed as a group
+  // (`RouteGroupBuilder`, `IEndpointRouteBuilder`, which a caller can hand a group, as
+  // in `app.MapGroup("/todos").MapTodosApi()`) makes the route unknown, and it is
+  // skipped rather than minted without its prefix.
   const bindings = new Map<string, Parser.SyntaxNode[]>()
   const collect = (node: Parser.SyntaxNode): void => {
     if (node.type === 'variable_declarator') {
       const name = node.childForFieldName('name')?.text
       const init = node.namedChildren[1]
       if (name && init) bindings.set(name, [...(bindings.get(name) ?? []), init])
+    }
+    if (node.type === 'assignment_expression') {
+      const left = node.childForFieldName('left')
+      const right = node.childForFieldName('right')
+      if (left?.type === 'identifier' && right) bindings.set(left.text, [...(bindings.get(left.text) ?? []), right])
     }
     for (const c of node.namedChildren) collect(c)
   }
@@ -207,11 +215,34 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
     }
     if (expr.type === 'identifier') {
       const bound = bindings.get(expr.text)
-      if (!bound) return '' // `app`, a parameter: not a group
+      if (!bound) return groupTyped(expr) ? undefined : '' // `app`: not a group; a group-typed parameter: unknown
       if (bound.length > 1) return undefined
       return prefixOf(bound[0], depth + 1)
     }
     return expr.type === 'member_access_expression' || expr.type === 'this_expression' ? '' : undefined
+  }
+  // Whether a name with no binding in the file is a parameter or field whose declared
+  // type can carry a group, so its prefix is the caller's and unknown here.
+  const GROUP_TYPE = /(^|\.)(RouteGroupBuilder|IEndpointRouteBuilder)$/
+  const groupTyped = (id: Parser.SyntaxNode): boolean => {
+    for (let n: Parser.SyntaxNode | null = id.parent; n; n = n.parent) {
+      for (const p of n.childForFieldName('parameters')?.namedChildren ?? []) {
+        if (p.type === 'parameter' && p.childForFieldName('name')?.text === id.text) {
+          return GROUP_TYPE.test(p.childForFieldName('type')?.text ?? '')
+        }
+      }
+      if (n.type === 'class_declaration' || n.type === 'struct_declaration' || n.type === 'record_declaration') {
+        for (const m of n.childForFieldName('body')?.namedChildren ?? []) {
+          if (m.type !== 'field_declaration' && m.type !== 'property_declaration') continue
+          const decl = m.type === 'field_declaration' ? m.namedChildren.find((c) => c.type === 'variable_declaration') : m
+          const names = m.type === 'field_declaration'
+            ? (decl?.namedChildren ?? []).filter((d) => d.type === 'variable_declarator').map((d) => d.childForFieldName('name')?.text)
+            : [m.childForFieldName('name')?.text]
+          if (names.includes(id.text)) return GROUP_TYPE.test(decl?.childForFieldName('type')?.text ?? '')
+        }
+      }
+    }
+    return false
   }
   const visitMinimal = (node: Parser.SyntaxNode): void => {
     if (node.type === 'invocation_expression') {
