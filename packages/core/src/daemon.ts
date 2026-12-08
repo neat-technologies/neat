@@ -58,6 +58,8 @@ import {
   readK8sSubstrateConfig,
 } from './connectors/kubernetes/substrate.js'
 import { startDependencyCodeLoop } from './dependency-code-loop.js'
+import { startSessionRecorderLoop } from './sessions/recorder-loop.js'
+import { sessionRecordingEnabled } from './sessions/config.js'
 import { startFindingsLoop } from './findings-ledger.js'
 import { startExtractionLedger } from './extraction-ledger.js'
 import { startProjectConnectorsPlane } from './daemon-project-plane.js'
@@ -318,6 +320,11 @@ export interface ProjectSlot {
   // Runs a repo-sync pass now instead of waiting for the timer (#1293). Present
   // only on a hosted daemon — the REST `repo-sync` route answers from it.
   syncRepos?: () => RepoSyncRequestResult
+  // Stops the agent-session recorder loop for this slot (sessions/recorder-loop.ts,
+  // ADR-287): the loop that reads local Claude Code transcripts into the graph
+  // when NEAT_RECORD_SESSIONS is set. A no-op when recording is off (the loop never
+  // started). Same lifecycle as the loops above; teardownSlot stops it.
+  stopSessionRecorder: () => void
   // #475 — removes the event-bus listeners attachGraphToEventBus installed
   // on this slot's graph. No-op for broken slots. Must run wherever the slot
   // is torn down or replaced, or a reloaded slot's old graph keeps emitting.
@@ -365,6 +372,11 @@ function teardownSlot(slot: ProjectSlot): void {
   }
   try {
     slot.stopRepoSync()
+  } catch {
+    // best-effort
+  }
+  try {
+    slot.stopSessionRecorder()
   } catch {
     // best-effort
   }
@@ -594,6 +606,7 @@ async function bootstrapProject(
       stopDependencyCode: () => {},
       stopFindings: () => {},
       stopRepoSync: () => {},
+      stopSessionRecorder: () => {},
       detachEvents: () => {},
       status: 'broken',
       errorReason: (err as Error).message,
@@ -634,7 +647,9 @@ async function bootstrapProject(
     }
   }
 
-  await loadGraphFromDisk(graph, outPath)
+  // The agent-session layer comes back from its own local file only when
+  // recording is on (agent-sessions.md §4, §6); with it off the layer is not read.
+  await loadGraphFromDisk(graph, outPath, { agentSessions: sessionRecordingEnabled() })
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
   // startWatch. Without this the daemon's SSE stream carries heartbeats and
@@ -754,6 +769,17 @@ async function bootstrapProject(
       // findings loop is told here that a repository's baseline may have moved.
       onExtracted: () => findings.schedule(),
     })
+    // The agent-session recorder (ADR-287, agent-sessions.md): reads this machine's
+    // local Claude Code transcripts into the slot's graph as a skipped layer, on its
+    // own cadence like the loops above. Opt-in and local only: a no-op unless
+    // NEAT_RECORD_SESSIONS is set, in which case the hosted-snapshot exclusion that
+    // §6 requires is already in place (snapshotForGraph strips the layer from every
+    // push), so a recorded session cannot reach a remote daemon.
+    const stopSessionRecorder = startSessionRecorderLoop({
+      project: entry.name,
+      graph,
+      projectDir: entry.path,
+    })
     await touchLastSeen(entry.name).catch(() => {})
 
     return {
@@ -771,6 +797,7 @@ async function bootstrapProject(
       stopFindings,
       stopRepoSync,
       ...(stopRepoSync.syncNow ? { syncRepos: stopRepoSync.syncNow } : {}),
+      stopSessionRecorder,
       detachEvents,
       status: 'active',
     }
