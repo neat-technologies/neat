@@ -116,6 +116,15 @@ npx neat.is skill --apply
 
 This merges the `neat` MCP server into `~/.claude.json` without replacing other entries. To inspect and merge the configuration manually, run `npx neat.is skill --print-config`. If `neat` is installed globally, the same commands work without `npx`.
 
+## Setting NEAT up from zero
+
+The MCP server queries NEAT; it cannot set it up. When every tool answers `no NEAT project here`, set the project up with the CLI first. The full walkthrough, for local and hosted, is [`docs/agent-setup.md`](https://github.com/neat-technologies/neat/blob/main/docs/agent-setup.md). In short:
+
+- **Local.** From the repo root run `npx -y neat.is .` (or `npx neat.is init . --dry-run`, read `neat.patch`, then `init . --apply`, `npm install` in each changed service, `npx neat.is up`). Ask the user before `npx neat.is skill --apply`, which edits their home config.
+- **Instrumentation is by attachment.** Each Node service gets `@neat.is/otel-node` and a `.env.neat` whose `NODE_OPTIONS` preloads it; no source is edited. The app sends spans only when started with those variables (`set -a; . ./.env.neat; set +a`), and every deployed process needs `NODE_OPTIONS` and its own `OTEL_SERVICE_NAME`.
+- **Hosted.** The user fetches `cli-credential` with their `neat_pat_` key in their own terminal (never in chat or a tracked file), runs `neat login --name <project>`, `neat init . --project <project> --apply`, and `neat project set-hosted --org <project>` once per checkout or worktree. Code arrives by binding the repo on app.neat.is; deployed services set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces` and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>`. In `.mcp.json` use `"NEAT_AUTH_TOKEN": "${NEAT_PROJECT_KEY}"`, never the key itself.
+- **Verify.** `npx neat.is doctor` for the graph, then traffic and `get_observed_dependencies` on a service for OBSERVED edges. On a failure, name the service and read `get_observed_dependencies` down the path for the edge whose errors started.
+
 <!-- GRAPH_FIRST_START -->
 <!-- NEAT graph-first directive. Paste this block into your agent's project
      instructions, CLAUDE.md, AGENTS.md, .cursorrules, or the equivalent.
