@@ -91,23 +91,24 @@ export function loadIncidentReplay(errorsPath: string, cursor?: string): z.infer
   } catch { throw new Error('incident replay unavailable') }
 }
 
-export function handleSse(
-  req: FastifyRequest,
-  reply: FastifyReply,
-  opts: HandleSseOptions,
-): void {
-  const heartbeatMs = opts.heartbeatMs ?? SSE_HEARTBEAT_MS
-  const backpressureCap = opts.backpressureCap ?? SSE_BACKPRESSURE_CAP
+// The SSE wire rules every stream here shares (ADR-051): the stream headers,
+// the `:open` comment, the backpressure cap, the heartbeat, and teardown when
+// either side closes. Each stream keeps its own scope headers, replay and frames.
+interface SseConnection {
+  dropped(): boolean
+  // Send one frame under the backpressure cap. Past the cap it sends one final
+  // error frame and drops the connection.
+  write(frame: string): void
+}
 
+// Set the stream headers (and the stream's own scope headers), flush them, and
+// open the body.
+function openSseStream(reply: FastifyReply, scopeHeaders: [string, string][]): void {
   reply.raw.setHeader('Content-Type', 'text/event-stream')
   reply.raw.setHeader('Cache-Control', 'no-cache, no-transform')
   reply.raw.setHeader('Connection', 'keep-alive')
   reply.raw.setHeader('X-Accel-Buffering', 'no')
-  if (opts.incidentOnly) {
-    reply.raw.setHeader('X-NEAT-Event-Scope', INCIDENT_TRIGGER_STREAM_SCOPE)
-    reply.raw.setHeader('X-NEAT-Project', opts.project)
-    if (opts.incidentReplay) reply.raw.setHeader('X-NEAT-Replay-Complete', '1')
-  }
+  for (const [name, value] of scopeHeaders) reply.raw.setHeader(name, value)
   reply.raw.flushHeaders?.()
 
   // Flushing headers leaves the response body empty, so the browser's
@@ -120,10 +121,18 @@ export function handleSse(
   // Written raw, bypassing the backpressure accounting below, exactly like
   // the heartbeat does.
   reply.raw.write(':open\n\n')
-  for (const trigger of opts.incidentReplay ?? []) {
-    reply.raw.write(`id: ${trigger.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger)}\n\n`)
-  }
+}
 
+// Subscribe `onEnvelope` to the event bus for this connection, start the
+// heartbeat, and tear both down when the request or the reply closes. Call it
+// after any replay frames are written.
+function runSseConnection(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  heartbeatMs: number,
+  backpressureCap: number,
+  onEnvelope: (envelope: NeatEventEnvelope, connection: SseConnection) => void,
+): void {
   let pending = 0
   let dropped = false
 
@@ -135,34 +144,27 @@ export function handleSse(
     if (!reply.raw.writableEnded) reply.raw.end()
   }
 
-  const writeFrame = (frame: string): void => {
-    if (dropped) return
-    if (pending >= backpressureCap) {
-      // Past the cap — emit one final error frame and drop. Don't try to
-      // gracefully drain; a slow consumer that's already 1000 frames behind
-      // is not going to catch up.
-      const errFrame = `event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`
-      reply.raw.write(errFrame)
-      closeConnection()
-      return
-    }
-    pending++
-    reply.raw.write(frame, () => {
-      pending = Math.max(0, pending - 1)
-    })
+  const connection: SseConnection = {
+    dropped: () => dropped,
+    write: (frame: string): void => {
+      if (dropped) return
+      if (pending >= backpressureCap) {
+        // Past the cap — emit one final error frame and drop. Don't try to
+        // gracefully drain; a slow consumer that's already 1000 frames behind
+        // is not going to catch up.
+        const errFrame = `event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`
+        reply.raw.write(errFrame)
+        closeConnection()
+        return
+      }
+      pending++
+      reply.raw.write(frame, () => {
+        pending = Math.max(0, pending - 1)
+      })
+    },
   }
 
-  const listener = (envelope: NeatEventEnvelope): void => {
-    if (envelope.project !== opts.project) return
-    if (opts.incidentOnly) {
-      if (envelope.type !== 'incident') return
-      const trigger = IncidentTriggerSchema.safeParse(envelope.payload)
-      if (!trigger.success) return
-      writeFrame(`id: ${trigger.data.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger.data)}\n\n`)
-      return
-    }
-    writeFrame(`event: ${envelope.type}\ndata: ${JSON.stringify(envelope.payload)}\n\n`)
-  }
+  const listener = (envelope: NeatEventEnvelope): void => onEnvelope(envelope, connection)
 
   eventBus.on(EVENT_BUS_CHANNEL, listener)
 
@@ -175,6 +177,38 @@ export function handleSse(
   req.raw.on('close', closeConnection)
   reply.raw.on('close', closeConnection)
   reply.raw.on('error', closeConnection)
+}
+
+export function handleSse(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  opts: HandleSseOptions,
+): void {
+  const heartbeatMs = opts.heartbeatMs ?? SSE_HEARTBEAT_MS
+  const backpressureCap = opts.backpressureCap ?? SSE_BACKPRESSURE_CAP
+
+  const scopeHeaders: [string, string][] = []
+  if (opts.incidentOnly) {
+    scopeHeaders.push(['X-NEAT-Event-Scope', INCIDENT_TRIGGER_STREAM_SCOPE])
+    scopeHeaders.push(['X-NEAT-Project', opts.project])
+    if (opts.incidentReplay) scopeHeaders.push(['X-NEAT-Replay-Complete', '1'])
+  }
+  openSseStream(reply, scopeHeaders)
+  for (const trigger of opts.incidentReplay ?? []) {
+    reply.raw.write(`id: ${trigger.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger)}\n\n`)
+  }
+
+  runSseConnection(req, reply, heartbeatMs, backpressureCap, (envelope, connection) => {
+    if (envelope.project !== opts.project) return
+    if (opts.incidentOnly) {
+      if (envelope.type !== 'incident') return
+      const trigger = IncidentTriggerSchema.safeParse(envelope.payload)
+      if (!trigger.success) return
+      connection.write(`id: ${trigger.data.incidentId}\nevent: incident\ndata: ${JSON.stringify(trigger.data)}\n\n`)
+      return
+    }
+    connection.write(`event: ${envelope.type}\ndata: ${JSON.stringify(envelope.payload)}\n\n`)
+  })
 }
 
 // The finding trigger stream (ADR-279, docs/contracts/finding-triggers.md §6).
@@ -205,54 +239,18 @@ export function handleFindingTriggers(
   const heartbeatMs = opts.heartbeatMs ?? SSE_HEARTBEAT_MS
   const backpressureCap = opts.backpressureCap ?? SSE_BACKPRESSURE_CAP
 
-  reply.raw.setHeader('Content-Type', 'text/event-stream')
-  reply.raw.setHeader('Cache-Control', 'no-cache, no-transform')
-  reply.raw.setHeader('Connection', 'keep-alive')
-  reply.raw.setHeader('X-Accel-Buffering', 'no')
-  reply.raw.setHeader('X-NEAT-Event-Scope', FINDING_TRIGGER_STREAM_SCOPE)
-  reply.raw.setHeader('X-NEAT-Project', opts.project)
-  reply.raw.setHeader('X-NEAT-Replay-Complete', '1')
-  reply.raw.flushHeaders?.()
-
-  reply.raw.write(':open\n\n')
+  openSseStream(reply, [
+    ['X-NEAT-Event-Scope', FINDING_TRIGGER_STREAM_SCOPE],
+    ['X-NEAT-Project', opts.project],
+    ['X-NEAT-Replay-Complete', '1'],
+  ])
   for (const row of opts.replay) reply.raw.write(findingFrame(row))
 
-  let pending = 0
-  let dropped = false
-
-  const closeConnection = (): void => {
-    if (dropped) return
-    dropped = true
-    eventBus.off(EVENT_BUS_CHANNEL, listener)
-    clearInterval(heartbeat)
-    if (!reply.raw.writableEnded) reply.raw.end()
-  }
-
-  const listener = (envelope: NeatEventEnvelope): void => {
-    if (dropped || envelope.project !== opts.project || envelope.type !== 'finding') return
+  runSseConnection(req, reply, heartbeatMs, backpressureCap, (envelope, connection) => {
+    if (connection.dropped() || envelope.project !== opts.project || envelope.type !== 'finding') return
     // Strict: a payload with a field outside the row's list is not forwarded.
     const row = FindingEventPayloadSchema.safeParse(envelope.payload)
     if (!row.success) return
-    if (pending >= backpressureCap) {
-      reply.raw.write(`event: error\ndata: ${JSON.stringify({ reason: 'backpressure' })}\n\n`)
-      closeConnection()
-      return
-    }
-    pending++
-    reply.raw.write(findingFrame(row.data), () => {
-      pending = Math.max(0, pending - 1)
-    })
-  }
-
-  eventBus.on(EVENT_BUS_CHANNEL, listener)
-
-  const heartbeat = setInterval(() => {
-    if (dropped) return
-    reply.raw.write(':heartbeat\n\n')
-  }, heartbeatMs)
-  if (typeof heartbeat.unref === 'function') heartbeat.unref()
-
-  req.raw.on('close', closeConnection)
-  reply.raw.on('close', closeConnection)
-  reply.raw.on('error', closeConnection)
+    connection.write(findingFrame(row.data))
+  })
 }
