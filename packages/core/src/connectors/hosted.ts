@@ -104,7 +104,8 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       return { projectId: cred.projectRef, accessToken: cred.accessToken }
     case 'hubspot':
       // The minted access token, plus the scopes the portal granted, so the connector skips
-      // workflows when the optional `automation` scope is absent (ADR-295 decision 11).
+      // workflows when no optional workflow read scope (`workflows.all.read`, or the older
+      // `automation`) is granted (ADR-295 decision 11).
       return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
