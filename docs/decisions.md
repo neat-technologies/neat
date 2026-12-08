@@ -7648,3 +7648,89 @@ n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two par
 - The blast radius of a HubSpot object type, a NEAT write to it included, reaches the n8n steps and workflows that read or write it, and through them anything that calls those workflows.
 - Step 4's replay can name the n8n workflows that read the changed object from the graph alone.
 - A HubSpot step in a project with more than one portal, or none, stays unjoined, and says why through its unresolved count.
+
+## ADR-305: An MCP agent runs NEAT's base attach on its own machine, through three local tools
+
+### Status
+
+Proposed. Step 3 of #1961, from Deniz's direction on that issue: "have the MCP flow use auto-instrumentation". The open points below that touch the extend family or the hosted relay are Deniz's to rule. Builds on ADR-232 (attachment), ADR-047 and ADR-186 (installers, lockfiles), ADR-290 (Go by eBPF), ADR-296 (the HTTP transport) and ADR-081 (the extend tools), and on neat-infra's INFRA-ADR-026 (the agent relay, extend family off).
+
+### Contracts
+
+New: [`mcp-attach.md`](./contracts/mcp-attach.md). Amended: `mcp-tools.md` (the `attach` family and its exception to the REST-only path), `sdk-install.md` (a third caller of the installers), and the contracts index.
+
+### Context
+
+NEAT instruments a repo by attachment (ADR-232): `neat <path>`, `neat init --apply` and `neat sync` add the register dependency, write `.env.neat` and run the package manager, editing no source. That is CLI-only. The MCP instrumentation tools are the extend family (ADR-081): three diagnostics and the dry-run, apply and rollback of an extension for a library outside the OTel bundle. They call the daemon (`POST /extend/apply`), which writes the checkout on the daemon's machine. On hosted, the daemon's disk is not the customer's checkout, and INFRA-ADR-026 keeps the whole extend family off the agent relay. So an agent can set up MCP with `neat skill --apply`, read the graph, and still has to hand the developer a shell command before any span arrives.
+
+What the CLI's attach does, run on 2026-12-08 against a scratch copy of `demo/service-a`, `demo/service-b`, `examples/shop` and a plain Express app with no OTel (`plain/`), each a git repo so the effect could be diffed:
+
+- `neat init . --dry-run` planned `@neat.is/otel-node ^0.12.4` into each of the three `package.json` files and a new `plain/.env.neat` (`OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `NODE_OPTIONS="--require @neat.is/otel-node/register"`). `service-a` and `service-b` already had a `.env.neat`, which the installer keeps. The Python `shop`, which has `pyproject.toml` and no `requirements.txt`, got no plan.
+- `neat init . --apply` then changed exactly those three manifests (re-serialised, two-space JSON) and created `plain/.env.neat`, and, as `neat init` does, also `.gitignore`, `.neat/` and `neat-out/`. It ran no package manager: the orchestrator and `neat sync` do that, through `applyInstallersOver` in `orchestrator.ts`.
+- `npm install` in `plain/` then changed `package-lock.json` (2257 lines) and installed `node_modules/@neat.is/otel-node`. Restoring `package.json` to its committed bytes and running the same `npm install --no-audit --no-fund --prefer-offline` left `package-lock.json` byte-identical to the commit and removed `@neat.is/otel-node` from `node_modules`. So a rollback can restore the manifest and let the package manager restore the lockfile, and NEAT never writes lockfile bytes.
+
+`applyInstallersOver` lives in `orchestrator.ts`, an entry point. The MCP package is a surface, one layer down (`docs/contracts/layers.json`), so it cannot import it; `installers/` is tooling, which it can.
+
+### Options
+
+**Where the attach runs.**
+
+- (a) **A daemon route,** like `/extend/apply`. The MCP tool would be a REST call. On a local daemon that writes the right disk. On hosted it writes the tenant's disk, which holds a pushed snapshot, not the checkout, and the relay would have to forward a write it was built to refuse. Rejected.
+- (b) **In the MCP server's process** (recommended). The stdio server is a child of the developer's agent on the developer's machine, so its disk is the checkout, local or hosted. It needs no daemon to be running, and the relay never sees it.
+
+**Tool shape.**
+
+- (a) **One tool with a `mode` argument** (`dry-run`, `apply`, `rollback`). One schema in the tool list, but a client permission is per tool, so allowing the dry-run allows the apply.
+- (b) **Three tools** (recommended): `neat_attach_dry_run`, `neat_attach_apply`, `neat_attach_rollback`. The same split as the extend tools, and a client can auto-allow the dry-run while asking before an apply or a rollback.
+
+**Binding the apply to what the dry-run showed.**
+
+- (a) **Apply re-plans and applies whatever it finds.** A file edited between the two calls changes what lands, unseen.
+- (b) **Apply takes the dry-run's plan id** (recommended): a sha256 over the plans and the current bytes of every file they touch. A mismatch refuses with nothing written.
+
+**Which languages.** All five installers, in attachment mode, exactly as the CLI runs them (recommended): JavaScript and TypeScript fully (dependency, `.env.neat`, `<pm> install`); Python by `requirements.txt` and the Procfile, the install named not run; Go writes `.env.neat` and names `sudo neat attach go`, which needs root on Linux and is never run by the tool; Ruby and PHP stage the manifest edit and the generated initializer, the install named. The alternative, JavaScript only, would leave the other four CLI-only for no reason the code gives.
+
+**How rollback finds what apply did.**
+
+- (a) **A record outside the repo** (recommended): before writing, apply stores each touched file's prior bytes (or that it did not exist) and the lockfiles present where a package manager will run, under `<NEAT_HOME>/attach/<sha256 of the directory>/<apply id>.json`, mode `0600`; after writing, each file's resulting sha256. Rollback refuses if any of those files changed since, restores the bytes, removes created files and re-runs the package manager where a lockfile existed before. Where none did, the apply's install made one; rollback names it and leaves it, because NEAT never writes or removes a lockfile (ADR-046). Nothing lands in the repo but the attach itself.
+- (b) **Git:** `git checkout` the touched paths. It needs a git repo, discards the developer's own uncommitted edits to `package.json`, and cannot remove an untracked `.env.neat` without also judging every other untracked file.
+- (c) **Invert the plan:** remove the added dependency and delete `.env.neat`. It cannot undo the installer's re-serialisation of the manifest, so the repo would not return to its bytes.
+
+**What the attach includes.** Only the attach: plan, apply and the package-manager run (recommended). Extraction, `.neat/project.json`, `.gitignore`, registration and the daemon stay with `neat <path>` and `neat init`, which the agent can still run. Folding them in would make an MCP call register projects and start daemons.
+
+**The hosted case.** The agent's stdio server talks to hosted NEAT for the graph (INFRA-ADR-026's relay) and runs the attach locally on the developer's checkout. The tools never handle the OTLP token or the ingest URL; the answer tells the developer to set `OTEL_EXPORTER_OTLP_ENDPOINT` and `NEAT_OTEL_TOKEN` in the app's environment, which the preload reads ahead of `.env.neat`. No relay or control-plane change is needed.
+
+### Decision (recommended)
+
+1. Three tools in a new `attach` family, on by default on the stdio server, run in the server's process through `@neat.is/core/installers/attach`.
+2. `applyInstallersOver` moves from `orchestrator.ts` to `installers/apply.ts`, unchanged except for an optional logger, and the orchestrator re-exports it. `installers/attach.ts` adds `planAttach`, `applyAttach` and `rollbackAttach` on top of it and of the installers' own `plan` and `renderPatch`.
+3. Attachment only; `sourceEdit` cannot be set from MCP.
+4. Apply takes the dry-run's plan id; rollback reads the record in `NEAT_HOME` and lets the package manager restore the lockfile, and names, never removes, a lockfile the apply's install created where there was none.
+5. Never registered over the HTTP transport, even when `NEAT_MCP_TOOLS` names the family or is `all`.
+6. The relay carries no attach and nothing that writes a repo.
+
+### Evidence
+
+Run on 2026-12-08 through the built stdio server (`node packages/mcp/dist/index.cjs`, driven by an MCP SDK client) against a scratch git repo outside this one: `api/` (the Express app above), `worker/` (FastAPI with `requirements.txt` and a Procfile) and `edge/` (a Go module), set up with `neat . --no-instrument` so a local daemon was running, and that setup committed.
+
+- `tools/list` over stdio listed the three attach tools. Over HTTP (`NEAT_MCP_HTTP_PORT`, a bearer) it listed none of them with `NEAT_MCP_TOOLS=all` (40 tools) or `NEAT_MCP_TOOLS=attach,extend` (6 tools, the extend six).
+- `neat_attach_dry_run` named three services, five files (`api/package.json`, `api/.env.neat`, `edge/.env.neat`, `worker/requirements.txt`, `worker/Procfile`), one `npm install` in `api`, `pip install -r requirements.txt` and the Go eBPF note as commands it would not run, and the plan id `e48535ca6470e257`. `git status` afterwards was empty. A second dry-run on the unchanged repo gave the same plan id.
+- `neat_attach_apply` with that id wrote those five files, ran `npm install` (exit 0), and left `git status` showing exactly them plus `api/package-lock.json`. No source file changed. Its record was `0600` under `NEAT_HOME/attach/`.
+- Started with `set -a; . ./.env.neat; set +a; node index.js`, the API's three requests moved the daemon's OBSERVED `service:shop-api CONTAINS route:shop-api:GET /` edge from callCount 20 to 32, with a new `lastObserved`.
+- `neat_attach_rollback` restored the three manifests, removed the two `.env.neat` files and re-ran `npm install` (exit 0). `git status` and `git diff` were then empty, `package-lock.json` included, and `node_modules/@neat.is` was empty. A second rollback answered that there was nothing to undo.
+- `packages/mcp/test/attach-tools.test.ts` and `packages/core/test/installers-attach.test.ts` hold the same rules on fixtures with a stubbed package manager.
+
+### Open for Deniz
+
+1. **The relay (INFRA-ADR-026).** Nothing here changes it, and the recommendation is that it never carries a repo write. Confirming that as a rule in neat-infra's onboarding contract is a relay ruling.
+2. **The extend family.** Left as it is: its own family, daemon-routed, off the relay, off over HTTP unless named. Whether extension should later move into the MCP process the same way, so it works on hosted too, is an extend-family change and is not made here.
+3. **Default on, or opt-in.** Recommended on by default on stdio, as extend is, because the agent setting NEAT up is the case it exists for. If the default surface should stay as it is, `attach` becomes an opt-in family like `ops`.
+4. **A lockfile the attach created.** In a directory with no lockfile, the apply's install creates one, and rollback leaves it and names it. Removing it would make that rollback byte-exact, but it is NEAT touching a lockfile, which ADR-046 rules out; the contracts audit holds that rule. Recommended: keep the rule.
+5. **HTTP transport.** Recommended never, with no switch. Extend can be turned on over HTTP by naming it; giving attach the same switch would let a remote caller write the server's disk.
+
+### Consequences
+
+- An agent can go from `neat skill --apply` to a repo instrumented by attachment without the developer typing a command, after showing the diff and with an undo.
+- The same works with a hosted binding: graph reads go through the relay, the attach stays on the laptop, and the relay keeps its no-write rule.
+- The MCP server gains a local write path beside `check_conditions`' one file: manifests, `.env.neat`, installer-generated files and the package manager's own lockfile update. `mcp-tools.md` records it as the second exception to the REST-only path.
+- `NEAT_HOME` gains an `attach/` directory of small records holding prior manifest bytes. They hold no `.env` contents: the installers never overwrite an existing `.env.neat`, so a `.env.neat` only ever appears there as a file the apply created.
