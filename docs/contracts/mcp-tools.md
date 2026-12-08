@@ -3,7 +3,7 @@ name: mcp-tools
 description: MCP tool surface — manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
 governs:
   - "packages/mcp/src/**"
-adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287]
+adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287, ADR-296]
 enforcement: [lint, review]
 ---
 
@@ -164,9 +164,16 @@ They map 1:1 onto the control plane's connect-broker routes (INFRA-ADR-009/010):
 
 Two tools (both landing in PR 2) surface the agent-session layer ([`agent-sessions.md`](./agent-sessions.md)). A read tool answers "which agent sessions touched this file, and what did they do" over a REST GET, read-only like the rest of the graph surface. A submit tool lets any agent POST its own session to the daemon, which scrubs and ingests it behind the opt-in gate. The submit tool writes session-layer data in core over REST, the documented sibling of the connector tools' control-plane writes above: the MCP server itself calls no graph mutation method, so the no-graph-mutation invariant below still holds. Both join an opt-in `sessions` family, off the default surface, and route through `formatToolResponse`.
 
-## Stdio only
+## Transports (ADR-296)
 
-HTTP / SSE / WebSocket transports remain post-MVP.
+Two transports, one surface. Stdio is the default. With `NEAT_MCP_HTTP_PORT` set, the same entry point serves MCP streamable HTTP at `/mcp` on `NEAT_MCP_HTTP_HOST` (default `127.0.0.1`), so an agent on another machine can reach a NEAT that runs elsewhere. SSE-only and WebSocket transports are not offered.
+
+- **Same resolution, same tools.** The HTTP server resolves its daemon exactly as the stdio server does (the sections above, `project-identity.md` §3), stamps the same binding line, and registers the same tool families, except that the `extend` family is off unless `NEAT_MCP_TOOLS` names it: it writes the project's files on the server's disk, which over HTTP is not the caller's. For the same reason `check_conditions` over HTTP ignores `dir`, writes nothing, and returns the file's contents for the agent to commit.
+- **Never without a bearer.** Every HTTP request carries `Authorization: Bearer <NEAT_MCP_HTTP_TOKEN>`, compared in constant time; anything else is `401` with a `WWW-Authenticate: Bearer` challenge. With `NEAT_MCP_HTTP_PORT` set and no `NEAT_MCP_HTTP_TOKEN`, the server refuses to start.
+- **The inbound token stops at the server.** It is never forwarded to the daemon, never logged and never written, so it never reaches the graph. The server reaches its daemon with its own resolved bearer.
+- **One session, one server.** A session opens on `initialize` with a fresh server and its own session-start lead (ADR-260), and its timers stop when it closes: on `DELETE`, on shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream. An `initialize` the transport refuses leaves no session and no timer. Open sessions, counting ones being built, are capped by `NEAT_MCP_HTTP_MAX_SESSIONS` (default 64); past the cap a new session gets `503`.
+- **The token is per server, not per project.** A caller's `project` argument passes through, so the endpoint token reaches every project the server's daemon bearer reaches.
+- **TLS belongs to the deployment.** The server speaks plain HTTP on the address it binds.
 
 ## Authority
 
