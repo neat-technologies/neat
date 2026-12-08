@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/healthy-baseline.ts"
   - "packages/core/src/extraction-ledger.ts"
   - "packages/core/src/gate-runs.ts"
-adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
+adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280, ADR-302]
 enforcement: [lint, review]
 ---
 
@@ -59,6 +59,16 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 - **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
 
 Nothing else reads `graph.json` per Rule 6.
+
+## Durable hosted tenants (ADR-302)
+
+On a durable hosted tenant (`NEAT_GRAPH_DURABLE=1`, set by the tenant template only where the snapshot sidecar serves `/graph-commit`), a graph write is committed before it is acknowledged:
+- `POST /snapshot` and `POST /graph/scan` save `graph.json` and ask the sidecar to commit it (`durable-graph.ts`), and they answer only on its 204.
+- A refused commit, an unreachable sidecar, a failed save or a missing sidecar token answers 503 with `Retry-After`, never an acknowledgement. After a new revision has claimed the archive, that is every graph write the old instance takes.
+- Saves to one path run one at a time, so the periodic save and a graph write never interleave in `<outPath>.tmp`.
+- State the daemon derives on its own stays on the periodic cycle and can lose up to one cycle.
+
+Without the flag nothing changes.
 
 ## The agent-session file (ADR-287)
 

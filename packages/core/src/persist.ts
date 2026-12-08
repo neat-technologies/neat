@@ -441,7 +441,23 @@ export function* serializeGraphChunks(payload: PersistedGraph): Generator<string
  * Note the read side still holds the file as one string, so a snapshot past the
  * same cap will write but not load back. That ceiling is real and separate.
  */
+// Saves to one path run one at a time. Every save writes `<outPath>.tmp` and renames
+// it into place, so two at once (the persist loop and a durable tenant's graph write,
+// ADR-302) could interleave into the file that is renamed in.
+const savesInFlight = new Map<string, Promise<void>>()
+
 export async function saveGraphToDisk(graph: NeatGraph, outPath: string): Promise<void> {
+  const prior = savesInFlight.get(outPath) ?? Promise.resolve()
+  const run = prior.catch(() => undefined).then(() => writeGraphToDisk(graph, outPath))
+  const settled = run.catch(() => undefined)
+  savesInFlight.set(outPath, settled)
+  void settled.then(() => {
+    if (savesInFlight.get(outPath) === settled) savesInFlight.delete(outPath)
+  })
+  return run
+}
+
+async function writeGraphToDisk(graph: NeatGraph, outPath: string): Promise<void> {
   await ensureDir(outPath)
   const payload: PersistedGraph = {
     schemaVersion: SCHEMA_VERSION,
