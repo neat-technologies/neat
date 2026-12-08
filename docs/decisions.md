@@ -7367,3 +7367,52 @@ ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. T
 
 - `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
 - ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
+
+## ADR-299: The n8n Cloud connector: executions fuse onto workflow steps, and workflow updates go through the gate
+
+### Status
+
+Proposed. Step 1 of #1944. The rulings it builds on are Deniz's and are already recorded: the runtime source and its scrub on #1910 ("Executions API, OTel later", "Unredacted + scrub"), the gated write path in ADR-295, and the connection shape the control plane hands the daemon in Sinan's comment on #1913. ADR-295 left three things to this ADR: the step-grain signal source, the execution poller, and how executions fuse onto ADR-293's nodes. This ADR decides them and adds the n8n writer.
+
+### Contracts
+
+`connectors.md` (new section 13, the n8n connector; section 1 notes the additive `sourceNodeId` on a resolved target; section 12 now says both scrubs are on main) and the connectors row in `contracts.md`. The `neatWrite` mark from ADR-295 decision 8 gets its type on `WorkflowNode` and `SymbolNode`, plain optional growth under `schema.md` with no version step. Builds on ADR-124 (the connectors plane), ADR-131 (the junction), ADR-136 (poll status), ADR-185 (incident-emitting connectors), ADR-293 (n8n workflows as WorkflowNode over step symbols) and ADR-295 (connector writes and the record scrub).
+
+### Context
+
+ADR-293 puts an n8n workflow in the graph from its export: a `WorkflowNode` keyed `workflow:n8n:<id>` when exactly one export in the scan carries that id, step `SymbolNode`s of kind `workflow-step` under the file, `workflow CONTAINS step`, and `step CALLS step` for each `main` connection. None of it is OBSERVED yet. The research on #1910 checked the public API against a live instance: `GET /api/v1/executions` is cursor-paged (100 by default, 250 at most) behind the `X-N8N-API-KEY` header; with `includeData=true` an execution carries `data.resultData.runData[<node name>][]`, each run holding `startTime`, `executionTime`, `executionStatus`, `error` and `source[].previousNode`; an export's `id` is the live execution's `workflowId`; unredacted data carries full webhook headers and bodies; and Cloud Starter keeps 2,500 executions or 7 days.
+
+The connectors pipeline mints an OBSERVED edge from a service node, or from a file once a call site resolves. A step-to-step run has neither: its source is a step symbol.
+
+### Decision
+
+1. **Provider `n8n`, one credential, one option.** The credential is `apiKey`, sent only as `X-N8N-API-KEY`. The option is `baseUrl`, the instance URL with no `/api/v1`. On hosted, the control plane's connection carries the base URL as `projectRef` and the API key as `accessToken` (Sinan, #1913), so `hosted.ts` maps them to those two fields and nothing else. Every call goes to `<baseUrl>/api/v1/...` through the junction.
+2. **The poller reads finished executions, unredacted.** Each tick lists executions with `includeData=true`, newest first, following `nextCursor`, and keeps an execution only when it has finished (`stoppedAt` set, status not `new`, `running` or `waiting`) after the poll's watermark. Paging stops at the first execution that started more than an hour before the watermark, at the end of the list, or at a page cap. With no watermark, or one older than the lookback, the window is 7 days, Cloud Starter's retention. An execution still running at one tick is read at the next, because the window is judged on `stoppedAt`. The fetch never asks for redaction: the data is unredacted on the wire and scrubbed before anything is kept (decision 6).
+3. **Executions fuse as OBSERVED onto ADR-293's nodes, by name and never by guess.** An execution's `workflowId` resolves to `workflow:n8n:<id>` only when that WorkflowNode exists with `keyKind: 'platform-id'`. A run's node name resolves to the step that workflow CONTAINS with that `qualname`. Then:
+   - every run of a step is one call on an OBSERVED `workflow CONTAINS step` edge, the same OBSERVED CONTAINS a hit route gets from its service;
+   - every `source[].previousNode` of a run is one call on an OBSERVED `previous step CALLS step` edge, lining up with ADR-293's EXTRACTED `main` edge;
+   - a run with `executionStatus: 'error'` or an `error` counts as an error on both.
+   A path-keyed workflow, a workflow not in the scan, a step renamed live, and a step that feeds itself resolve to nothing and are counted as unresolved.
+4. **A step can be an edge's source.** `ResolvedConnectorTarget` gains an optional `sourceNodeId`. When set, the shared pipeline mints the edge from that node as it stands, with no service auto-create and no call-site fusion, and drops the signal honestly when the node isn't in the graph. `ObservedSignal` is unchanged: only resolution knows the source node. A `symbol:` source already counts as file grain in `upsertObservedEdge` (ADR-158).
+5. **Failures are incidents at step grain.** A run that errored gives an incident on its step, id `n8n:execution:<executionId>:<node name>`, so a re-read collapses to one. An execution that ended `error` or `crashed` with no step error in its run data gives one incident on the workflow, id `n8n:execution:<executionId>`. They use the incident-emitting shape of ADR-185 unchanged.
+6. **What is kept, and the scrub.** Kept: ids, names, statuses, timings, and for a failure the error's name, message, description and HTTP code. Item data, parameters, headers and bodies are never kept. Every kept string passes `redactSecretValues`, then `redactEmails`, then `redactPhoneNumbers` (ADR-295 section 12), and is clipped, in `connectors/n8n/scrub.ts`, the one place the mapper turns a value into something stored. The signal's packed target names hold workflow ids and step names for resolution only and are never stored.
+7. **Workflows are read, not minted.** The client lists workflows (the credential check behind `neat connector add` and `test`) and reads one by id (the base of a write, decision 8). A live workflow with no export in the scan gets no node here: ADR-293 decides what a WorkflowNode is, and it decides it from the export.
+8. **An n8n write updates one workflow, through the seam.** The operation is `update-workflow`, the target `n8n:workflow:<id>`, and the payload `{ workflowId, workflow }`, where `workflow` holds only what `PUT /api/v1/workflows/{id}` takes (`name`, `nodes`, `connections`, `settings`, `staticData`). Staging reads the current workflow as the base and names the nodes the write changes: the WorkflowNode and every step whose definition differs between base and head, when they are in the graph. The writer, `connectors/n8n/write.ts`, sends one PUT through the transport it is handed and holds no key or fetch. The daemon runs it through `runGatedConnectorWrite` with the key as the transport's `X-N8N-API-KEY` header and the instance's origin as the only origin. The gate is supplied by the caller; this ADR ships none (see Open for Deniz).
+9. **A written write marks its nodes.** When the outcome is `written`, `markNeatWrite` in `ingest/` sets `neatWrite: { writeId, at, provider, operation }` on each node the record names that is in the graph, as ADR-295 decision 8 specifies. The field is typed on `WorkflowNode` and `SymbolNode`, the two node kinds an n8n write names.
+
+### Evidence
+
+- The API shapes are the ones #1910 recorded against a live `n8nio/n8n:3.4.4`. The test fixtures in `packages/core/test/fixtures/n8n-cloud/` are written by hand in that shape, with every value made up. None was captured from a live instance on this box: the end-to-end run against a real n8n Cloud account is Sinan's step on staging (#1944).
+- `npx vitest run test/connectors-n8n.test.ts test/connectors-n8n-write.test.ts` (from `packages/core`) replays the fixtures through a real local HTTP server and checks: steps and calls fuse onto the extracted nodes as OBSERVED; unmatched runs are counted, not minted; a step failure is an incident on the step; every string in the graph and the incident ledger is free of the planted credential, email and phone number; a write the gate refuses, a pass for a mutated request and a pass reused reach the server zero times; and a written update marks the workflow and the changed step.
+
+### Open for Deniz
+
+- **The `tests` condition for an n8n write.** The builder's proposal: ADR-294's sandbox QA of the workflow, base against head, through the provider seam, the same shape Deniz chose for a CRM write. ADR-294's runner isn't on main, so until it is, an n8n write has no `tests` provider, its gate can't pass, and every n8n write is refused. No gate ships with this ADR.
+- **Live-only workflows.** A workflow that runs on the instance but has no export in any scanned repo stays unfused (decision 7). Minting a node for it from the API would be a new identity rule for ADR-293.
+- **The rest of ADR-295 decision 8 and 10.** The query change that lets a divergence or incident name a write, the REST route the daemon runs a write through, and the MCP tool that proposes one are not in this step. ADR-295 says they land with the first writer; this ADR treats the n8n writer as that writer only for the type and the ingest step.
+
+### Consequences
+
+- A workflow kit in a scanned repo whose workflows run on n8n Cloud shows what ran: which steps, along which connections, how often, and which failed, as OBSERVED beside ADR-293's EXTRACTED shape, so divergence and blast radius read both.
+- Only platform-id workflows fuse. An export without an `id`, or one shared by two files, stays static.
+- An n8n write can be proposed and judged today but can't pass until a `tests` provider exists.

@@ -86,6 +86,7 @@ export {
   serviceIdForObservedAddress,
 } from './ingest/service.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
+export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
 export {
   appendConnectorIncident,
   buildErrorEventForReceiver,

@@ -83,6 +83,14 @@ export interface ResolvedConnectorTarget {
    * `infraId(kind, name)` when this is set.
    */
   ensureInfraNode?: { kind: string; name: string; provider: string }
+  /**
+   * The edge's source node, when the provider's resolution already knows it and it
+   * is neither a service nor a file: an n8n run's previous step, or the workflow that
+   * contains the step that ran (ADR-299 decision 4). When set, the edge is minted from
+   * this node as it stands: no service auto-create and no call-site fusion. A source
+   * that isn't in the graph drops the signal honestly, like a missing target.
+   */
+  sourceNodeId?: string
 }
 
 export type ResolveConnectorTarget = (
@@ -156,6 +164,28 @@ function routeCallSiteFor(graph: NeatGraph, targetNodeId: string): CallSite | un
   const site: CallSite = { relPath: attrs.path }
   if (attrs.line !== undefined) site.line = attrs.line
   return site
+}
+
+// Replay one aggregate signal onto an edge from a resolver-named source (ADR-299
+// decision 4), the same per-call replay the service and file path below does.
+function upsertSignalEdges(
+  graph: NeatGraph,
+  signal: ObservedSignal,
+  edgeType: EdgeTypeValue,
+  sourceId: string,
+  targetId: string,
+): 'created' | 'updated' | 'missing' | 'skip' {
+  const calls = Math.trunc(signal.callCount)
+  if (!Number.isFinite(calls) || calls < 1) return 'skip'
+  if (sourceId === targetId || !graph.hasNode(sourceId) || !graph.hasNode(targetId)) return 'missing'
+  const errors = Number.isFinite(signal.errorCount) ? Math.min(Math.max(Math.trunc(signal.errorCount), 0), calls) : 0
+  let created = false
+  for (let i = 0; i < calls; i++) {
+    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors)
+    if (!result) return 'missing'
+    if (i === 0) created = result.created
+  }
+  return created ? 'created' : 'updated'
 }
 
 /**
@@ -263,6 +293,18 @@ export async function runConnectorPoll(
     if (resolved.ensureInfraNode) {
       const { kind, name, provider } = resolved.ensureInfraNode
       ensureInfraNode(graph, kind, name, provider)
+    }
+
+    // A source the resolver named itself (ADR-299): an n8n step or workflow. The
+    // edge goes from that node as it stands, with no service auto-create and no
+    // call-site fusion, and only when both ends are already in the graph.
+    if (resolved.sourceNodeId !== undefined) {
+      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId)
+      if (minted === 'skip') continue
+      if (minted === 'missing') unresolved++
+      else if (minted === 'created') edgesCreated++
+      else edgesUpdated++
+      continue
     }
 
     // ADR-157 — when the provider's signal parsed columns off its query text
