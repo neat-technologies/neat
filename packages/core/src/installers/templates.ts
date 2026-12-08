@@ -664,10 +664,20 @@ export function renderEnvNeat(
       '# your start command:',
       '#   set -a; . ./.env.neat; set +a; <your start command>',
       '# or copy these settings into your process manager / platform environment.',
-      `OTEL_SERVICE_NAME=${serviceName}`,
-      '# The preload sends spans to this project\'s daemon, read from',
+      '#',
+      '# Running locally: the preload sends spans to this project\'s daemon, read from',
       '# <project>/neat-out/daemon.json; NEAT_PROJECT names the route when no record',
-      '# is found. Set OTEL_EXPORTER_OTLP_ENDPOINT only to send spans elsewhere.',
+      '# is found. Nothing else to set.',
+      '#',
+      '# Deployed (a hosted NEAT project): on every deployed service or process, set',
+      '#   NODE_OPTIONS        as below',
+      '#   OTEL_SERVICE_NAME   a distinct name per service',
+      '#   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces',
+      '#   OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>',
+      '# ingestEndpoint and otelToken come from your project\'s cli-credential (the',
+      '# console\'s instrument step). Keep the token in the platform\'s secrets, not here.',
+      '# An explicit endpoint wins over the daemon record.',
+      `OTEL_SERVICE_NAME=${serviceName}`,
       `NEAT_PROJECT=${projectName}`,
       'OTEL_EXPORTER_OTLP_PROTOCOL=http/json',
       '# Set NEAT_OTEL_TOKEN to the daemon\'s OTLP secret to authenticate exported spans (#410).',
@@ -695,6 +705,38 @@ export function renderEnvNeat(
     '# NEAT_OTEL_TOKEN=',
     '',
   ].join('\n')
+}
+
+// What an existing `.env.neat` says about itself (#1964). The attachment apply
+// never overwrites the file (sdk-install.md, Idempotency), so a file written by
+// an older NEAT — the source-edit era shape, a pinned
+// `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/...` and no
+// `NODE_OPTIONS` — survives `neat init --apply` and quietly attaches nothing.
+// This reads the keys (never echoes a value except a pinned endpoint, which is
+// a URL, not a secret) so the installer can say so loudly.
+export interface EnvNeatInspection {
+  // True when the file sets NODE_OPTIONS: the attachment-era shape.
+  hasNodeOptions: boolean
+  // The endpoint the file pins, if any: `KEY=value` as written.
+  pinnedEndpoint?: string
+}
+
+export function inspectEnvNeat(contents: string): EnvNeatInspection {
+  let hasNodeOptions = false
+  let pinnedEndpoint: string | undefined
+  for (const raw of contents.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, '')
+    if (line.length === 0 || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const value = line.slice(eq + 1).trim().replace(/^(["'])(.*)\1$/, '$2')
+    if (key === 'NODE_OPTIONS' && value.length > 0) hasNodeOptions = true
+    if ((key === 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' || key === 'OTEL_EXPORTER_OTLP_ENDPOINT') && value.length > 0) {
+      pinnedEndpoint ??= `${key}=${value}`
+    }
+  }
+  return { hasNodeOptions, ...(pinnedEndpoint ? { pinnedEndpoint } : {}) }
 }
 
 // ── Next.js framework-aware templates (ADR-073 §1, ADR-069 §3, ADR-126). ─

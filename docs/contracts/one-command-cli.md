@@ -151,6 +151,8 @@ Production redirects through whichever deploy platform the operator picked. Sett
 
 NEAT does **not** codegen a second `.env.neat` for prod. NEAT does **not** edit the operator's deploy-platform config. The orchestrator summary (§1) and `neat deploy` (§2) both surface the exact override block (same format) so the operator never composes the headers by hand.
 
+On main, the `neat init` summary's block (`renderOtelEnvBlock`, packages/core/src/summary.ts) is labelled by where the spans go, and both variants first name what every deployed service needs: its `NODE_OPTIONS` (from its `.env.neat`) and a distinct `OTEL_SERVICE_NAME` (#1964). A checkout bound to hosted (`.neat/binding.json`) gets only the hosted lines, the ones the console's instrument step prints: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces` and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>`, both from the project's cli-credential. Any other checkout gets the hosted lines and then this section's self-hosted `neat deploy` block, each labelled, because the console's order runs `neat init --apply` before `neat project set-hosted`, so a checkout headed for hosted is still local when the summary prints. Values stay placeholders: the summary never prints a token.
+
 ## 6. `neat-out/` is appended to `<path>/.gitignore` automatically
 
 When the orchestrator (or `neat init`) writes the snapshot under `<projectDir>/neat-out/`, it also ensures `.gitignore` at the project root contains a `neat-out/` line.

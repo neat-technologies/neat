@@ -65,6 +65,7 @@ import {
   SVELTEKIT_OTEL_INIT_JS,
   SVELTEKIT_OTEL_INIT_TS,
   renderEnvNeat,
+  inspectEnvNeat,
   renderFrameworkOtelInit,
   renderNextInstrumentationNode,
   renderNodeOtelInit,
@@ -1412,12 +1413,20 @@ async function planAttachment(
   const extraInstrumentations = nonBundled.map((i) => `${i.pkg}#${i.exportName}`)
 
   const generatedFiles: GeneratedFile[] = []
-  if (!(await exists(envNeatFile))) {
+  const warnings: string[] = []
+  const existingEnv = await readFileMaybe(envNeatFile)
+  if (existingEnv === null) {
     generatedFiles.push({
       file: envNeatFile,
       contents: renderEnvNeat(svcName, projectName, nodeOptions, extraInstrumentations),
       skipIfExists: true,
     })
+  } else {
+    // An existing .env.neat is never overwritten (sdk-install.md). One with no
+    // NODE_OPTIONS is from before attachment and attaches nothing, so say so
+    // loudly rather than reporting the service instrumented (#1964).
+    const warning = staleEnvNeatWarning(envNeatFile, existingEnv, nodeOptions)
+    if (warning) warnings.push(warning)
   }
 
   return {
@@ -1427,7 +1436,28 @@ async function planAttachment(
     entrypointEdits: [],
     envEdits: [OTEL_ENV],
     generatedFiles,
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
+}
+
+/**
+ * The warning for an existing `.env.neat` that can't attach NEAT: it has no
+ * NODE_OPTIONS (the source-edit era shape). Null for a current-format file,
+ * whatever else the user changed in it. Names what is wrong and the one-step
+ * fix; never prints a value other than a pinned endpoint URL.
+ */
+export function staleEnvNeatWarning(file: string, contents: string, nodeOptions: string): string | null {
+  const seen = inspectEnvNeat(contents)
+  if (seen.hasNodeOptions) return null
+  return [
+    `warning: ${file} is from an older NEAT and was left as it is; it will not attach NEAT.`,
+    '  It has no NODE_OPTIONS, so loading it starts no instrumentation.',
+    ...(seen.pinnedEndpoint
+      ? [`  It pins ${seen.pinnedEndpoint}, which overrides where spans go.`]
+      : []),
+    '  Delete or rename it, then re-run `neat init --apply` to write the current one',
+    `  (or add NODE_OPTIONS="${nodeOptions}" and drop the pinned endpoint by hand).`,
+  ].join('\n')
 }
 
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
@@ -1758,21 +1788,10 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       if (raw === undefined) {
         throw new Error(`javascript installer: cannot read ${file} during apply`)
       }
-      const pkg = JSON.parse(raw) as PackageJsonShape
-      pkg.dependencies = pkg.dependencies ?? {}
-      for (const dep of installPlan.dependencyEdits) {
-        if (dep.file !== file) continue
-        if (dep.kind === 'add') {
-          if (!(dep.name in (pkg.dependencies ?? {}))) {
-            pkg.dependencies[dep.name] = dep.version
-          }
-        } else if (dep.kind === 'upgrade') {
-          pkg.dependencies[dep.name] = dep.version
-        } else {
-          delete pkg.dependencies[dep.name]
-        }
-      }
-      const newRaw = JSON.stringify(pkg, null, 2) + '\n'
+      const newRaw = applyDependencyEdits(
+        raw,
+        installPlan.dependencyEdits.filter((dep) => dep.file === file),
+      )
       await writeAtomic(file, newRaw)
       writtenFiles.push(file)
     }
@@ -1834,6 +1853,39 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     outcome: 'instrumented',
     writtenFiles,
   }
+}
+
+/**
+ * package.json with the dependency edits applied the way a person (or npm)
+ * would: an added dependency lands in sorted position among the existing ones
+ * (before the first name that sorts after it, so an unsorted list keeps its
+ * order), an upgrade changes the range in place, and the file keeps its own
+ * indentation, line endings and trailing newline (#1964).
+ */
+export function applyDependencyEdits(raw: string, edits: readonly DependencyEdit[]): string {
+  const pkg = JSON.parse(raw) as PackageJsonShape & Record<string, unknown>
+  let deps: Record<string, string> = { ...(pkg.dependencies ?? {}) }
+  for (const dep of edits) {
+    if (dep.kind === 'add') {
+      if (dep.name in deps) continue
+      const entries = Object.entries(deps)
+      const at = entries.findIndex(([k]) => k.localeCompare(dep.name, 'en') > 0)
+      entries.splice(at === -1 ? entries.length : at, 0, [dep.name, dep.version])
+      deps = Object.fromEntries(entries)
+    } else if (dep.kind === 'upgrade') {
+      deps[dep.name] = dep.version
+    } else {
+      delete deps[dep.name]
+    }
+  }
+  pkg.dependencies = deps
+  const indentMatch = /^[{[][ \t]*\r?\n([ \t]+)\S/.exec(raw)
+  const indent = indentMatch ? indentMatch[1]! : 2
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n'
+  const trailing = /\r?\n$/.test(raw) || raw.length === 0 ? eol : ''
+  let out = JSON.stringify(pkg, null, indent)
+  if (eol !== '\n') out = out.replace(/\n/g, eol)
+  return out + trailing
 }
 
 async function rollback(
