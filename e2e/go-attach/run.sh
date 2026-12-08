@@ -67,8 +67,9 @@ cleanup() {
     alive=0; for p in "${ATTACH_PIDS[@]}"; do "${SUDO[@]}" kill -0 "$p" 2>/dev/null && alive=1; done
     [ "$alive" = 0 ] && break; sleep 0.5
   done
-  # The instrumenter runs from a private copy under the temp dir; stop any left behind.
-  "${SUDO[@]}" pkill -f "neat-go-auto-.*/otel-go-instrumentation" 2>/dev/null
+  # Stop any instrumenter this run left behind, and only those: each one targets a
+  # binary under this run's own temp tree.
+  "${SUDO[@]}" pkill -f "otel-go-instrumentation -target-exe $SHOP/bin/" 2>/dev/null
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   if [ -f "$SHOP/neat-out/daemon.json" ]; then
     dpid=$(jq -r .pid "$SHOP/neat-out/daemon.json" 2>/dev/null)
