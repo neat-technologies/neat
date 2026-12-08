@@ -143,6 +143,21 @@ re.MapGet("/z", h);`
     expect(routesOf(src)).toEqual([])
   })
 
+  it('reads a group parameter before a same-named local in another method', () => {
+    const src = `public static class Setup {
+  public static void Wire(WebApplication app) {
+    var group = app.MapGroup("/admin");
+    group.MapGet("/users", h);
+    app.MapGroup("/todos").MapTodosApi();
+  }
+  public static RouteGroupBuilder MapTodosApi(this RouteGroupBuilder group) {
+    group.MapGet("/{id}", h);
+    return group;
+  }
+}`
+    expect(routesOf(src)).toEqual(['GET /admin/users'])
+  })
+
   it('leaves routes on a group handed in by a caller unclaimed', () => {
     const src = `app.MapGroup("/todos").MapTodosApi();
 public static class TodoEndpoints {

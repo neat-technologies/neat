@@ -214,8 +214,14 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
       return seg === undefined ? undefined : `${inner.replace(/\/$/, '')}/${seg.replace(/^\//, '')}`
     }
     if (expr.type === 'identifier') {
+      // A parameter of an enclosing method, local function or lambda is the nearest
+      // binding, ahead of any same-named local elsewhere in the file: an extension
+      // method's `this RouteGroupBuilder group` is the caller's group, whatever a
+      // `var group = app.MapGroup(...)` in another method says.
+      const param = enclosingParameterType(expr)
+      if (param !== undefined) return GROUP_TYPE.test(param) ? undefined : ''
       const bound = bindings.get(expr.text)
-      if (!bound) return groupTyped(expr) ? undefined : '' // `app`: not a group; a group-typed parameter: unknown
+      if (!bound) return groupTyped(expr) ? undefined : '' // `app`: not a group; a group-typed field: unknown
       if (bound.length > 1) return undefined
       return prefixOf(bound[0], depth + 1)
     }
@@ -224,6 +230,19 @@ export function aspnetRoutesFromSource(content: string, root: Parser.SyntaxNode)
   // Whether a name with no binding in the file is a parameter or field whose declared
   // type can carry a group, so its prefix is the caller's and unknown here.
   const GROUP_TYPE = /(^|\.)(RouteGroupBuilder|IEndpointRouteBuilder)$/
+  // The declared type text of the nearest enclosing parameter named like `id`, '' when it
+  // is untyped (an implicit lambda parameter), undefined when no parameter has the name.
+  const enclosingParameterType = (id: Parser.SyntaxNode): string | undefined => {
+    for (let n: Parser.SyntaxNode | null = id.parent; n; n = n.parent) {
+      const params = n.childForFieldName('parameters')
+      if (!params) continue
+      if ((params.type === 'implicit_parameter' || params.type === 'identifier') && params.text === id.text) return ''
+      for (const p of params.namedChildren) {
+        if (p.type === 'parameter' && p.childForFieldName('name')?.text === id.text) return p.childForFieldName('type')?.text ?? ''
+      }
+    }
+    return undefined
+  }
   const groupTyped = (id: Parser.SyntaxNode): boolean => {
     for (let n: Parser.SyntaxNode | null = id.parent; n; n = n.parent) {
       for (const p of n.childForFieldName('parameters')?.namedChildren ?? []) {
