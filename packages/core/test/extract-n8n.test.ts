@@ -513,6 +513,60 @@ describe('n8n workflow extraction, piece 1 (ADR-293)', () => {
     expect(graph.hasNode(workflowId('n8n', 'wfAgent0001'))).toBe(true)
   })
 
+  // #1916 re-review: a workflow whose key changes must not leave its old node behind.
+  const workflowIds = (graph: ReturnType<typeof getGraph>) =>
+    graph.filterNodes((_id, a) => (a as { type?: string }).type === NodeType.WorkflowNode).sort()
+  const containsEdges = (graph: ReturnType<typeof getGraph>) =>
+    graph.filterEdges((_id, a) => (a as GraphEdge).type === EdgeType.CONTAINS).sort()
+
+  it('matches a fresh pass when a copy makes two exports share an id', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    expect(graph.hasNode(workflowId('n8n', 'wfAgent0001'))).toBe(true)
+    await writeJson(dir, 'workflows/agent-copy.json', agent)
+    await extractFromDirectory(graph, dir)
+
+    resetGraph()
+    const fresh = getGraph()
+    await extractFromDirectory(fresh, dir)
+    const freshIds = workflowIds(fresh)
+    const freshContains = containsEdges(fresh)
+    expect(freshIds).not.toContain(workflowId('n8n', 'wfAgent0001'))
+
+    resetGraph()
+    const again = getGraph()
+    await fs.rm(path.join(dir, 'workflows/agent-copy.json'))
+    await extractFromDirectory(again, dir)
+    await writeJson(dir, 'workflows/agent-copy.json', agent)
+    await extractFromDirectory(again, dir)
+    expect(workflowIds(again)).toEqual(freshIds)
+    expect(containsEdges(again)).toEqual(freshContains)
+  })
+
+  it('goes back to one id-keyed workflow when the copy is removed', async () => {
+    const graph = getGraph()
+    await writeJson(dir, 'workflows/agent-copy.json', agent)
+    await extractFromDirectory(graph, dir)
+    expect(graph.hasNode(workflowId('n8n', 'wfAgent0001'))).toBe(false)
+    await fs.rm(path.join(dir, 'workflows/agent-copy.json'))
+    await extractFromDirectory(graph, dir)
+    const agentWorkflows = workflowIds(graph).filter((id) => /agent/i.test(id))
+    expect(agentWorkflows).toEqual([workflowId('n8n', 'wfAgent0001')])
+  })
+
+  it('drops the old workflow when an export changes its id', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    await writeJson(dir, 'workflows/agent.json', { ...agent, id: 'wfAgent0002' })
+    await extractFromDirectory(graph, dir)
+    expect(graph.hasNode(workflowId('n8n', 'wfAgent0001'))).toBe(false)
+    expect(graph.hasNode(workflowId('n8n', 'wfAgent0002'))).toBe(true)
+    const step = symbolId(svc, 'workflows/agent.json', stepQualname('Agent'))
+    expect(graph.inboundEdges(step).map((e) => graph.source(e)).filter((s) => s.startsWith('workflow:'))).toEqual([
+      workflowId('n8n', 'wfAgent0002'),
+    ])
+  })
+
   it('retires a deleted export: its edges, file, workflow and steps go', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, dir)

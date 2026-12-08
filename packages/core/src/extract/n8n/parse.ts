@@ -62,9 +62,9 @@ export function parseN8nWorkflow(text: string): ParseOutcome {
 // kept, when the parser reports one.
 function jsonErrorWhere(text: string, err: unknown): string {
   const message = err instanceof Error ? err.message : ''
-  const lineColumn = /line (\d+) column (\d+)/.exec(message)
+  const lineColumn = /\(line (\d+) column (\d+)\)$/.exec(message)
   if (lineColumn) return `not valid JSON at line ${lineColumn[1]} column ${lineColumn[2]}`
-  const at = /position (\d+)/.exec(message)
+  const at = / at position (\d+)$/.exec(message)
   if (!at) return 'not valid JSON'
   const index = Math.min(Number(at[1]), text.length)
   let line = 1

@@ -54,6 +54,9 @@ export async function addN8nWorkflows(
   graph: NeatGraph,
   services: DiscoveredService[],
   scanPath: string,
+  // The pass's source (a repo), when it names one. Stale workflow edges are withdrawn
+  // only when this source is their only declarer (ADR-233, #1729).
+  source?: string,
 ): Promise<N8nPhaseResult> {
   let nodesAdded = 0
   let edgesAdded = 0
@@ -88,6 +91,9 @@ export async function addN8nWorkflows(
 
   // ── Pass 2: mint.
   let rootOwned = false
+  // Each export's file node and the workflow it holds this pass, for the reconcile below.
+  const minted: Array<{ fileNodeId: string; wid: string; service: string; relPath: string }> = []
+  const written = new Set<string>()
   for (const { candidate, workflow, text } of parsed) {
     // One export failing to mint is that file's error, never the pass's
     // (ADR-055): what it already wrote stays, and the next export goes on.
@@ -105,6 +111,7 @@ export async function addN8nWorkflows(
       const uniqueId = pid !== null && idCounts.get(pid) === 1
       const key = uniqueId ? pid : `${owner.name}/${relPath}`
       const wid = workflowId(PLATFORM, key)
+      minted.push({ fileNodeId: file.fileNodeId, wid, service: owner.name, relPath })
       declared(graph, 'node', wid)
       const node: WorkflowNode = {
         id: wid,
@@ -122,7 +129,7 @@ export async function addN8nWorkflows(
         discoveredVia: 'static',
       }
       nodesAdded += putNode(graph, wid, node, ['active'])
-      edgesAdded += addEdge(graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
+      edgesAdded += addEdge(written, graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
 
       // Steps: one SymbolNode per n8n node, qualified by its name.
       const lines = stepLines(text, workflow)
@@ -152,8 +159,8 @@ export async function addN8nWorkflows(
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
-        edgesAdded += addEdge(graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
-        edgesAdded += addEdge(graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
+        edgesAdded += addEdge(written, graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
+        edgesAdded += addEdge(written, graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
       }
 
       // Connections. A target that names no step in this workflow gets no edge.
@@ -172,14 +179,14 @@ export async function addN8nWorkflows(
               const isDisabled = disabled.has(sourceName) || disabled.has(endpoint.node)
               const line = lines.get(sourceName) ?? 1
               if (connectionType === 'main') {
-                edgesAdded += addEdge(graph, sourceId, targetId, EdgeType.CALLS, relPath, line, {
+                edgesAdded += addEdge(written, graph, sourceId, targetId, EdgeType.CALLS, relPath, line, {
                   outputIndex,
                   ...(isDisabled ? { disabled: true } : {}),
                 })
               } else if (connectionType.startsWith('ai_')) {
                 // An ai_* connection runs from the sub-node to the agent that uses
                 // it; the edge is drawn in the direction of use.
-                edgesAdded += addEdge(graph, targetId, sourceId, EdgeType.CALLS, relPath, line, {
+                edgesAdded += addEdge(written, graph, targetId, sourceId, EdgeType.CALLS, relPath, line, {
                   connectionType,
                   ...(isDisabled ? { disabled: true } : {}),
                 })
@@ -193,7 +200,52 @@ export async function addN8nWorkflows(
     }
   }
 
+  reconcileWorkflowKeys(graph, minted, source)
   return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
+}
+
+// A file's workflow can change key between passes: a copy makes two files share an id,
+// so both go path-keyed; removing the copy, or changing the id, moves it back (ADR-293
+// decision 2). The file still exists, so the missing-file sweep never fires. After
+// minting, each export's file keeps CONTAINS only to the workflow it holds now: an older
+// workflow loses that edge and its CONTAINS edges to this file's steps, and is dropped
+// once nothing else holds it, unless this pass minted it from another file. An edge
+// another source also declares is that source's claim and stays (ADR-233).
+function reconcileWorkflowKeys(
+  graph: NeatGraph,
+  minted: ReadonlyArray<{ fileNodeId: string; wid: string; service: string; relPath: string }>,
+  source: string | undefined,
+): void {
+  const current = new Set(minted.map((m) => m.wid))
+  const ours = (edgeId: string): boolean => {
+    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+    if (e.provenance !== Provenance.EXTRACTED) return false
+    const by = e.declaredBy ?? []
+    return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
+  }
+  const stale = new Set<string>()
+  for (const m of minted) {
+    if (!graph.hasNode(m.fileNodeId)) continue
+    for (const edgeId of graph.outboundEdges(m.fileNodeId)) {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      if (e.type !== EdgeType.CONTAINS || e.target === m.wid) continue
+      const target = graph.getNodeAttributes(e.target) as { type?: string }
+      if (target.type !== NodeType.WorkflowNode || !ours(edgeId)) continue
+      graph.dropEdge(edgeId)
+      stale.add(e.target)
+      // The older workflow's hold on this file's steps goes with it.
+      for (const stepEdge of graph.outboundEdges(e.target)) {
+        const se = graph.getEdgeAttributes(stepEdge) as GraphEdge
+        if (se.type !== EdgeType.CONTAINS || !ours(stepEdge)) continue
+        const step = graph.getNodeAttributes(se.target) as Partial<SymbolNode>
+        if (step.kind === 'workflow-step' && step.service === m.service && step.relPath === m.relPath) graph.dropEdge(stepEdge)
+      }
+    }
+  }
+  for (const wid of stale) {
+    if (current.has(wid) || !graph.hasNode(wid)) continue
+    if (graph.inboundEdges(wid).length === 0 && graph.outboundEdges(wid).length === 0) graph.dropNode(wid)
+  }
 }
 
 function platformId(workflow: N8nWorkflow): string | null {
@@ -264,6 +316,9 @@ function ownerFor(graph: NeatGraph, candidate: WorkflowCandidate, scanPath: stri
 }
 
 function addEdge(
+  // Edge ids this pass already wrote: a repeated (source, target, type) keeps the
+  // first connection's attributes, so the pass reads the same whatever ran before.
+  written: Set<string>,
   graph: NeatGraph,
   source: string,
   target: string,
@@ -274,6 +329,8 @@ function addEdge(
 ): number {
   const id = extractedEdgeId(source, target, type)
   declared(graph, 'edge', id)
+  if (written.has(id)) return 0
+  written.add(id)
   const edge: GraphEdge = {
     id,
     source,
