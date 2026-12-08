@@ -4,13 +4,16 @@
 // properties as OBSERVED columns (column grain, ADR-157's attribute shape) and an
 // `observedSpec` holding each property's metadata and a small scrubbed record sample.
 // The portal becomes one spec signal for its `hubspot-portal` InfraNode, listing the
-// object types it read, the ones it couldn't, and its workflows when the `automation`
-// scope is granted. No signal mints an edge: callCount is 0.
+// object types it read and the ones it couldn't. When the `automation` scope is
+// granted, a last signal carries the portal's workflows, which become WorkflowNodes
+// owned by the portal node, each depending on the object type it enrolls (ADR-301).
+// No signal mints a traffic edge: callCount is 0.
 //
 // Everything stored is built here and passes the full scrub (scrub.ts) last, so no
 // string leaves this module unscrubbed.
 
-import type { ObservedSignal } from '../types.js'
+import type { ObservedSignal, PlatformWorkflowSignal } from '../types.js'
+import { hubspotObjectNodeId } from './resolve.js'
 import { scrubHubspotRecordValue, scrubHubspotStored, scrubHubspotString } from './scrub.js'
 import {
   HUBSPOT_OBJECT_TARGET_KIND,
@@ -98,12 +101,14 @@ function objectSignal(portalId: string, o: HubspotObjectRead, readAt: string): O
   }
 }
 
+function objectTypeOf(f: HubspotFlow, customTypeIds: Map<string, string>): string | undefined {
+  return f.objectTypeId ? (STANDARD_TYPE_IDS[f.objectTypeId] ?? customTypeIds.get(f.objectTypeId)) : undefined
+}
+
 function workflowSpec(f: HubspotFlow, customTypeIds: Map<string, string>): Record<string, unknown> {
-  const objectType = f.objectTypeId ? (STANDARD_TYPE_IDS[f.objectTypeId] ?? customTypeIds.get(f.objectTypeId)) : undefined
+  const objectType = objectTypeOf(f, customTypeIds)
   return {
     id: f.id,
-    ...(f.name !== undefined ? { name: clip(f.name) } : {}),
-    ...(typeof f.isEnabled === 'boolean' ? { isEnabled: f.isEnabled } : {}),
     ...(f.flowType !== undefined ? { flowType: f.flowType } : {}),
     ...(f.type !== undefined ? { type: f.type } : {}),
     ...(f.objectTypeId !== undefined ? { objectTypeId: f.objectTypeId } : {}),
@@ -114,9 +119,13 @@ function workflowSpec(f: HubspotFlow, customTypeIds: Map<string, string>): Recor
   }
 }
 
-function portalSignal(read: HubspotPortalRead): ObservedSignal {
+function customTypeIdsOf(read: HubspotPortalRead): Map<string, string> {
   const customTypeIds = new Map<string, string>()
   for (const o of read.objects) if (o.custom && o.objectTypeId) customTypeIds.set(o.objectTypeId, o.objectType)
+  return customTypeIds
+}
+
+function portalSignal(read: HubspotPortalRead): ObservedSignal {
   const spec = scrubHubspotStored({
     portalId: read.portalId,
     objectTypes: read.objects.map((o) => o.objectType).sort(),
@@ -124,9 +133,7 @@ function portalSignal(read: HubspotPortalRead): ObservedSignal {
     // `automation` is optional (Deniz, ADR-295 decision 11). Without it the workflows
     // are unread, which is said here rather than shown as an empty list.
     workflowsRead: read.workflows !== null,
-    ...(read.workflows !== null
-      ? { workflows: read.workflows.map((f) => workflowSpec(f, customTypeIds)).sort((a, b) => String(a.id).localeCompare(String(b.id))) }
-      : {}),
+    ...(read.workflows !== null ? { workflowCount: read.workflows.length } : {}),
     readAt: read.readAt,
   })
   return {
@@ -139,7 +146,42 @@ function portalSignal(read: HubspotPortalRead): ObservedSignal {
   }
 }
 
-/** The signals one portal read produces: the portal, then one per readable object type. */
+// The portal's workflows as WorkflowNodes (ADR-301), keyed `<portalId>/<flowId>`.
+// Sent last, so the object nodes they depend on are already in the graph.
+function workflowsSignal(read: HubspotPortalRead, flows: readonly HubspotFlow[]): ObservedSignal {
+  const customTypeIds = customTypeIdsOf(read)
+  const present: PlatformWorkflowSignal[] = flows
+    // The id goes into a node id; anything but a plain HubSpot id is left out.
+    .filter((f) => /^[A-Za-z0-9_-]{1,64}$/.test(f.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((f) => {
+      const objectType = objectTypeOf(f, customTypeIds)
+      return {
+        key: `${read.portalId}/${f.id}`,
+        name: scrubHubspotString(clip(f.name) ?? f.id),
+        ...(typeof f.isEnabled === 'boolean' ? { active: f.isEnabled } : {}),
+        observedSpec: scrubHubspotStored(workflowSpec(f, customTypeIds)),
+        ...(objectType ? { dependsOn: [hubspotObjectNodeId(read.portalId, objectType)] } : {}),
+      }
+    })
+  return {
+    targetKind: HUBSPOT_PORTAL_TARGET_KIND,
+    targetName: read.portalId,
+    callCount: 0,
+    errorCount: 0,
+    lastObservedIso: read.readAt,
+    workflows: { platform: 'hubspot', present },
+  }
+}
+
+/**
+ * The signals one portal read produces: the portal, one per readable object type,
+ * and, when the workflows were read, the portal's workflows last.
+ */
 export function mapHubspotPortalToSignals(read: HubspotPortalRead): ObservedSignal[] {
-  return [portalSignal(read), ...read.objects.map((o) => objectSignal(read.portalId, o, read.readAt))]
+  return [
+    portalSignal(read),
+    ...read.objects.map((o) => objectSignal(read.portalId, o, read.readAt)),
+    ...(read.workflows !== null ? [workflowsSignal(read, read.workflows)] : []),
+  ]
 }

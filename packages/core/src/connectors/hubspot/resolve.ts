@@ -3,7 +3,7 @@
 // ensures (connectors/index.ts, the infra-spec stamp). This module never mutates the
 // graph (ADR-030).
 
-import { EdgeType, infraId } from '@neat.is/types'
+import { EdgeType, infraId, workflowId } from '@neat.is/types'
 import type { ResolveConnectorTarget, ResolvedConnectorTarget } from '../index.js'
 import {
   HUBSPOT_OBJECT_KIND,
@@ -20,6 +20,11 @@ export function hubspotObjectNodeId(portalId: string, objectType: string): strin
 
 export function hubspotPortalNodeId(portalId: string): string {
   return infraId(HUBSPOT_PORTAL_KIND, portalId)
+}
+
+/** A HubSpot workflow's node id (ADR-301): keyed by portal and flow id. */
+export function hubspotWorkflowNodeId(portalId: string, flowId: string): string {
+  return workflowId(HUBSPOT_PROVIDER, `${portalId}/${flowId}`)
 }
 
 export function createHubspotResolveTarget(): ResolveConnectorTarget {

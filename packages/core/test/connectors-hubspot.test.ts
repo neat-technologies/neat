@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MultiDirectedGraph } from 'graphology'
-import type { GraphEdge, GraphNode, InfraNode, NoRegressionGateVerdict } from '@neat.is/types'
+import { EdgeType, Provenance, type GraphEdge, type GraphNode, type InfraNode, type NoRegressionGateVerdict, type WorkflowNode } from '@neat.is/types'
+import { computeDivergences } from '../src/divergences.js'
+import { getBlastRadius } from '../src/traverse.js'
 import type { NeatGraph } from '../src/graph.js'
 import { runConnectorPoll, type ConnectorContext, type startConnectorPollLoop } from '../src/connectors/index.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
@@ -25,6 +27,7 @@ import {
   createHubspotWriter,
   hubspotObjectNodeId,
   hubspotPortalNodeId,
+  hubspotWorkflowNodeId,
   hubspotRecordUpdate,
   HUBSPOT_TESTS_UNAVAILABLE,
   runHubspotWrite,
@@ -129,6 +132,10 @@ function node(graph: NeatGraph, id: string): InfraNode {
   return graph.getNodeAttributes(id) as InfraNode
 }
 
+function workflow(graph: NeatGraph, flowId: string): WorkflowNode {
+  return graph.getNodeAttributes(hubspotWorkflowNodeId(PORTAL, flowId)) as WorkflowNode
+}
+
 // Every string anywhere inside a value, keys included.
 function strings(value: unknown, out: string[] = []): string[] {
   if (typeof value === 'string') out.push(value)
@@ -146,8 +153,9 @@ describe('HubSpot read path', () => {
   it('reads every object type it can see at column grain, from the replayed API', async () => {
     const graph = newGraph()
     const result = await poll(graph, config())
-    // The portal, contacts, companies, deals and the custom object. Tickets answered 403.
-    expect(result.signalCount).toBe(5)
+    // The portal, contacts, companies, deals, the custom object and the workflows.
+    // Tickets answered 403.
+    expect(result.signalCount).toBe(6)
     expect(result.edgesCreated).toBe(0)
 
     const contacts = node(graph, hubspotObjectNodeId(PORTAL, 'contacts'))
@@ -176,12 +184,8 @@ describe('HubSpot read path', () => {
       objectTypes: ['companies', 'contacts', 'deals', 'p123456_vehicles'],
       unreadable: ['tickets'],
       workflowsRead: true,
+      workflowCount: 2,
     })
-    const flows = (portal.observedSpec as { workflows: Array<Record<string, unknown>> }).workflows
-    expect(flows.map((f) => [f.id, f.objectType, f.revisionId, f.isEnabled])).toEqual([
-      ['5001', 'contacts', '7', true],
-      ['5002', 'p123456_vehicles', '3', false],
-    ])
   })
 
   it('only reads: every request is a GET with the bearer, and the record read asks for the properties by name', async () => {
@@ -210,7 +214,8 @@ describe('HubSpot read path', () => {
     expect(received.some((r) => r.path.startsWith('/automation/'))).toBe(false)
     const spec = node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as Record<string, unknown>
     expect(spec.workflowsRead).toBe(false)
-    expect(spec.workflows).toBeUndefined()
+    expect(spec.workflowCount).toBeUndefined()
+    expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5001'))).toBe(false)
   })
 
   it('reads a 403 from workflows as the automation scope being absent when the scopes are unknown', async () => {
@@ -219,6 +224,18 @@ describe('HubSpot read path', () => {
     const result = await poll(graph, config())
     expect(result.signalCount).toBe(5)
     expect((node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as Record<string, unknown>).workflowsRead).toBe(false)
+  })
+
+  it('reads a 404 from workflows as workflows unread, and still writes the object types', async () => {
+    overrides['GET /automation/v4/flows'] = { status: 404, body: { category: 'OBJECT_NOT_FOUND' } }
+    const graph = newGraph()
+    const result = await poll(graph, config())
+    expect(result.signalCount).toBe(5)
+    expect((node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as Record<string, unknown>).workflowsRead).toBe(false)
+    for (const t of ['contacts', 'companies', 'deals', 'p123456_vehicles']) {
+      expect(node(graph, hubspotObjectNodeId(PORTAL, t)).observedSpec).toBeDefined()
+    }
+    expect(received.filter((r) => r.path === '/automation/v4/flows')).toHaveLength(1)
   })
 
   it('follows the workflows paging', async () => {
@@ -232,22 +249,21 @@ describe('HubSpot read path', () => {
     const calls = received.filter((r) => r.path === '/automation/v4/flows')
     expect(calls).toHaveLength(2)
     expect(new URLSearchParams(calls[1]!.query).get('after')).toBe('p2')
-    const flows = (node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as { workflows: Array<{ id: string; objectType?: string }> }).workflows
-    expect(flows.map((f) => f.id)).toEqual(['5001', '5002', '5003'])
-    expect(flows[2]!.objectType).toBe('deals')
+    for (const id of ['5001', '5002', '5003']) expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, id))).toBe(true)
+    expect(workflow(graph, '5003').observedSpec).toMatchObject({ objectType: 'deals' })
   })
 
   it('reads at most once per readEveryMs', async () => {
     let now = Date.parse('2026-12-08T10:00:00.000Z')
     const { connector } = createHubspotConnector(config({ readEveryMs: 60_000 }), { now: () => new Date(now) })
     const ctx: ConnectorContext = { projectDir: '/repo', credentials: { token: TOKEN } }
-    expect((await connector.poll(ctx)).length).toBe(5)
+    expect((await connector.poll(ctx)).length).toBe(6)
     const after = received.length
     now += 30_000
     expect(await connector.poll(ctx)).toEqual([])
     expect(received.length).toBe(after)
     now += 31_000
-    expect((await connector.poll(ctx)).length).toBe(5)
+    expect((await connector.poll(ctx)).length).toBe(6)
   })
 
   it('refuses a config with no numeric portal id', () => {
@@ -294,13 +310,121 @@ describe('HubSpot read path', () => {
   })
 })
 
+// Edges between two nodes of a type, as (provenance) list.
+function edgesBetween(graph: NeatGraph, source: string, target: string, type: string): GraphEdge[] {
+  return graph
+    .outboundEdges(source)
+    .map((id) => graph.getEdgeAttributes(id) as GraphEdge)
+    .filter((e) => e.target === target && e.type === type)
+}
+
+describe('HubSpot workflows as WorkflowNodes (ADR-301)', () => {
+  it('mints each flow as a platform-sourced WorkflowNode owned by its portal', async () => {
+    const graph = newGraph()
+    await poll(graph, config())
+    const first = workflow(graph, '5001')
+    expect(first).toMatchObject({
+      id: 'workflow:hubspot:123456/5001',
+      type: 'WorkflowNode',
+      platform: 'hubspot',
+      key: '123456/5001',
+      keyKind: 'platform-id',
+      name: 'Welcome new contacts',
+      active: true,
+      observedSpec: { id: '5001', objectTypeId: '0-1', objectType: 'contacts', revisionId: '7', flowType: 'WORKFLOW' },
+    })
+    expect(first.file).toBeUndefined()
+    expect(first.service).toBeUndefined()
+    expect(workflow(graph, '5002')).toMatchObject({ active: false, observedSpec: { objectType: 'p123456_vehicles' } })
+
+    const portal = hubspotPortalNodeId(PORTAL)
+    for (const id of ['5001', '5002']) {
+      const owns = edgesBetween(graph, portal, hubspotWorkflowNodeId(PORTAL, id), EdgeType.CONTAINS)
+      expect(owns.map((e) => e.provenance)).toEqual([Provenance.OBSERVED])
+    }
+    const dep = edgesBetween(graph, hubspotWorkflowNodeId(PORTAL, '5001'), hubspotObjectNodeId(PORTAL, 'contacts'), EdgeType.DEPENDS_ON)
+    expect(dep.map((e) => e.provenance)).toEqual([Provenance.OBSERVED])
+    expect(
+      edgesBetween(graph, hubspotWorkflowNodeId(PORTAL, '5002'), hubspotObjectNodeId(PORTAL, 'p123456_vehicles'), EdgeType.DEPENDS_ON),
+    ).toHaveLength(1)
+  })
+
+  it('puts the workflows in the blast radius of the object type they enroll', async () => {
+    const graph = newGraph()
+    await poll(graph, config())
+    const reached = getBlastRadius(graph, hubspotObjectNodeId(PORTAL, 'contacts')).affectedNodes.map((n) => n.nodeId)
+    expect(reached).toContain(hubspotWorkflowNodeId(PORTAL, '5001'))
+    expect(reached).toContain(hubspotPortalNodeId(PORTAL))
+    expect(reached).not.toContain(hubspotWorkflowNodeId(PORTAL, '5002'))
+  })
+
+  it('raises no missing-extracted divergence for a platform-sourced workflow', async () => {
+    const graph = newGraph()
+    await poll(graph, config())
+    const divergences = computeDivergences(graph).divergences
+    expect(divergences.filter((d) => String(d.source).startsWith('workflow:hubspot:'))).toEqual([])
+  })
+
+  it('drops a flow a later full read no longer returns, and keeps a dependency current', async () => {
+    let now = Date.parse('2026-12-08T10:00:00.000Z')
+    const graph = newGraph()
+    const { connector, resolveTarget } = createHubspotConnector(config({ readEveryMs: 1 }), { now: () => new Date(now) })
+    const ctx: ConnectorContext = { projectDir: '/repo', credentials: { token: TOKEN } }
+    await runConnectorPoll(connector, ctx, graph, resolveTarget)
+    expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5002'))).toBe(true)
+
+    // 5002 is gone; 5001 now enrolls deals instead of contacts.
+    overrides['GET /automation/v4/flows'] = {
+      status: 200,
+      body: { results: [{ id: '5001', name: 'Welcome new contacts', isEnabled: true, objectTypeId: '0-3', revisionId: '8' }] },
+    }
+    now += 1000
+    await runConnectorPoll(connector, ctx, graph, resolveTarget)
+    expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5002'))).toBe(false)
+    const wid = hubspotWorkflowNodeId(PORTAL, '5001')
+    expect(edgesBetween(graph, wid, hubspotObjectNodeId(PORTAL, 'contacts'), EdgeType.DEPENDS_ON)).toEqual([])
+    expect(edgesBetween(graph, wid, hubspotObjectNodeId(PORTAL, 'deals'), EdgeType.DEPENDS_ON)).toHaveLength(1)
+    expect(workflow(graph, '5001').observedSpec).toMatchObject({ revisionId: '8' })
+  })
+
+  it('keeps the workflows when a later read could not see them', async () => {
+    let now = Date.parse('2026-12-08T10:00:00.000Z')
+    const graph = newGraph()
+    const { connector, resolveTarget } = createHubspotConnector(config({ readEveryMs: 1 }), { now: () => new Date(now) })
+    await runConnectorPoll(connector, { projectDir: '/repo', credentials: { token: TOKEN } }, graph, resolveTarget)
+    now += 1000
+    await runConnectorPoll(connector, { projectDir: '/repo', credentials: { token: TOKEN, scopes: ['crm.objects.contacts.read'] } }, graph, resolveTarget)
+    expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5001'))).toBe(true)
+    expect(graph.hasNode(hubspotWorkflowNodeId(PORTAL, '5002'))).toBe(true)
+  })
+
+  it('never touches a WorkflowNode that came from an export', async () => {
+    const graph = newGraph()
+    const wid = hubspotWorkflowNodeId(PORTAL, '5001')
+    graph.addNode(wid, {
+      id: wid,
+      type: 'WorkflowNode',
+      platform: 'hubspot',
+      name: 'from an export',
+      key: '123456/5001',
+      keyKind: 'platform-id',
+      service: 'kit',
+      file: 'workflows/welcome.json',
+    } as GraphNode)
+    await poll(graph, config())
+    expect(workflow(graph, '5001').name).toBe('from an export')
+    expect(edgesBetween(graph, hubspotPortalNodeId(PORTAL), wid, EdgeType.CONTAINS)).toEqual([])
+  })
+})
+
 describe('HubSpot scrub: every stored string', () => {
   it('stores no planted email, phone number or credential anywhere on a HubSpot node', async () => {
     const graph = newGraph()
     await poll(graph, config())
     const stored: string[] = []
     graph.forEachNode((_id, attrs) => {
-      if ((attrs as InfraNode).provider === 'hubspot') strings(attrs, stored)
+      const n = attrs as { provider?: string; platform?: string }
+      if (n.provider === 'hubspot' || n.platform === 'hubspot') strings(attrs, stored)
     })
     expect(stored.length).toBeGreaterThan(50)
     const all = stored.join('\n')
@@ -340,8 +464,7 @@ describe('HubSpot scrub: every stored string', () => {
     expect(company.records[0]!.properties).toEqual({ name: 'Fixture Ltd', domain: 'fixture.example', phone: '[phone]' })
     const vehicle = node(graph, hubspotObjectNodeId(PORTAL, 'p123456_vehicles')).observedSpec as { records: Array<{ properties: Record<string, string> }> }
     expect(vehicle.records[0]!.properties.owner_contact).toBe('owner: [email], [phone]')
-    const portal = node(graph, hubspotPortalNodeId(PORTAL)).observedSpec as { workflows: Array<{ name: string }> }
-    expect(portal.workflows[1]!.name).toBe('Escalate to [email]')
+    expect(workflow(graph, '5002').name).toBe('Escalate to [email]')
   })
 
   it('runs the credential scrub before the email and phone scrubs', () => {

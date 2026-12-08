@@ -24,14 +24,15 @@ listed as unreadable on the portal node; it never fails the poll.
 
 Workflows come from `GET /automation/v4/flows`, only when the `automation` scope is granted.
 That scope is optional, so its absence is handled: with the granted scopes known (hosted
-delivers them), the call is skipped; with them unknown (a local private-app token), a 403 is
-read the same way. The portal node then says `workflowsRead: false` rather than showing an
-empty list.
+delivers them), the call is skipped; otherwise a 403 or a 404 from the flows endpoint is read
+the same way, and the object types still land. The portal node then says
+`workflowsRead: false` rather than showing an empty list.
 
 Every call is a GET through the junction (`connectors.md` §2: the poll path stays read-only).
-The junction's HubSpot bucket is 50 requests burst with one token every 200ms, half of
-HubSpot's lowest published burst limit (100 requests per 10 seconds for a Free or Starter
-portal's private app; 110 per 10 seconds per account for a public OAuth app). A full read costs
+The junction's HubSpot bucket is a 50-request burst with one token every 400ms: at most 75
+requests in any 10 seconds and 25 per 10 seconds sustained, under HubSpot's lowest published
+burst limit (100 requests per 10 seconds for a Free or Starter portal's private app; 110 per
+10 seconds per account for a public OAuth app). A full read costs
 about two calls per object type, so the connector reads at most every `readEveryMs` (15 minutes
 by default) and a poll in between returns nothing.
 
@@ -39,12 +40,22 @@ by default) and a poll in between returns nothing.
 
 | Node | Id | What it carries |
 |---|---|---|
-| Portal | `infra:hubspot-portal:<portalId>` | `observedSpec`: object types read, unreadable ones, `workflowsRead`, and each workflow's id, name, enabled flag, type, object type and revision id |
+| Portal | `infra:hubspot-portal:<portalId>` | `observedSpec`: object types read, unreadable ones, `workflowsRead` and the workflow count |
+| Workflow | `workflow:hubspot:<portalId>/<flowId>` | a `WorkflowNode` (ADR-301): `name`, `active`, `keyKind: 'platform-id'`, no `service` or `file`; `observedSpec` holds the flow type, object type and `revisionId` |
 | Object type | `infra:hubspot-object:<portalId>/<objectType>` | `columns`: one OBSERVED column per property; `observedSpec`: each property's label, type, field type, group, options and flags, plus the scrubbed record sample |
 
-The name carries the portal so two connected portals never share a node. No signal mints an
-edge. Column drift never fires on a `hubspot-object` node, because it carries only the observed
-side. The edges from n8n steps to these nodes are #1944 step 3.
+The name carries the portal so two connected portals never share a node. Column drift never
+fires on a `hubspot-object` node, because it carries only the observed side.
+
+Each workflow is owned by its portal through an OBSERVED `portal CONTAINS workflow`, renewed on
+every read, and depends on the object type it enrolls through an OBSERVED
+`workflow DEPENDS_ON hubspot-object`. So the blast radius of an object type reaches the workflows
+that enroll its records, and a workflow's reaches its portal. A workflow a full read no longer
+returns is dropped; a read without the `automation` scope drops nothing. A platform-sourced
+workflow's edges never raise `missing-extracted` (ADR-301, `divergence-query.md` section 5d). The
+flows list carries no actions, so there are no step nodes yet, and no runtime is read, so no
+incident lands on a HubSpot workflow yet. The edges from n8n steps to HubSpot objects are #1944
+step 3.
 
 ## The scrub on every stored string
 
@@ -104,9 +115,6 @@ node) gets `neatWrite: { writeId, at, provider, operation }` through the ingest 
 - The fixtures in `packages/core/test/fixtures/hubspot/` follow HubSpot's documented response
   shapes and are not a capture from a live portal. A recorded capture from the staging test
   account replaces them.
-- HubSpot workflows are listed on the portal node, not minted as `WorkflowNode`s. ADR-295
-  decision 7 says automations are read as `WorkflowNode`s with platform `hubspot`, but a
-  `WorkflowNode` is owned by its workflow file (`file-awareness.md`) and requires a `service`
-  and `file`, which a HubSpot workflow doesn't have. That needs a ruling first.
+- HubSpot workflow actions (step nodes) and runtime (executions, so incidents) aren't read.
 - An object type that disappears keeps its node and its last spec.
 - No writer changes workflows, so the connector never needs the `automation` write.

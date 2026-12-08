@@ -35,6 +35,7 @@ import {
   upsertObservedEdge,
   type CallSite,
 } from '../ingest.js'
+import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
 import { observeK8sPoll } from '../healthy-baseline.js'
@@ -46,6 +47,7 @@ export type {
   CredentialSource,
   ObservedConnector,
   ObservedSignal,
+  PlatformWorkflowSignal,
 } from './types.js'
 
 // env-unscoped, matching the sentinel identity.ts uses for "no deployment
@@ -212,6 +214,24 @@ export async function runConnectorPoll(
     if (signal.deployState) {
       ensureServiceNode(graph, resolved.serviceName, NO_ENV)
       mergeObservedDeployState(graph, resolved.targetNodeId, signal.deployState)
+      continue
+    }
+
+    // Platform-sourced workflows (ADR-301): the account's whole list from one read,
+    // owned by the account node the resolver names and the pipeline ensures.
+    if (signal.workflows) {
+      if (!resolved.ensureInfraNode) {
+        unresolved++
+        continue
+      }
+      const { kind, name, provider } = resolved.ensureInfraNode
+      ensureInfraNode(graph, kind, name, provider)
+      syncPlatformWorkflows(graph, {
+        platform: signal.workflows.platform,
+        ownerNodeId: resolved.targetNodeId,
+        workflows: signal.workflows.present,
+        at: signal.lastObservedIso,
+      })
       continue
     }
 

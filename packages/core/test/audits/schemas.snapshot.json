@@ -5467,7 +5467,9 @@
                 ]
               }
             },
-            "file": "_string",
+            "file": {
+              "_optional": "_string"
+            },
             "id": "_string",
             "key": "_string",
             "keyKind": {
@@ -5487,8 +5489,15 @@
                 }
               }
             },
+            "observedSpec": {
+              "_optional": {
+                "_record": "_unknown"
+              }
+            },
             "platform": "_string",
-            "service": "_string",
+            "service": {
+              "_optional": "_string"
+            },
             "type": {
               "_literal": "WorkflowNode"
             }

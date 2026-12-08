@@ -114,9 +114,9 @@ export async function fetchHubspotRecords(
 }
 
 /**
- * The portal's workflows, or null when the `automation` scope isn't granted. With the
- * granted scopes known (hosted), an absent scope skips the call. With them unknown (a
- * local private-app token), a 403 is read the same way.
+ * The portal's workflows, or null when they can't be read. With the granted scopes
+ * known (hosted), an absent `automation` scope skips the call. Otherwise a 403 or a
+ * 404 from the flows endpoint means the same, so the rest of the read still lands.
  */
 export async function fetchHubspotWorkflows(ctx: ReadContext): Promise<HubspotFlow[] | null> {
   const scopes = ctx.credentials.scopes
@@ -131,7 +131,9 @@ export async function fetchHubspotWorkflows(ctx: ReadContext): Promise<HubspotFl
     try {
       body = await getJson<HubspotList<HubspotFlow>>(ctx, `/automation/v4/flows?${params.toString()}`, 'workflows')
     } catch (err) {
-      if (err instanceof HubspotReadError && err.status === 403) return null
+      // 403: the scope isn't granted. 404: the portal's tier has no flows API, or the
+      // route moved. Either way the workflows are unread, and the CRM read stands.
+      if (err instanceof HubspotReadError && isNotVisible(err.status)) return null
       throw err
     }
     for (const f of body.results ?? []) if (f && (typeof f.id === 'string' || typeof f.id === 'number')) flows.push({ ...f, id: String(f.id) })
