@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { redactSecretValues, relativizeHomePaths } from '../credential-scrub.js'
+import { scrubGitBranch, scrubSessionId, scrubTitle } from './scrub.js'
 import type { FileTouch, ParsedSession, TouchAction } from './model.js'
 
 // Parse one Claude Code session transcript (ADR-287). Claude Code writes one
@@ -79,7 +79,7 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
     }
   }
 
-  const id = redactSecretValues(sessionId || fallbackSessionId)
+  const id = scrubSessionId(sessionId || fallbackSessionId)
   if (!id) return null
 
   // Resolve each raw path to absolute against the session's cwd, then merge any
@@ -103,8 +103,8 @@ export function parseClaudeSession(content: string, fallbackSessionId: string): 
   return {
     agent: 'claude-code',
     sessionId: id,
-    ...(gitBranch ? { gitBranch: redactSecretValues(gitBranch) } : {}),
-    ...(title ? { title: relativizeHomePaths(redactSecretValues(title)) } : {}),
+    ...(gitBranch ? { gitBranch: scrubGitBranch(gitBranch) } : {}),
+    ...(title ? { title: scrubTitle(title) } : {}),
     ...(minTs ? { startedAt: minTs } : {}),
     ...(maxTs ? { endedAt: maxTs } : {}),
     messageCount,

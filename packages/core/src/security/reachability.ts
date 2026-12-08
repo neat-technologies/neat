@@ -39,14 +39,21 @@ export function importersOf(graph: NeatGraph, serviceName: string, depId: string
     if (!source.startsWith(prefix)) return
     const file = e.evidence?.file ?? source.slice(prefix.length)
     if (isTestPath(file)) return
+    let line = e.evidence?.line ?? 0
+    let bindings = e.evidence?.bindings ?? []
     if (paths) {
-      const specs = e.evidence?.specifiers ?? (e.evidence?.specifier ? [e.evidence.specifier] : [])
-      if (!specs.some((s) => paths.has(s))) return
+      // The imports of the named packages only: their own line and bindings, not the
+      // file's first import of the dependency.
+      const sites = e.evidence?.importSites ?? (e.evidence?.specifier ? [{ specifier: e.evidence.specifier, line, bindings }] : [])
+      const hit = sites.filter((s) => paths.has(s.specifier))
+      if (hit.length === 0) return
+      line = Math.min(...hit.map((s) => s.line))
+      bindings = [...new Set(hit.flatMap((s) => s.bindings))].sort()
     }
     out.push({
       file,
-      line: e.evidence?.line ?? 0,
-      ...(e.evidence?.bindings?.length ? { bindings: e.evidence.bindings } : {}),
+      line,
+      ...(bindings.length ? { bindings } : {}),
       provenance: Provenance.EXTRACTED,
     })
   })

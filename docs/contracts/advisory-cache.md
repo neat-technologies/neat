@@ -20,7 +20,7 @@ A normalized OSV record:
   id, aliases[], summary, details,
   severity: { cvss?: string, score?: number, label: 'critical'|'high'|'moderate'|'low'|'unknown' },
   cwe[], published, modified,
-  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[] }],
+  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[], importPaths?: string[], goos?: string[] }],
   fixRefs[],
   fixCommits?: string[],   // GitHub commit URLs from any reference
   fixDiff?: { from, to, changed: [{ symbol, file, kind, namedInAdvisory, inFixCommit? }], fixScope?: 'fix-commit' | 'release', fixCommits?: string[], preconditions?: { hunks: OptionGuard[][], defaults } }
@@ -29,7 +29,11 @@ A normalized OSV record:
 
 - **Alias folding.** Records that alias each other (a GHSA and a PYSEC for the same issue) fold into one entry. The canonical id is the GHSA id when one exists, and the rest go to `aliases`. A surface never shows the same vulnerability twice.
 - `affected[].symbols` carries curated symbols where the source publishes them (vuln.go.dev's `ecosystem_specific.imports[].symbols` for Go).
+- `affected[].importPaths` carries every `imports[].path` an entry names, with symbols or without. For the Go stdlib, these are the packages a service must import for the advisory to concern it (dependency-inventory.md §5).
+- `affected[].goos` carries the operating systems an entry is limited to: the union of `imports[].goos`, present only when every import the entry names has a list. Absent means every OS (security-card.md §2e).
 - `fixDiff` is NEAT's own derived data (§4).
+
+On main, `severity` carries no `score`, `published` is optional, each `affected` entry may also carry `importPaths`, and each changed symbol carries a `status` (`modified` | `new` | `removed`) (packages/core/src/advisories/normalize.ts:25, packages/core/src/advisories/fixdiff.ts:24).
 
 ## 2. Where it comes from
 
@@ -39,9 +43,13 @@ NEAT checks three sources in order. The engine must work with only the local fal
 2. **OSV `querybatch`** (`https://api.osv.dev/v1/querybatch`), then `/v1/vulns/{id}` for full records. This sends the inventory's package names and versions to osv.dev. `neat doctor` says so in one line whenever this path is active.
 3. **The OSV bulk export** (`<ecosystem>/all.zip`), for offline or bench use.
 
+On main, one source is selected per environment rather than tried in order: the mirror when `NEAT_ADVISORIES_URL` is set, OSV otherwise, with no fallback between them (packages/core/src/advisories/source.ts:88). The bulk export is not built (source.ts:41). The OSV disclosure line is printed by `neat doctor` and by every `neat security` run (source.ts:55).
+
 `NEAT_ADVISORIES=off` disables all three. Surfaces then report "advisories disabled" rather than "no vulnerabilities".
 
 The local cache lives under `~/.neat/advisories/`, keyed by ecosystem and package, with each entry stamped with when it was fetched. The default refresh is 24 hours. A failed refresh keeps serving the last good snapshot, and says how old it is.
+
+On main, the cache is under `<NEAT_HOME>/advisories/` when `NEAT_HOME` is set, with one file per ecosystem, package and version (packages/core/src/advisories/source.ts:95).
 
 ## 3. Matching is pure
 
@@ -49,6 +57,8 @@ The local cache lives under `~/.neat/advisories/`, keyed by ecosystem and packag
 
 - npm and Go: `semver` over `SEMVER`-type ranges.
 - PyPI: exact membership in `affected[].versions`. OSV PyPI ranges are `ECOSYSTEM`-type (PEP 440), which `semver` doesn't order correctly, and PyPI records enumerate the affected versions.
+
+  On main, a PyPI record that lists no versions is matched against its range with PEP 440 ordering, and npm and Go also match an explicit `versions` entry (packages/core/src/advisories/match.ts:69).
 - Every match carries the snapshot's `asOf`, which reaches the security card.
 
 ## 4. The fix-diff
@@ -73,6 +83,8 @@ The fix-diff is computed once per (advisory, package, from, to) and shared throu
 - **Only for imported packages.** A fix-diff only serves a finding that's `imported` or above: one that stops at the lockfile (`present`) never walks into the package, whatever the fix changed. So a refresh builds fix-diffs for imported packages only, and a cache entry written without them says so (`fixDiffsSkipped`). When the package is imported later, the next read builds them from the cached advisories, without asking the source again. An entry that doesn't say so had its fix-diffs built.
 - **Several advisories in one release.** When one release fixes several advisories, they share a changed set. Each advisory's card then says "changed in the fix release", never "the vulnerable function".
 - **No fix-diff.** With no fixed version, or a release that can't be extracted, the advisory has no fixDiff, and findings fall back to package grain (security-card.md §3).
+
+  On main, the Go standard library never gets a fix-diff, since it has no module release to fetch (packages/core/src/advisories/release-fetch.ts:420).
 - **Curated symbols.** Where they exist (Go), they are used as-is. The fix-diff is computed alongside them as a cross-check.
 
 ## 5. Never in a tenant graph

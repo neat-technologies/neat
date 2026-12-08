@@ -165,14 +165,58 @@ export function redactSecretValues(text: string): string {
 
 // Home-directory path prefixes rewritten to `~`, so a stored string that embeds an
 // absolute home path does not carry the machine's username. Covers the Unix
-// `/Users/<user>/` and `/home/<user>/` forms, `/root/`, and the Windows
-// `<drive>:\Users\<user>\` form. Only the user-identifying prefix is dropped; the
-// path tail is kept. Used on free text a session carries (a title), where a plain
-// path is not a credential the value scrub would catch (#1182, ADR-287).
+// `/Users/<user>` and `/home/<user>` forms, the `/root` home, and the Windows
+// `<drive>:\Users\<user>` form. Only the user-identifying prefix is replaced; the
+// path tail (if any) is kept, so `/Users/alice/app.ts` becomes `~/app.ts`. Used on
+// free text a session carries (a title), where a plain path is not a credential the
+// value scrub would catch (#1182, ADR-287).
+//
+// Each prefix is anchored on both sides so the rewrite is precise:
+//   - Left: a negative lookbehind for a path/word character, so a home segment
+//     that is really part of a longer path (`/var/Users/shared`, `/mnt/home/x`)
+//     is left alone rather than corrupted into `/var~/shared`. A prefix is matched
+//     only at the start of the string or after a boundary (whitespace, a quote,
+//     `=`, `:`, a bracket, ...). `~` is in the lookbehind set, which is what makes
+//     the rewrite idempotent: a `~/root` the first pass produced is not re-matched.
+//   - Right: the user segment stops at a path separator, whitespace, a quote, or a
+//     prose delimiter (`)`, `]`, `}`, `,`, `;`), so a bare `/Users/alice` with no
+//     trailing slash is caught, and `/root` matches the home but not `/rootfs`.
+// Matching is case-insensitive so `/users/...` and `C:\USERS\...` are caught too.
+//
+// Known limit (noted in agent-sessions.md §5): a home segment nested inside a
+// longer path whose earlier segment is also `Users`/`home`, such as a backup tree
+// like `/Users/me/old/Users/bob`, relativizes only the outer prefix; the inner one
+// is not a real home path and is left as written.
+const USER_SEGMENT = String.raw`[^\s\/\\"'` + '`' + String.raw`)\]},;]+`
+const PATH_BOUNDARY = String.raw`[\s\/\\"'` + '`' + String.raw`)\]},;]`
+const NOT_AFTER_PATH_CHAR = String.raw`(?<![A-Za-z0-9._~-])`
+// Right after a URL's `<scheme>://<authority>`, where the path begins.
+const URL_AFTER_AUTHORITY = String.raw`(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s\/]*)`
+// A user segment inside a percent-encoded path: stops at the next escape, a
+// query or fragment delimiter, or whitespace.
+const ENCODED_SEGMENT = String.raw`[^%\s&#\/\\?"']+`
 const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\/(?:Users|home)\/[^/\s"']+\//g, '~/'],
-  [/\/root\//g, '~/'],
-  [/[A-Za-z]:\\Users\\[^\\\s"']+\\/g, '~\\'],
+  // A Windows home written with forward slashes, as a file URL spells it
+  // (`file:///C:/Users/alice/x`), with the colon plain or percent-encoded. First,
+  // so the Unix form below doesn't take the `/Users/<user>` after the drive letter.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}[A-Za-z](?::|%3A)\\/Users\\/${USER_SEGMENT}`, 'gi'), '~'],
+  // Unix: /Users/<user> or /home/<user>, bare or with a tail.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
+  // Unix root home: /root, bare or with a tail (but not /rootfs).
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
+  // Windows: <drive>:\Users\<user>, bare or with a tail.
+  [new RegExp(`${NOT_AFTER_PATH_CHAR}[A-Za-z]:\\\\Users\\\\${USER_SEGMENT}`, 'gi'), '~'],
+  // Home paths inside URLs. A URL puts the path right after its authority, so the
+  // left anchor above (no path character before the slash) misses
+  // `vscode://file/Users/alice/x`; these match a home prefix that directly follows
+  // `<scheme>://<authority>`. `file:///Users/alice` is already caught above.
+  [new RegExp(`${URL_AFTER_AUTHORITY}\\/(?:Users|home)\\/${USER_SEGMENT}`, 'gi'), '~'],
+  [new RegExp(`${URL_AFTER_AUTHORITY}\\/root(?=${PATH_BOUNDARY}|$)`, 'gi'), '~'],
+  // A home path percent-encoded into a query or fragment
+  // (`?path=%2FUsers%2Falice%2Fapp.ts`, `C%3A%5CUsers%5Calice`).
+  [new RegExp(`%2F(?:Users|home)%2F${ENCODED_SEGMENT}`, 'gi'), '~'],
+  [new RegExp(`%2Froot(?=%2F|[\\s&#"']|$)`, 'gi'), '~'],
+  [new RegExp(`[A-Za-z]%3A(?:%5C|%2F)Users(?:%5C|%2F)${ENCODED_SEGMENT}`, 'gi'), '~'],
 ]
 
 /** A string with any absolute home-directory path prefix inside it rewritten to `~`. */
@@ -180,6 +224,18 @@ export function relativizeHomePaths(text: string): string {
   let out = text
   for (const [pattern, replacement] of HOME_PATH_PATTERNS) out = out.replace(pattern, replacement)
   return out
+}
+
+// An email address names a person, so free text a session carries (a branch
+// named after its author, a title quoting a commit trailer) has it replaced
+// before it is stored (ADR-287). Kept apart from redactSecretValues on purpose:
+// an email is not a credential, and the ledgers and edge snippets that value
+// scrub serves keep their text as it is. Idempotent: the placeholder holds no `@`.
+const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
+
+/** A string with every email address in it replaced by `[email]`. */
+export function redactEmails(text: string): string {
+  return text.replace(EMAIL_PATTERN, '[email]')
 }
 
 // How far past a clip point the scrub still reads. A credential that starts
@@ -334,4 +390,225 @@ function isIncidentRecord(row: unknown): row is ErrorEvent {
  */
 export function scrubLedgerRow<T>(row: T): T {
   return scrubRecord(isIncidentRecord(row) ? (scrubIncidentEvent(row) as T) : row)
+}
+
+// Phone numbers, for record values a connector stores (ADR-295, #1913): a CRM
+// record or an n8n execution carries a person's number as freely as their email,
+// so the full record scrub is redactSecretValues, then redactEmails, then this.
+// Like the email scrub it is not part of redactSecretValues: a phone number is not
+// a credential, and the ledgers and edge snippets that value scrub serves keep
+// their text as it is. Idempotent: the placeholder holds no digit.
+//
+// The rule, exactly. Separators are read after normalising: a no-break, figure,
+// thin or narrow no-break space is a space, and U+2010 to U+2013 and U+2212 are a
+// hyphen. A candidate is a run of digit groups joined by separators (one or two
+// spaces, a hyphen with or without a space either side, or `.`), optionally led by
+// `+` and optionally opened by one area code closed with `/` (`030/`, `+49 30/`), where a group may hold
+// one parenthesised part (`(415)`, `(0)20`), optionally followed by an extension
+// (`x12`, `ext. 12`, `extension 12`, up to 6 digits). The run must not touch a
+// word character or `+#$@%` on its left, a letter followed by `./-` on its left
+// (a path segment like `/orders/555-1234`), a digit or `_` on its right, or a
+// digit joined by `.:/,-` on either side. A letter glued to its end (`0958Fax`, text
+// stripped of its markup) ends the run without trimming it (an IP's port, a time, a longer run). The
+// candidate is taken whole and then judged, never trimmed into a smaller match,
+// except that an unpaired bracket at either end (`Bob (415-555-0123)`) is handed
+// back to the prose around it, and a run that is no number as a whole is judged
+// again in pieces split at its wide separators (` - `, two spaces), so two
+// numbers joined that way are both caught:
+//   - Brackets: at most one `(...)`, holding 1 to 5 digits, never ending the run.
+//   - Dots: if any separator is `.`, all are, there are no brackets, there are at
+//     least 3 groups of at least 2 digits each, and it is not an IPv4 address
+//     (4 groups of at most 3 digits, each at most 255).
+//   - Slash: at most one, right after a 0-led national area code (`030/1234567`)
+//     or after the country code and area code (`+49 30/1234567`), with no dots or
+//     brackets in the run.
+//   - Dates: groups shaped 4-2-2 led by a 19xx/20xx year, or 2-2-4 ending in one,
+//     are a date, not a phone.
+//   - International (`+`): the first digit is 1 to 9 (no country code starts with
+//     0), 7 to 15 digits in all (E.164 caps a number at 15), and every group from
+//     the third on has at least 2 digits (the one after the country code may be a
+//     single digit, as in `+33 1 23 45 67 89`; with dots, only the country code
+//     may be).
+//   - National (no `+`): 7 to 11 digits (9 to 15 when the first group is the `00`
+//     exit code plus a 1 to 3 digit country code, as in `0044 20 7946 0958`),
+//     2 to 6 groups counting a bracket as a break, each of 2 to 8 digits except a
+//     leading NANP `1`, and at least one of: a bracketed area code, a leading 0
+//     trunk prefix, dots, three or more hyphen groups, exactly `ddd-dddd`, the
+//     spaced NANP shapes `ddd ddd dddd` / `1 ddd ddd dddd`, or the mixed
+//     `ddd ddd-dddd` / `1 ddd ddd-dddd`.
+//   - Context: a run right after an id label (order, invoice, ticket, ref, case,
+//     account, sku, serial, tracking, transaction, confirmation, receipt, booking,
+//     batch, lot, part, model, build, version, issue, job, run, id, with an
+//     optional `no.`/`number`/`#` and `:`/`=`, and read inside a snake_case key
+//     like `user_id`) is that id, not a phone.
+// What it deliberately leaves alone: a bare digit run with no `+` and no
+// separator (a long id, a timestamp, a 10-digit number written without spaces),
+// version strings, ports, hex, UUIDs, money with spaced thousands, and number
+// lists like `8080 8081`. The price is that an unseparated national number
+// (`4155552671`) and a spaced number with no trunk 0 outside the NANP shape
+// (`6123 4567`) are missed, so a connector also redacts phone-typed fields by
+// name. The other way, a dotted figure of three or more groups (`12.345.678`)
+// reads as a number and is redacted: a 9-digit dotted number can be a phone. So are a
+// ZIP+4 with a leading 0 (`02134-5678`) and a Japanese postal code (`100-0001`). A
+// number one space away from another digit group (`415-555-0123 650-555-0199`,
+// `CA 94105 415-555-0123`) is read as one run that is no number, and is missed;
+// re-judging such runs piece by piece would start redacting IBAN and card groups.
+const PHONE_CANDIDATE =
+  /(?<![\w+#$@%])(?<!\d[.:/,-])(?<![A-Za-z][./-])(\+?)((?:(?<=\+)\d{1,3}[ -]\d{1,4}\/|(?<!\+)\(?0\d{1,4}\/)?\(?\d[\d()]*(?:(?: ?- ?| {1,2}|\.)\(?\d[\d()]*)*)((?:[ ]?(?:ext\.?|extension|x)[ ]?\d{1,6}))?(?![\d_]|[.:/,-]\d)/gi
+
+// Separators the rule reads the same as an ASCII space or hyphen. A no-break
+// space is what an HTML `&nbsp;` decodes to, and some locales group a number with
+// a figure, thin or narrow no-break space or a typographic hyphen or dash. Each is
+// one UTF-16 unit, so the normalised text keeps every offset of the original.
+const PHONE_SPACE_LIKE = /[\u00A0\u2007\u2009\u202F]/g
+const PHONE_HYPHEN_LIKE = /[\u2010-\u2013\u2212]/g
+
+// A wide separator: a spaced hyphen or two spaces. A run that reads as no number
+// as a whole is judged again piece by piece at these, so two numbers joined by
+// ` - ` are both caught.
+const PHONE_WIDE_SEPARATOR = / - | -|- | {2}/g
+
+const PHONE_ID_LABEL =
+  /(?<![A-Za-z])(?:order|invoice|inv|po|ticket|ref|reference|case|account|acct|id|sku|serial|tracking|transaction|txn|confirmation|receipt|booking|reservation|batch|lot|part|model|build|version|ver|issue|job|run)\b\.?\s*(?:no\.?|nr\.?|num(?:ber)?\.?|#|id)?\s*[:#=]?\s*$/i
+
+function isDateShape(groups: string[]): boolean {
+  if (groups.length !== 3) return false
+  const lens = groups.map((g) => g.length).join('-')
+  const year = /^(?:19|20)\d\d$/
+  return (lens === '4-2-2' && year.test(groups[0]!)) || (lens === '2-2-4' && year.test(groups[2]!))
+}
+
+function looksLikePhone(plus: boolean, body: string, before: string): boolean {
+  // Brackets: at most one pair, in order, 1 to 5 digits inside, not ending the run.
+  const open = body.split('(').length - 1
+  const close = body.split(')').length - 1
+  if (open !== close || open > 1) return false
+  if (open === 1) {
+    if (!/^[^()]*\(\d{1,5}\)[^()]*$/.test(body) || body.endsWith(')')) return false
+  }
+
+  const digits = body.replace(/\D/g, '')
+  const groups = body.split(/[ ./-]/)
+  const parts = body.split(/[ .()/-]/).filter((p) => p.length > 0)
+
+  // A slash only closes an area code: `030/1234567` (0-led, national) or
+  // `+49 30/1234567` (after the country code and area code). One slash, no dots
+  // or brackets, so a date or a path never reads as a number.
+  if (body.includes('/')) {
+    if (body.split('/').length !== 2 || /[.()]/.test(body)) return false
+    const head = body.slice(0, body.indexOf('/'))
+    if (plus ? !/^\d{1,3}[ -]\d{1,4}$/.test(head) : !/^0\d{1,4}$/.test(head)) return false
+  }
+
+  if (body.includes('.')) {
+    if (/[ ()/-]/.test(body)) return false
+    if (groups.length < 3 || groups.some((g, i) => g.length < 2 && !(plus && i === 0))) return false
+    if (groups.length === 4 && groups.every((g) => g.length <= 3 && Number(g) <= 255)) return false
+  }
+  if (isDateShape(groups.map((g) => g.replace(/\D/g, '')))) return false
+  if (PHONE_ID_LABEL.test(before)) return false
+
+  if (plus) {
+    if (digits[0] === '0' || digits.length < 7 || digits.length > 15) return false
+    return groups.slice(2).every((g) => g.replace(/\D/g, '').length >= 2)
+  }
+
+  const exitCode = /^00\d{1,3}$/.test(parts[0] ?? '')
+  if (digits.length < (exitCode ? 9 : 7) || digits.length > (exitCode ? 15 : 11)) return false
+  if (parts.length < 2 || parts.length > 6) return false
+  if (parts.some((p, i) => p.length > 8 || (p.length < 2 && !(i === 0 && p === '1')))) return false
+
+  const lens = parts.map((p) => p.length).join('-')
+  const hyphenGroups = body.split('-').length
+  return (
+    open === 1 ||
+    digits.startsWith('0') ||
+    body.includes('.') ||
+    hyphenGroups >= 3 ||
+    /^\d{3}-\d{4}$/.test(body) ||
+    /^(?:1 )?\d{3} \d{3}-\d{4}$/.test(body) ||
+    (/^[\d ]+$/.test(body) && (lens === '3-3-4' || (lens === '1-3-3-4' && parts[0] === '1')))
+  )
+}
+
+// One form for every separator the candidate rule accepts: a spaced hyphen reads
+// as a hyphen, two spaces as one.
+function canonicalPhoneBody(body: string): string {
+  return body.replace(/ ?- ?/g, '-').replace(/ {2}/g, ' ')
+}
+
+/** A string with the phone numbers the rule above recognises replaced by `[phone]`. */
+export function redactPhoneNumbers(text: string): string {
+  const norm = text.replace(PHONE_SPACE_LIKE, ' ').replace(PHONE_HYPHEN_LIKE, '-')
+  let out = ''
+  let last = 0
+  for (const m of norm.matchAll(PHONE_CANDIDATE)) {
+    const offset = m.index ?? 0
+    const replacement = judgePhoneCandidate(text, norm, m, offset)
+    if (replacement === null) continue
+    out += text.slice(last, offset) + replacement
+    last = offset + m[0].length
+  }
+  return out + text.slice(last)
+}
+
+// The replacement for one candidate, or null to leave it as written. `norm` is
+// `text` with its separators normalised, at the same offsets.
+function judgePhoneCandidate(
+  text: string,
+  norm: string,
+  m: RegExpMatchArray,
+  offset: number,
+): string | null {
+  const plus = m[1] ?? ''
+  let body = m[2] ?? ''
+  const ext = m[3]
+  // A bracket that wraps the number rather than its area code, as in
+  // `Bob (415-555-0123)` or `(call +1 415 555 0123)`, belongs to the prose.
+  let lead = ''
+  let trail = ''
+  const count = (c: string): number => body.split(c).length - 1
+  const wrapped = body.startsWith('(') && body.indexOf(')') === body.length - 1
+  if (!plus && body.startsWith('(') && (count('(') > count(')') || wrapped)) {
+    lead = '('
+    body = body.slice(1)
+  }
+  if (body.endsWith(')') && count(')') > count('(')) {
+    if (ext) return null
+    trail = ')'
+    body = body.slice(0, -1)
+  }
+  const before = norm.slice(Math.max(0, offset - 40), offset) + lead
+  if (looksLikePhone(plus === '+', canonicalPhoneBody(body), before)) {
+    return `${lead}[phone]${trail}`
+  }
+  if (ext) return null
+
+  // Two numbers joined by a wide separator read as no number together; judge
+  // each piece on its own, keeping the text between them as written.
+  const bodyStart = offset + plus.length + lead.length
+  const pieces: Array<[number, number]> = []
+  let from = 0
+  for (const sep of body.matchAll(PHONE_WIDE_SEPARATOR)) {
+    const at = sep.index ?? 0
+    pieces.push([from, at])
+    from = at + sep[0].length
+  }
+  pieces.push([from, body.length])
+  if (pieces.length < 2) return null
+  let result = lead
+  let any = false
+  pieces.forEach(([ps, pe], i) => {
+    const piece = body.slice(ps, pe)
+    const pieceBefore = i === 0 ? before : norm.slice(Math.max(0, bodyStart + ps - 40), bodyStart + ps)
+    const piecePlus = i === 0 && plus === '+'
+    if (i > 0) result += text.slice(bodyStart + pieces[i - 1]![1], bodyStart + ps)
+    if (piece.length > 0 && looksLikePhone(piecePlus, canonicalPhoneBody(piece), pieceBefore)) {
+      result += '[phone]'
+      any = true
+    } else {
+      result += (i === 0 ? plus : '') + text.slice(bodyStart + ps, bodyStart + pe)
+    }
+  })
+  return any ? result + trail : null
 }

@@ -60,6 +60,10 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 
 Nothing else reads `graph.json` per Rule 6.
 
+## The agent-session file (ADR-287)
+
+The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent-sessions.md) §6). `saveGraphToDisk` splits it off (`splitAgentSessionLayer`) and writes it to its own file beside the snapshot, `<snapshot>.agent-sessions.json` (`graph.agent-sessions.json` for the default project), atomically and with owner-only permissions. A graph that never held the layer leaves an existing file alone, so a fresh extract or a CLI run does not wipe it. `loadGraphFromDisk` reads it back only when the caller passes `agentSessions: true`, which the daemon does only with recording on; it takes back only AgentSessionNodes and their TOUCHED edges, and an edge whose file is no longer in the graph is dropped. Like `env-hash.key`, it is not a sidecar and nothing syncs it. A `graph.json` written before the split has its session nodes dropped on load and is saved back without them. Not a shape change; `SCHEMA_VERSION` is unchanged.
+
 ## Append-only ndjson sidecars
 
 - `errors.ndjson`: ErrorEvents.

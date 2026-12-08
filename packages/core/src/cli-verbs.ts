@@ -14,6 +14,7 @@ import {
 } from './orchestrator.js'
 import { listProjects, normalizeProjectPath } from './registry.js'
 import { saveGraphToDisk, SCHEMA_VERSION, type PersistedGraph } from './persist.js'
+import { withoutAgentSessions } from './sessions/snapshot.js'
 import {
   HttpError,
   pushSnapshotToRemote,
@@ -124,7 +125,11 @@ function snapshotForGraph(persisted: ExtractAndPersistResult): PersistedGraph {
     // aligned with the current snapshot shape across schema migrations.
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
-    graph: persisted.graph.export(),
+    // The agent-session layer is local only (agent-sessions.md §6): strip its
+    // nodes and TOUCHED edges from every push payload, so a session the recorder
+    // wrote never reaches a remote (or hosted) daemon. The on-disk snapshot is
+    // saved separately above and keeps them.
+    graph: withoutAgentSessions(persisted.graph.export()),
   }
 }
 

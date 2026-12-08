@@ -8,7 +8,7 @@ import { makeGraph } from '../src/graph.js'
 import { NodeType } from '@neat.is/types'
 import { clearIgnoreCache } from '../src/extract/gitignore.js'
 import { BuildContextError, copyBuildContext } from '../src/sandbox/context.js'
-import { imageRunsAsRoot, labelStages, removeBuild, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
+import { imageRunsAsRoot, labelStages, labelStagesIfSafe, removeBuild, STAGES_NOT_LABELLED, UNPRIVILEGED_USER, type Exec, type ExecResult } from '../src/sandbox/docker.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 
@@ -303,6 +303,49 @@ describe('what a build is marked with, and how it is found again', () => {
       expect(seen[0]!.dockerfile.split('\n')[1]).toBe(`LABEL ${label}`)
       expect(seen[0]!.args[seen[0]!.args.indexOf('--tag') + 1]).toBe(`neat-sandbox-${label.split('=')[1]}`)
     }
+  })
+
+  // #1890, #1891: a Dockerfile the reader can't follow for certain is built as written.
+  it('leaves a Dockerfile it cannot parse safely exactly as written', () => {
+    const unsafe: Record<string, string> = {
+      'two here-documents on one line': 'FROM alpine\nCOPY <<A <<B /d/\na\nA\nFROM b\nB\nRUN true\n',
+      'a here-string': 'FROM alpine\nRUN cat <<<word\nFROM busybox\n',
+      'a shift in arithmetic': 'FROM alpine\nRUN echo $((1<<4))\nFROM busybox\n',
+      'an escape directive': '# escape=`\nFROM mcr.microsoft.com/windows/servercore:ltsc2022\nRUN echo a `\n  b\n',
+      'a continuation into a blank line': 'FROM alpine\nRUN echo a \\\n\n  b\nFROM busybox\n',
+      'a continuation into a comment': 'FROM alpine\nRUN echo a \\\n# note\n  b\n',
+      'a continuation at the end of the file': 'FROM alpine\nRUN echo a \\',
+    }
+    for (const [shape, dockerfile] of Object.entries(unsafe)) {
+      expect(labelStagesIfSafe(dockerfile, 'abc'), shape).toEqual({ dockerfile, labelled: false })
+    }
+    const plain = 'FROM node:20-slim AS build\nRUN npm ci \\\n  --omit=dev\nFROM node:20-slim\nCOPY --from=build /a /a\n'
+    expect(labelStagesIfSafe(plain, 'abc')).toEqual({ dockerfile: labelStages(plain, 'abc'), labelled: true })
+    expect(labelStagesIfSafe(plain, 'abc').dockerfile.match(/LABEL neat-sandbox=abc/g)).toHaveLength(2)
+  })
+
+  it('builds an unsafe repo Dockerfile as written and says the stages are not labelled', async () => {
+    const source = 'FROM node:20-slim\nCOPY <<A <<B /d/\na\nA\nFROM b\nB\nCMD ["node", "server.js"]\n'
+    await write('Dockerfile', source)
+    const headGraph = makeGraph()
+    headGraph.addNode('route:svc:GET /', { id: 'route:svc:GET /', type: NodeType.RouteNode, name: '/', service: 'svc', method: 'GET', pathTemplate: '/' } as never)
+    const ctx: GateContext = { baseDir: dir, headDir: dir, baseGraph: makeGraph(), headGraph, changedPaths: [] }
+    const built: string[] = []
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') {
+        built.push(await fs.readFile(args[args.indexOf('--file') + 1]!, 'utf8'))
+        expect(args).toContain('--label')
+      }
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && !args.includes('--detach') && args.includes('--network') && args[args.indexOf('--network') + 1] !== 'none') {
+        return ok({ stdout: JSON.stringify((JSON.parse(args[args.length - 1]!) as unknown[]).map(() => 200)) + '\n' })
+      }
+      return ok()
+    }
+    const out = await sandboxRoutesProvider({ exec }).run(ctx)
+    expect(built).toEqual([source])
+    expect(out.status).toBe('pass')
+    expect(out.detail).toContain(STAGES_NOT_LABELLED)
   })
 
   it('removes the tagged image and then everything else that carries the label', async () => {
