@@ -48,7 +48,7 @@
 // forces nudge-only. Debug-loud is independent, via NEAT_SEARCH_DEBUG_LOUD or
 // ~/.neat/hooks/debug-loud.
 //
-//   DEBUG MODE (#878, `neat debug on`) — while ~/.neat/debug/enabled exists (or
+//   DEBUG MODE (#878, `neat debug on`): while ~/.neat/debug/enabled exists (or
 //     NEAT_DEBUG_MODE=1; =0 forces off), each search, ops probe and NEAT query
 //     the hook sees is appended as one JSON line to ~/.neat/debug/events.ndjson:
 //     the kind, whether the graph had been consulted yet, and what the hook did.
@@ -166,7 +166,7 @@ function recordDebug(sessionId, tool, kind, consulted, action) {
     const row = { ts: new Date().toISOString(), source: 'hook', session: sessionId || 'nosession', tool, kind, consulted, action }
     fs.appendFileSync(path.join(dir, 'events.ndjson'), JSON.stringify(row) + '\n')
   } catch {
-    // best-effort — a missing row never changes what the hook does
+    // best-effort: a missing row never changes what the hook does
   }
 }
 
