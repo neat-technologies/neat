@@ -234,9 +234,14 @@ export function scanCoverage(): ScanCoverage | undefined {
   }
 }
 
-/** A one-line human note for incomplete coverage, or null when coverage is complete or unknown. */
+/**
+ * A one-line human note for incomplete coverage and any coverage notes, or null when
+ * coverage is complete with no notes, or unknown.
+ */
 export function coverageNote(coverage: ScanCoverage | undefined): string | null {
-  if (!coverage || coverage.complete) return null
+  if (!coverage) return null
+  const notes = coverage.notes ?? []
+  if (coverage.complete) return notes.length > 0 ? notes.join('; ') : null
   const parts: string[] = []
   if (coverage.skippedFiles?.length) {
     parts.push(`${coverage.skippedFiles.length} file(s) skipped after crashing a parser (${coverage.skippedFiles.map((f) => f.path).join(', ')})`)
@@ -244,5 +249,5 @@ export function coverageNote(coverage: ScanCoverage | undefined): string | null 
   if (coverage.budget) {
     parts.push(`the ${Math.round(coverage.budget.limitMs / 1000)}s budget ran out${coverage.budget.stoppedInPhase ? ` in ${coverage.budget.stoppedInPhase}` : ''}`)
   }
-  return `coverage incomplete: ${parts.join('; ')}`
+  return [`coverage incomplete: ${parts.join('; ')}`, ...notes].join('; ')
 }

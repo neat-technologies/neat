@@ -117,7 +117,9 @@ if (verdict) {
   lines.push(`NEAT GATE DID NOT PASS. Do not ${verb} this change.`)
   lines.push('')
   lines.push(`\`neat gate\` checked this change against ${run.baseSha ? String(run.baseSha).slice(0, 7) : 'its base'}, and these conditions are not passing:`)
-  for (const c of failing) lines.push(`  - ${c.name}: ${c.status === 'unknown' ? 'not run' : c.status}. ${c.detail}`)
+  // The wire name stays `security`; the note says what it measures (ADR-291).
+  const label = (name) => (name === 'security' ? 'security (dependency advisories only)' : name)
+  for (const c of failing) lines.push(`  - ${label(c.name)}: ${c.status === 'unknown' ? 'not run' : c.status}. ${c.detail}`)
 } else {
   const why = (r.error ? r.error.message : (r.stderr || '').split('\n').find((l) => l.trim())) || 'no verdict came back'
   lines.push(`NEAT GATE COULD NOT RUN, so this change has not passed. Do not ${verb} it.`)

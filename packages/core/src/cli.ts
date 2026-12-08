@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
@@ -76,7 +77,7 @@ import { runMonitor } from './monitor.js'
 import { runDebugCommand, type DebugDaemonTarget } from './debug-cli.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
-import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
+import { DivergenceTypeSchema, Provenance, type DivergenceType, type GateRunRecord, type GraphEdge } from '@neat.is/types'
 import {
   createHttpClient,
   exitCodeForError,
@@ -1092,7 +1093,7 @@ export async function main(): Promise<void> {
   if (cmd0 === 'gate') {
     // Under the scan guard (scan-supervisor.ts): a worker process that survives a
     // native parser crash by skipping the file, inside a time budget.
-    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun }))
+    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun, observed: fetchObservedEdges }))
     if (code !== 0) process.exit(code)
     return
   }
@@ -2104,6 +2105,38 @@ async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: b
   } catch {
     return { stored: false, reason: 'the daemon could not be reached' }
   }
+}
+
+// The OBSERVED edges the daemon this directory resolves to holds into the given nodes
+// (ADR-291 ruling 3): one GET /graph/edges/:id per node, at most 40 nodes, each bounded.
+// Best-effort: a node the daemon doesn't have, or a daemon that doesn't answer, adds
+// nothing.
+async function fetchObservedEdges(nodeIds: string[], cwd: string): Promise<ObservedEdgeEvidence[]> {
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({ cwd })
+  } catch {
+    return []
+  }
+  const project = target.daemonProject
+  const root = `${target.endpoint.replace(/\/$/, '')}${project ? `/projects/${encodeURIComponent(project)}` : ''}`
+  const headers = target.authToken ? { authorization: `Bearer ${target.authToken}` } : undefined
+  const seen = new Map<string, ObservedEdgeEvidence>()
+  await Promise.all(
+    nodeIds.slice(0, 40).map(async (node) => {
+      try {
+        const res = await fetch(`${root}/graph/edges/${encodeURIComponent(node)}`, { headers, signal: AbortSignal.timeout(3000) })
+        if (!res.ok) return
+        const body = (await res.json()) as { inbound?: GraphEdge[]; outbound?: GraphEdge[] }
+        for (const e of [...(body.inbound ?? []), ...(body.outbound ?? [])]) {
+          if (e.provenance === Provenance.OBSERVED && typeof e.id === 'string' && !seen.has(e.id)) seen.set(e.id, { id: e.id, node })
+        }
+      } catch {
+        // Unreachable or slow: no runtime evidence for this node.
+      }
+    }),
+  )
+  return [...seen.values()]
 }
 
 export async function resolveDaemonUrl(project?: string, profile?: string): Promise<string> {
