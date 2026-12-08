@@ -109,9 +109,15 @@ function selectedFamilies(raw: string | undefined): readonly Family[] {
  * a comma-list exposes exactly the named families); every tool outside the
  * selected families is hidden.
  */
-export function hiddenTools(env: Env = process.env): ReadonlySet<MCPToolName> {
+export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
+  // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
+  // the extend tools, which write the project's files, are off unless named.
+  const families =
+    opts.remote && !env.NEAT_MCP_TOOLS?.trim()
+      ? DEFAULT_FAMILIES.filter((f) => f !== 'extend')
+      : selectedFamilies(env.NEAT_MCP_TOOLS)
   const shown = new Set<MCPToolName>()
-  for (const family of selectedFamilies(env.NEAT_MCP_TOOLS)) {
+  for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
   }
   const hidden = new Set<MCPToolName>()
