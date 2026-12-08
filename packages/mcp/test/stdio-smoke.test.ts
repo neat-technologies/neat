@@ -87,12 +87,12 @@ describe('MCP server stdio smoke', () => {
     const { tools } = await client.listTools()
     const names = tools.map((t) => t.name).sort()
     expect(names).toEqual([...MCP_TOOL_NAMES].sort())
-    // 38 with every family exposed: the 28 original tools, the #1694 reads (six ops
-    // tools + policy_read), security_fix_plan (#1716), gate_verdict (ADR-282) and
-    // check_conditions (ADR-281 target 4).
-    // The default surface is smaller because ops is opt-in; this server runs with
-    // NEAT_MCP_TOOLS=all to assert the full manifest.
-    expect(names).toHaveLength(38)
+    // 40 with every family exposed: the 28 original tools, the #1694 reads (six ops
+    // tools + policy_read), security_fix_plan (#1716), gate_verdict (ADR-282),
+    // check_conditions (ADR-281 target 4), and the two opt-in session tools
+    // (ADR-287). The default surface is smaller because ops and sessions are
+    // opt-in; this server runs with NEAT_MCP_TOOLS=all to assert the full manifest.
+    expect(names).toHaveLength(40)
   })
 
   it('drives a read wrapper to the core and surfaces the unreachable core as isError', async () => {
