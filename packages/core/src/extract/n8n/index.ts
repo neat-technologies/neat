@@ -14,7 +14,7 @@ import {
 import type { NeatGraph } from '../../graph.js'
 import type { DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
-import { ensureFileNode } from '../calls/shared.js'
+import { ensureFileNode, extractionSource } from '../calls/shared.js'
 import { declared } from '../declare.js'
 import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
 import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
@@ -54,9 +54,6 @@ export async function addN8nWorkflows(
   graph: NeatGraph,
   services: DiscoveredService[],
   scanPath: string,
-  // The pass's source (a repo), when it names one. Stale workflow edges are withdrawn
-  // only when this source is their only declarer (ADR-233, #1729).
-  source?: string,
 ): Promise<N8nPhaseResult> {
   let nodesAdded = 0
   let edgesAdded = 0
@@ -200,7 +197,9 @@ export async function addN8nWorkflows(
     }
   }
 
-  reconcileWorkflowKeys(graph, minted, source)
+  // The pass's source (a repo), when it names one: stale workflow edges are withdrawn
+  // only when it is their only declarer (ADR-233, #1729).
+  reconcileWorkflowKeys(graph, minted, extractionSource())
   return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
 }
 

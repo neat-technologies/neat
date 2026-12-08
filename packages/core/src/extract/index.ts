@@ -265,7 +265,7 @@ async function runCountedExtractionPass(
   // when the cross-service matcher runs.
   const n8nPhase = securityOnly
     ? { ...SKIPPED, workflows: 0, rootOwned: false }
-    : await addN8nWorkflows(graph, services, scanPath, opts.source)
+    : await addN8nWorkflows(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
   const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
