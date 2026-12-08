@@ -20,7 +20,7 @@ A normalized OSV record:
   id, aliases[], summary, details,
   severity: { cvss?: string, score?: number, label: 'critical'|'high'|'moderate'|'low'|'unknown' },
   cwe[], published, modified,
-  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[] }],
+  affected: [{ ecosystem, name, ranges[], versions?: string[], symbols?: string[], importPaths?: string[], goos?: string[] }],
   fixRefs[],
   fixCommits?: string[],   // GitHub commit URLs from any reference
   fixDiff?: { from, to, changed: [{ symbol, file, kind, namedInAdvisory, inFixCommit? }], fixScope?: 'fix-commit' | 'release', fixCommits?: string[], preconditions?: { hunks: OptionGuard[][], defaults } }
@@ -29,6 +29,8 @@ A normalized OSV record:
 
 - **Alias folding.** Records that alias each other (a GHSA and a PYSEC for the same issue) fold into one entry. The canonical id is the GHSA id when one exists, and the rest go to `aliases`. A surface never shows the same vulnerability twice.
 - `affected[].symbols` carries curated symbols where the source publishes them (vuln.go.dev's `ecosystem_specific.imports[].symbols` for Go).
+- `affected[].importPaths` carries every `imports[].path` an entry names, with symbols or without. For the Go stdlib, these are the packages a service must import for the advisory to concern it (dependency-inventory.md §5).
+- `affected[].goos` carries the operating systems an entry is limited to: the union of `imports[].goos`, present only when every import the entry names has a list. Absent means every OS (security-card.md §2e).
 - `fixDiff` is NEAT's own derived data (§4).
 
 On main, `severity` carries no `score`, `published` is optional, each `affected` entry may also carry `importPaths`, and each changed symbol carries a `status` (`modified` | `new` | `removed`) (packages/core/src/advisories/normalize.ts:25, packages/core/src/advisories/fixdiff.ts:24).
