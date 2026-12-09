@@ -46,6 +46,37 @@ On server spans it also drops who sent the request: the end user's address (`htt
 
 Neither strip touches the path. A route that puts personal data in the path itself, such as `/users/someone@example.com`, still exports it; on server spans prefer a templated `http.route`. Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
 
+## Adding your own redaction
+
+The built-in strips don't know an app's own secrets, such as a capability token in a route path or a job payload in a Redis command. Add a span processor for those with `addSpanProcessorFirst`, which puts it ahead of the exporter. Order matters: the batch exporter can serialise a span inside its own `onEnd`, so a processor added after it with `addSpanProcessor` would miss anything set after the span started, including recorded exceptions.
+
+```js
+import { addSpanProcessorFirst } from '@neat.is/otel-node'
+
+const scrub = (span) => {
+  /* change or delete span.attributes and span.events here */
+}
+if (!addSpanProcessorFirst({ onStart: scrub, onEnd: scrub, forceFlush: async () => {}, shutdown: async () => {} })) {
+  // Tracing isn't running, or the processor couldn't go first. Fail closed if that matters.
+}
+```
+
+## Loading through your own preload file
+
+`NODE_OPTIONS` can load an app's own file instead of `@neat.is/otel-node/register`, as long as that file imports the register entry first. This is the supported way to add a guard, your own redaction or a kill switch of your own:
+
+```js
+// otel-preload.mjs, loaded with NODE_OPTIONS="--import ./otel-preload.mjs"
+try {
+  await import('@neat.is/otel-node/register')
+} catch (err) {
+  console.warn('[app] NEAT preload not loaded: ' + (err?.message ?? err))
+}
+// then attach redaction with addSpanProcessorFirst
+```
+
+`neat init` never overwrites an existing `.env.neat`, so a `NODE_OPTIONS` line pointing at your own file stays as you wrote it.
+
 ## Sampling
 
 The preload doesn't set a sampler, so the SDK reads the standard variables. By default every trace is kept. To keep a fraction of new traces while honouring an incoming caller's decision:

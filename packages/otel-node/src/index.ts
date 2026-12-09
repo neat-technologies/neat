@@ -3,7 +3,7 @@
 // `node --import @neat.is/otel-node/register` (ESM); NEAT's OBSERVED spans then
 // carry `code.file.path` / `code.line.number` / `code.function.name` and fuse to
 // the static symbol graph — with no edit to the app's source.
-export { wire, warnInactive, addSpanProcessor, tracingDisabled } from './wire.js'
+export { wire, warnInactive, addSpanProcessor, addSpanProcessorFirst, tracingDisabled } from './wire.js'
 export { flushOnExit, DEFAULT_EXIT_FLUSH_MS } from './exit.js'
 export { applyNeatEnv, endpointFromDaemonRecord, loadExtraInstrumentations } from './env.js'
 export type { WireDeps } from './wire.js'

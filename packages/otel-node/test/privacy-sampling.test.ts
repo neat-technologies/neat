@@ -13,7 +13,7 @@ import {
   stripClientAttributes,
   stripClientEnabled,
 } from '../src/privacy.js'
-import { tracingDisabled } from '../src/wire.js'
+import { tracingDisabled, addSpanProcessor, addSpanProcessorFirst } from '../src/wire.js'
 
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
@@ -121,6 +121,52 @@ describe('NeatQueryStripSpanProcessor with an in-memory exporter', () => {
     // Copy the attributes so a later mutation of the live span can't pass this.
     const snapshot = JSON.parse(JSON.stringify(out!.attributes))
     expect(snapshot).toEqual({ 'url.full': 'http://h/p' })
+  })
+
+  // An exporter that copies each span's attributes when it exports, as the
+  // OTLP exporter does when it serialises. A later mutation can't reach the copy.
+  function copyingExporter(seen: Array<Record<string, unknown>>) {
+    return {
+      export(spans: Array<{ attributes: Record<string, unknown> }>, cb: (r: { code: number }) => void) {
+        for (const sp of spans) seen.push(JSON.parse(JSON.stringify(sp.attributes)))
+        cb({ code: 0 })
+      },
+      shutdown: async () => {},
+    }
+  }
+
+  // A batch processor serialises the span that fills a batch inside its own
+  // onEnd; a Simple processor stands in for that worst case.
+  async function exportLateAttribute(add: typeof addSpanProcessorFirst) {
+    const seen: Array<Record<string, unknown>> = []
+    const provider = new tracing.BasicTracerProvider({
+      spanProcessors: [new tracing.SimpleSpanProcessor(copyingExporter(seen) as never)],
+    } as never)
+    const placed = add(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })
+    const span = provider.getTracer('t').startSpan('GET', { kind: 1 })
+    span.setAttribute('http.target', '/p?email=late@example.com')
+    span.setAttribute('http.client_ip', '203.0.113.7')
+    span.end()
+    await provider.forceFlush()
+    return { placed, exported: seen[0] }
+  }
+
+  it('catches an attribute set after start when it runs ahead of the exporter', async () => {
+    const { placed, exported } = await exportLateAttribute(addSpanProcessorFirst)
+    expect(placed).toBe(true)
+    expect(exported).toEqual({ 'http.target': '/p' })
+  })
+
+  it('misses that attribute when appended after the exporter (why the order matters)', async () => {
+    const { exported } = await exportLateAttribute(addSpanProcessor)
+    expect(exported).toMatchObject({ 'http.target': '/p?email=late@example.com' })
+  })
+
+  it('reports false when the provider keeps no processor list', () => {
+    const added: unknown[] = []
+    const host = { addSpanProcessor: (p: unknown) => added.push(p) }
+    expect(addSpanProcessorFirst({}, { getTracerProvider: () => host })).toBe(false)
+    expect(added).toHaveLength(1)
   })
 })
 

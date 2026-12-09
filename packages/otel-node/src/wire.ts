@@ -53,12 +53,41 @@ export function addSpanProcessor(processor: unknown, api: { getTracerProvider: (
   return true
 }
 
+// Like addSpanProcessor, but the processor runs before the exporter, so it can
+// change or remove attributes and events set at any point in a span's life
+// before they are serialised. Use this for an app's own redaction. Returns
+// false when no started provider is found, or when the processor couldn't be
+// placed first (it is still added; it then only sees a span's start reliably).
+export function addSpanProcessorFirst(processor: unknown, api: { getTracerProvider: () => unknown } = trace): boolean {
+  const host = resolveProvider(api)
+  if (!host) return false
+  return placeFirst(host, processor)
+}
+
 // The off switch: NEAT_OTEL_DISABLED=1 (or OTEL_SDK_DISABLED=true, the
 // standard OpenTelemetry one) leaves the preload in NODE_OPTIONS but starts
 // nothing: no SDK, no exporter, no module hooks.
 export function tracingDisabled(env: Record<string, string | undefined> = process.env): boolean {
   const on = (v: string | undefined) => ['1', 'true', 'yes', 'on'].includes((v ?? '').trim().toLowerCase())
   return on(env.NEAT_OTEL_DISABLED) || on(env.OTEL_SDK_DISABLED)
+}
+
+// Adds a processor and moves it to the front of the provider's list, so it runs
+// before the exporter's batch processor. The batch processor can serialise a
+// span inside its own onEnd (when that span fills a batch), so a strip that runs
+// after it would miss attributes and events set during the span's life. The
+// provider's MultiSpanProcessor iterates this same array, so reordering it in
+// place takes effect. Returns whether the processor ended up first.
+function placeFirst(host: ProcessorHost, processor: unknown): boolean {
+  host.addSpanProcessor(processor)
+  const list = host._registeredSpanProcessors
+  if (!Array.isArray(list)) return false
+  const i = list.indexOf(processor)
+  if (i > 0) {
+    list.splice(i, 1)
+    list.unshift(processor)
+  }
+  return list[0] === processor
 }
 
 export function wire(deps: WireDeps): void {
@@ -102,11 +131,15 @@ export function wire(deps: WireDeps): void {
   }
   // Query strings off HTTP spans, and the end user's address and user agent off
   // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
-  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It works in onStart, so its place in the
-  // processor list is moot.
+  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It strips in onStart and again in onEnd,
+  // and goes first in the processor list so its onEnd runs before the exporter's.
   const query = stripQueryEnabled()
   const client = stripClientEnabled()
-  if (query || client) delegate.addSpanProcessor(new NeatQueryStripSpanProcessor({ query, client }))
+  if (query || client) {
+    if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client }))) {
+      console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
+    }
+  }
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors
