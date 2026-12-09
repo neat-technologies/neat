@@ -52,6 +52,12 @@ export function applyNeatEnv(env: Env = process.env, cwd: string = process.cwd()
       env.OTEL_EXPORTER_OTLP_HEADERS = 'Authorization=Bearer%20' + encodeURIComponent(env.NEAT_OTEL_TOKEN)
     }
     if (!env.OTEL_EXPORTER_OTLP_PROTOCOL) env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json'
+    // NEAT reads traces only. Left unset, sdk-node builds an OTLP logs exporter
+    // (and says so at start) that posts to the generic endpoint or localhost,
+    // never to the traces endpoint set below (#1993). An app that wants its own
+    // logs or metrics pipeline sets these itself.
+    if (!env.OTEL_LOGS_EXPORTER) env.OTEL_LOGS_EXPORTER = 'none'
+    if (!env.OTEL_METRICS_EXPORTER) env.OTEL_METRICS_EXPORTER = 'none'
     if (env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || env.OTEL_EXPORTER_OTLP_ENDPOINT) return
     const resolved =
       endpointFromDaemonRecord(cwd, env.NEAT_PROJECT) ??
