@@ -14,6 +14,7 @@ import type { Context } from '@opentelemetry/api'
 
 type Attrs = Record<string, unknown>
 interface MutableSpan {
+  kind?: number
   attributes?: Attrs
 }
 
@@ -22,10 +23,50 @@ interface MutableSpan {
 const URL_KEYS = ['url.full', 'http.url', 'http.target'] as const
 const QUERY_KEY = 'url.query'
 
-// Off only when explicitly switched off; unset means on.
-export function stripQueryEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  const v = (env.NEAT_OTEL_STRIP_QUERY ?? '').trim().toLowerCase()
+// Who sent an incoming request: the end user's address (forwarded or socket)
+// and their browser's user agent. NEAT's ingest reads none of them, and an IP
+// address is personal data, so they come off SERVER spans. A CLIENT span's peer
+// address is the service being called, which peer resolution may use, so those
+// stay.
+const CLIENT_KEYS = [
+  'http.client_ip',
+  'client.address',
+  'net.peer.ip',
+  'network.peer.address',
+  'net.sock.peer.addr',
+  'http.user_agent',
+  'user_agent.original',
+] as const
+const SPAN_KIND_SERVER = 1
+
+type Env = Record<string, string | undefined>
+
+function onUnlessOff(value: string | undefined): boolean {
+  const v = (value ?? '').trim().toLowerCase()
   return !(v === '0' || v === 'false' || v === 'off' || v === 'no')
+}
+
+// Off only when explicitly switched off; unset means on.
+export function stripQueryEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_QUERY)
+}
+
+// Off only when explicitly switched off; unset means on.
+export function stripClientEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_CLIENT)
+}
+
+// Mutates the attribute map in place. Returns whether anything changed.
+export function stripClientAttributes(attrs: Attrs | undefined): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  let changed = false
+  for (const key of CLIENT_KEYS) {
+    if (key in attrs) {
+      delete attrs[key]
+      changed = true
+    }
+  }
+  return changed
 }
 
 // Cut at the first `?` (or a `#` before it): `https://h/p?x=1#f` → `https://h/p`.
@@ -56,12 +97,24 @@ export function stripQueryAttributes(attrs: Attrs | undefined): boolean {
   return changed
 }
 
+// Strips query strings from every span and, on SERVER spans, the end user's
+// address and user agent. Each part can be turned off on its own.
 export class NeatQueryStripSpanProcessor {
+  private readonly query: boolean
+  private readonly client: boolean
+  constructor(opts: { query?: boolean; client?: boolean } = {}) {
+    this.query = opts.query ?? true
+    this.client = opts.client ?? true
+  }
+  private strip(span: MutableSpan): void {
+    if (this.query) stripQueryAttributes(span.attributes)
+    if (this.client && span.kind === SPAN_KIND_SERVER) stripClientAttributes(span.attributes)
+  }
   onStart(span: MutableSpan, _ctx?: Context): void {
-    stripQueryAttributes(span.attributes)
+    this.strip(span)
   }
   onEnd(span: MutableSpan): void {
-    stripQueryAttributes(span.attributes)
+    this.strip(span)
   }
   forceFlush(): Promise<void> {
     return Promise.resolve()

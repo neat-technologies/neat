@@ -10,7 +10,10 @@ import {
   stripQuery,
   stripQueryAttributes,
   stripQueryEnabled,
+  stripClientAttributes,
+  stripClientEnabled,
 } from '../src/privacy.js'
+import { tracingDisabled } from '../src/wire.js'
 
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
@@ -54,6 +57,51 @@ describe('stripQuery', () => {
     for (const off of ['0', 'false', 'off', 'no', 'FALSE']) {
       expect(stripQueryEnabled({ NEAT_OTEL_STRIP_QUERY: off })).toBe(false)
     }
+  })
+})
+
+describe('stripClientAttributes', () => {
+  it("drops the end user's address and user agent and keeps the rest", () => {
+    const attrs: Record<string, unknown> = {
+      'http.client_ip': '203.0.113.7',
+      'client.address': '203.0.113.7',
+      'net.peer.ip': '10.0.0.1',
+      'network.peer.address': '10.0.0.1',
+      'http.user_agent': 'Mozilla/5.0',
+      'user_agent.original': 'Mozilla/5.0',
+      'http.route': '/learners/:id',
+      'http.method': 'GET',
+    }
+    expect(stripClientAttributes(attrs)).toBe(true)
+    expect(attrs).toEqual({ 'http.route': '/learners/:id', 'http.method': 'GET' })
+  })
+
+  it('only touches server spans', () => {
+    const client = { kind: 2, attributes: { 'network.peer.address': '10.0.0.9', 'url.full': 'http://h/p?x=1' } }
+    const server = { kind: 1, attributes: { 'network.peer.address': '203.0.113.7', 'http.target': '/p?x=1' } }
+    const p = new NeatQueryStripSpanProcessor()
+    p.onStart(client)
+    p.onStart(server)
+    expect(client.attributes).toEqual({ 'network.peer.address': '10.0.0.9', 'url.full': 'http://h/p' })
+    expect(server.attributes).toEqual({ 'http.target': '/p' })
+  })
+
+  it('is on unless switched off, separately from the query strip', () => {
+    expect(stripClientEnabled({})).toBe(true)
+    expect(stripClientEnabled({ NEAT_OTEL_STRIP_QUERY: '0' })).toBe(true)
+    expect(stripClientEnabled({ NEAT_OTEL_STRIP_CLIENT: '0' })).toBe(false)
+    const span = { kind: 1, attributes: { 'http.client_ip': '203.0.113.7', 'http.target': '/p?x=1' } }
+    new NeatQueryStripSpanProcessor({ query: true, client: false }).onStart(span)
+    expect(span.attributes).toEqual({ 'http.client_ip': '203.0.113.7', 'http.target': '/p' })
+  })
+})
+
+describe('tracingDisabled', () => {
+  it('reads NEAT_OTEL_DISABLED and OTEL_SDK_DISABLED', () => {
+    expect(tracingDisabled({})).toBe(false)
+    expect(tracingDisabled({ NEAT_OTEL_DISABLED: '0' })).toBe(false)
+    expect(tracingDisabled({ NEAT_OTEL_DISABLED: '1' })).toBe(true)
+    expect(tracingDisabled({ OTEL_SDK_DISABLED: 'true' })).toBe(true)
   })
 })
 
@@ -139,6 +187,26 @@ describe('the preload strips query strings from exported HTTP spans', () => {
     expect(attr(fetchSpan!, 'url.full')).toMatch(/\/search$/)
     const servers = spans.filter((s) => s.kind === 2)
     expect(servers.map((s) => attr(s, 'http.target')).sort()).toEqual(['/rest/v1/users', '/search'])
+    // The end user's address and user agent are gone from server spans. (The
+    // client span still records the user agent the caller itself sent.)
+    expect(all).not.toContain('203.0.113.7')
+    for (const s of servers) {
+      for (const k of ['http.client_ip', 'net.peer.ip', 'http.user_agent', 'client.address', 'user_agent.original']) {
+        expect(attr(s, k)).toBeUndefined()
+      }
+    }
+  }, 60000)
+
+  it('keeps the client details when NEAT_OTEL_STRIP_CLIENT=0', async () => {
+    const spans = await exportedSpans('query-app.cjs', { NEAT_OTEL_STRIP_CLIENT: '0' })
+    const all = JSON.stringify(spans)
+    expect(all).toContain('203.0.113.7')
+    expect(all).not.toContain('someone@example.com')
+  }, 60000)
+
+  it('sends nothing, and the app still runs, when NEAT_OTEL_DISABLED=1', async () => {
+    const spans = await exportedSpans('query-app.cjs', { NEAT_OTEL_DISABLED: '1' })
+    expect(spans).toEqual([])
   }, 60000)
 
   it('keeps them when NEAT_OTEL_STRIP_QUERY=0', async () => {

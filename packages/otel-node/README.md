@@ -22,7 +22,15 @@ It also instruments [postgres.js](https://github.com/porsager/postgres) (the `po
 
 Libraries the auto-instrumentations bundle doesn't cover (Prisma, Nest 11) are named in `NEAT_OTEL_INSTRUMENTATIONS` as `<package>#<export>` pairs; the installer adds each package to the app and the preload loads them from the app's own `node_modules`.
 
-If the OTel packages are missing or the SDK fails to start, the app keeps running and logs one `[neat]` warning; instrumentation never crashes the host process.
+If the OTel packages are missing or the SDK fails to start, the app keeps running and logs one `[neat]` warning; instrumentation never crashes the host process. That holds once Node has found this package. If `@neat.is/otel-node` itself isn't installed, Node stops before any code runs, because it can't resolve the `--import`/`--require` target. Only set `NODE_OPTIONS` where the package is in the app's production dependencies.
+
+To turn tracing off without removing the preload from `NODE_OPTIONS`, set either of these. The preload logs one line and starts nothing: no SDK, no exporter, no module hooks.
+
+```bash
+NEAT_OTEL_DISABLED=1
+# or the standard OpenTelemetry switch
+OTEL_SDK_DISABLED=true
+```
 
 ## Query strings are stripped by default
 
@@ -33,6 +41,10 @@ It is on by default because NEAT doesn't need the query. Route fusion reads `htt
 ```bash
 NEAT_OTEL_STRIP_QUERY=0
 ```
+
+On server spans it also drops who sent the request: the end user's address (`http.client_ip`, `client.address`, `net.peer.ip`, `network.peer.address`, `net.sock.peer.addr`) and their user agent (`http.user_agent`, `user_agent.original`). An IP address is personal data and NEAT's ingest reads none of these. Client spans keep their peer address, which is the service being called. To keep them, set `NEAT_OTEL_STRIP_CLIENT=0`.
+
+Neither strip touches the path. A route that puts personal data in the path itself, such as `/users/someone@example.com`, still exports it; on server spans prefer a templated `http.route`. Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
 
 ## Sampling
 

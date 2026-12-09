@@ -11,7 +11,7 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
-import { NeatQueryStripSpanProcessor, stripQueryEnabled } from './privacy.js'
+import { NeatQueryStripSpanProcessor, stripClientEnabled, stripQueryEnabled } from './privacy.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -53,10 +53,23 @@ export function addSpanProcessor(processor: unknown, api: { getTracerProvider: (
   return true
 }
 
+// The off switch: NEAT_OTEL_DISABLED=1 (or OTEL_SDK_DISABLED=true, the
+// standard OpenTelemetry one) leaves the preload in NODE_OPTIONS but starts
+// nothing: no SDK, no exporter, no module hooks.
+export function tracingDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  const on = (v: string | undefined) => ['1', 'true', 'yes', 'on'].includes((v ?? '').trim().toLowerCase())
+  return on(env.NEAT_OTEL_DISABLED) || on(env.OTEL_SDK_DISABLED)
+}
+
 export function wire(deps: WireDeps): void {
   const g = globalThis as unknown as Record<symbol, unknown>
   if (g[REGISTERED]) return
   g[REGISTERED] = true
+
+  if (tracingDisabled()) {
+    console.warn('[neat] tracing is switched off (NEAT_OTEL_DISABLED or OTEL_SDK_DISABLED); the app is running without OBSERVED tracing.')
+    return
+  }
 
   // Endpoint, auth header and protocol, set before the SDK reads them.
   applyNeatEnv()
@@ -87,9 +100,13 @@ export function wire(deps: WireDeps): void {
       '[neat] could not resolve a TracerProvider to attach the call-site processor; file-first OBSERVED capture would be silent',
     )
   }
-  // Query strings off HTTP spans before export, unless NEAT_OTEL_STRIP_QUERY=0
-  // (#1965). It works in onStart, so its place in the processor list is moot.
-  if (stripQueryEnabled()) delegate.addSpanProcessor(new NeatQueryStripSpanProcessor())
+  // Query strings off HTTP spans, and the end user's address and user agent off
+  // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
+  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It works in onStart, so its place in the
+  // processor list is moot.
+  const query = stripQueryEnabled()
+  const client = stripClientEnabled()
+  if (query || client) delegate.addSpanProcessor(new NeatQueryStripSpanProcessor({ query, client }))
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors

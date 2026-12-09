@@ -7,10 +7,14 @@ server.listen(0, '127.0.0.1', async () => {
   const port = server.address().port
   await new Promise((resolve, reject) => {
     http
-      .get(`http://127.0.0.1:${port}/rest/v1/users?email=eq.someone@example.com`, (res) => {
-        res.resume()
-        res.on('end', resolve)
-      })
+      .get(
+        `http://127.0.0.1:${port}/rest/v1/users?email=eq.someone@example.com`,
+        { headers: { 'user-agent': 'private-agent/1.0', 'x-forwarded-for': '203.0.113.7' } },
+        (res) => {
+          res.resume()
+          res.on('end', resolve)
+        },
+      )
       .on('error', reject)
   })
   const r = await fetch(`http://127.0.0.1:${port}/search?q=private-term#frag`)

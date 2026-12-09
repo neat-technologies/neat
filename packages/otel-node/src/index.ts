@@ -3,12 +3,19 @@
 // `node --import @neat.is/otel-node/register` (ESM); NEAT's OBSERVED spans then
 // carry `code.file.path` / `code.line.number` / `code.function.name` and fuse to
 // the static symbol graph — with no edit to the app's source.
-export { wire, warnInactive, addSpanProcessor } from './wire.js'
+export { wire, warnInactive, addSpanProcessor, tracingDisabled } from './wire.js'
 export { flushOnExit, DEFAULT_EXIT_FLUSH_MS } from './exit.js'
 export { applyNeatEnv, endpointFromDaemonRecord, loadExtraInstrumentations } from './env.js'
 export type { WireDeps } from './wire.js'
 export { NeatCallSiteSpanProcessor, pickUserFrame } from './processor.js'
-export { NeatQueryStripSpanProcessor, stripQuery, stripQueryAttributes, stripQueryEnabled } from './privacy.js'
+export {
+  NeatQueryStripSpanProcessor,
+  stripQuery,
+  stripQueryAttributes,
+  stripQueryEnabled,
+  stripClientAttributes,
+  stripClientEnabled,
+} from './privacy.js'
 export { installFacades } from './facades/index.js'
 export type { UserFrame } from './processor.js'
 export type { ModuleLoaders } from './facades/kit.js'
