@@ -2,6 +2,7 @@
 // injected (not imported here) so the CJS entry can load them synchronously
 // (`--require` needs init ordering preserved) and the ESM entry can `await
 // import` them (top-level await), without this file having to be built twice.
+import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
@@ -10,6 +11,7 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
+import { NeatQueryStripSpanProcessor, stripClientEnabled, stripQueryEnabled } from './privacy.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -25,10 +27,78 @@ export interface WireDeps {
   loaders?: ModuleLoaders
 }
 
+interface ProcessorHost {
+  addSpanProcessor: (p: unknown) => void
+  _registeredSpanProcessors?: unknown[]
+}
+
+// The started SDK provider behind the global proxy, if it can take a processor.
+function resolveProvider(api: { getTracerProvider: () => unknown }): ProcessorHost | undefined {
+  const provider = api.getTracerProvider() as { getDelegate?: () => unknown } | undefined
+  const delegate = (provider && typeof provider.getDelegate === 'function' ? provider.getDelegate() : provider) as
+    | Partial<ProcessorHost>
+    | undefined
+  return delegate && typeof delegate.addSpanProcessor === 'function' ? (delegate as ProcessorHost) : undefined
+}
+
+// Adds a span processor to the provider the preload started, so a second
+// consumer of the same spans (Sentry's SentrySpanProcessor under
+// `skipOpenTelemetrySetup: true`, #1965) can share one OpenTelemetry setup
+// instead of registering a rival provider. Returns false, and changes nothing,
+// when no started provider is found (the preload is not active).
+export function addSpanProcessor(processor: unknown, api: { getTracerProvider: () => unknown } = trace): boolean {
+  const host = resolveProvider(api)
+  if (!host) return false
+  host.addSpanProcessor(processor)
+  return true
+}
+
+// Like addSpanProcessor, but the processor runs before the exporter, so it can
+// change or remove attributes and events set at any point in a span's life
+// before they are serialised. Use this for an app's own redaction. Returns
+// false when no started provider is found, or when the processor couldn't be
+// placed first (it is still added; it then only sees a span's start reliably).
+export function addSpanProcessorFirst(processor: unknown, api: { getTracerProvider: () => unknown } = trace): boolean {
+  const host = resolveProvider(api)
+  if (!host) return false
+  return placeFirst(host, processor)
+}
+
+// The off switch: NEAT_OTEL_DISABLED=1 (or OTEL_SDK_DISABLED=true, the
+// standard OpenTelemetry one) leaves the preload in NODE_OPTIONS but starts
+// nothing: no SDK, no exporter, no module hooks.
+export function tracingDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  const on = (v: string | undefined) => ['1', 'true', 'yes', 'on'].includes((v ?? '').trim().toLowerCase())
+  return on(env.NEAT_OTEL_DISABLED) || on(env.OTEL_SDK_DISABLED)
+}
+
+// Adds a processor and moves it to the front of the provider's list, so it runs
+// before the exporter's batch processor. The batch processor can serialise a
+// span inside its own onEnd (when that span fills a batch), so a strip that runs
+// after it would miss attributes and events set during the span's life. The
+// provider's MultiSpanProcessor iterates this same array, so reordering it in
+// place takes effect. Returns whether the processor ended up first.
+function placeFirst(host: ProcessorHost, processor: unknown): boolean {
+  host.addSpanProcessor(processor)
+  const list = host._registeredSpanProcessors
+  if (!Array.isArray(list)) return false
+  const i = list.indexOf(processor)
+  if (i > 0) {
+    list.splice(i, 1)
+    list.unshift(processor)
+  }
+  return list[0] === processor
+}
+
 export function wire(deps: WireDeps): void {
   const g = globalThis as unknown as Record<symbol, unknown>
   if (g[REGISTERED]) return
   g[REGISTERED] = true
+
+  if (tracingDisabled()) {
+    console.warn('[neat] tracing is switched off (NEAT_OTEL_DISABLED or OTEL_SDK_DISABLED); the app is running without OBSERVED tracing.')
+    return
+  }
 
   // Endpoint, auth header and protocol, set before the SDK reads them.
   applyNeatEnv()
@@ -53,17 +123,22 @@ export function wire(deps: WireDeps): void {
   // to the started provider via addSpanProcessor (passing spanProcessors to the
   // constructor would replace the exporter). Assert it attached — a silent
   // wiring miss would ship service-level-only spans (file-awareness.md §4).
-  const provider = deps.trace.getTracerProvider() as {
-    getDelegate?: () => unknown
-  }
-  const delegate = (provider && typeof provider.getDelegate === 'function' ? provider.getDelegate() : provider) as {
-    addSpanProcessor?: (p: unknown) => void
-    _registeredSpanProcessors?: unknown[]
-  }
-  if (!delegate || typeof delegate.addSpanProcessor !== 'function') {
+  const delegate = resolveProvider(deps.trace)
+  if (!delegate) {
     throw new Error(
       '[neat] could not resolve a TracerProvider to attach the call-site processor; file-first OBSERVED capture would be silent',
     )
+  }
+  // Query strings off HTTP spans, and the end user's address and user agent off
+  // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
+  // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It strips in onStart and again in onEnd,
+  // and goes first in the processor list so its onEnd runs before the exporter's.
+  const query = stripQueryEnabled()
+  const client = stripClientEnabled()
+  if (query || client) {
+    if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client }))) {
+      console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
+    }
   }
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
