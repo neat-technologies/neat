@@ -7,6 +7,8 @@ import Fastify, {
   type FastifyRequest,
 } from 'fastify'
 import { timingSafeEqual } from 'node:crypto'
+import zlib from 'node:zlib'
+import type { Readable, Transform } from 'node:stream'
 import cors from '@fastify/cors'
 import type {
   ChangesSinceHealthy,
@@ -121,6 +123,78 @@ const INCIDENT_LIST_MAX_LIMIT = 200
 // well-formed submission fits comfortably; this stops a malformed or hostile body
 // from being buffered whole.
 const SESSION_SUBMIT_MAX_BYTES = 8 * 1024 * 1024
+
+// Body caps for `POST /snapshot` (sync.md §3, #1963). Without its own limit the
+// route sat on Fastify's 1 MiB default, so a real repo's push (a 12,830-node,
+// 25,172-edge graph runs to roughly 20 MB of JSON) answered 413.
+//
+// Two numbers, because a push may arrive gzipped (`Content-Encoding: gzip`, what
+// `neat sync` sends now) or plain (what CLIs from before #1963 send):
+//
+// - SNAPSHOT_WIRE_LIMIT caps the bytes on the wire, compressed or not. It sits
+//   under Cloud Run's 32 MiB HTTP/1 request cap so a hosted tenant answers an
+//   oversized push with its own JSON 413 rather than the platform's page.
+// - SNAPSHOT_BODY_LIMIT caps the JSON the route parses, after decompression.
+//   Inflation is streamed and counted against it, so a zip bomb stops at 64 MiB
+//   rather than exhausting the daemon's memory. 64 MiB of JSON parses well
+//   inside a 2 GiB tenant and is about three times the largest push seen so far.
+export const SNAPSHOT_WIRE_LIMIT = 30 * 1024 * 1024
+export const SNAPSHOT_BODY_LIMIT = 64 * 1024 * 1024
+
+function snapshotBodyError(statusCode: number, code: string, message: string): Error {
+  return Object.assign(new Error(message), { statusCode, code })
+}
+
+// Route-level preParsing for `/snapshot`: enforce the wire cap and inflate a
+// gzip body before the JSON parser runs. A plain body passes through untouched,
+// so older CLIs push exactly as they always did. The bearer check (auth.ts) is a
+// preHandler, so like every write route this body is read before the caller is
+// checked; the two caps are what bound that.
+function snapshotPreParsing(
+  req: { headers: FastifyRequest['headers'] },
+  payload: Readable,
+  done: (err?: Error | null, stream?: Readable) => void,
+): void {
+  const tooLarge = () =>
+    snapshotBodyError(
+      413,
+      'NEAT_SNAPSHOT_TOO_LARGE',
+      `snapshot push exceeds ${SNAPSHOT_WIRE_LIMIT} bytes on the wire`,
+    )
+  const length = Number(req.headers['content-length'])
+  if (Number.isFinite(length) && length > SNAPSHOT_WIRE_LIMIT) {
+    done(tooLarge())
+    return
+  }
+  const encoding = (req.headers['content-encoding'] ?? '').toString().trim().toLowerCase()
+  if (encoding === '' || encoding === 'identity') {
+    done(null, payload)
+    return
+  }
+  if (encoding !== 'gzip' && encoding !== 'x-gzip') {
+    done(
+      snapshotBodyError(
+        415,
+        'NEAT_SNAPSHOT_UNSUPPORTED_ENCODING',
+        `snapshot push uses Content-Encoding "${encoding}"; send gzip or no encoding`,
+      ),
+    )
+    return
+  }
+  const gunzip = zlib.createGunzip() as Transform & { receivedEncodedLength?: number }
+  // Fastify compares what it reads against Content-Length; after inflation that
+  // count is the plaintext length, so report the wire bytes consumed instead
+  // (the same move otel.ts makes for OTLP). Counting them here also bounds a
+  // chunked body that carries no Content-Length.
+  gunzip.receivedEncodedLength = 0
+  payload.on('data', (chunk: Buffer) => {
+    gunzip.receivedEncodedLength = (gunzip.receivedEncodedLength ?? 0) + chunk.length
+    if (gunzip.receivedEncodedLength > SNAPSHOT_WIRE_LIMIT) gunzip.destroy(tooLarge())
+  })
+  payload.on('error', (err: Error) => gunzip.destroy(err))
+  payload.pipe(gunzip)
+  done(null, gunzip)
+}
 
 export interface BuildApiOptions {
   // Multi-project shape. Optional — when absent we synthesise a single-
@@ -1451,11 +1525,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // INFERRED, STALE and FRONTIER edges are kept per the Rule 2 coexistence contract,
   // as is anything another source declares. Body
   // shape is the same JSON `persist.ts` writes to disk. Dual-mounted at
-  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes.
+  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes. The body may
+  // be gzipped and is capped by SNAPSHOT_WIRE_LIMIT / SNAPSHOT_BODY_LIMIT (#1963).
   scope.post<{
     Params: { project?: string }
     Body: { snapshot?: PersistedGraph }
-  }>('/snapshot', async (req, reply) => {
+  }>('/snapshot', {
+      bodyLimit: SNAPSHOT_BODY_LIMIT,
+      preParsing: (req, _reply, payload, done) => snapshotPreParsing(req, payload, done),
+    }, async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
     const body = req.body
