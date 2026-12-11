@@ -66,12 +66,13 @@ six version-locked packages (`scripts/set-nightly-version.mjs`, never committed,
 carries the `-dev` versions), runs `build`/`test`/`lint`, and publishes each in dependency order
 with `npm publish --tag nightly`.
 
-After each publish the job waits (up to 10 min, failing otherwise) for `npm view <pkg>@<version>`
-to resolve before moving on, and asserts the umbrella's dependencies all resolve at the end. A
-publish returning isn't the same as the version being installable: a large tarball can take
-minutes to propagate, and the umbrella publishes seconds after its deps but can resolve ahead
-of them, so without the wait a consumer running `npm i neat.is@nightly` right after a green job
-could hit `No matching version found` for a lockstep dependency until propagation caught up (see #1357).
+A publish returning isn't the same as the version being installable: npm can take many minutes
+to serve a large tarball, and a package that resolves ahead of its dependencies fails to install
+with `No matching version found` (see #1357, #1974). So the job publishes `types`, `core`,
+`claude-skill` and `otel-node`, waits (up to 60 min, failing otherwise) until `npm view` serves all
+of them, then publishes the two front doors in turn: `@neat.is/mcp`, then, once mcp is served, the
+`neat.is` umbrella. Neither `npx -y @neat.is/mcp@nightly` nor `npm i neat.is@nightly` ever points
+at a dependency the registry can't serve.
 
 Two things keep `latest` users safe: the `nightly` dist-tag, and the `-dev` prerelease string (a
 prerelease is never the default `npm install` target). `@neat.is/instrumentation-registry` rides
@@ -132,7 +133,7 @@ The workflow:
 1. Checks out the tagged commit.
 2. Runs `npm ci` + `npx turbo build test lint` (gates the publish on green).
 3. Verifies all six lockstep package versions match (catches a half-bumped state).
-4. Publishes in dependency order, the six lockstep packages plus `@neat.is/instrumentation-registry` on its own version line. Skips any package whose target version is already on the registry, re-runs after partial failure are safe.
+4. Publishes in dependency order, the six lockstep packages plus `@neat.is/instrumentation-registry` on its own version line. Before each publish, `scripts/wait-for-deps.sh` waits until the registry serves the in-repo packages that package depends on, at the versions being released. A published version is `latest` at once, so this is what keeps `npx -y @neat.is/mcp` and `npx neat.is` from resolving to a version whose dependencies can't be installed yet (#1974). Skips any package whose target version is already on the registry, re-runs after partial failure are safe.
 
 A successful run produces six new lockstep package versions visible at https://www.npmjs.com/package/neat.is and the five scoped packages (`@neat.is/types`, `@neat.is/core`, `@neat.is/mcp`, `@neat.is/claude-skill`, `@neat.is/otel-node`), plus a new `@neat.is/instrumentation-registry` version whenever its independent line is bumped.
 
@@ -184,9 +185,10 @@ The script preflights aggressively:
 
 A publish no longer means the version is immediately visible. npm answers with `npm notice Your package is being processed…` and surfaces it some time later, usually within a minute, but **0.10.2 took about fifty**, while 0.10.0 and 0.10.1 took about one. Nothing is wrong when this happens; the delay is npm's and there is no way to hurry it.
 
-Two consequences, both handled in `publish.yml` as of #1270:
+Three consequences, all handled in `publish.yml` (#1270, #1974):
 
 - **The idempotency check is blind during the window.** `publish_one` asks `npm view` whether the version exists; during processing it doesn't, so the workflow publishes again and npm answers `E403 … cannot publish over the previously published versions`. That 403 is agreement, not failure, and is now treated as "already published, continue". A 403 with any *other* message (a token without publish scope, a missing `--otp`) is still fatal, because the match is on npm's wording rather than on the status code.
+- **Nothing publishes ahead of its dependencies.** Before each `npm publish`, `scripts/wait-for-deps.sh` polls `npm view` (15 s, up to 30 min) until the registry serves every in-repo dependency of that package at the release version. `mcp` and the `neat.is` umbrella are the front doors (`npx -y @neat.is/mcp`, `npx neat.is`), and they become `latest` the moment they publish, so publishing them straight after `core` left both failing with `notarget` for as long as npm took to surface core: about 26 minutes for 0.12.4. Dry runs skip the wait. `scripts/publish.sh` runs the same script.
 - **The smoke gate waits for visibility.** The per-package wait is ~30 minutes (15 s polls, elapsed time logged). It breaks the instant a version appears, so a normal publish still costs seconds; the budget is a ceiling for the slow case, not a delay added to the fast one. Past the window it still fails hard, and the message still says the publish itself likely succeeded and the workflow should be re-run.
 
 If a release is stranded past thirty minutes: check the version really is live (`npm view neat.is version`), then re-run the workflow. The publish step will skip everything already on the registry and the smoke will proceed.

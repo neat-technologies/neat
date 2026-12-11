@@ -113,15 +113,25 @@ jobs:
           # Everything but the umbrella. `@neat.is/instrumentation-registry` is
           # NOT published here: it rides its own version line (publish.yml), and
           # a first publish under --tag nightly would leave its `latest` behind.
-          DEPS="packages/types packages/core packages/mcp packages/claude-skill packages/otel-node"
-          for d in $DEPS; do publish_one "$d"; done
+          # `@neat.is/mcp` is a front door (`npx -y @neat.is/mcp@nightly`), so it
+          # waits for types and core like the umbrella does (#1974). The others
+          # depend on neither and go out first, so a slow core doesn't hold them.
+          wait_all() {
+            local d n v
+            for d in "$@"; do
+              read -r n v < <(version_of "$d")
+              wait_resolvable "$n" "$v"
+            done
+          }
+          FIRST="packages/types packages/core packages/claude-skill packages/otel-node"
+          for d in $FIRST; do publish_one "$d"; done
 
           echo
           echo "── waiting for the dependencies to resolve ──"
-          for d in $DEPS; do
-            read -r n v < <(version_of "$d")
-            wait_resolvable "$n" "$v"
-          done
+          wait_all $FIRST
+
+          publish_one packages/mcp
+          wait_all packages/mcp
 
           publish_one packages/neat.is
           read -r n v < <(version_of packages/neat.is)
