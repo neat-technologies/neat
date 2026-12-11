@@ -70,6 +70,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentMatchesNode,
   relate,
   TRANSITIVE_DEPENDENCIES_DEFAULT_DEPTH,
   TRANSITIVE_DEPENDENCIES_MAX_DEPTH,
@@ -1123,10 +1124,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // 500'd get_incident_history on a long-running daemon. Return the most-recent
     // page and mark how many older ones we held back.
     const events = await readErrorEvents(epath)
-    const filtered = events.filter(
-      (e) =>
-        e.affectedNode === nodeId || e.service === nodeId.replace(/^service:/, ''),
-    )
+    const filtered = events.filter((e) => incidentMatchesNode(e, nodeId))
     const total = filtered.length
     const limit = req.query.limit ? Number(req.query.limit) : INCIDENT_LIST_DEFAULT_LIMIT
     const safeLimit =

@@ -51,6 +51,7 @@ import { recordSpanErrors } from './ingest/error-events.js'
 import { recordSpanFlagEvaluations } from './ingest/flag-evaluations.js'
 import {
   httpFailureMessageFromAttrs,
+  peerAddressFromAttrs,
   spanMintsMessagingEdge,
   spanMintsObservedEdge,
   spanRecordsError,
@@ -826,7 +827,10 @@ function isSynthesizedHttpIncident(ev: ErrorEvent): boolean {
   if (ev.errorType) return false
   if (!ev.attributes) return false
   const synth = httpFailureMessageFromAttrs(ev.attributes)
-  return synth !== undefined && synth === ev.errorMessage
+  if (synth !== undefined && synth === ev.errorMessage) return true
+  // A calling span's line names its peer (#1976); re-derive that form too.
+  const peer = peerAddressFromAttrs(ev.attributes)
+  return peer !== undefined && httpFailureMessageFromAttrs(ev.attributes, peer) === ev.errorMessage
 }
 
 // Make the incident surface idempotent per failure. Two passes:

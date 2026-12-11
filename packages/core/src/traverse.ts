@@ -21,6 +21,7 @@ import type {
   TransitiveDependency,
 } from '@neat.is/types'
 import { codeFilepathOf, codeLinenoOf } from './otel-code-attrs.js'
+import { normalizePathTemplate } from './identity/route.js'
 import {
   BlastRadiusResultSchema,
   EdgeType,
@@ -37,6 +38,7 @@ import {
   frontierEdgeId,
   isAgentSessionNodeId,
   isDependencyNodeId,
+  parseRouteId,
   parseSymbolId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
@@ -613,7 +615,8 @@ const INCIDENT_ROOT_CAUSE_CONFIDENCE = 0.6
 // read does (api.ts): an exact affectedNode hit, or a service match when the
 // node is the service the incident was recorded against. A file-grained
 // affectedNode (file:<svc>:<path>) still matches the owning service this way.
-function incidentMatchesNode(ev: ErrorEvent, nodeId: string): boolean {
+// The one matcher: the REST incident-history read (api.ts) calls it too.
+export function incidentMatchesNode(ev: ErrorEvent, nodeId: string): boolean {
   if (ev.affectedNode === nodeId) return true
   if (ev.service === nodeId.replace(/^service:/, '')) return true
   // A symbol-grained incident (ADR-191) also matches its owning FILE, so a
@@ -621,6 +624,18 @@ function incidentMatchesNode(ev: ErrorEvent, nodeId: string): boolean {
   // querying the function returns the function, querying its file still hits.
   const sym = parseSymbolId(ev.affectedNode)
   if (sym && fileId(sym.service, sym.relPath) === nodeId) return true
+  // A route matches the incidents its own service recorded while serving it: the
+  // serving span's `http.route` template and method (#1969). Only `http.route`,
+  // the template a server span names, counts; a calling span's concrete path is
+  // the peer's route, never this service's.
+  const route = parseRouteId(nodeId)
+  if (route && ev.service === route.service) {
+    const attrs = ev.attributes ?? {}
+    const served = attrs['http.route']
+    if (typeof served !== 'string' || normalizePathTemplate(served) !== normalizePathTemplate(route.pathTemplate)) return false
+    const method = attrs['http.request.method'] ?? attrs['http.method']
+    return route.method === 'ALL' || typeof method !== 'string' || method.toUpperCase() === route.method
+  }
   return false
 }
 
