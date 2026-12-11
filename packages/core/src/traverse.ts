@@ -40,6 +40,7 @@ import {
   isDependencyNodeId,
   parseRouteId,
   parseSymbolId,
+  serviceId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { trafficSourceOf } from './traffic-source.js'
@@ -601,7 +602,7 @@ function legacyRootCause(
   // the graph can't carry: it localizes the failure to the file:line / route the
   // failing span captured. Consulting it here keeps root-cause useful for the
   // in-process case instead of reporting "healthy" over a pile of 500s (#584).
-  const incident = rootCauseFromIncidents(errorNodeId, incidents, errorEvent)
+  const incident = rootCauseFromIncidents(graph, errorNodeId, incidents, errorEvent)
   return incident ? { result: incident, source: 'incident' } : null
 }
 
@@ -639,6 +640,15 @@ export function incidentMatchesNode(ev: ErrorEvent, nodeId: string): boolean {
   return false
 }
 
+// Whether an incident belongs in a node's history (ADR-306): recorded there, or a
+// calling span's failure that was reaching this node (its stamped dependencyNode).
+// The history, the card's incident pick and ask read this; a node's own error
+// signal (nodeContext, classification) reads incidentMatchesNode alone, so a
+// database never counts its callers' failures as errors it emitted.
+export function incidentConcernsNode(ev: ErrorEvent, nodeId: string): boolean {
+  return ev.dependencyNode === nodeId || incidentMatchesNode(ev, nodeId)
+}
+
 // A failure localized to a node through the incident store: which node carries
 // the cause, the human reason, the file the failure surfaced in (when the
 // incident captured a `code.*` call site), and the derived fix.
@@ -651,6 +661,10 @@ interface IncidentLocalization {
   // OBSERVED hop when this is set.
   fileNode?: string
   fixRecommendation?: string
+  // The representative incident and the file:line it surfaced at, for the
+  // dependency hop (ADR-306).
+  incident: ErrorEvent
+  location?: string
 }
 
 // Pick the most recent incident affecting `nodeId` and localize the failure to
@@ -710,6 +724,64 @@ function localizeFromIncidents(
     rootCauseReason,
     ...(fileNode ? { fileNode } : {}),
     ...(fixRecommendation ? { fixRecommendation } : {}),
+    incident: latest,
+    ...(location ? { location } : {}),
+  }
+}
+
+// The dependency a localized failure was reaching, as one more hop (ADR-306). The
+// incident's stamped dependencyNode counts only when the failing side (the
+// incident's own node, its service, or a file that service owns) holds an OBSERVED
+// edge to it that recorded errors: the edge is the evidence, the stamp says which
+// edge. Null otherwise, and the result stays as it was.
+interface DependencyHop {
+  node: string
+  edge: GraphEdge
+}
+
+function dependencyHop(graph: NeatGraph, ev: ErrorEvent): DependencyHop | null {
+  const dep = ev.dependencyNode
+  if (!dep || !graph.hasNode(dep) || isFrontierNode(graph, dep)) return null
+  const sources = new Set([ev.affectedNode, ...nodeScope(graph, serviceId(ev.service))])
+  let best: GraphEdge | null = null
+  for (const id of graph.inboundEdges(dep)) {
+    const e = graph.getEdgeAttributes(id) as GraphEdge
+    if (!sources.has(e.source) || e.provenance !== Provenance.OBSERVED) continue
+    if ((e.signal?.errorCount ?? 0) <= 0) continue
+    if (!best || (e.signal?.errorCount ?? 0) > (best.signal?.errorCount ?? 0)) best = e
+  }
+  return best ? { node: dep, edge: best } : null
+}
+
+// Extend a localized result onto the dependency its failure was reaching. Worded
+// as evidence: the failing calls, the edge's error count and last error, and that
+// the dependency itself was not observed failing. The file:line stays the fix
+// locus (Deniz, 2026-12-11: "enrich the story so the agent or the card provider
+// can give all the evidence as to the culprit").
+function withDependencyHop(
+  graph: NeatGraph,
+  loc: IncidentLocalization,
+  result: { traversalPath: string[]; edgeProvenances: GraphEdge['provenance'][]; confidence: number },
+): { rootCauseNode: string; rootCauseReason: string; fixRecommendation: string; confidence: number } | null {
+  const hop = dependencyHop(graph, loc.incident)
+  if (!hop) return null
+  result.traversalPath.push(hop.node)
+  result.edgeProvenances.push(hop.edge.provenance)
+  const svc = loc.incident.service
+  const depName = displayNameOf(hop.node)
+  const errs = hop.edge.signal?.errorCount ?? 0
+  const spans = hop.edge.signal?.spanCount ?? errs
+  const last = hop.edge.signal?.lastError?.message ?? loc.incident.errorMessage
+  const where = loc.location ? `, surfaced at ${loc.location}` : ''
+  return {
+    rootCauseNode: hop.node,
+    rootCauseReason:
+      `${svc}'s calls to ${hop.node} are failing: ${errs} of ${spans} observed call${spans === 1 ? '' : 's'} errored ` +
+      `(last error: ${last})${where}. This is evidence about the call to ${depName}; ` +
+      `NEAT has not observed ${depName} itself, so the fault may be the dependency, the path to it, or the caller's use of it.`,
+    fixRecommendation: `Check that ${depName} is running and reachable from ${svc}` +
+      (loc.location ? `, then inspect ${loc.location} where the call fails` : ''),
+    confidence: Math.max(0, Math.min(1, result.confidence * confidenceForEdge(hop.edge))),
   }
 }
 
@@ -718,6 +790,7 @@ function localizeFromIncidents(
 // file it surfaced in). Returns null when no incident touches the node — the
 // honest "nothing to say" answer.
 function rootCauseFromIncidents(
+  graph: NeatGraph,
   nodeId: string,
   incidents: ErrorEvent[] | undefined,
   errorEvent: ErrorEvent | undefined,
@@ -726,7 +799,15 @@ function rootCauseFromIncidents(
   if (!loc) return null
 
   const traversalPath = loc.fileNode ? [nodeId, loc.fileNode] : [nodeId]
-  const edgeProvenances = loc.fileNode ? [Provenance.OBSERVED] : []
+  const edgeProvenances: GraphEdge['provenance'][] = loc.fileNode ? [Provenance.OBSERVED] : []
+  const hopped = withDependencyHop(graph, loc, {
+    traversalPath,
+    edgeProvenances,
+    confidence: INCIDENT_ROOT_CAUSE_CONFIDENCE,
+  })
+  if (hopped) {
+    return RootCauseResultSchema.parse({ ...hopped, traversalPath, edgeProvenances })
+  }
 
   return RootCauseResultSchema.parse({
     rootCauseNode: loc.rootCauseNode,
@@ -956,6 +1037,10 @@ function crossServiceRootCause(
       path.push(loc.fileNode)
       edgeProvenances.push(Provenance.OBSERVED)
       rootCauseNode = loc.fileNode
+    }
+    const hopped = withDependencyHop(graph, loc, { traversalPath: path, edgeProvenances, confidence })
+    if (hopped) {
+      return RootCauseResultSchema.parse({ ...hopped, traversalPath: path, edgeProvenances })
     }
     return RootCauseResultSchema.parse({
       rootCauseNode,
@@ -1426,7 +1511,18 @@ export function nodeContext(
     boundaryTimeout,
     observedErroringDownstream,
     hasOutboundDeps,
+    ...(isUnobservedKind(graph, nodeId) ? { unobservedKind: true } : {}),
   }
+}
+
+// A node NEAT never watches emit telemetry of its own: a database, an
+// infrastructure resource, a config file. Only its callers' spans reach NEAT, so
+// "no telemetry of its own" is how it always looks, not evidence it never served
+// (ADR-306). Read off node.type only (traversal.md agnosticity).
+function isUnobservedKind(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const t = (graph.getNodeAttributes(nodeId) as GraphNode).type
+  return t === NodeType.DatabaseNode || t === NodeType.InfraNode || t === NodeType.ConfigNode
 }
 
 function isSaturated(ctx: NodeContext): boolean {
@@ -1465,6 +1561,7 @@ const UNREACHABLE_INBOUND_ERROR_RATE = 0.5
 const UNREACHABLE_MIN_INBOUND = 3
 function isUnreachableSeed(ctx: NodeContext): boolean {
   return (
+    ctx.unobservedKind !== true &&
     ctx.callCount >= UNREACHABLE_MIN_INBOUND &&
     ctx.errorsFromCallers > 0 &&
     ctx.errorsFromCallers >= UNREACHABLE_INBOUND_ERROR_RATE * ctx.callCount &&

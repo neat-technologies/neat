@@ -31,6 +31,11 @@ export const ErrorEventSchema = z.object({
   // attribute set for downstream filtering.
   attributes: SpanAttributesSchema.optional(),
   affectedNode: z.string(),
+  // The node a calling span's failure was reaching (ADR-306): the target of the
+  // OBSERVED edge that span mints (a database, a peer service, a gRPC method).
+  // affectedNode stays on the caller; this is the evidence of what it called.
+  // Absent on a serving span, and when the peer resolves to nothing NEAT can name.
+  dependencyNode: z.string().optional(),
   // The environment the failing span came from (ADR-280 decision 2), normalised at
   // ingest. Absent when it is `unknown`, which is how every incident recorded before
   // ADR-280 reads.

@@ -70,7 +70,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
-  incidentMatchesNode,
+  incidentConcernsNode,
   relate,
   TRANSITIVE_DEPENDENCIES_DEFAULT_DEPTH,
   TRANSITIVE_DEPENDENCIES_MAX_DEPTH,
@@ -1124,7 +1124,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // 500'd get_incident_history on a long-running daemon. Return the most-recent
     // page and mark how many older ones we held back.
     const events = await readErrorEvents(epath)
-    const filtered = events.filter((e) => incidentMatchesNode(e, nodeId))
+    const filtered = events.filter((e) => incidentConcernsNode(e, nodeId))
     const total = filtered.length
     const limit = req.query.limit ? Number(req.query.limit) : INCIDENT_LIST_DEFAULT_LIMIT
     const safeLimit =
@@ -1294,14 +1294,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       }
     } else {
       // The node's most-recent incident (newest timestamp), matched the same way
-      // the incident-history handler matches: the affected node, or a service id.
+      // the incident-history handler matches (incidentConcernsNode, ADR-306).
       // A card composed for "now" skips a connector incident whose workload is
       // observed Ready again (#1488) — it is over, so it should not lead the card;
       // get_incident_history still carries it. An explicit errorId (the monitor's
       // push) above is exact and never filtered.
-      const svc = nodeId.replace(/^service:/, '')
       errorEvent = [...incidents]
-        .filter((e) => e.affectedNode === nodeId || e.service === svc)
+        .filter((e) => incidentConcernsNode(e, nodeId))
         .filter((e) => !isRecoveredK8sIncident(read.graph, e))
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
