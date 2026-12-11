@@ -3,7 +3,7 @@ name: mcp-tools
 description: MCP tool surface — manifest-driven; graph tools read-only over the daemon REST API; the hosted connector tools write provider-connection state on the control plane, never the graph; three-part response (NL + structured + confidence/provenance footer), get_dependencies is transitive, project scoping consistent.
 governs:
   - "packages/mcp/src/**"
-adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287, ADR-295, ADR-296, ADR-297]
+adr: [ADR-039, ADR-091, ADR-102, ADR-132, ADR-198, ADR-228, ADR-258, ADR-259, ADR-287, ADR-295, ADR-296, ADR-297, ADR-305]
 enforcement: [lint, review]
 ---
 
@@ -71,6 +71,10 @@ The opt-in `sessions` family, off the default surface, for the recorded agent-se
 
 `security_fix_plan` wraps `GET /graph/security/fix-plan` and joins the `security` family. Per dependency it returns the ones a single version bump fixes (`fixable`: the package, its current version, the version to move to, and the advisories that bump clears) and the ones a bump cannot (`skipped`: the reason, plus `breakingTo` when a breaking release would clear it). It is read-only: it proposes the plan and never applies it. Applying stays in `neat security fix --apply` and the PR action, never over MCP. Output is compact like the rest of the security family: both lists cap with "N more", `package=<name>` drills into one dependency's entry, `service=<name>` narrows, and a finding's full card comes from `get_reachable_cves`. When advisories are disabled it says so and returns nothing to fix.
 
+## The base attach (ADR-305, [`mcp-attach.md`](./mcp-attach.md))
+
+`neat_attach_dry_run`, `neat_attach_apply` and `neat_attach_rollback` form the `attach` family, on by default over stdio. They run NEAT's base instrumentation by attachment (ADR-232) in this server's own process, through `@neat.is/core/installers/attach`, the CLI's own attach code: no daemon call, no control-plane call. That makes them the second exception to the REST-only path, beside `check_conditions`: they write the manifests, `.env.neat` and installer-generated files of the directory they are given, and spawn its JavaScript package manager. The dry-run writes nothing and returns a plan id; apply takes that id and refuses if the plan changed; rollback restores the recorded bytes. Over the HTTP transport the family is never registered, whatever `NEAT_MCP_TOOLS` says, and each handler also refuses when built for HTTP. The hosted relay carries none of it ([`mcp-attach.md`](./mcp-attach.md) §8).
+
 ## Three-part response (issue #143)
 
 ```
@@ -105,7 +109,7 @@ The base URL the tools call is the selected **profile's** `endpoint`: the one se
 
 On main, `base-url.ts` checks the cwd's registered project and its daemon discovery record before walking up to `neat-out/daemon.json`, which it does only for an unregistered cwd (`packages/mcp/src/base-url.ts:1-30`). The GUI is superseded by ADR-289: there is no local web UI.
 
-A profile may point at a local per-project daemon or a hosted one, so an agent can be pinned at a hosted daemon and run the read/OBSERVED tool surface against production data. The read tools are profile-routable; the `/neat extend` operative tools mutate the local filesystem and stay local-only.
+A profile may point at a local per-project daemon or a hosted one, so an agent can be pinned at a hosted daemon and run the read/OBSERVED tool surface against production data. The read tools are profile-routable; the `/neat extend` operative tools mutate the local filesystem and stay local-only, and the attach tools (ADR-305) write the server's own machine, whatever the profile points at.
 
 ## Startup endpoint validation (#1069)
 
@@ -168,7 +172,7 @@ Two tools (both landing in PR 2) surface the agent-session layer ([`agent-sessio
 
 Two transports, one surface. Stdio is the default. With `NEAT_MCP_HTTP_PORT` set, the same entry point serves MCP streamable HTTP at `/mcp` on `NEAT_MCP_HTTP_HOST` (default `127.0.0.1`), so an agent on another machine can reach a NEAT that runs elsewhere. SSE-only and WebSocket transports are not offered.
 
-- **Same resolution, same tools.** The HTTP server resolves its daemon exactly as the stdio server does (the sections above, `project-identity.md` §3), stamps the same binding line, and registers the same tool families, except that the `extend` family is off unless `NEAT_MCP_TOOLS` names it: it writes the project's files on the server's disk, which over HTTP is not the caller's. For the same reason `check_conditions` over HTTP ignores `dir`, writes nothing, and returns the file's contents for the agent to commit.
+- **Same resolution, same tools.** The HTTP server resolves its daemon exactly as the stdio server does (the sections above, `project-identity.md` §3), stamps the same binding line, and registers the same tool families, except that the `extend` family is off unless `NEAT_MCP_TOOLS` names it: it writes the project's files on the server's disk, which over HTTP is not the caller's. The `attach` family (ADR-305) is never registered over HTTP, and no value of `NEAT_MCP_TOOLS` turns it on there. For the same reason `check_conditions` over HTTP ignores `dir`, writes nothing, and returns the file's contents for the agent to commit.
 - **Never without a bearer.** Every HTTP request carries `Authorization: Bearer <NEAT_MCP_HTTP_TOKEN>`, compared in constant time; anything else is `401` with a `WWW-Authenticate: Bearer` challenge. With `NEAT_MCP_HTTP_PORT` set and no `NEAT_MCP_HTTP_TOKEN`, the server refuses to start.
 - **The inbound token stops at the server.** It is never forwarded to the daemon, never logged and never written, so it never reaches the graph. The server reaches its daemon with its own resolved bearer.
 - **One session, one server.** A session opens on `initialize` with a fresh server and its own session-start lead (ADR-260), and its timers stop when it closes: on `DELETE`, on shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream. An `initialize` the transport refuses leaves no session and no timer. Open sessions, counting ones being built, are capped by `NEAT_MCP_HTTP_MAX_SESSIONS` (default 64); past the cap a new session gets `503`.

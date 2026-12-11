@@ -92,6 +92,18 @@ NEAT instruments the common runtimes out of the box (see [installer scope](../in
 
 These only touch instrumentation files, `package.json`, and the lockfile, never your application logic. The pattern an agent follows is `list → lookup → dry-run → apply`: find the gap, confirm the fix, preview the diff, then apply. After an `apply` or `rollback`, run your package manager's install to sync the lockfile.
 
+### Three attach tools, instrument the repo from the agent
+
+Before any OBSERVED edge can appear, the app has to send spans. The attach tools do what `neat <path>` does for that, from your agent's session: add NEAT's OpenTelemetry register dependency, write `.env.neat`, and run your package manager, editing no source (ADR-232, ADR-305).
+
+| Tool | What it does |
+|------|--------------|
+| `neat_attach_dry_run` | Show every file the attach would write, the package-manager command it would run, and a plan id. Writes nothing. |
+| `neat_attach_apply` | Apply exactly the plan the dry run showed. Refuses if anything changed since. |
+| `neat_attach_rollback` | Undo the last apply: the files go back to their bytes, and the package manager brings the lockfile back. |
+
+They run on your machine, in the MCP server your agent started, so they work the same when the graph lives in hosted NEAT. They are never served over HTTP.
+
 ### Four connector tools, attach a provider to a hosted project
 
 These are the headless half of `neat connect`: an agent pastes a provider API token instead of walking a human through a browser consent screen. They're the only tools that talk to the control plane rather than your daemon, so they need `NEAT_CP_URL` and a `neat_pat_` API key, without those they return a "not configured" note rather than failing. Hosted projects only.

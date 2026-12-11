@@ -72,6 +72,13 @@ export const MCP_TOOL_NAMES = [
   // daemon scrubs and ingests it; the MCP server calls no graph mutation itself).
   'get_file_sessions',
   'submit_session',
+  // The base attach (ADR-305, mcp-attach.md): instrumentation by attachment
+  // (ADR-232), run in the stdio server process on the machine it runs on. A
+  // dry-run that writes nothing, an apply bound to its plan id, and a rollback.
+  // Never registered over HTTP; the hosted relay never carries them.
+  'neat_attach_dry_run',
+  'neat_attach_apply',
+  'neat_attach_rollback',
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]

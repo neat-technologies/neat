@@ -51,6 +51,11 @@
       "types": "./dist/security.d.ts",
       "import": "./dist/security.js",
       "require": "./dist/security.cjs"
+    },
+    "./installers/attach": {
+      "types": "./dist/installers/attach.d.ts",
+      "import": "./dist/installers/attach.js",
+      "require": "./dist/installers/attach.cjs"
     }
   },
   "bin": {
