@@ -71,6 +71,18 @@ import { gateProviders, runGateProviders, type EvaluatedCondition, type GateCond
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
 
+/**
+ * The verdict budget: `NEAT_PR_VERDICT_TIMEOUT_MS` when it's a positive whole number of milliseconds, else
+ * the default. A hosted tenant sets it to fit under its own request ceiling, since a large repo's two
+ * extractions can outrun 240 s on one CPU (#1995).
+ */
+export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.NEAT_PR_VERDICT_TIMEOUT_MS?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_PR_VERDICT_TIMEOUT_MS
+  const ms = Number(raw)
+  return ms > 0 ? ms : DEFAULT_PR_VERDICT_TIMEOUT_MS
+}
+
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
 const MAX_CHANGED_FILES = 3000
 
@@ -172,7 +184,7 @@ export function createPrVerdictRunner(deps: PrVerdictDeps = {}): PrVerdictRunner
   return async (req, ctx) => {
     if (busy) throw new PrVerdictError('a verdict is already being computed on this daemon', 429)
     busy = true
-    const timeoutMs = deps.timeoutMs ?? DEFAULT_PR_VERDICT_TIMEOUT_MS
+    const timeoutMs = deps.timeoutMs ?? prVerdictTimeoutFromEnv()
     // The work carries the same deadline: every stage gives up when it passes, and the checkouts are removed
     // on the way out. So the work settles at the deadline even when a clone has stalled, `busy` clears, and
     // the next request is served instead of refused until a restart. The timer below is the backstop for
