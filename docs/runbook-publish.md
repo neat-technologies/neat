@@ -69,9 +69,10 @@ with `npm publish --tag nightly`.
 A publish returning isn't the same as the version being installable: npm can take many minutes
 to serve a large tarball, and a package that resolves ahead of its dependencies fails to install
 with `No matching version found` (see #1357, #1974). So the job publishes `types`, `core`,
-`claude-skill` and `otel-node`, waits (up to 60 min, failing otherwise) until `npm view` serves all
-of them, then publishes the two front doors in turn: `@neat.is/mcp`, then, once mcp is served, the
-`neat.is` umbrella. Neither `npx -y @neat.is/mcp@nightly` nor `npm i neat.is@nightly` ever points
+`claude-skill` and `otel-node` with no wait, then publishes the two front doors, each only once
+`scripts/wait-for-deps.sh` (the same wait `publish.yml` uses, up to 60 min here, failing otherwise)
+sees the registry serve what it depends on: `@neat.is/mcp`, then the `neat.is` umbrella. The job
+ends by waiting for the umbrella itself. Neither `npx -y @neat.is/mcp@nightly` nor `npm i neat.is@nightly` ever points
 at a dependency the registry can't serve.
 
 Two things keep `latest` users safe: the `nightly` dist-tag, and the `-dev` prerelease string (a
