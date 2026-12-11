@@ -7,6 +7,7 @@ import { NeatCallSiteSpanProcessor } from './processor.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
 import { applyNeatEnv, loadExtraInstrumentations } from './env.js'
+import { warnOnFirstExportFailure } from './export-warning.js'
 import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
@@ -116,6 +117,8 @@ export function wire(deps: WireDeps): void {
     ],
   })
   sdk.start()
+  // One line on the first failed export, instead of silence (#1993).
+  warnOnFirstExportFailure()
   // Export what's pending when the process ends, bounded (#1353).
   if (typeof sdk.shutdown === 'function') flushOnExit({ shutdown: () => sdk.shutdown!() })
 

@@ -7,6 +7,8 @@
 // shut down, which exports what's pending, under a bounded wait: an exporter
 // that hangs must never hold a CLI open past `timeoutMs`.
 
+import { diag } from '@opentelemetry/api'
+
 interface Shutdownable {
   shutdown: () => Promise<unknown>
 }
@@ -23,7 +25,10 @@ export function flushOnExit(sdk: Shutdownable, timeoutMs: number = DEFAULT_EXIT_
         timer.unref?.()
         Promise.resolve()
           .then(() => sdk.shutdown())
-          .catch(() => {})
+          // A failed last export is reported through diag, like one on the batch
+          // timer, so the preload's one-time warning sees it (#1993). It never
+          // throws into the app's exit.
+          .catch((err: unknown) => diag.error('span export on exit failed', err))
           .then(() => {
             clearTimeout(timer)
             resolve(false)
