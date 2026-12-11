@@ -65,8 +65,9 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
     await expect(main()).rejects.toThrow('__exit__:0')
 
     expect(runOrchestrator).not.toHaveBeenCalled()
+    // The full screen's section heading: the npx line only shows in an npx run (#1975).
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
-    expect(printed).toContain('Prefix commands with')
+    expect(printed).toContain('lifecycle commands:')
   })
 
   it('`--help` → prints usage, never touches the orchestrator', async () => {
