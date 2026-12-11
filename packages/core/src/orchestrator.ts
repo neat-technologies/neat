@@ -41,8 +41,10 @@ import { pathsForProject } from './projects.js'
 import { addProject, ProjectNameCollisionError } from './registry.js'
 import { readDaemonRecord, resolveHost, type DaemonPorts } from './daemon.js'
 import { printBanner, commandPrefix } from './banner.js'
+import * as style from './style.js'
 import {
   isEmptyPlan,
+  planWarnings,
   pickInstaller,
   type InstallPlan,
 } from './installers/index.js'
@@ -260,6 +262,8 @@ export async function applyInstallersOver(
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
     const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
+    // An older .env.neat the plan won't overwrite (#1964): say so loudly.
+    for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
       continue
