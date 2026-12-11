@@ -76,7 +76,8 @@ export function syncPlatformWorkflows(graph: NeatGraph, input: PlatformWorkflowS
     }
     if (existing) graph.replaceNodeAttributes(id, node)
     else graph.addNode(id, node)
-    upsertObservedEdge(graph, EdgeType.CONTAINS, input.ownerNodeId, id, input.at)
+    const via = `connector:${input.platform}`
+    upsertObservedEdge(graph, EdgeType.CONTAINS, input.ownerNodeId, id, input.at, false, undefined, undefined, undefined, undefined, via)
 
     // Dependencies: renew the ones named, drop OBSERVED ones the read no longer names.
     const wanted = new Set((w.dependsOn ?? []).filter((t) => t !== id && graph.hasNode(t)))
@@ -85,7 +86,7 @@ export function syncPlatformWorkflows(graph: NeatGraph, input: PlatformWorkflowS
       if (e.type !== EdgeType.DEPENDS_ON || e.provenance === Provenance.EXTRACTED) continue
       if (!wanted.has(e.target)) graph.dropEdge(edgeId)
     }
-    for (const target of wanted) upsertObservedEdge(graph, EdgeType.DEPENDS_ON, id, target, input.at)
+    for (const target of wanted) upsertObservedEdge(graph, EdgeType.DEPENDS_ON, id, target, input.at, false, undefined, undefined, undefined, undefined, via)
     result.upserted++
   }
 

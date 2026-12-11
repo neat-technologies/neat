@@ -304,6 +304,15 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -614,6 +623,15 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -962,6 +980,15 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -1335,6 +1362,15 @@
                           "_string": [
                             "datetime"
                           ]
+                        }
+                      },
+                      "observedVia": {
+                        "_optional": {
+                          "_array": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
                         }
                       },
                       "outputIndex": {
@@ -1815,6 +1851,15 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -2354,6 +2399,15 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -2664,6 +2718,15 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3012,6 +3075,15 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3385,6 +3457,15 @@
                     "_string": [
                       "datetime"
                     ]
+                  }
+                },
+                "observedVia": {
+                  "_optional": {
+                    "_array": {
+                      "_string": [
+                        "min"
+                      ]
+                    }
                   }
                 },
                 "outputIndex": {
@@ -3865,6 +3946,15 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_string": [
+                          "min"
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -4413,6 +4503,15 @@
           "_string": [
             "datetime"
           ]
+        }
+      },
+      "observedVia": {
+        "_optional": {
+          "_array": {
+            "_string": [
+              "min"
+            ]
+          }
         }
       },
       "outputIndex": {

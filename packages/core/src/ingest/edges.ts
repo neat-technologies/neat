@@ -134,6 +134,18 @@ export function edgeErrorDetailFromSpan(
   }
 }
 
+/**
+ * The union of two plane lists, sorted and de-duplicated, capped at the schema's 16
+ * (#1979). Over the cap, `otel` always stays, since losing it would misreport the
+ * plane, and the connectors fill the rest in order.
+ */
+export function mergeObservedVia(a: readonly string[] | undefined, b: readonly string[] | undefined): string[] {
+  const all = [...new Set([...(a ?? []), ...(b ?? [])])].filter((v) => v.length > 0).sort()
+  if (all.length <= 16) return all
+  if (!all.includes('otel')) return all.slice(0, 16)
+  return [...all.filter((v) => v !== 'otel').slice(0, 15), 'otel'].sort()
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,
@@ -156,6 +168,9 @@ export function upsertObservedEdge(
   // includes it, so each environment's evidence is its own edge. Omitted (a
   // connector signal, which names no environment) means `unknown`.
   env?: string,
+  // Which plane is observing (#1979): `otel` for span ingest, the default so the
+  // OTel callers pass nothing, or `connector:<name>` from a connector poll.
+  via: string = 'otel',
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 
@@ -212,6 +227,7 @@ export function upsertObservedEdge(
       signal: newSignal,
       confidence: confidenceForObservedSignal(newSignal),
       grain, // backfills legacy edges that predate ADR-142
+      observedVia: mergeObservedVia(existing.observedVia, [via]),
     }
     graph.replaceEdgeAttributes(id, updated)
     return { edge: updated, created: false }
@@ -238,6 +254,7 @@ export function upsertObservedEdge(
     lastObserved: ts,
     callCount: 1,
     signal,
+    observedVia: [via],
     grain,
     ...envField(env),
     // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).

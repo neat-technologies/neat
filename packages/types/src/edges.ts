@@ -229,6 +229,13 @@ export const GraphEdgeSchema = z.object({
   // edges and legacy snapshots carry none; an OBSERVED edge is backfilled on its
   // next observation.
   grain: z.enum(['file', 'service']).optional(),
+  // Which plane observed the edge (#1979): `otel` for span ingest, `connector:<name>`
+  // for a connector poll (`connector:k8s`, `connector:gcp-lb`). Sorted and merged on
+  // every observation, so an edge both planes saw lists both. Present on an OBSERVED
+  // edge written since this field landed; absent on EXTRACTED edges and on an edge
+  // last observed before it, which a reader treats as unknown, never as either plane.
+  // Additive optional growth (schema.md §Growth).
+  observedVia: z.array(z.string().min(1)).max(16).optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.
