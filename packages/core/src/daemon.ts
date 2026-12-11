@@ -665,7 +665,14 @@ async function bootstrapProject(
     // re-sync *after* boot — so a pass with no source found nothing here and
     // retired the whole restored EXTRACTED layer (#1291). Naming one keeps the
     // sweep to files this pass owns, which on a tenant is none of them.
-    await extractFromDirectory(graph, entry.path, { source: entry.name })
+    // errorsPath is this slot's own ledger, so the pass writes the coverage
+    // sidecar under the name the per-project /health reads (#883). Without it a
+    // named project's /health carried no coverage and every MCP answer said the
+    // index was still building (#1973).
+    await extractFromDirectory(graph, entry.path, {
+      source: entry.name,
+      errorsPath: paths.errorsPath,
+    })
     // The daemon owns shutdown, so the persist loop must not exit the process
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time
