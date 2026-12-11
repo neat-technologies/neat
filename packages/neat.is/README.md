@@ -28,11 +28,19 @@ That puts three binaries on your PATH:
 ## Quick start
 
 ```bash
-neat init /path/to/your/repo --project myrepo
-neatd start
+cd /path/to/your/repo
+neat init . --project myrepo --apply   # build the graph and attach OpenTelemetry
+neat up --project myrepo               # start this project's daemon
 ```
 
-Snapshot lands at `<repo>/neat-out/myrepo.json`. The daemon watches for file changes and OTel traces (`:4318` HTTP by default) and keeps the graph live.
+Snapshot lands at `<repo>/neat-out/myrepo.json`. The daemon watches for file changes and OTel traces (`:4318` HTTP by default) and keeps the graph live. If 8080/4318 are taken it moves to the next free pair and `neat up` says where.
+
+Then start your app with NEAT attached, so runtime evidence reaches the graph:
+
+- **Node:** `--apply` writes a `.env.neat` in each service directory, and edits no source. In that directory, `set -a; . ./.env.neat; set +a`, then your usual start command, or put its `NODE_OPTIONS` in your process manager.
+- **Python:** run your start command under `opentelemetry-instrument`.
+
+`neat doctor` checks the setup and names the fix for anything that's down.
 
 ## What's in the box
 
