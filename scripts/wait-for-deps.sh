@@ -3,9 +3,11 @@
 # depends on, at the version this checkout carries.
 #
 #   bash scripts/wait-for-deps.sh packages/mcp
+#   bash scripts/wait-for-deps.sh packages/neat.is --and-self   # the package itself too
 #
-# Called right before each `npm publish` in .github/workflows/publish.yml and
-# scripts/publish.sh. npm accepts a publish whose dependencies it can't serve
+# Called right before each `npm publish` in .github/workflows/publish.yml,
+# .github/workflows/nightly.yml and scripts/publish.sh. It is the one registry
+# wait in the repo. npm accepts a publish whose dependencies it can't serve
 # yet, and a published version is `latest` at once, so without this wait
 # `npx -y @neat.is/mcp` and `npx neat.is` failed with `notarget` for as long as
 # npm took to surface core (about 26 minutes for 0.12.4, #1974). Polls
@@ -13,7 +15,8 @@
 # after WAIT_SECONDS (default 1800, the smoke gate's ceiling).
 set -euo pipefail
 
-PKG_DIR="${1:?usage: wait-for-deps.sh <pkg-dir>}"
+PKG_DIR="${1:?usage: wait-for-deps.sh <pkg-dir> [--and-self]}"
+AND_SELF="${2:-}"
 WAIT_SECONDS="${WAIT_SECONDS:-1800}"
 
 # The in-repo, publishable packages PKG_DIR depends on, as "name version" lines.
@@ -26,7 +29,11 @@ deps=$(node -e "
     const p = JSON.parse(fs.readFileSync(f, 'utf8'))
     if (!p.private && deps[p.name]) console.log(p.name + ' ' + p.version)
   }
-" "$PKG_DIR")
+  if (process.argv[2] === '--and-self') {
+    const self = require('./' + process.argv[1] + '/package.json')
+    console.log(self.name + ' ' + self.version)
+  }
+" "$PKG_DIR" "$AND_SELF")
 
 while read -r name version; do
   [ -n "$name" ] || continue

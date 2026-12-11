@@ -66,20 +66,10 @@ jobs:
           # of them, then publish the umbrella last. A slow core no longer strands
           # mcp/claude-skill/otel-node, and the umbrella's @nightly never
           # points at deps that don't resolve yet. The job fails if they never do.
-          WAIT_SECONDS=3600
-          wait_resolvable() {
-            local name="$1" version="$2"
-            local deadline=$(( $(date +%s) + WAIT_SECONDS ))
-            until npm view "${name}@${version}" version > /dev/null 2>&1; do
-              if [ "$(date +%s)" -ge "$deadline" ]; then
-                echo "  ERROR: ${name}@${version} not resolvable after $((WAIT_SECONDS / 60))m — registry propagation stalled" >&2
-                return 1
-              fi
-              echo "  waiting for ${name}@${version} to propagate…"
-              sleep 20
-            done
-            echo "  resolvable: ${name}@${version}"
-          }
+          # Waiting on the registry is scripts/wait-for-deps.sh, the same wait
+          # publish.yml uses (#1974): it polls `npm view` for the in-repo packages a
+          # package depends on, at the versions in this checkout.
+          export WAIT_SECONDS=3600
 
           publish_one() {
             local dir="$1"
@@ -108,34 +98,23 @@ jobs:
             return 1
           }
 
-          version_of() { node -p "require('./$1/package.json').name + ' ' + require('./$1/package.json').version"; }
+          # Everything but the two front doors goes out first, with no wait, so a
+          # slow core doesn't hold claude-skill or otel-node back.
+          # `@neat.is/instrumentation-registry` is NOT published here: it rides its
+          # own version line (publish.yml), and a first publish under --tag nightly
+          # would leave its `latest` behind. The front doors, `@neat.is/mcp` and the
+          # `neat.is` umbrella, each publish only once the registry serves what they
+          # depend on, so `npx -y @neat.is/mcp@nightly` and `npm i neat.is@nightly`
+          # never point at a version that can't be installed. The umbrella's own
+          # version is waited on last, so the job fails if nightly never resolves.
+          for d in packages/types packages/core packages/claude-skill packages/otel-node; do publish_one "$d"; done
 
-          # Everything but the umbrella. `@neat.is/instrumentation-registry` is
-          # NOT published here: it rides its own version line (publish.yml), and
-          # a first publish under --tag nightly would leave its `latest` behind.
-          # `@neat.is/mcp` is a front door (`npx -y @neat.is/mcp@nightly`), so it
-          # waits for types and core like the umbrella does (#1974). The others
-          # depend on neither and go out first, so a slow core doesn't hold them.
-          wait_all() {
-            local d n v
-            for d in "$@"; do
-              read -r n v < <(version_of "$d")
-              wait_resolvable "$n" "$v"
-            done
-          }
-          FIRST="packages/types packages/core packages/claude-skill packages/otel-node"
-          for d in $FIRST; do publish_one "$d"; done
-
-          echo
-          echo "── waiting for the dependencies to resolve ──"
-          wait_all $FIRST
-
+          bash scripts/wait-for-deps.sh packages/mcp
           publish_one packages/mcp
-          wait_all packages/mcp
 
+          bash scripts/wait-for-deps.sh packages/neat.is
           publish_one packages/neat.is
-          read -r n v < <(version_of packages/neat.is)
-          wait_resolvable "$n" "$v"
+          bash scripts/wait-for-deps.sh packages/neat.is --and-self
 
       - name: Summary
         run: |
