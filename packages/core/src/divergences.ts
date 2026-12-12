@@ -1182,7 +1182,22 @@ function observedFailureLabel(kind: ObservedFailureKind): string {
 function detectObservedFailingIncidents(
   graph: NeatGraph,
   incidents: readonly ErrorEvent[],
+  edgeFindings: readonly Divergence[] = [],
 ): Divergence[] {
+  // A failing call static analysis never resolved is already a `missing-extracted`
+  // finding (its OBSERVED edge has no EXTRACTED twin; an env-var host is the usual
+  // reason). Its incidents ride that finding instead of a second one claiming the
+  // call was declared (#1976): one call, one finding, carrying both facts.
+  const unresolved = new Map<string, Divergence>()
+  for (const d of edgeFindings) {
+    if (d.type === 'missing-extracted' && 'edgeType' in d) unresolved.set(`${d.source}|${d.target}`, d)
+  }
+  const riders = new Map<Divergence, { kind: ObservedFailureKind; latest: ErrorEvent; count: number }>()
+  // A request whose own response failed because a call it made failed: the call
+  // (stamped with its dependency) is the finding, the 5xx it caused is its symptom.
+  const callFailedIn = new Set<string>()
+  for (const ev of incidents) if (ev.dependencyNode) callFailedIn.add(`${ev.traceId}|${ev.service}`)
+
   interface Group {
     node: string
     kind: ObservedFailureKind
@@ -1198,6 +1213,19 @@ function detectObservedFailingIncidents(
     if (!kind) continue
     const locus = symbolLocus(graph, ev)
     if (!locus) continue
+    if (!ev.dependencyNode && callFailedIn.has(`${ev.traceId}|${ev.service}`)) continue
+    const edgeFinding = ev.dependencyNode
+      ? (unresolved.get(`${locus.node}|${ev.dependencyNode}`) ?? unresolved.get(`${ev.affectedNode}|${ev.dependencyNode}`))
+      : undefined
+    if (edgeFinding) {
+      const r = riders.get(edgeFinding)
+      if (!r) riders.set(edgeFinding, { kind, latest: ev, count: 1 })
+      else {
+        r.count += 1
+        if (ev.timestamp.localeCompare(r.latest.timestamp) > 0) r.latest = ev
+      }
+      continue
+    }
     const key = `${locus.node}|${kind}`
     const existing = groups.get(key)
     if (!existing) {
@@ -1246,6 +1274,12 @@ function detectObservedFailingIncidents(
         'Check the target host/endpoint the code reaches, connectivity, and the call’s deadline — a wrong or ' +
         'unreachable host and an exceeded deadline both land here.',
     })
+  }
+  for (const [d, r] of riders) {
+    const times = r.count > 1 ? `${r.count} recorded incidents` : '1 recorded incident'
+    d.reason +=
+      ` Production observes this call failing: ${r.latest.service} recorded ${observedFailureLabel(r.kind)}: ` +
+      `"${r.latest.errorMessage}" (${times}).`
   }
   return out
 }
@@ -1450,7 +1484,7 @@ export function computeDivergences(
     // external call whose recorded incident carries a transport/5xx failure,
     // fused to the declaring file:line. Disjoint from detectSymbolMismatches —
     // that classifies member mismatches, this classifies transport failures.
-    for (const d of detectObservedFailingIncidents(graph, opts.incidents)) all.push(d)
+    for (const d of detectObservedFailingIncidents(graph, opts.incidents, all)) all.push(d)
   }
 
   // Reconcile the two passes: a fired host-mismatch already tells the whole
