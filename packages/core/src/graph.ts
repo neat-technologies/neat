@@ -1,6 +1,6 @@
 import GraphDefault from 'graphology'
 import type { MultiDirectedGraph as MDGType } from 'graphology'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { EdgeType, NodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
 
 // graphology ships as a CJS bundle that does `module.exports = Graph` with
 // the other constructors attached as properties (`Graph.MultiDirectedGraph =
@@ -55,4 +55,22 @@ export function resetGraph(project?: string): void {
     return
   }
   graphs.delete(project)
+}
+
+// The node plus, when it is a service, the files it owns — the set whose edges
+// belong to "what this thing does at runtime" (the scope getObservedDependencies
+// walks). A service's runtime signal lands on its files (file-awareness.md §4).
+// One walk for ingest and the queries: a service and what it does at runtime.
+export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
+  const scope = [nodeId]
+  if (!graph.hasNode(nodeId)) return scope
+  const attrs = graph.getNodeAttributes(nodeId)
+  if (attrs.type === NodeType.ServiceNode) {
+    for (const edgeId of graph.outboundEdges(nodeId)) {
+      const e = graph.getEdgeAttributes(edgeId)
+      if (e.type !== EdgeType.CONTAINS) continue
+      if (graph.getNodeAttributes(e.target).type === NodeType.FileNode) scope.push(e.target)
+    }
+  }
+  return scope
 }

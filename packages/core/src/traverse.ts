@@ -16,6 +16,7 @@ import type {
   RelateResult,
   RootCauseCandidate,
   RootCauseResult,
+  RouteNode,
   ServiceNode,
   TransitiveDependenciesResult,
   TransitiveDependency,
@@ -42,7 +43,7 @@ import {
   parseSymbolId,
   serviceId,
 } from '@neat.is/types'
-import type { NeatGraph } from './graph.js'
+import { nodeScope, type NeatGraph } from './graph.js'
 import { trafficSourceOf } from './traffic-source.js'
 import { dependencyNamedInLog, firstErrorLine, type DependencyCandidate, type LogErrorLine, type NamedDependency } from './process-log.js'
 import {
@@ -144,7 +145,7 @@ function resolveOwningService(
   // file, which is in turn owned by the service. Walk the inbound CONTAINS edge
   // either way — the owner is a ServiceNode for a file (return it), or a FileNode
   // for a symbol (resolve that file the same way, one hop further).
-  if (attrs.type === NodeType.FileNode || attrs.type === NodeType.SymbolNode) {
+  if (attrs.type === NodeType.FileNode || attrs.type === NodeType.SymbolNode || attrs.type === NodeType.RouteNode) {
     for (const edgeId of graph.inboundEdges(nodeId)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.type !== EdgeType.CONTAINS) continue
@@ -604,7 +605,15 @@ function legacyRootCause(
   // the real culprit's handler before self-attributing the caller's mislabelled
   // CLIENT span (#589). Only null-returns here when no downstream call is
   // failing, i.e. the failure is in process at the origin.
-  if (origin.type === NodeType.ServiceNode) {
+  // A route, file or symbol surfacing the failure walks the same way out of its
+  // own call sources (#1969): GET /data's 500 is service-b's failure when /data's
+  // handler is waiting on a failing call to service-b.
+  if (
+    origin.type === NodeType.ServiceNode ||
+    origin.type === NodeType.RouteNode ||
+    origin.type === NodeType.FileNode ||
+    origin.type === NodeType.SymbolNode
+  ) {
     const crossService = crossServiceRootCause(graph, errorNodeId, incidents, errorEvent)
     if (crossService) return { result: crossService, source: 'cross-service' }
   }
@@ -685,6 +694,16 @@ interface IncidentLocalization {
 // the file:line / route it captured. Returns null when no incident touches the
 // node. Shared by the in-process fallback and the cross-service chain (#589) so
 // both describe a culprit's handler the same way.
+// The `file:line` an incident's failing span captured, read through the shared
+// dual-name helper (semconv ≥1.33 stable names + the prior ones), so it survives
+// either generation.
+function incidentLocation(ev: ErrorEvent): string | undefined {
+  const attrs = ev.attributes ?? {}
+  const filepath = codeFilepathOf(attrs)
+  const lineno = codeLinenoOf(attrs)
+  return filepath ? `${filepath}${lineno !== undefined ? `:${lineno}` : ''}` : undefined
+}
+
 function localizeFromIncidents(
   nodeId: string,
   incidents: ErrorEvent[] | undefined,
@@ -697,12 +716,8 @@ function localizeFromIncidents(
   // Most recent incident is the representative; ISO timestamps sort lexically.
   const latest = [...relevant].sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0]!
   const attrs = latest.attributes ?? {}
-  // Read the call site through the shared dual-name helper (semconv ≥1.33 stable
-  // names + the prior ones), so incident localization survives either generation.
-  const filepath = codeFilepathOf(attrs)
-  const lineno = codeLinenoOf(attrs)
   const route = typeof attrs['http.route'] === 'string' ? attrs['http.route'] : undefined
-  const location = filepath ? `${filepath}${lineno !== undefined ? `:${lineno}` : ''}` : undefined
+  const location = incidentLocation(latest)
 
   // Count the incidents of *this* failure mode, not every incident on the node.
   // The reason names one message (`latest.errorMessage`); pairing it with the
@@ -751,11 +766,13 @@ function localizeFromIncidents(
 interface DependencyHop {
   node: string
   edge: GraphEdge
+  // The incident that named the dependency: the localizing one, or a failing call
+  // in the same request.
+  evidence: ErrorEvent
 }
 
-function dependencyHop(graph: NeatGraph, ev: ErrorEvent): DependencyHop | null {
-  const dep = ev.dependencyNode
-  if (!dep || !graph.hasNode(dep) || isFrontierNode(graph, dep)) return null
+function failingEdgeTo(graph: NeatGraph, ev: ErrorEvent, dep: string): GraphEdge | null {
+  if (!graph.hasNode(dep) || isFrontierNode(graph, dep)) return null
   const sources = new Set([ev.affectedNode, ...nodeScope(graph, serviceId(ev.service))])
   let best: GraphEdge | null = null
   for (const id of graph.inboundEdges(dep)) {
@@ -764,7 +781,55 @@ function dependencyHop(graph: NeatGraph, ev: ErrorEvent): DependencyHop | null {
     if ((e.signal?.errorCount ?? 0) <= 0) continue
     if (!best || (e.signal?.errorCount ?? 0) > (best.signal?.errorCount ?? 0)) best = e
   }
-  return best ? { node: dep, edge: best } : null
+  return best
+}
+
+// The localizing incident's own stamp first. When it carries none (a server span's
+// 5xx, a raw transport connect recorded before the edge it names existed), a
+// failing call the same service made inside the same request names it: one trace
+// is one request, so its failing outbound call is what the request was waiting on.
+function dependencyHop(graph: NeatGraph, ev: ErrorEvent, incidents?: ErrorEvent[]): DependencyHop | null {
+  if (ev.dependencyNode) {
+    const edge = failingEdgeTo(graph, ev, ev.dependencyNode)
+    return edge ? { node: ev.dependencyNode, edge, evidence: ev } : null
+  }
+  for (const sib of incidents ?? []) {
+    if (sib.traceId !== ev.traceId || sib.service !== ev.service || !sib.dependencyNode) continue
+    const edge = failingEdgeTo(graph, sib, sib.dependencyNode)
+    if (edge) return { node: sib.dependencyNode, edge, evidence: sib }
+  }
+  return null
+}
+
+// Deniz, 2026-12-12: after a recovery root cause still answers, and says the cause
+// has recovered. Read off the edge: a later failure would have moved its last
+// failing time, so an edge observed after its last failure has had only healthy
+// calls since. The last failing time is the edge's `lastError.at`; a failure with
+// no detail (pg's connect span carries only an ERROR status) writes no exemplar
+// (ADR-236), so for such an edge it is the newest incident stamped with the
+// dependency the edge reaches, recorded on the same span clock.
+function recoveryNote(edge: GraphEdge, incidents?: ErrorEvent[], now = Date.now()): string {
+  let lastErrorAt = edge.signal?.lastError?.at
+  if (!lastErrorAt) {
+    for (const ev of incidents ?? []) {
+      if (ev.dependencyNode !== edge.target) continue
+      if (!lastErrorAt || ev.timestamp > lastErrorAt) lastErrorAt = ev.timestamp
+    }
+  }
+  const lastObserved = edge.lastObserved
+  if (!lastErrorAt || !lastObserved) return ''
+  const errMs = Date.parse(lastErrorAt)
+  const seenMs = Date.parse(lastObserved)
+  if (!Number.isFinite(errMs) || !Number.isFinite(seenMs) || seenMs <= errMs) return ''
+  return ` It has since recovered: the last failing call was ${formatAgo(now - errMs)} ago, and the calls observed since are healthy.`
+}
+
+function formatAgo(ms: number): string {
+  const min = Math.max(0, Math.round(ms / 60_000))
+  if (min < 1) return 'under a minute'
+  if (min < 60) return `${min} min`
+  const h = Math.round(min / 60)
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`
 }
 
 // Extend a localized result onto the dependency its failure was reaching. Worded
@@ -776,8 +841,9 @@ function withDependencyHop(
   graph: NeatGraph,
   loc: IncidentLocalization,
   result: { traversalPath: string[]; edgeProvenances: GraphEdge['provenance'][]; confidence: number },
+  incidents?: ErrorEvent[],
 ): { rootCauseNode: string; rootCauseReason: string; fixRecommendation: string; confidence: number } | null {
-  const hop = dependencyHop(graph, loc.incident)
+  const hop = dependencyHop(graph, loc.incident, incidents)
   if (!hop) return null
   result.traversalPath.push(hop.node)
   result.edgeProvenances.push(hop.edge.provenance)
@@ -785,16 +851,18 @@ function withDependencyHop(
   const depName = displayNameOf(hop.node)
   const errs = hop.edge.signal?.errorCount ?? 0
   const spans = hop.edge.signal?.spanCount ?? errs
-  const last = hop.edge.signal?.lastError?.message ?? loc.incident.errorMessage
-  const where = loc.location ? `, surfaced at ${loc.location}` : ''
+  const last = hop.edge.signal?.lastError?.message ?? hop.evidence.errorMessage
+  const location = incidentLocation(hop.evidence) ?? loc.location
+  const where = location ? `, surfaced at ${location}` : ''
   return {
     rootCauseNode: hop.node,
     rootCauseReason:
       `${svc}'s calls to ${hop.node} are failing: ${errs} of ${spans} observed call${spans === 1 ? '' : 's'} errored ` +
       `(last error: ${last})${where}. This is evidence about the call to ${depName}; ` +
-      `NEAT has not observed ${depName} itself, so the fault may be the dependency, the path to it, or the caller's use of it.`,
+      `NEAT has not observed ${depName} itself, so the fault may be the dependency, the path to it, or the caller's use of it.` +
+      recoveryNote(hop.edge, incidents),
     fixRecommendation: `Check that ${depName} is running and reachable from ${svc}` +
-      (loc.location ? `, then inspect ${loc.location} where the call fails` : ''),
+      (location ? `, then inspect ${location} where the call fails` : ''),
     confidence: Math.max(0, Math.min(1, result.confidence * confidenceForEdge(hop.edge))),
   }
 }
@@ -814,11 +882,12 @@ function rootCauseFromIncidents(
 
   const traversalPath = loc.fileNode ? [nodeId, loc.fileNode] : [nodeId]
   const edgeProvenances: GraphEdge['provenance'][] = loc.fileNode ? [Provenance.OBSERVED] : []
-  const hopped = withDependencyHop(graph, loc, {
-    traversalPath,
-    edgeProvenances,
-    confidence: INCIDENT_ROOT_CAUSE_CONFIDENCE,
-  })
+  const hopped = withDependencyHop(
+    graph,
+    loc,
+    { traversalPath, edgeProvenances, confidence: INCIDENT_ROOT_CAUSE_CONFIDENCE },
+    incidents,
+  )
   if (hopped) {
     return RootCauseResultSchema.parse({ ...hopped, traversalPath, edgeProvenances })
   }
@@ -848,6 +917,41 @@ function isFailingCallEdge(e: GraphEdge): boolean {
 // hang off a file it owns or a symbol that file owns, not the bare service node.
 // Descending the two CONTAINS levels keeps the cross-service chain symbol-aware
 // without the reasoning ever branching on grain.
+// Where a cross-service walk starts for an origin (ADR-114, #1969): a service from
+// itself and all it owns; a file from itself and its symbols; a symbol from
+// itself; a route from the file that handles it, else its service's sources. The
+// walk names the owning service as the first hop's caller.
+function failingCallStart(
+  graph: NeatGraph,
+  originId: string,
+): { serviceId: string; sources: string[] } | null {
+  if (!graph.hasNode(originId)) return null
+  const attrs = graph.getNodeAttributes(originId) as GraphNode
+  if (attrs.type === NodeType.ServiceNode) {
+    return { serviceId: originId, sources: callSourcesForService(graph, originId) }
+  }
+  const owner = resolveOwningService(graph, originId)
+  if (!owner) return null
+  if (attrs.type === NodeType.FileNode) {
+    const sources = [originId]
+    for (const edgeId of graph.outboundEdges(originId)) {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      if (e.type !== EdgeType.CONTAINS) continue
+      if ((graph.getNodeAttributes(e.target) as GraphNode).type === NodeType.SymbolNode) sources.push(e.target)
+    }
+    return { serviceId: owner.id, sources }
+  }
+  if (attrs.type === NodeType.SymbolNode) return { serviceId: owner.id, sources: [originId] }
+  if (attrs.type === NodeType.RouteNode) {
+    const route = attrs as RouteNode
+    const handler = route.path ? fileId(route.service, route.path) : undefined
+    const fromHandler = handler && graph.hasNode(handler) ? failingCallStart(graph, handler) : null
+    if (fromHandler) return { serviceId: owner.id, sources: fromHandler.sources }
+    return { serviceId: owner.id, sources: callSourcesForService(graph, owner.id) }
+  }
+  return null
+}
+
 function callSourcesForService(graph: NeatGraph, serviceId: string): string[] {
   const ids = [serviceId]
   for (const edgeId of graph.outboundEdges(serviceId)) {
@@ -890,11 +994,11 @@ function failingCallDominates(
 // process here, not relayed from deeper.
 function dominantFailingCall(
   graph: NeatGraph,
-  serviceId: string,
+  sources: string[],
   visited: Set<string>,
 ): { nextService: string; edge: GraphEdge } | null {
   let best: { nextService: string; edge: GraphEdge } | null = null
-  for (const src of callSourcesForService(graph, serviceId)) {
+  for (const src of sources) {
     for (const edgeId of graph.outboundEdges(src)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (!isFailingCallEdge(e)) continue
@@ -918,6 +1022,7 @@ function followFailingCallChain(
   graph: NeatGraph,
   originServiceId: string,
   maxDepth: number,
+  firstSources?: string[],
 ): { path: string[]; edges: GraphEdge[]; culprit: string } | null {
   const path = [originServiceId]
   const edges: GraphEdge[] = []
@@ -925,7 +1030,8 @@ function followFailingCallChain(
   let current = originServiceId
 
   for (let depth = 0; depth < maxDepth; depth++) {
-    const hop = dominantFailingCall(graph, current, visited)
+    const sources = depth === 0 && firstSources ? firstSources : callSourcesForService(graph, current)
+    const hop = dominantFailingCall(graph, sources, visited)
     if (!hop) break
     path.push(hop.nextService)
     edges.push(hop.edge)
@@ -1032,11 +1138,16 @@ function crossServiceRootCause(
   incidents: ErrorEvent[] | undefined,
   errorEvent: ErrorEvent | undefined,
 ): RootCauseResult | null {
-  const chain = followFailingCallChain(graph, originId, ROOT_CAUSE_MAX_DEPTH)
+  // A service walks from itself and everything it owns. A route, file or symbol
+  // walks from its owning service but only out of its own call sources, so a file
+  // that throws in process is never blamed on a sibling file's failing call.
+  const start = failingCallStart(graph, originId)
+  if (!start) return null
+  const chain = followFailingCallChain(graph, start.serviceId, ROOT_CAUSE_MAX_DEPTH, start.sources)
   if (!chain) return null
 
   const culprit = chain.culprit
-  const path = [...chain.path]
+  const path = start.serviceId === originId ? [...chain.path] : [originId, ...chain.path.slice(1)]
   const edgeProvenances = chain.edges.map((e) => e.provenance)
 
   // Cross-service confidence cascades over the failing CALLS edges and the
@@ -1052,7 +1163,7 @@ function crossServiceRootCause(
       edgeProvenances.push(Provenance.OBSERVED)
       rootCauseNode = loc.fileNode
     }
-    const hopped = withDependencyHop(graph, loc, { traversalPath: path, edgeProvenances, confidence })
+    const hopped = withDependencyHop(graph, loc, { traversalPath: path, edgeProvenances, confidence }, incidents)
     if (hopped) {
       return RootCauseResultSchema.parse({ ...hopped, traversalPath: path, edgeProvenances })
     }
@@ -1073,7 +1184,9 @@ function crossServiceRootCause(
   const culpritName = culprit.replace(/^service:/, '')
   return RootCauseResultSchema.parse({
     rootCauseNode: culprit,
-    rootCauseReason: `${culpritName} is failing downstream calls (${errs} observed error${errs === 1 ? '' : 's'})`,
+    rootCauseReason:
+      `${culpritName} is failing downstream calls (${errs} observed error${errs === 1 ? '' : 's'})` +
+      recoveryNote(lastEdge, incidents),
     traversalPath: path,
     edgeProvenances,
     confidence,
@@ -1384,23 +1497,9 @@ export function getObservedDependencies(
 // constant like ROOT_CAUSE_MAX_DEPTH.
 const SATURATION_P95_MS = 1000
 
-// The node plus, when it is a service, the files it owns — the set whose edges
-// belong to "what this thing does at runtime" (the scope getObservedDependencies
-// walks). A service's runtime signal lands on its files (file-awareness.md §4).
-export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
-  const scope = [nodeId]
-  if (!graph.hasNode(nodeId)) return scope
-  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
-  if (attrs.type === NodeType.ServiceNode) {
-    for (const edgeId of graph.outboundEdges(nodeId)) {
-      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (e.type !== EdgeType.CONTAINS) continue
-      const owned = graph.getNodeAttributes(e.target) as GraphNode
-      if (owned.type === NodeType.FileNode) scope.push(e.target)
-    }
-  }
-  return scope
-}
+// nodeScope lives with the graph (substrate) so ingest and the queries share one
+// walk; re-exported here for the query modules that import it from traverse.
+export { nodeScope }
 
 // How many recorded incidents localize to this node — errors emitted here.
 function incidentCountForNode(nodeId: string, incidents: ErrorEvent[] | undefined): number {

@@ -28,14 +28,15 @@ import {
 } from './call-site.js'
 import { type BurstState, type IngestContext, type SpanIngest } from './context.js'
 import { resolveFusedServiceId } from './service.js'
-import { databaseTarget } from './database.js'
-import { datastoreTarget, grpcMethodTarget, peerServiceTarget } from './peer.js'
+import { databaseTarget, transportTarget } from './database.js'
+import { datastoreTarget, grpcMethodTarget, loopbackServiceTarget, peerServiceTarget } from './peer.js'
 import {
   grpcStatusCodeFromAttrs,
   httpResponseStatus,
   incidentMessage,
   pickAddress,
   spanMintsObservedEdge,
+  WIRE_SPAN_KIND_INTERNAL,
 } from './span.js'
 import { stitchTrace } from './edges.js'
 
@@ -444,15 +445,22 @@ function incidentEnv(span: ParsedSpan): { env?: string } {
 // call without a graph carry none: the field is evidence of what the caller was
 // calling, never a guess.
 export function incidentDependencyNode(span: ParsedSpan, graph?: NeatGraph): string | undefined {
-  if (!graph || !spanMintsObservedEdge(span.kind)) return undefined
+  if (!graph) return undefined
   const env = span.env ?? ENV_UNKNOWN
   const sourceId = resolveFusedServiceId(graph, span.service, env)
+  // A raw transport connect (instrumentation-net's tcp.connect) is an INTERNAL
+  // span, so it mints no edge; its peer host still names the database it was
+  // opening a connection to. A SERVER span is the receiving side: its peer is its
+  // caller, never a dependency.
+  if (!spanMintsObservedEdge(span.kind)) {
+    return span.kind === WIRE_SPAN_KIND_INTERNAL ? transportTarget(graph, span, sourceId) : undefined
+  }
   if (span.dbSystem) return databaseTarget(graph, span, sourceId)?.id
   return (
     datastoreTarget(span)?.id ??
     grpcMethodTarget(span)?.id ??
     peerServiceTarget(graph, span, env, sourceId)?.id ??
-    undefined
+    loopbackServiceTarget(graph, span)
   )
 }
 

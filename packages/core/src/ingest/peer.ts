@@ -1,4 +1,4 @@
-import { EdgeType, grpcMethodId } from '@neat.is/types'
+import { EdgeType, NodeType, grpcMethodId, type GraphEdge, type RouteNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { databaseIdentity } from '../identity/database.js'
 import type { ParsedSpan } from '../otel.js'
@@ -72,6 +72,35 @@ export function peerRouteTarget(
   if (!requestPath || !graph.hasNode(peerServiceId)) return undefined
   const name = (graph.getNodeAttributes(peerServiceId) as { name?: string }).name
   return name ? findRouteNodeByRequestPath(graph, name, span.httpMethod, requestPath) : undefined
+}
+
+// The service a loopback HTTP call reached (#1969). `localhost:3102` names no
+// service, so the peer-host tier skips it and the edge comes from the callee's
+// parent-span lookup instead. The client span still carries its request path and
+// method: the one route of another service that serves them (the matcher a SERVER
+// span joins its route by, ADR-253) names the service. None or several name
+// nothing. Read-only, for an incident's dependencyNode; the edge is unchanged.
+export function loopbackServiceTarget(graph: NeatGraph, span: ParsedSpan): string | undefined {
+  const host = calleeAddress(span)
+  if (!host || !isLoopbackHost(host)) return undefined
+  const requestPath = serverRequestPath(span)
+  if (!requestPath) return undefined
+  const services = new Set<string>()
+  graph.forEachNode((_id, attrs) => {
+    const a = attrs as RouteNode
+    if (a.type === NodeType.RouteNode && a.service !== span.service) services.add(a.service)
+  })
+  const owners = new Set<string>()
+  for (const svc of services) {
+    const route = findRouteNodeByRequestPath(graph, svc, span.httpMethod, requestPath)
+    if (!route) continue
+    for (const edgeId of graph.inboundEdges(route)) {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      if (e.type !== EdgeType.CONTAINS) continue
+      if ((graph.getNodeAttributes(e.source) as { type?: string }).type === NodeType.ServiceNode) owners.add(e.source)
+    }
+  }
+  return owners.size === 1 ? [...owners][0] : undefined
 }
 
 // Every span the typed branches in handleSpan did not claim: a cross-service call,

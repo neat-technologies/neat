@@ -7707,3 +7707,31 @@ Per-edge confidence is provenance x volume x recency x cleanliness, and `cleanli
 
 - A failing dependency's blast radius reads at the confidence of the evidence that reaches it, so an agent sizing a fix around a down database sees its callers as certain dependents.
 - A root-cause chain over failing edges still reads lower than a clean one.
+
+## ADR-308: A root cause that has recovered still answers and says it recovered
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12, as relayed by the orchestrator: "say it recovered. Root cause still answers after a recovery, but says the cause has recovered, for example 'last failing 4 min ago; calls since are healthy'. Base that on the edge's existing lastObserved and error signal. Don't add a new tracker. The history stays visible." Amends ADR-306's dependency hop and ADR-114's cross-service result.
+
+### Contracts
+
+`get-root-cause.md` (the dependency-hop section).
+
+### Context
+
+On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started), root cause on service-a after Postgres came back still named the failure with no word that it had stopped, so an agent read a resolved outage as live.
+
+### Decision
+
+1. Root cause keeps answering from the recorded failures after a recovery.
+2. When the edge carrying the evidence (the dependency hop's edge, or the cross-service chain's last failing call) was observed after its last failure, the reason ends: "It has since recovered: the last failing call was N min ago, and the calls observed since are healthy."
+3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar, so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Deniz ruled this on 2026-12-12, as relayed by the orchestrator: "the incidents own the last-failure time." ADR-236 is unchanged: the exemplar still records only a failure that carries detail. Both times are on the span clock `lastObserved` uses. Nothing new is tracked.
+
+### Evidence
+
+`packages/core/test/otel-node-shop.test.ts` replays real `@neat.is/otel-node` spans captured from the shop, with Postgres down and then up, over three rounds. Each recovered phase, and each later healthy phase, names the database and ends with the recovery sentence; no failing phase does.
+
+### Consequences
+
+- An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.

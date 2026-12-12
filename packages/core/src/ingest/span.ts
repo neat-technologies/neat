@@ -274,6 +274,16 @@ export function nonHttpFailureMessageFromAttrs(attrs: AttrBag): string | undefin
     const target = [name, peer ? `at ${peer}` : undefined].filter(Boolean).join(' ')
     return target ? `${db} call failed (${target})` : `${db} call failed`
   }
+  // A raw transport connect that failed with nothing else to say (instrumentation-
+  // net's `tcp.connect` carries only the transport and the peer): name the
+  // connection rather than the 'unknown error' floor (#1969).
+  const transport = pickAttrFrom(attrs, 'network.transport', 'net.transport')
+  const host = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
+  if (transport && host) {
+    const port = attrs['server.port'] ?? attrs['net.peer.port']
+    const where = typeof port === 'number' || typeof port === 'string' ? `${host}:${port}` : host
+    return `connection to ${where} failed`
+  }
   return undefined
 }
 
@@ -360,6 +370,8 @@ export { isLoopbackHost } from '../loopback.js'
 // (= wire CLIENT), which would gate the wrong kinds. Cross-referenced with the
 // wire fixtures in otel.test.ts (kind 2 = SERVER, kind 3 = CLIENT) and the
 // CLIENT call-site spans in ingest.test.ts (kind 3).
+export const WIRE_SPAN_KIND_INTERNAL = 1
+
 export const WIRE_SPAN_KIND_CLIENT = 3
 
 export const WIRE_SPAN_KIND_PRODUCER = 4
