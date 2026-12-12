@@ -483,7 +483,7 @@ export const investigationTools = [
   defineTool({
     name: 'get_root_cause',
     description:
-      'Why is a node failing? Trace the failing node up its dependency graph toward likely root-cause candidates, ranked with per-candidate classification (primary-failure vs downstream symptom). Returns a provenance-scored cause chain and recorded error context that file search cannot establish from runtime evidence. For the whole work order on a failure, call investigate or get_incident_card first.',
+      'Why is a node failing? Trace the failing node up its dependency graph toward likely root-cause candidates, ranked with per-candidate classification (primary-failure vs downstream symptom). Returns a provenance-scored cause chain and recorded error context that file search cannot establish from runtime evidence. When the last hop is a dependency NEAT does not observe itself (a database), the answer says so: weigh that failing call as evidence, not as the verdict. A cause that has since recovered is marked so; do not chase it as live. For the whole work order on a failure, call investigate or get_incident_card first.',
     schema: {
       errorNode: z
         .string()
@@ -503,7 +503,7 @@ export const investigationTools = [
   defineTool({
     name: 'get_incident_history',
     description:
-      "What failed here, and when? Read a node's recorded error events — incidents, crashes, exceptions — most recent first, with their deploy/env context. The incident ledger preserves failure evidence and timestamps a source search cannot reveal.",
+      "What failed here, and when? Read a node's recorded error events (incidents, crashes, exceptions), newest first, with their deploy/env context; limit caps the page. On a dependency such as a database it also lists the failing calls that were reaching it, which stay recorded on the calling file. The incident ledger preserves failure evidence and timestamps a source search cannot reveal.",
     schema: {
       nodeId: z.string().describe('Graph node id to query'),
       limit: z
@@ -520,7 +520,7 @@ export const investigationTools = [
   defineTool({
     name: 'get_incident_card',
     description:
-      'Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged — the same card NEAT pushes when it detects a failure. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use expand/relate to verify the path.',
+      'Compose the incident work order for an exact node id (a service, file, or symbol): the recorded incident, likely cause chain, blast radius, governing policies, and divergences, each claim provenance-tagged: the same card NEAT pushes when it detects a failure. Its fix-readiness line says how ready the card is to act on, and why. Have a symptom or a bare service name instead of a node id? Call investigate; it resolves the name and composes this card. Omit errorId for the latest incident or pin a specific one, then use expand/relate to verify the path.',
     schema: {
       nodeId: z.string().describe('Graph node id the incident is on (service/file/symbol)'),
       errorId: z
@@ -534,7 +534,7 @@ export const investigationTools = [
   defineTool({
     name: 'investigate',
     description:
-      'First call for a failing, slow, or crashing system. Give it a service name, a symptom ("why are reservations failing"), or a node id, and it returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge — one work order instead of several queries. Resolves a bare name to its service node, or the best graph match for a symptom; then use expand/relate to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure.',
+      'First call for a failing, slow, or crashing system. Give it a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"); there is no need to find a node id first. It returns the composed incident for the node it resolves: the recorded failure with its deploy/env context, the likely root cause and its provenance, the blast radius, the governing policies, and where declared and observed behavior diverge, one work order instead of several queries. A symptom resolves through the matcher ask uses; if nothing matches but something is failing, it starts from NEAT\'s lead culprit and says so. Then use expand/relate to verify the chain. Same card get_incident_card composes from an exact node id, and the card NEAT pushes when it detects a failure.',
     schema: {
       target: z
         .string()
