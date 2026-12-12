@@ -140,8 +140,12 @@ export interface InitResult {
 
 export function usage(): void {
   const neat = commandPrefix()
-  console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
-  console.log('')
+  // Only an npx run needs telling how to prefix commands; a global or local
+  // install already has `neat` on PATH (#1975).
+  if (isNpxInvocation()) {
+    console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
+    console.log('')
+  }
   console.log(`usage: ${neat} <command> [args] [--project <name>]`)
   console.log('')
   console.log(`Run \`${neat}\` with no command from inside your project to go zero-to-graph in one step.`)
@@ -366,6 +370,43 @@ export function usage(): void {
   console.log('  NEAT_API_URL    base URL for the core REST API (default http://localhost:8080)')
   console.log('                  alias: NEAT_CORE_URL (the name the MCP server reads)')
   console.log('  NEAT_PROJECT    project name when --project isn\'t passed')
+}
+
+/**
+ * One verb's help: its block of the usage screen (`neat init --help`), under a
+ * `usage:` line for it. Read from usage() itself, so per-verb help and the full
+ * screen can never disagree. A verb with no block of its own gets the full screen
+ * (#1975).
+ */
+export function usageFor(verb: string): void {
+  const lines: string[] = []
+  const print = console.log
+  console.log = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')) }
+  try {
+    usage()
+  } finally {
+    console.log = print
+  }
+  const block = verbBlock(lines, verb)
+  if (!block) {
+    for (const line of lines) console.log(line)
+    return
+  }
+  console.log(`usage: ${commandPrefix()} ${block.join('\n').trimStart()}`)
+}
+
+// A verb's block in the usage screen: its own line (two-space indent, the verb,
+// then its arguments) and every deeper-indented line after it, up to the next
+// verb, heading or blank line. Null when the screen has no block for the verb.
+export function verbBlock(lines: readonly string[], verb: string): string[] | null {
+  const start = lines.findIndex((l) => l.startsWith(`  ${verb} `) || l === `  ${verb}`)
+  if (start === -1) return null
+  const block = [lines[start]!]
+  for (const l of lines.slice(start + 1)) {
+    if (!l.startsWith('   ')) break
+    block.push(l)
+  }
+  return block
 }
 
 // Tiny argv parser — pulls `--project <name>`, the v0.2.5 init flags, and
@@ -1122,7 +1163,9 @@ export async function main(): Promise<void> {
   // (WO-0.8 / Newdryve #3). Every command listed here parses -h/--help itself
   // before doing anything.
   if (argv.some((a) => a === '-h' || a === '--help') && !(typeof cmd0 === 'string' && OWN_HELP.has(cmd0))) {
-    usage()
+    // After a verb, that verb's block of the usage screen; on its own, the screen.
+    if (typeof cmd0 === 'string' && !cmd0.startsWith('-')) usageFor(cmd0)
+    else usage()
     process.exit(0)
   }
 

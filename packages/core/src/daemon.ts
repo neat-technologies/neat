@@ -393,6 +393,17 @@ function teardownSlot(slot: ProjectSlot): void {
 // extractFromDirectory pass to finish.
 export type BootstrapPhase = 'bootstrapping' | 'active' | 'broken'
 
+/**
+ * neatd's start line. Projects bootstrap after the daemon is up, so at this point
+ * none has finished: count the registered ones and say they're starting, rather
+ * than the zero finished slots, which read as "no projects" right before each one
+ * logs itself active (#1975).
+ */
+export function daemonStartedLine(pid: number, bootstrap: Pick<BootstrapTracker, 'list'>): string {
+  const n = bootstrap.list().length
+  return `neatd: started, PID ${pid}, ${n} project${n === 1 ? '' : 's'} registered${n > 0 ? ', starting' : ''}`
+}
+
 export interface BootstrapTracker {
   status: (name: string) => BootstrapPhase | undefined
   list: () => Array<{ name: string; status: BootstrapPhase; elapsedMs: number }>
