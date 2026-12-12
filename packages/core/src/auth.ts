@@ -19,21 +19,13 @@
 
 import { timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { isLoopbackHost } from './loopback.js'
 
-// Hosts that count as loopback for the bind-authority gate. `0.0.0.0` is
-// explicitly not loopback — it binds on every interface, including any
-// public one the operator's box happens to have.
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-  '127.0.0.1',
-  'localhost',
-  '::1',
-  '::ffff:127.0.0.1',
-])
-
-export function isLoopbackHost(host: string | undefined | null): boolean {
-  if (!host) return false
-  return LOOPBACK_HOSTS.has(host)
-}
+// Hosts that count as loopback for the bind-authority gate come from the one
+// definition in loopback.ts, re-exported here for this module's callers.
+// `0.0.0.0` is explicitly not loopback: it binds on every interface, including
+// any public one the operator's box happens to have.
+export { isLoopbackHost }
 
 export class BindAuthorityError extends Error {
   constructor(host: string) {

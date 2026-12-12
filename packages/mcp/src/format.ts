@@ -1,3 +1,5 @@
+import { NEAT_PORTS, isLoopbackHost } from '@neat.is/core/project-resolve'
+
 // Standardized three-part response format for every MCP tool (ADR-039,
 // issue #143). Output shape:
 //
@@ -46,6 +48,23 @@ export interface FormatToolResponseInput {
 // `formatToolResponse`, so the error path inherits it for free. Unset keeps the
 // output exactly as before.
 let sessionBindingLine: string | undefined
+
+// mcp-tools.md, "A local daemon off the default ports says so" (#1975): a local
+// daemon that moved off 8080/4318 because they were taken still answers, but an
+// agent reading the footer would expect the defaults. Say it moved; leave every
+// other line alone.
+export function withMovedPortNote(line: string, endpoint: string | undefined): string {
+  if (!endpoint || !/\bbinding=local\b/.test(line)) return line
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return line
+  }
+  const [rest, otlp] = NEAT_PORTS
+  if (!isLoopbackHost(url.hostname) || url.port === '' || Number(url.port) === rest) return line
+  return `${line} · daemon moved off ${rest}/${otlp} (port ${url.port})`
+}
 
 export function setBindingLine(line: string | undefined): void {
   sessionBindingLine = line

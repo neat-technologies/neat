@@ -15,7 +15,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { startDaemon, reconcileDaemonRecordSync } from './daemon.js'
+import { startDaemon, reconcileDaemonRecordSync, daemonStartedLine } from './daemon.js'
 import { BindAuthorityError } from './auth.js'
 import { listProjects, registryPath } from './registry.js'
 import { checkVersionSkew } from './version-skew.js'
@@ -128,7 +128,7 @@ async function cmdStart(): Promise<void> {
     }
   })
 
-  console.log(`neatd: started, PID ${process.pid}, ${handle.slots.size} project(s)`)
+  console.log(daemonStartedLine(process.pid, handle.bootstrap))
   console.log(`neatd: registry at ${registryPath()}`)
   // ADR-063 — surface the bound addresses so the operator can sanity-check
   // the documented happy path without grepping startup logs.

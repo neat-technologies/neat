@@ -145,7 +145,7 @@ Two orchestrator-side refinements:
 1. **Auto-pause siblings on activation.** When the orchestrator activates a project (via `neat <path>` or `npx neat.is <path>`), every other `active` project in the registry transitions to `paused`. `broken` projects are not touched. Operators who want concurrent multi-project activation use the existing `neat resume <name>` verb explicitly.
 2. **Port-availability probe before daemon spawn.** The orchestrator probes `:8080`, `:4318`, and `:6328` for availability before spawning `neatd`. On collision, the orchestrator emits a clear message naming the held port plus the recovery commands (`neatd stop`, `lsof -i :<port>`), and exits non-zero. No silent process leak; no opaque exit-1.
 
-On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/orchestrator.ts:631`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
+On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/ports.ts`, re-exported by `orchestrator.ts` and `project-resolve.ts`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
 
 ### Consequences
 

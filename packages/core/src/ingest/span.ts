@@ -349,16 +349,8 @@ export function calleeAddress(span: ParsedSpan): string | undefined {
 // frontier:127.0.0.1 that duplicates that resolved edge (issues #590, #577).
 // Scoped to the cross-service CALLS path — a loopback database is a real local
 // dependency and keeps its CONNECTS_TO edge.
-export function isLoopbackHost(host: string): boolean {
-  const h = host.toLowerCase()
-  return (
-    h === 'localhost' ||
-    h === 'ip6-localhost' ||
-    h === '::1' ||
-    h === '[::1]' ||
-    /^127(?:\.\d{1,3}){3}$/.test(h)
-  )
-}
+// The one loopback definition lives in loopback.ts; re-exported for peer.ts.
+export { isLoopbackHost } from '../loopback.js'
 
 // OTLP-wire SpanKind values. The receiver decodes the raw wire integer onto
 // `ParsedSpan.kind` (otel.ts), and the wire enum is offset by one from the
