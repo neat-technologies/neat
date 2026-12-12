@@ -11,6 +11,10 @@ import { appendLedgerRecords } from '../ledger-write.js'
 export interface ExtendContext {
   project: string
   scanPath: string
+  // The services the graph knows, each with its scanPath-relative directory
+  // (ServiceNode.repoPath). A monorepo usually has no root package.json; its
+  // manifests sit in these directories (#1972).
+  services?: Array<{ name: string; dir: string }>
 }
 
 export interface LibraryCoverageResult {
@@ -21,13 +25,22 @@ export interface LibraryCoverageResult {
   package_version?: string
   registration?: string
   notes?: string
+  // The service whose package.json declares the library, when it came from a
+  // service's own manifest rather than the scan root's.
+  service?: string
 }
 
 export interface ProjectInstrumentationState {
   hookFiles: string[]
   envNeat: boolean
   installedDeps: Record<string, string>
+  // The same OTel deps per service, for each service with its own package.json.
+  byService?: Record<string, Record<string, string>>
 }
+
+// No package.json at the scan root or in any known service directory: nothing
+// to read dependencies from. The routes answer 404 with this message.
+export class NoPackageManifestError extends Error {}
 
 export interface ExtensionApplyResult {
   library: string
@@ -78,6 +91,36 @@ async function readPackageJson(scanPath: string): Promise<PackageJson> {
   const raw = await fs.readFile(pkgPath, 'utf8')
   return JSON.parse(raw) as PackageJson
 }
+
+// The package.json files a project's JS dependencies are declared in: each known
+// service's own, then the scan root's. A directory with no package.json (a Python
+// service, or a monorepo root) is skipped; one that can't be parsed still throws.
+// A service whose directory is the scan root claims the root manifest. Throws
+// NoPackageManifestError when none exists anywhere.
+async function readManifests(ctx: ExtendContext): Promise<Array<{ service?: string; pkg: PackageJson }>> {
+  const out: Array<{ service?: string; pkg: PackageJson }> = []
+  const seen = new Set<string>()
+  const candidates = [...(ctx.services ?? []).map((s) => ({ service: s.name, dir: s.dir })), { service: undefined, dir: '' }]
+  for (const c of candidates) {
+    const dir = path.resolve(ctx.scanPath, c.dir)
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    try {
+      out.push({ service: c.service, pkg: await readPackageJson(dir) })
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+  }
+  if (out.length === 0) {
+    const dirs = (ctx.services ?? []).map((s) => s.dir || '.')
+    throw new NoPackageManifestError(
+      `no package.json at the project root (${ctx.scanPath})${dirs.length ? ` or in any service directory (${dirs.join(', ')})` : ', and the graph knows no service directories'}`,
+    )
+  }
+  return out
+}
+
+const depsOf = (pkg: PackageJson): Record<string, string> => ({ ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) })
 
 // Directories the hook-file walk never descends into: dependency trees, VCS
 // metadata, build output, and NEAT's own output dir. None can hold a user's
@@ -189,23 +232,23 @@ function splicedContent(fileContent: string, snippet: string): string | null {
 }
 
 export async function listUninstrumented(ctx: ExtendContext): Promise<LibraryCoverageResult[]> {
-  const pkg = await readPackageJson(ctx.scanPath)
-  const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) }
-
   const results: LibraryCoverageResult[] = []
-  for (const [library, installedVersion] of Object.entries(allDeps)) {
-    const entry = registryResolve(library, installedVersion)
-    if (!entry) continue
-    if (entry.coverage === 'bundled' || entry.coverage === 'http-only') continue
-    results.push({
-      library,
-      coverage: entry.coverage,
-      installedVersion,
-      instrumentation_package: entry.instrumentation_package,
-      package_version: entry.package_version,
-      registration: entry.registration,
-      notes: entry.notes,
-    })
+  for (const { service, pkg } of await readManifests(ctx)) {
+    for (const [library, installedVersion] of Object.entries(depsOf(pkg))) {
+      const entry = registryResolve(library, installedVersion)
+      if (!entry) continue
+      if (entry.coverage === 'bundled' || entry.coverage === 'http-only') continue
+      results.push({
+        library,
+        coverage: entry.coverage,
+        installedVersion,
+        instrumentation_package: entry.instrumentation_package,
+        package_version: entry.package_version,
+        registration: entry.registration,
+        notes: entry.notes,
+        ...(service ? { service } : {}),
+      })
+    }
   }
   return results
 }
@@ -238,17 +281,18 @@ export async function describeProjectInstrumentation(
       .filter((p): p is string => !!p),
   )
 
-  const pkg = await readPackageJson(ctx.scanPath)
-  const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) }
-
   const installedDeps: Record<string, string> = {}
-  for (const [key, version] of Object.entries(allDeps)) {
-    if (key.startsWith('@opentelemetry/') || registryInstrPackages.has(key)) {
-      installedDeps[key] = version
+  const byService: Record<string, Record<string, string>> = {}
+  for (const { service, pkg } of await readManifests(ctx)) {
+    const otel: Record<string, string> = {}
+    for (const [key, version] of Object.entries(depsOf(pkg))) {
+      if (key.startsWith('@opentelemetry/') || registryInstrPackages.has(key)) otel[key] = version
     }
+    Object.assign(installedDeps, otel)
+    if (service) byService[service] = otel
   }
 
-  return { hookFiles, envNeat, installedDeps }
+  return { hookFiles, envNeat, installedDeps, ...(Object.keys(byService).length > 0 ? { byService } : {}) }
 }
 
 export async function applyExtension(

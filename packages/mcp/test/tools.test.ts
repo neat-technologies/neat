@@ -1131,6 +1131,15 @@ describe('neatListUninstrumented', () => {
     expect(getCapture.paths[0]).toBe('/extend/list-uninstrumented')
   })
 
+  it('names the service a library comes from in a monorepo (#1972)', async () => {
+    const { client } = postClientFor(
+      { '/extend/list-uninstrumented': { libraries: [{ library: '@prisma/client', coverage: 'first-party', service: 'service-b' }] } },
+      {},
+    )
+    const text = (await neatListUninstrumented(client, {})).content[0].text
+    expect(text).toContain('@prisma/client (service-b) [first-party]')
+  })
+
   it('returns a friendly message when everything is covered', async () => {
     const { client } = postClientFor({ '/extend/list-uninstrumented': { libraries: [] } }, {})
     const res = await neatListUninstrumented(client, {})
@@ -1228,6 +1237,23 @@ describe('neatDescribeProjectInstrumentation', () => {
     expect(text).toContain('.env.neat:      present')
     expect(text).toContain('@opentelemetry/sdk-node@^0.50.0')
     expect(getCapture.paths[0]).toBe('/extend/describe')
+  })
+
+  it("lists each service's OTel deps in a monorepo (#1972)", async () => {
+    const { client } = postClientFor(
+      {
+        '/extend/describe': {
+          hookFiles: ['service-a/otel-init.cjs'],
+          envNeat: false,
+          installedDeps: { '@opentelemetry/api': '^1.9.0' },
+          byService: { 'service-a': { '@opentelemetry/api': '^1.9.0' }, 'service-b': {} },
+        },
+      },
+      {},
+    )
+    const text = (await neatDescribeProjectInstrumentation(client, {})).content[0].text
+    expect(text).toContain('service-a: @opentelemetry/api@^1.9.0')
+    expect(text).toContain('service-b: (no OTel deps)')
   })
 
   it('tells the agent to run neat init when no hook files exist', async () => {
