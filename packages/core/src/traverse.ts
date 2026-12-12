@@ -280,7 +280,17 @@ export function serviceConnectsToEdges(graph: NeatGraph, svcId: string): string[
   return out
 }
 
-export function confidenceForEdge(edge: GraphEdge, now = Date.now()): number {
+// `cleanliness: false` leaves the error-rate factor out: blast radius asks whether
+// a dependent exists, and a failing call is evidence that it does (ADR-307).
+export interface EdgeConfidenceOpts {
+  cleanliness?: boolean
+}
+
+export function confidenceForEdge(
+  edge: GraphEdge,
+  now = Date.now(),
+  opts: EdgeConfidenceOpts = {},
+): number {
   const ceiling = PROVENANCE_CEILING[edge.provenance] ?? 0.5
 
   // No runtime signal yet → the provenance ceiling is all we have. This keeps
@@ -295,7 +305,7 @@ export function confidenceForEdge(edge: GraphEdge, now = Date.now()): number {
 
   const v = volumeWeight(spanCount)
   const r = recencyWeight(ageMs)
-  const c = cleanlinessWeight(spanCount, edge.signal?.errorCount)
+  const c = opts.cleanliness === false ? 1 : cleanlinessWeight(spanCount, edge.signal?.errorCount)
   return Math.max(0, Math.min(1, ceiling * v * r * c))
 }
 
@@ -312,11 +322,15 @@ function lastObservedAge(edge: GraphEdge, now: number): number | undefined {
 // long walks accordingly, which is the contract's intent: traversal should
 // surface the cumulative trust the graph actually has, not the weakest link
 // alone.
-function confidenceFromMix(edges: GraphEdge[], now = Date.now()): number {
+function confidenceFromMix(
+  edges: GraphEdge[],
+  now = Date.now(),
+  opts: EdgeConfidenceOpts = {},
+): number {
   if (edges.length === 0) return 1.0
   let product = 1
   for (const e of edges) {
-    product *= confidenceForEdge(e, now)
+    product *= confidenceForEdge(e, now, opts)
   }
   return Math.max(0, Math.min(1, product))
 }
@@ -1116,7 +1130,7 @@ export function getBlastRadius(
         distance: frame.distance,
         edgeProvenance: lastEdge.provenance,
         path: frame.path,
-        confidence: confidenceFromMix(frame.pathEdges),
+        confidence: confidenceFromMix(frame.pathEdges, undefined, { cleanliness: false }),
       })
     }
     if (frame.distance >= maxDepth) continue

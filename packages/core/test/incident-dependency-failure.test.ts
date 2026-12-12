@@ -7,7 +7,7 @@ import { EdgeType, NodeType, Provenance, type ErrorEvent, type GraphEdge, type G
 import { handleSpan, readErrorEvents, type IngestContext } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
-import { getRootCause, incidentConcernsNode, incidentMatchesNode } from '../src/traverse.js'
+import { confidenceForEdge, getBlastRadius, getRootCause, incidentConcernsNode, incidentMatchesNode } from '../src/traverse.js'
 import { buildApi } from '../src/api.js'
 
 // #1969 / #1976 item 2, on the shop from #1961: service-a's GET /data calls
@@ -177,6 +177,42 @@ describe('a stopped database behind a two-service call (#1969)', () => {
       expect(rc.rootCauseReason).toContain('NEAT has not observed')
       expect(rc.fixRecommendation).toContain('index.js:9')
     }
+  })
+})
+
+describe('blast-radius confidence over the stopped database (ADR-307, #1976 item 4)', () => {
+  let dir: string
+  let ctx: IngestContext
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-1976-'))
+    ctx = { graph: shop(), errorsPath: path.join(dir, 'errors.ndjson') }
+    for (let i = 0; i < 3; i++) await failingRequest(ctx, i)
+  })
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('keeps the confidence the failing OBSERVED chain earns, and root cause still discounts it', async () => {
+    const now = Date.now()
+    const dbEdge = ctx.graph
+      .edges('file:service-b:index.js', DB)
+      .map((id) => ctx.graph.getEdgeAttributes(id))
+      .find((e) => e.provenance === Provenance.OBSERVED)!
+    expect(dbEdge.signal?.errorCount).toBe(3)
+    const full = confidenceForEdge(dbEdge, now)
+    const evidence = confidenceForEdge(dbEdge, now, { cleanliness: false })
+    // Every call failed, so the full formula takes cleanliness's floor.
+    expect(full).toBeCloseTo(evidence * 0.3, 10)
+
+    const blast = getBlastRadius(ctx.graph, DB)
+    const caller = blast.affectedNodes.find((n) => n.nodeId === 'file:service-b:index.js')!
+    expect(caller.edgeProvenance).toBe(Provenance.OBSERVED)
+    expect(caller.confidence).toBeCloseTo(evidence, 2)
+    expect(caller.confidence).toBeGreaterThan(full)
+
+    const rc = getRootCause(ctx.graph, 'service:service-b', undefined, await readErrorEvents(ctx.errorsPath!))!
+    expect(rc.rootCauseNode).toBe(DB)
+    expect(rc.confidence).toBeLessThanOrEqual(full + 1e-9)
   })
 })
 
