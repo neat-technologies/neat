@@ -7726,7 +7726,7 @@ On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started
 
 1. Root cause keeps answering from the recorded failures after a recovery.
 2. When the edge carrying the evidence (the dependency hop's edge, or the cross-service chain's last failing call) was observed after its last failure, the reason ends: "It has since recovered: the last failing call was N min ago, and the calls observed since are healthy."
-3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar (ADR-236), so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Both are on the span clock `lastObserved` uses. Nothing new is tracked.
+3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar, so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Deniz ruled this on 2026-12-12, as relayed by the orchestrator: "the incidents own the last-failure time." ADR-236 is unchanged: the exemplar still records only a failure that carries detail. Both times are on the span clock `lastObserved` uses. Nothing new is tracked.
 
 ### Evidence
 
