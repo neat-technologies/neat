@@ -1,4 +1,7 @@
-import { EdgeType } from '@neat.is/types'
+import { EdgeType, grpcMethodId } from '@neat.is/types'
+import type { NeatGraph } from '../graph.js'
+import { databaseIdentity } from '../identity/database.js'
+import type { ParsedSpan } from '../otel.js'
 import { knownDatastoreEngine } from '../extract/infra/shared.js'
 import type { SpanIngest } from './context.js'
 import { ensureObservedFileNode, reconcileObservedRelPath } from './call-site.js'
@@ -13,6 +16,45 @@ import {
   serviceIdForObservedAddress,
 } from './service.js'
 import { calleeAddress, isLoopbackHost } from './span.js'
+
+// Which node a calling span reaches, decided once here and read by both the mint
+// below and an incident's dependencyNode (ADR-306). Read-only: these name the
+// target; ingestPeerSpan creates it. The caller-side gate (spanMintsObservedEdge)
+// stays with each caller.
+
+// An opentracing datastore client: engine from `peer.service`, host from
+// `peer.hostname` (#1415).
+export function datastoreTarget(
+  span: ParsedSpan,
+): { id: string; host: string; engine: string } | undefined {
+  const engine = knownDatastoreEngine(span.peerService)
+  if (!engine || !span.peerHostname) return undefined
+  return { id: databaseIdentity(engine, span.peerHostname).id, host: span.peerHostname, engine }
+}
+
+// The gRPC method a CLIENT span invoked (#1413).
+export function grpcMethodTarget(
+  span: ParsedSpan,
+): { id: string; rpcService: string; rpcMethod: string } | undefined {
+  if (span.rpcSystem !== 'grpc' || !span.rpcService || !span.rpcMethod) return undefined
+  return { id: grpcMethodId(span.rpcService, span.rpcMethod), rpcService: span.rpcService, rpcMethod: span.rpcMethod }
+}
+
+// The peer host tier. Undefined when the host is absent, the span's own service, or
+// loopback (the parent-span fallback owns that call). Otherwise the host, and the
+// ServiceNode it resolves to, or null when NEAT cannot place it (a FrontierNode
+// candidate). A host that resolves back to the caller is null too.
+export function peerServiceTarget(
+  graph: NeatGraph,
+  span: ParsedSpan,
+  env: string,
+  sourceId: string,
+): { host: string; id: string | null; self: boolean } | undefined {
+  const host = calleeAddress(span)
+  if (!host || host === span.service || isLoopbackHost(host)) return undefined
+  const id = resolveServiceId(graph, host, env) ?? serviceIdForObservedAddress(graph, host)
+  return { host, id: id && id !== sourceId ? id : null, self: id === sourceId }
+}
 
 // Every span the typed branches in handleSpan did not claim: a cross-service call,
 // an opentracing datastore client, a gRPC client call, or a callee resolved from
@@ -47,7 +89,6 @@ export function ingestPeerSpan(s: SpanIngest): void {
   // the edge that the callee's parent-span fallback already records for this
   // same call (issues #590, #577). Leaving resolvedViaAddress false hands the
   // call to that fallback instead.
-  const host = calleeAddress(span)
   let resolvedViaAddress = false
 
   // An opentracing datastore client (#1415). A Jaeger-converted datastore span
@@ -61,11 +102,9 @@ export function ingestPeerSpan(s: SpanIngest): void {
   // so a `peer.service` that is a service name mints nothing rather than a bogus
   // DatabaseNode; a genuine service-name peer tier stays an unclaimed slot
   // (otel-ingest §peer). Caller-side only, matching the db branch.
-  const datastoreEngine = mintsFromCallerSide
-    ? knownDatastoreEngine(span.peerService)
-    : undefined
-  if (datastoreEngine && span.peerHostname) {
-    const datastoreId = ensureDatabaseNode(ctx.graph, span.peerHostname, datastoreEngine)
+  const datastore = mintsFromCallerSide ? datastoreTarget(span) : undefined
+  if (datastore) {
+    const datastoreId = ensureDatabaseNode(ctx.graph, datastore.host, datastore.engine)
     upsertObservedEdge(
       ctx.graph,
       EdgeType.CONNECTS_TO,
@@ -99,13 +138,9 @@ export function ingestPeerSpan(s: SpanIngest): void {
   // edge) is the better-resolved callee, so caller→method→owner reaches it where an IP
   // placeholder never would.
   let grpcMethodNodeId: string | undefined
-  if (
-    mintsFromCallerSide &&
-    span.rpcSystem === 'grpc' &&
-    span.rpcService &&
-    span.rpcMethod
-  ) {
-    grpcMethodNodeId = ensureGrpcMethodNode(ctx.graph, span.rpcService, span.rpcMethod)
+  const grpcMethod = mintsFromCallerSide ? grpcMethodTarget(span) : undefined
+  if (grpcMethod) {
+    grpcMethodNodeId = ensureGrpcMethodNode(ctx.graph, grpcMethod.rpcService, grpcMethod.rpcMethod)
     upsertObservedEdge(
       ctx.graph,
       EdgeType.CALLS,
@@ -121,10 +156,10 @@ export function ingestPeerSpan(s: SpanIngest): void {
     resolvedViaAddress = true
   }
 
-  if (mintsFromCallerSide && host && host !== span.service && !isLoopbackHost(host)) {
-    const targetId =
-      resolveServiceId(ctx.graph, host, env) ?? serviceIdForObservedAddress(ctx.graph, host)
-    if (targetId && targetId !== sourceId) {
+  const peer = mintsFromCallerSide ? peerServiceTarget(ctx.graph, span, env, sourceId) : undefined
+  if (peer) {
+    const { host, id: targetId, self } = peer
+    if (targetId) {
       upsertObservedEdge(
         ctx.graph,
         EdgeType.CALLS,
@@ -138,7 +173,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         s.env,
       )
       resolvedViaAddress = true
-    } else if (!targetId && !grpcMethodNodeId) {
+    } else if (!self && !grpcMethodNodeId) {
       // No gRPC method node captured this callee, so a bare host (pod IP, ingress
       // hostname, a ClusterIP) still mints a FrontierNode placeholder (ADR-068).
       const frontierNodeId = ensureFrontierNode(ctx.graph, host, ts)

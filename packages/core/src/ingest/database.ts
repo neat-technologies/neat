@@ -11,6 +11,7 @@ import { canonicalEngine } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
 import type { NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
+import type { ParsedSpan } from '../otel.js'
 import { upsertObservedEdge } from './edges.js'
 import { ensureInfraNode } from './service.js'
 import { mergeObservedColumns } from './table-column.js'
@@ -70,6 +71,33 @@ export function ensureLocalDatabaseNode(
   }
   graph.addNode(id, node)
   return id
+}
+
+// The node a database span's OBSERVED edge targets, chosen in one place so the
+// edge and an incident's `dependencyNode` (ADR-306) always name the same node.
+// Read-only: the caller creates the node. A networked database keys on its peer
+// host. With no peer host, the service's declared database of the same engine
+// wins (ADR-141), so an ORM's host-less span confirms the static dependency
+// instead of minting a divergent twin; otherwise a service-local node (ADR-118)
+// for a genuinely embedded DB, named by its logical database (db.name) when the
+// span carries one, the engine otherwise.
+export type DatabaseTarget =
+  | { id: string; host: string }
+  | { id: string; declared: true }
+  | { id: string; localName: string }
+
+export function databaseTarget(
+  graph: NeatGraph,
+  span: ParsedSpan,
+  serviceNodeId: string,
+): DatabaseTarget | undefined {
+  if (!span.dbSystem) return undefined
+  const host = pickAddress(span)
+  if (host) return { id: databaseIdentity(span.dbSystem, host).id, host }
+  const declared = findDeclaredDatabaseForService(graph, serviceNodeId, span.dbSystem)
+  if (declared) return { id: declared, declared: true }
+  const localName = span.dbName ?? span.dbSystem
+  return { id: localDatabaseIdentity(span.service, localName).id, localName }
 }
 
 // ADR-141 — an ORM such as Prisma emits a `db.system` span with no peer host
@@ -134,32 +162,15 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
   // same file-grained service→database CONNECTS_TO OBSERVED edge — the edge
   // that makes a leaf service's datastore reads legible (#576, #546).
   if (mintsFromCallerSide) {
-    const host = pickAddress(span)
     // Engine comes off the OTel attribute as a string per Rule 8 — no
     // hardcoded engine list on either branch.
-    let targetId: string
-    if (host) {
-      targetId = ensureDatabaseNode(ctx.graph, host, span.dbSystem)
-    } else {
-      // No peer host. Prefer fusing onto the service's declared database of
-      // the same engine (ADR-141) so an ORM's host-less span confirms the
-      // static dependency instead of minting a divergent twin. Falls back to a
-      // service-local node (ADR-118) for a genuinely embedded DB (SQLite) or an
-      // ambiguous declaration. Name the local node by its logical database
-      // (db.name) when the span carries one, the engine otherwise.
-      const declared = findDeclaredDatabaseForService(ctx.graph, sourceId, span.dbSystem)
-      if (declared) {
-        targetId = declared
-      } else {
-        const localName = span.dbName ?? span.dbSystem
-        targetId = ensureLocalDatabaseNode(
-          ctx.graph,
-          span.service,
-          localName,
-          span.dbSystem,
-        )
-      }
-    }
+    const target = databaseTarget(ctx.graph, span, sourceId)!
+    const targetId =
+      'host' in target
+        ? ensureDatabaseNode(ctx.graph, target.host, span.dbSystem)
+        : 'localName' in target
+          ? ensureLocalDatabaseNode(ctx.graph, span.service, target.localName, span.dbSystem)
+          : target.id
     upsertObservedEdge(
       ctx.graph,
       EdgeType.CONNECTS_TO,
