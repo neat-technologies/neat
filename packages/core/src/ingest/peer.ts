@@ -16,6 +16,7 @@ import {
   serviceIdForObservedAddress,
 } from './service.js'
 import { calleeAddress, isLoopbackHost } from './span.js'
+import { findRouteNodeByRequestPath, serverRequestPath } from './route.js'
 
 // Which node a calling span reaches, decided once here and read by both the mint
 // below and an incident's dependencyNode (ADR-306). Read-only: these name the
@@ -54,6 +55,23 @@ export function peerServiceTarget(
   if (!host || host === span.service || isLoopbackHost(host)) return undefined
   const id = resolveServiceId(graph, host, env) ?? serviceIdForObservedAddress(graph, host)
   return { host, id: id && id !== sourceId ? id : null, self: id === sourceId }
+}
+
+// The route a call to a resolved peer service reached: the peer's declared route
+// matching the client span's request path and method, exactly one or none (the
+// same matcher a SERVER span joins its declared route by, ADR-253). Gives a
+// declared `file -> route` CALLS (ADR-119) its OBSERVED twin at route grain, so
+// the pair compares at the grain they share instead of reading the route call as
+// never observed (#1976). Never mints a RouteNode: a concrete path names no route.
+export function peerRouteTarget(
+  graph: NeatGraph,
+  span: ParsedSpan,
+  peerServiceId: string,
+): string | undefined {
+  const requestPath = serverRequestPath(span)
+  if (!requestPath || !graph.hasNode(peerServiceId)) return undefined
+  const name = (graph.getNodeAttributes(peerServiceId) as { name?: string }).name
+  return name ? findRouteNodeByRequestPath(graph, name, span.httpMethod, requestPath) : undefined
 }
 
 // Every span the typed branches in handleSpan did not claim: a cross-service call,
@@ -172,6 +190,23 @@ export function ingestPeerSpan(s: SpanIngest): void {
         errorDetail,
         s.env,
       )
+      // The route grain rides alongside the service grain, the way the gRPC
+      // method does above: both edges are minted.
+      const routeId = peerRouteTarget(ctx.graph, span, targetId)
+      if (routeId) {
+        upsertObservedEdge(
+          ctx.graph,
+          EdgeType.CALLS,
+          observedSource(),
+          routeId,
+          ts,
+          isError,
+          callSiteEvidence,
+          durationMs,
+          errorDetail,
+          s.env,
+        )
+      }
       resolvedViaAddress = true
     } else if (!self && !grpcMethodNodeId) {
       // No gRPC method node captured this callee, so a bare host (pod IP, ingress

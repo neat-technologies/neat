@@ -1471,6 +1471,29 @@ describe('expandNode (ADR-189)', () => {
     expect(text).toContain('symptom-only')
   })
 
+  it('names the owned file a service neighbour is reached through (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/expand/service:service-b?direction=down': {
+        origin: 'service:service-b',
+        direction: 'down',
+        node: { id: 'service:service-b', classification: 'primary-failure', context: emptyCtx },
+        neighbours: [
+          {
+            node: 'database:postgresql:localhost',
+            edgeType: EdgeType.CONNECTS_TO,
+            provenance: Provenance.OBSERVED,
+            classification: 'symptom-only',
+            context: { ...emptyCtx, errorsFromCallers: 40, callCount: 40 },
+            via: 'file:service-b:index.js',
+          },
+        ],
+      },
+    })
+    const res = await expandNode(client, { nodeId: 'service:service-b', direction: 'down' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('database:postgresql:localhost: symptom-only via CONNECTS_TO (OBSERVED) from file:service-b:index.js')
+  })
+
   it('degrades a missing node to a friendly message', async () => {
     const res = await expandNode(errorClient(new HttpError(404, '404')), {
       nodeId: 'service:ghost',
@@ -1504,6 +1527,32 @@ describe('relate (ADR-189)', () => {
     const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
     expect(text).toContain('service:checkout → service:shipping')
     expect(text).toContain('carries the failure end to end')
+  })
+
+  it('reads an inbound path the way the header arrow does (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/relate?a=database%3Apostgresql%3Alocalhost&b=service%3Aservice-a': {
+        a: 'database:postgresql:localhost',
+        b: 'service:service-a',
+        related: true,
+        direction: 'b->a',
+        paths: [
+          {
+            nodes: ['database:postgresql:localhost', 'file:service-b:index.js', 'service:service-b', 'file:service-a:index.js', 'service:service-a'],
+            edgeTypes: [EdgeType.CONNECTS_TO, EdgeType.CONTAINS, EdgeType.CALLS, EdgeType.CONTAINS],
+            provenance: [Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED],
+            grain: ['DatabaseNode', 'file', 'service', 'file', 'service'],
+            carriesSignal: true,
+          },
+        ],
+      },
+    })
+    const res = await relate(client, { a: 'database:postgresql:localhost', b: 'service:service-a' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('service:service-a → database:postgresql:localhost: a path exists and the path carries the failure end to end')
+    expect(text).toContain(
+      'service:service-a → file:service-a:index.js → service:service-b → file:service-b:index.js → database:postgresql:localhost  [CONTAINS, CALLS, CONTAINS, CONNECTS_TO]',
+    )
   })
 
   it('reports an unreachable pair with the honest label', async () => {
