@@ -505,19 +505,11 @@ describe('getObservedDependencies', () => {
 describe('getIncidentHistory', () => {
   it('returns events newest first with trace and span ids', async () => {
     const { client } = clientFor({
-      '/incidents/database:payments-db': {
+      '/incidents/database:payments-db?limit=20': {
         count: 2,
         total: 2,
+        // The route answers newest first (api.ts, incidentHistoryHandler).
         events: [
-          {
-            id: 'trace-1:span-1',
-            timestamp: '2026-05-01T15:00:00.000Z',
-            service: 'service-b',
-            traceId: 'trace-1',
-            spanId: 'span-1',
-            errorMessage: 'older',
-            affectedNode: 'database:payments-db',
-          },
           {
             id: 'trace-2:span-2',
             timestamp: '2026-05-01T15:30:00.000Z',
@@ -525,6 +517,15 @@ describe('getIncidentHistory', () => {
             traceId: 'trace-2',
             spanId: 'span-2',
             errorMessage: 'SCRAM-SERVER-FIRST-MESSAGE',
+            affectedNode: 'database:payments-db',
+          },
+          {
+            id: 'trace-1:span-1',
+            timestamp: '2026-05-01T15:00:00.000Z',
+            service: 'service-b',
+            traceId: 'trace-1',
+            spanId: 'span-1',
+            errorMessage: 'older',
             affectedNode: 'database:payments-db',
           },
         ],
@@ -543,7 +544,7 @@ describe('getIncidentHistory', () => {
 
   it('surfaces exceptionType and the fused deploy context, in parity with `neat incidents` (ADR-237/240/241)', async () => {
     const { client } = clientFor({
-      '/incidents/service:recommendation': {
+      '/incidents/service:recommendation?limit=20': {
         count: 1,
         total: 1,
         events: [
@@ -589,16 +590,38 @@ describe('getIncidentHistory', () => {
       affectedNode: 'database:payments-db',
     }))
     const { client } = clientFor({
-      '/incidents/database:payments-db': { count: 5, total: 5, events },
+      '/incidents/database:payments-db?limit=2': { count: 5, total: 5, events },
     })
     const res = await getIncidentHistory(client, { nodeId: 'database:payments-db', limit: 2 })
     expect(res.content[0].text).toContain('has 5 recorded incidents')
     expect(res.content[0].text).toContain('showing the 2 most recent')
   })
 
+  it('keeps the route order, so limit 5 lists the five newest, newest first (#1976)', async () => {
+    // What the route returns for ?limit=5 out of nine: the five newest, newest first.
+    const events = [8, 7, 6, 5, 4].map((i) => ({
+      id: `t:${i}`,
+      timestamp: `2026-05-01T15:0${i}:00.000Z`,
+      service: 's',
+      traceId: `trace-${i}`,
+      spanId: `span-${i}`,
+      errorMessage: `e${i}`,
+      affectedNode: 'service:s',
+    }))
+    const { client, capture } = clientFor({
+      '/incidents/service:s?limit=5': { count: 5, total: 9, events, omitted: 4 },
+    })
+    const text = (await getIncidentHistory(client, { nodeId: 'service:s', limit: 5 })).content[0].text
+    expect(capture.paths).toContain('/incidents/service%3As?limit=5')
+    expect(text).toContain('has 9 recorded incidents; showing the 5 most recent')
+    const order = ['e8', 'e7', 'e6', 'e5', 'e4'].map((m) => text.indexOf(`: ${m}`))
+    expect(order.every((at) => at > 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
   it('returns a friendly message for an empty list', async () => {
     const { client } = clientFor({
-      '/incidents/service:service-a': { count: 0, total: 0, events: [] },
+      '/incidents/service:service-a?limit=20': { count: 0, total: 0, events: [] },
     })
     const res = await getIncidentHistory(client, { nodeId: 'service:service-a' })
     expect(res.content[0].text).toContain('No incidents recorded')
@@ -817,7 +840,7 @@ describe('project routing', () => {
         total: 0,
         dependencies: [],
       },
-      '/projects/alpha/incidents/service:a': { count: 0, total: 0, events: [] },
+      '/projects/alpha/incidents/service:a?limit=20': { count: 0, total: 0, events: [] },
       '/projects/alpha/search?q=foo': { query: 'foo', provider: 'substring', matches: [] },
       '/projects/alpha/graph/diff?against=snap.json': {
         base: { exportedAt: '2026-01-01' },
@@ -1108,6 +1131,15 @@ describe('neatListUninstrumented', () => {
     expect(getCapture.paths[0]).toBe('/extend/list-uninstrumented')
   })
 
+  it('names the service a library comes from in a monorepo (#1972)', async () => {
+    const { client } = postClientFor(
+      { '/extend/list-uninstrumented': { libraries: [{ library: '@prisma/client', coverage: 'first-party', service: 'service-b' }] } },
+      {},
+    )
+    const text = (await neatListUninstrumented(client, {})).content[0].text
+    expect(text).toContain('@prisma/client (service-b) [first-party]')
+  })
+
   it('returns a friendly message when everything is covered', async () => {
     const { client } = postClientFor({ '/extend/list-uninstrumented': { libraries: [] } }, {})
     const res = await neatListUninstrumented(client, {})
@@ -1205,6 +1237,23 @@ describe('neatDescribeProjectInstrumentation', () => {
     expect(text).toContain('.env.neat:      present')
     expect(text).toContain('@opentelemetry/sdk-node@^0.50.0')
     expect(getCapture.paths[0]).toBe('/extend/describe')
+  })
+
+  it("lists each service's OTel deps in a monorepo (#1972)", async () => {
+    const { client } = postClientFor(
+      {
+        '/extend/describe': {
+          hookFiles: ['service-a/otel-init.cjs'],
+          envNeat: false,
+          installedDeps: { '@opentelemetry/api': '^1.9.0' },
+          byService: { 'service-a': { '@opentelemetry/api': '^1.9.0' }, 'service-b': {} },
+        },
+      },
+      {},
+    )
+    const text = (await neatDescribeProjectInstrumentation(client, {})).content[0].text
+    expect(text).toContain('service-a: @opentelemetry/api@^1.9.0')
+    expect(text).toContain('service-b: (no OTel deps)')
   })
 
   it('tells the agent to run neat init when no hook files exist', async () => {
@@ -1422,6 +1471,29 @@ describe('expandNode (ADR-189)', () => {
     expect(text).toContain('symptom-only')
   })
 
+  it('names the owned file a service neighbour is reached through (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/expand/service:service-b?direction=down': {
+        origin: 'service:service-b',
+        direction: 'down',
+        node: { id: 'service:service-b', classification: 'primary-failure', context: emptyCtx },
+        neighbours: [
+          {
+            node: 'database:postgresql:localhost',
+            edgeType: EdgeType.CONNECTS_TO,
+            provenance: Provenance.OBSERVED,
+            classification: 'symptom-only',
+            context: { ...emptyCtx, errorsFromCallers: 40, callCount: 40 },
+            via: 'file:service-b:index.js',
+          },
+        ],
+      },
+    })
+    const res = await expandNode(client, { nodeId: 'service:service-b', direction: 'down' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('database:postgresql:localhost: symptom-only via CONNECTS_TO (OBSERVED) from file:service-b:index.js')
+  })
+
   it('degrades a missing node to a friendly message', async () => {
     const res = await expandNode(errorClient(new HttpError(404, '404')), {
       nodeId: 'service:ghost',
@@ -1455,6 +1527,32 @@ describe('relate (ADR-189)', () => {
     const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
     expect(text).toContain('service:checkout → service:shipping')
     expect(text).toContain('carries the failure end to end')
+  })
+
+  it('reads an inbound path the way the header arrow does (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/relate?a=database%3Apostgresql%3Alocalhost&b=service%3Aservice-a': {
+        a: 'database:postgresql:localhost',
+        b: 'service:service-a',
+        related: true,
+        direction: 'b->a',
+        paths: [
+          {
+            nodes: ['database:postgresql:localhost', 'file:service-b:index.js', 'service:service-b', 'file:service-a:index.js', 'service:service-a'],
+            edgeTypes: [EdgeType.CONNECTS_TO, EdgeType.CONTAINS, EdgeType.CALLS, EdgeType.CONTAINS],
+            provenance: [Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED],
+            grain: ['DatabaseNode', 'file', 'service', 'file', 'service'],
+            carriesSignal: true,
+          },
+        ],
+      },
+    })
+    const res = await relate(client, { a: 'database:postgresql:localhost', b: 'service:service-a' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('service:service-a → database:postgresql:localhost: a path exists and the path carries the failure end to end')
+    expect(text).toContain(
+      'service:service-a → file:service-a:index.js → service:service-b → file:service-b:index.js → database:postgresql:localhost  [CONTAINS, CALLS, CONTAINS, CONNECTS_TO]',
+    )
   })
 
   it('reports an unreachable pair with the honest label', async () => {
@@ -1750,7 +1848,7 @@ describe('get_divergences block lines (#1156)', () => {
 })
 
 describe('getIncidentCard', () => {
-  it('prints the grade and every factor so the number can be audited (ADR-238)', async () => {
+  it('prints the grade and every factor in plain words so the number can be audited (ADR-238, #1976)', async () => {
     const factor = (value: number | null, weight: number) => ({ value, weight, evidence: ['x'] })
     const { client } = clientFor({
       '/graph/incident-card/symbol:api/auth.ts#validateSession': {
@@ -1774,10 +1872,15 @@ describe('getIncidentCard', () => {
     })
     const res = await getIncidentCard(client, { nodeId: 'symbol:api/auth.ts#validateSession' })
     const text = res.content[0].text
-    expect(text).toContain('grade: 0.00 (out) = Γ 0 [failed: locusResolves] · C 0.61')
+    expect(text).toContain(
+      'fix-readiness: 0.00, not enough evidence to act on, held at zero because no code location resolved. Weighted score 0.61 from',
+    )
     expect(text).toContain('kind 1.00')
     expect(text).toContain('tests n/a')
-    expect(text).toContain('priors p1')
+    // The prior-set version and the formula symbols stay on the card, off the reader's line.
+    expect(text).not.toContain('priors')
+    expect(text).not.toContain('p1')
+    expect(text).not.toContain('Γ')
   })
 
   it('renders a node-composed card without printing null for the incident fields (ADR-244)', async () => {
@@ -1821,7 +1924,7 @@ describe('deploy context from the workload node (ADR-243)', () => {
 
   it('get_incident_history shows the context read off the node, on its incident', async () => {
     const { client } = clientFor({
-      [`/incidents/${svc}`]: { count: 1, total: 1, events: [crash] },
+      [`/incidents/${svc}?limit=20`]: { count: 1, total: 1, events: [crash] },
       [`/graph/node/${svc}`]: { node: { id: svc, type: 'ServiceNode', name: 'recommendation',
         observedDeployContext: { ...ctx, incidentId: crash.id, observedAt: crash.timestamp } } },
     })
@@ -1990,6 +2093,35 @@ describe('investigate (ADR-258)', () => {
     })
     const text = (await investigate(client, { target: 'proxy timeouts' })).content[0].text
     expect(text).toContain('resolved "proxy timeouts" → service:frontend-proxy (other matches: infra:container:frontend-proxy)')
+  })
+
+  it('resolves a symptom the search index misses through ask (#1970)', async () => {
+    const q = 'why is /data returning 500s'
+    const { client, capture } = clientFor({
+      [`/search?q=${encodeURIComponent(q)}`]: { query: q, matches: [] },
+      [`/graph/ask?q=${encodeURIComponent(q)}`]: {
+        matched: [{ nodeId: 'route:service-a:GET /data', label: 'GET /data', via: 'token', score: 0.65 }],
+      },
+      '/graph/incident-card/route:service-a:GET /data': nodeCard('route:service-a:GET /data'),
+    })
+    const text = (await investigate(client, { target: q })).content[0].text
+    expect(text).not.toContain("Couldn't resolve")
+    expect(text).toContain(`resolved "${q}" → route:service-a:GET /data`)
+    expect(capture.paths.some((p) => p.startsWith('/graph/ask'))).toBe(true)
+  })
+
+  it('a symptom nothing resolves still starts from the lead culprit when something is failing (#1970)', async () => {
+    const q = 'why is everything returning 500s'
+    const { client } = clientFor({
+      [`/search?q=${encodeURIComponent(q)}`]: { query: q, matches: [] },
+      [`/graph/ask?q=${encodeURIComponent(q)}`]: { matched: [] },
+      '/incidents/lead': benchLead,
+      '/graph/incident-card/service:frontend': failingCard('service:frontend'),
+    })
+    const text = (await investigate(client, { target: q })).content[0].text
+    expect(text).not.toContain("Couldn't resolve")
+    expect(text).toContain(`"${q}" names no failing node (no text match); starting from NEAT's lead culprit service:frontend`)
+    expect(text).toContain('SERVICE frontend gRPC UNAVAILABLE')
   })
 
   it('reports an unresolved target instead of erroring the agent to the shell', async () => {

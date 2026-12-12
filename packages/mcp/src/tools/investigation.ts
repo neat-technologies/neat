@@ -8,7 +8,6 @@ import type {
   ErrorEvent,
   IncidentCard,
   IncidentLead,
-  GraphNode,
   RootCauseResult,
 } from '@neat.is/types'
 import { Provenance, serviceId } from '@neat.is/types'
@@ -105,16 +104,20 @@ export async function getIncidentHistory(
     client,
     input.project,
     async () => {
+      const limit = input.limit ?? 20
       const body = await client.get<{ count: number; total: number; events: ErrorEvent[] }>(
-        projectPath(input.project, `/incidents/${encodeURIComponent(input.nodeId)}`),
+        projectPath(
+          input.project,
+          `/incidents/${encodeURIComponent(input.nodeId)}?limit=${limit}`,
+        ),
       )
       const events = body.events
       if (events.length === 0) {
         return formatEmptyResponse(`No incidents recorded against ${input.nodeId}.`)
       }
-      // ndjson order is append-time = oldest first. Reverse so the most recent
-      // event leads, then trim to the requested limit.
-      const ordered = [...events].reverse().slice(0, input.limit ?? 20)
+      // The route already answers newest first and holds the page to `limit`
+      // (api.ts, incidentHistoryHandler), so the order is used as it arrives.
+      const ordered = events.slice(0, limit)
       const contexts = await deployContextsFor(ordered, (nodeId) =>
         client
           .get<{
@@ -152,6 +155,20 @@ export interface IncidentCardInput {
   nodeId: string
   errorId?: string
   project?: string
+}
+
+// The grade (ADR-238) in words a reader can act on. The card keeps the numbers,
+// gate names and prior set; the rendered line says what they mean instead of
+// printing the formula and the internal prior-set version.
+const BAND_WORDS: Record<string, string> = {
+  full: 'ready to fix',
+  'diagnose-only': 'diagnose before fixing',
+  out: 'not enough evidence to act on',
+}
+const GATE_WORDS: Record<string, string> = {
+  policyNotBlock: 'a blocking policy governs this code',
+  notSymptomOnly: 'the cause reads as a downstream symptom',
+  locusResolves: 'no code location resolved',
 }
 
 // Fetch the composed incident card for an exact node id and render it (ADR-221,
@@ -238,8 +255,11 @@ async function composeCardResponse(
     const factors = Object.entries(g.factors)
       .map(([name, f]) => `${name} ${f.value === null ? 'n/a' : f.value.toFixed(2)}`)
       .join(', ')
+    const failedText = failed.length
+      ? `, held at zero because ${failed.map((name) => GATE_WORDS[name] ?? name).join(' and ')}`
+      : ''
     lines.push(
-      `  grade: ${g.G.toFixed(2)} (${g.band}) = Γ ${g.gamma}${failed.length ? ` [failed: ${failed.join(', ')}]` : ''} · C ${g.C.toFixed(2)} [${factors}] — priors ${g.priorsVersion}`,
+      `  fix-readiness: ${g.G.toFixed(2)}, ${BAND_WORDS[g.band] ?? g.band}${failedText}. Weighted score ${g.C.toFixed(2)} from ${factors}.`,
     )
   }
   // A card from an incident rests on an observed failure. One composed for a
@@ -287,6 +307,25 @@ async function leadNodes(client: HttpClient, project: string | undefined): Promi
     const lead = await client.get<IncidentLead>(projectPath(project, '/incidents/lead'))
     return (lead.ranked ?? []).map((r) => r.node)
   } catch {
+    return []
+  }
+}
+
+// The nodes ask resolves a question to (`GET /graph/ask`, `matched`), best first.
+// The resolver is ask's; this only reads its answer. [] when it resolves none or
+// the daemon can't answer the route; a missing project still surfaces.
+async function askMatches(
+  client: HttpClient,
+  project: string | undefined,
+  question: string,
+): Promise<{ id: string }[]> {
+  try {
+    const result = await client.get<{ matched?: { nodeId: string }[] }>(
+      projectPath(project, `/graph/ask?q=${encodeURIComponent(question)}`),
+    )
+    return (result.matched ?? []).map((m) => ({ id: m.nodeId }))
+  } catch (err) {
+    if (err instanceof ProjectNotFoundError) throw err
     return []
   }
 }
@@ -343,18 +382,32 @@ export async function investigate(
 
   // No direct service match: resolve the best-matching node by description — the
   // same search semantic_search runs — then compose that node's card.
-  let matches: (GraphNode & { score?: number })[]
+  let matches: { id: string }[]
   try {
     const result = await client.get<SearchResponse>(
       projectPath(input.project, `/search?q=${encodeURIComponent(target)}`),
     )
     matches = result.matches
+    // A symptom is a sentence ("why is /data returning 500s"), and the search
+    // index can match it as one phrase and find nothing. ask resolves the same
+    // words to nodes token by token (ask.ts, resolveEntities), so its match
+    // list is the second try before giving up.
+    if (matches.length === 0) matches = await askMatches(client, input.project, target)
   } catch (err) {
     if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)
     return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
   }
 
-  if (matches.length === 0) {
+  // A description resolves by text, and a text match can be any node: a generated
+  // proto file, a React component, an idle deployment (#1481). When the project
+  // has failing nodes and none of the top matches is one of them, the target
+  // named no failure NEAT can see, so start from NEAT's lead culprit instead
+  // (ADR-264) and say so. A top match that is failing still wins. The same holds
+  // when nothing matched at all: a symptom on a failing system still has a place
+  // to start.
+  const failing = await leadNodes(client, input.project)
+
+  if (matches.length === 0 && failing.length === 0) {
     return emptyWithReadiness(
       client,
       input.project,
@@ -362,22 +415,17 @@ export async function investigate(
     )
   }
 
-  // A description resolves by text, and a text match can be any node: a generated
-  // proto file, a React component, an idle deployment (#1481). When the project
-  // has failing nodes and none of the top matches is one of them, the target
-  // named no failure NEAT can see, so start from NEAT's lead culprit instead
-  // (ADR-264) and say so. A top match that is failing still wins.
-  const failing = await leadNodes(client, input.project)
   if (failing.length > 0) {
     const hit = matches.slice(0, 4).find((m) => failing.some((f) => sameFailingNode(m.id, f)))
     if (!hit) {
       const lead = failing[0]!
+      const closest = matches[0] ? `closest text match: ${matches[0].id}, no incidents` : 'no text match'
       return withMissingNodeFallback(
         client,
         input.project,
         () =>
           composeCardResponse(client, input.project, lead, input.errorId, [
-            `  "${target}" names no failing node (closest text match: ${matches[0]!.id}, no incidents); starting from NEAT's lead culprit ${lead}`,
+            `  "${target}" names no failing node (${closest}); starting from NEAT's lead culprit ${lead}`,
             `  other failing nodes: ${failing.slice(1, 4).join(', ') || 'none'} — or ask("${target}") for the ranked list`,
           ]),
         `No incident card available for ${lead}.`,
@@ -439,7 +487,9 @@ export const investigationTools = [
     schema: {
       errorNode: z
         .string()
-        .describe('Graph node id where the error surfaced, e.g. "database:postgresql:payments-db"'),
+        .describe(
+          'Graph node id where the error surfaced, e.g. "service:checkout" or "database:postgresql:localhost" (a database id is engine:host, the host the app connects to)',
+        ),
       errorId: z
         .string()
         .optional()

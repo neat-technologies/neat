@@ -54,7 +54,7 @@ import {
   compatPairs,
   deprecatedApis,
 } from './compat.js'
-import { confidenceForEdge, serviceConnectsToEdges } from './traverse.js'
+import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 
@@ -1475,8 +1475,10 @@ export function computeDivergences(
     filtered = filtered.filter((d) => d.confidence >= threshold)
   }
   if (opts.node) {
-    const target = opts.node
-    filtered = filtered.filter((d) => involvesNode(d, target))
+    // A service scope covers the files it owns (file-awareness §2): a divergence
+    // on `file:svc:index.js` is the service's divergence too (#1971).
+    const scope = nodeScope(graph, opts.node)
+    filtered = filtered.filter((d) => scope.some((n) => involvesNode(d, n)))
   }
 
   // ADR-066 §4 / §5 — confidence desc; missing-extracted leads

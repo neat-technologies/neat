@@ -21,6 +21,7 @@ import type {
 } from '@neat.is/types'
 import {
   DivergenceTypeSchema,
+  NodeType,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
@@ -36,7 +37,9 @@ import {
   dryRunExtension,
   listUninstrumented,
   lookupInstrumentation,
+  NoPackageManifestError,
   rollbackExtension,
+  type ExtendContext,
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
@@ -70,6 +73,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentConcernsNode,
   relate,
   TRANSITIVE_DEPENDENCIES_DEFAULT_DEPTH,
   TRANSITIVE_DEPENDENCIES_MAX_DEPTH,
@@ -1123,10 +1127,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // 500'd get_incident_history on a long-running daemon. Return the most-recent
     // page and mark how many older ones we held back.
     const events = await readErrorEvents(epath)
-    const filtered = events.filter(
-      (e) =>
-        e.affectedNode === nodeId || e.service === nodeId.replace(/^service:/, ''),
-    )
+    const filtered = events.filter((e) => incidentConcernsNode(e, nodeId))
     const total = filtered.length
     const limit = req.query.limit ? Number(req.query.limit) : INCIDENT_LIST_DEFAULT_LIMIT
     const safeLimit =
@@ -1296,14 +1297,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       }
     } else {
       // The node's most-recent incident (newest timestamp), matched the same way
-      // the incident-history handler matches: the affected node, or a service id.
+      // the incident-history handler matches (incidentConcernsNode, ADR-306).
       // A card composed for "now" skips a connector incident whose workload is
       // observed Ready again (#1488) — it is over, so it should not lead the card;
       // get_incident_history still carries it. An explicit errorId (the monitor's
       // push) above is exact and never filtered.
-      const svc = nodeId.replace(/^service:/, '')
       errorEvent = [...incidents]
-        .filter((e) => e.affectedNode === nodeId || e.service === svc)
+        .filter((e) => incidentConcernsNode(e, nodeId))
         .filter((e) => !isRecoveredK8sIncident(read.graph, e))
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
@@ -1793,7 +1793,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .code(409)
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
-    const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    // Same ledger the per-project /health reads coverage beside (#883, #1973).
+    // Absent on a legacy mount with no ledger configured, which writes nothing.
+    const scanErrorsPath = errorsPathFor(proj)
+    const result = await extractFromDirectory(proj.graph, proj.scanPath, {
+      ...(scanErrorsPath ? { errorsPath: scanErrorsPath } : {}),
+    })
     if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
@@ -1951,6 +1956,18 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // the extend-skill contract: only instrumentation/otel-init files and
   // package.json. Dual-mounted via registerRoutes.
 
+  // The extend context for a project: its scan path plus the services the graph
+  // already knows, each at its own directory (ServiceNode.repoPath), so a monorepo
+  // with no root package.json is read service by service (#1972).
+  const extendContext = (proj: { name: string; scanPath: string; graph: NeatGraph }): ExtendContext => {
+    const services: Array<{ name: string; dir: string }> = []
+    proj.graph.forEachNode((_id, attrs) => {
+      const n = attrs as GraphNode
+      if (n.type === NodeType.ServiceNode && typeof n.repoPath === 'string') services.push({ name: n.name, dir: n.repoPath })
+    })
+    return { project: proj.name, scanPath: proj.scanPath, services }
+  }
+
   scope.get<{ Params: { project?: string } }>('/extend/list-uninstrumented', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1958,9 +1975,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const results = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const results = await listUninstrumented(extendContext({ ...proj, scanPath: proj.scanPath }))
       return { libraries: results }
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1989,9 +2007,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendContext({ ...proj, scanPath: proj.scanPath }))
       return state
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -2020,8 +2039,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return { engaged: null }
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
-      const uninstrumented = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendCtx)
+      const uninstrumented = await listUninstrumented(extendCtx)
 
       // Not wired at all: NEAT never wrote an OTel init hook for this project.
       if (state.hookFiles.length === 0) {

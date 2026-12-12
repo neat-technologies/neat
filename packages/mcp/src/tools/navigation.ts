@@ -290,7 +290,9 @@ export async function expandNode(client: HttpClient, input: ExpandInput): Promis
         `${result.node.id} is ${result.node.classification}. ` +
         `${result.neighbours.length} ${dirWord}.`
       const blockLines = result.neighbours.map(
-        (n) => `  • ${n.node} — ${n.classification} via ${n.edgeType} (${n.provenance})`,
+        (n) =>
+          `  • ${n.node}: ${n.classification} via ${n.edgeType} (${n.provenance})` +
+          (n.via ? ` from ${n.via}` : ''),
       )
       return formatToolResponse({
         summary,
@@ -332,10 +334,15 @@ export async function relate(client: HttpClient, input: RelateInput): Promise<To
       : 'but the path carries no failure signal'
     const gap = result.grainGap ? ' (grain gap — only a coarser link is in evidence)' : ''
     const summary = `${arrow}: a path exists ${carries}${gap}.`
-    const blockLines = result.paths.map(
-      (p) =>
-        `  ${p.nodes.join(' → ')}  [${p.edgeTypes.join(', ')}]  carriesSignal=${p.carriesSignal}`,
-    )
+    // Each path is listed from a. The a->b path walks outbound, so it already reads
+    // upstream first; the b->a path walks inbound, so reverse it to read the way
+    // the header's arrow does (#1971). The first path is a->b whenever one exists.
+    const blockLines = result.paths.map((p, i) => {
+      const inbound = result.direction === 'b->a' || i > 0
+      const nodes = inbound ? [...p.nodes].reverse() : p.nodes
+      const edges = inbound ? [...p.edgeTypes].reverse() : p.edgeTypes
+      return `  ${nodes.join(' → ')}  [${edges.join(', ')}]  carriesSignal=${p.carriesSignal}`
+    })
     return formatToolResponse({ summary, block: blockLines.join('\n') })
   } catch (err) {
     if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)

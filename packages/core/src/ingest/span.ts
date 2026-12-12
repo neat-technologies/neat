@@ -173,14 +173,19 @@ export function httpResponseStatus(span: ParsedSpan): number | undefined {
 // Method/route follow the OTel semconv rename (modern `http.request.method` /
 // legacy `http.method`; `http.route` matched template, `http.target` / `url.path`
 // concrete-path fallback).
-export function httpFailureMessageFromAttrs(attrs: AttrBag): string | undefined {
+//
+// `peer` is set for a calling span (CLIENT / PRODUCER): its status and path are
+// the peer's answer and the peer's route, so the line names the peer ("500 from
+// service-b on GET /query") rather than reading as the caller's own route (#1976).
+export function httpFailureMessageFromAttrs(attrs: AttrBag, peer?: string): string | undefined {
   const status = httpResponseStatusFromAttrs(attrs)
   const route = pickAttrFrom(attrs, 'http.route', 'http.target', 'url.path')
   const method = pickAttrFrom(attrs, 'http.request.method', 'http.method')
   const where = route ? `${method ? `${method} ` : ''}${route}` : undefined
-  if (status !== undefined && where) return `${status} on ${where}`
-  if (status !== undefined) return `HTTP ${status}`
-  if (where) return `error on ${where}`
+  const from = peer ? ` from ${peer}` : ''
+  if (status !== undefined && where) return `${status}${from} on ${where}`
+  if (status !== undefined) return `HTTP ${status}${from}`
+  if (where) return `error${from} on ${where}`
   return undefined
 }
 
@@ -259,6 +264,16 @@ export function nonHttpFailureMessageFromAttrs(attrs: AttrBag): string | undefin
     const peer = pickAttrFrom(attrs, 'server.address', 'net.peer.name', 'net.host.name')
     return peer ? `${errType} connecting to ${peer}` : errType
   }
+  // A failed database call with no exception and no error.type (pg's client span
+  // carries only an ERROR status): name the store it was talking to rather than
+  // the 'unknown error' floor (#1969). The engine is read as data, never matched.
+  const db = pickAttrFrom(attrs, 'db.system.name', 'db.system')
+  if (db) {
+    const name = pickAttrFrom(attrs, 'db.namespace', 'db.name')
+    const peer = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
+    const target = [name, peer ? `at ${peer}` : undefined].filter(Boolean).join(' ')
+    return target ? `${db} call failed (${target})` : `${db} call failed`
+  }
   return undefined
 }
 
@@ -268,9 +283,11 @@ export function nonHttpFailureMessageFromAttrs(attrs: AttrBag): string | undefin
 // by every incident write path so the fallback chain can't drift between the
 // receiver's synchronous write and handleSpan's inline write.
 export function incidentMessage(span: ParsedSpan): string {
+  const callingPeer =
+    span.kind === WIRE_SPAN_KIND_CLIENT || span.kind === WIRE_SPAN_KIND_PRODUCER ? pickAddress(span) : undefined
   return (
     span.exception?.message ??
-    httpFailureMessageFromAttrs(span.attributes) ??
+    httpFailureMessageFromAttrs(span.attributes, callingPeer) ??
     nonHttpFailureMessageFromAttrs(span.attributes) ??
     'unknown error'
   )
@@ -301,9 +318,13 @@ export function hostFromUrl(u: string | undefined): string | undefined {
 // other end of this call." Try the modern ones first, fall back to the legacy
 // ones, then last resort parse out of a full URL.
 export function pickAddress(span: ParsedSpan): string | undefined {
+  return peerAddressFromAttrs(span.attributes)
+}
+
+export function peerAddressFromAttrs(attrs: AttrBag): string | undefined {
   return (
-    pickAttr(span, 'server.address', 'net.peer.name', 'net.host.name') ??
-    hostFromUrl(pickAttr(span, 'url.full', 'http.url'))
+    pickAttrFrom(attrs, 'server.address', 'net.peer.name', 'net.host.name') ??
+    hostFromUrl(pickAttrFrom(attrs, 'url.full', 'http.url'))
   )
 }
 

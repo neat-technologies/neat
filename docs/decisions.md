@@ -7648,3 +7648,37 @@ n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two par
 - The blast radius of a HubSpot object type, a NEAT write to it included, reaches the n8n steps and workflows that read or write it, and through them anything that calls those workflows.
 - Step 4's replay can name the n8n workflows that read the changed object from the graph alone.
 - A HubSpot step in a project with more than one portal, or none, stays unjoined, and says why through its unresolved count.
+
+## ADR-306: A failing call carries the dependency it was reaching, and root cause takes that dependency as evidence
+
+### Status
+
+Accepted. Option C on #1969, ruled by Deniz on 2026-12-11: "c makes sense because a stopped service could be the fault of anything, even external to the service itself. neat should just enrich the story so the agent or the card provider can give all the evidence as to the culprit. test this a couple times, too. before u merge your pr. see if it works". Amends ADR-114 (the cross-service walk gains a final dependency hop) and ADR-223 (a node kind NEAT never watches emit telemetry is not classified `unreachable` from its silence). Numbered 306 because ADR-305 is held by open PR #1962.
+
+### Contracts
+
+`otel-ingest.md` (an incident gains `dependencyNode`; the message chain names a failed database call and, on a calling span, the peer that answered), `get-root-cause.md` (new section: the dependency a failure was reaching is the final hop), `rest-api.md` (`/incidents/:nodeId` membership), `incident-card.md` (the card's default incident uses the same membership). `ErrorEventSchema` gains an optional `dependencyNode` and `NodeContextSchema` an optional `unobservedKind`, plain optional growth under `schema.md`.
+
+### Context
+
+A two-service shop: service-a's `/data` calls service-b's `/query`, which queries Postgres. With Postgres stopped, pg's client span sets only an ERROR status, so every incident read "unknown error". Each incident is attributed to the caller (otel-ingest.md: a failing response is attributed to the source), so the three incidents landed on `file:service-b:index.js`, root cause from either service stopped at that file, `get_incident_history` on the database was empty, and service-a's client incident read "500 on GET /query", service-b's route, as if service-a served it. The graph already held the evidence: an OBSERVED `CONNECTS_TO` from `file:service-b:index.js` to `database:postgresql:localhost` with three errors in three calls. Nothing joined the incident to it.
+
+Moving `affectedNode` to the database would make NEAT say the database is broken, and a stopped dependency can be the fault of anything: the database, the network, the caller's configuration, something outside the system. The ruling keeps the caller as the place the failure was recorded and adds the dependency as evidence.
+
+### Decision
+
+1. An incident recorded from a calling span (CLIENT, PRODUCER or unkinded) carries `dependencyNode`, the id of the node that span's OBSERVED edge targets. It is resolved by the functions the edge is minted with: `databaseTarget` for a database span (one owner for the edge and the stamp), the datastore engine for an OpenTracing datastore span, the gRPC method id, the peer-host service lookup. A loopback or unplaceable host and a serving span leave it off. `affectedNode` is unchanged.
+2. A node's incident history, the card's default incident and `ask` list an incident when it was recorded at the node or when its `dependencyNode` is the node (`incidentConcernsNode`). A node's own error signal keeps reading only incidents recorded there (`incidentMatchesNode`), so a database never counts its callers' failures as errors it emitted.
+3. Root cause takes one more hop when the localizing incident carries a `dependencyNode` and the failing side holds an OBSERVED edge to it with errors. This applies at the end of the cross-service CALLS chain and in the in-process case. The dependency becomes `rootCauseNode` and the edge the last entry of `traversalPath`.
+4. The hop is worded as evidence: the failing calls, the edge's error count and last error, the file:line where it surfaced, and that NEAT has not observed the dependency itself. `fixRecommendation` asks whether the dependency is running and reachable, then points at the file:line.
+5. A database, infrastructure or config node is never classified `unreachable` for producing no telemetry of its own: that is how such a node always looks.
+6. A failed database call with no exception names its `db.system`, `db.name` and peer ("postgresql call failed (shop at localhost)"). A calling span's HTTP line names the peer that answered ("500 from service-b on GET /query"). A route node's incidents are its service's incidents served on that `http.route` and method.
+
+### Evidence
+
+`packages/core/test/incident-dependency-failure.test.ts` drives the shop through `parseOtlpRequest` and `handleSpan`. On main: messages "unknown error" and "500 on GET /query", root cause `file:service-b:index.js` for both services, nothing for the route, empty history on the database. On this change: the incidents stay on `file:service-b:index.js` and `file:service-a:index.js` and carry `database:postgresql:localhost` and `service:service-b`; root cause from either service ends at the database through the file with the evidence wording; the REST history on the database lists the three failing calls; the database's card leads with them; `ask` names the database. Three stop/start rounds stamp exactly the outage calls, and a healthy database records no incident and no root cause. A handler that throws with a clean database call names the file and stamps nothing.
+
+### Consequences
+
+- An agent reading a card for a stopped database sees which caller failed, where, how often, and that the database itself was not observed, and decides the culprit from evidence.
+- Incidents recorded before this change carry no `dependencyNode` and read as before.
