@@ -21,6 +21,7 @@ import type {
 } from '@neat.is/types'
 import {
   DivergenceTypeSchema,
+  NodeType,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
@@ -36,7 +37,9 @@ import {
   dryRunExtension,
   listUninstrumented,
   lookupInstrumentation,
+  NoPackageManifestError,
   rollbackExtension,
+  type ExtendContext,
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
@@ -1793,7 +1796,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .code(409)
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
-    const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    // Same ledger the per-project /health reads coverage beside (#883, #1973).
+    // Absent on a legacy mount with no ledger configured, which writes nothing.
+    const scanErrorsPath = errorsPathFor(proj)
+    const result = await extractFromDirectory(proj.graph, proj.scanPath, {
+      ...(scanErrorsPath ? { errorsPath: scanErrorsPath } : {}),
+    })
     if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
@@ -1951,6 +1959,18 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // the extend-skill contract: only instrumentation/otel-init files and
   // package.json. Dual-mounted via registerRoutes.
 
+  // The extend context for a project: its scan path plus the services the graph
+  // already knows, each at its own directory (ServiceNode.repoPath), so a monorepo
+  // with no root package.json is read service by service (#1972).
+  const extendContext = (proj: { name: string; scanPath: string; graph: NeatGraph }): ExtendContext => {
+    const services: Array<{ name: string; dir: string }> = []
+    proj.graph.forEachNode((_id, attrs) => {
+      const n = attrs as GraphNode
+      if (n.type === NodeType.ServiceNode && typeof n.repoPath === 'string') services.push({ name: n.name, dir: n.repoPath })
+    })
+    return { project: proj.name, scanPath: proj.scanPath, services }
+  }
+
   scope.get<{ Params: { project?: string } }>('/extend/list-uninstrumented', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1958,9 +1978,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const results = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const results = await listUninstrumented(extendContext({ ...proj, scanPath: proj.scanPath }))
       return { libraries: results }
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1989,9 +2010,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendContext({ ...proj, scanPath: proj.scanPath }))
       return state
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -2020,8 +2042,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return { engaged: null }
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
-      const uninstrumented = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendCtx)
+      const uninstrumented = await listUninstrumented(extendCtx)
 
       // Not wired at all: NEAT never wrote an OTel init hook for this project.
       if (state.hookFiles.length === 0) {
