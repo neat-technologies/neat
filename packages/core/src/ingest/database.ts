@@ -9,7 +9,7 @@ import {
 } from '@neat.is/types'
 import { canonicalEngine } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
-import type { NeatGraph } from '../graph.js'
+import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
 import type { ParsedSpan } from '../otel.js'
 import { upsertObservedEdge } from './edges.js'
@@ -73,17 +73,6 @@ export function ensureLocalDatabaseNode(
   return id
 }
 
-// A service node and every node it CONTAINS: where its file-grained edges leave from.
-export function serviceAndOwned(graph: NeatGraph, serviceNodeId: string): string[] {
-  if (!graph.hasNode(serviceNodeId)) return []
-  const sources = [serviceNodeId]
-  for (const edgeId of graph.outboundEdges(serviceNodeId)) {
-    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (e.type === EdgeType.CONTAINS) sources.push(e.target)
-  }
-  return sources
-}
-
 // The database a failed raw transport connect was reaching (#1969). A span such as
 // instrumentation-net's `tcp.connect` names only the peer host, and its parent
 // (the driver span that knows the engine) ends later, so it is not yet known when
@@ -100,7 +89,7 @@ export function transportTarget(
   const host = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
   if (!transport || !host) return undefined
   const found = new Set<string>()
-  for (const src of serviceAndOwned(graph, serviceNodeId)) {
+  for (const src of nodeScope(graph, serviceNodeId)) {
     for (const edgeId of graph.outboundEdges(src)) {
       const e = graph.getEdgeAttributes(edgeId) as GraphEdge
       if (e.provenance !== Provenance.OBSERVED || !graph.hasNode(e.target)) continue
@@ -157,7 +146,7 @@ export function findDeclaredDatabaseForService(
   // from the config file that named the connection (databases/index.ts,
   // file-awareness §7), not the service node. So scan the service node and every
   // file it CONTAINS for a same-engine EXTRACTED CONNECTS_TO target.
-  const sources = serviceAndOwned(graph, serviceNodeId)
+  const sources = nodeScope(graph, serviceNodeId)
   const matches = new Set<string>()
   for (const src of sources) {
     if (!graph.hasNode(src)) continue

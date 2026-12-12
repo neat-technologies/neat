@@ -43,7 +43,7 @@ import {
   parseSymbolId,
   serviceId,
 } from '@neat.is/types'
-import type { NeatGraph } from './graph.js'
+import { nodeScope, type NeatGraph } from './graph.js'
 import { trafficSourceOf } from './traffic-source.js'
 import { dependencyNamedInLog, firstErrorLine, type DependencyCandidate, type LogErrorLine, type NamedDependency } from './process-log.js'
 import {
@@ -1497,23 +1497,9 @@ export function getObservedDependencies(
 // constant like ROOT_CAUSE_MAX_DEPTH.
 const SATURATION_P95_MS = 1000
 
-// The node plus, when it is a service, the files it owns — the set whose edges
-// belong to "what this thing does at runtime" (the scope getObservedDependencies
-// walks). A service's runtime signal lands on its files (file-awareness.md §4).
-export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
-  const scope = [nodeId]
-  if (!graph.hasNode(nodeId)) return scope
-  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
-  if (attrs.type === NodeType.ServiceNode) {
-    for (const edgeId of graph.outboundEdges(nodeId)) {
-      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-      if (e.type !== EdgeType.CONTAINS) continue
-      const owned = graph.getNodeAttributes(e.target) as GraphNode
-      if (owned.type === NodeType.FileNode) scope.push(e.target)
-    }
-  }
-  return scope
-}
+// nodeScope lives with the graph (substrate) so ingest and the queries share one
+// walk; re-exported here for the query modules that import it from traverse.
+export { nodeScope }
 
 // How many recorded incidents localize to this node — errors emitted here.
 function incidentCountForNode(nodeId: string, incidents: ErrorEvent[] | undefined): number {
