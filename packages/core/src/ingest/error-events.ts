@@ -6,7 +6,6 @@ import type {
 import {
   ENV_UNKNOWN,
   fileId,
-  grpcMethodId,
   incidentKindOf,
   serviceId,
 } from '@neat.is/types'
@@ -28,16 +27,13 @@ import {
   relPathForRuntimeFile,
 } from './call-site.js'
 import { type BurstState, type IngestContext, type SpanIngest } from './context.js'
-import { resolveFusedServiceId, resolveServiceId, serviceIdForObservedAddress } from './service.js'
+import { resolveFusedServiceId } from './service.js'
 import { databaseTarget } from './database.js'
-import { databaseIdentity } from '../identity/database.js'
-import { knownDatastoreEngine } from '../extract/infra/shared.js'
+import { datastoreTarget, grpcMethodTarget, peerServiceTarget } from './peer.js'
 import {
   grpcStatusCodeFromAttrs,
   httpResponseStatus,
-  calleeAddress,
   incidentMessage,
-  isLoopbackHost,
   pickAddress,
   spanMintsObservedEdge,
 } from './span.js'
@@ -442,10 +438,9 @@ function incidentEnv(span: ParsedSpan): { env?: string } {
 }
 
 // The node a calling span's failure was reaching (ADR-306): the target its OBSERVED
-// edge lands on, resolved read-only through the same functions the edge is minted
-// with (databaseTarget, the datastore engine, the gRPC method id, the peer-host
-// service lookup), so the receiver's synchronous write can stamp it before the
-// queue's graph effects run. A serving span, a loopback or unplaceable host, and a
+// edge lands on, named by the same read-only functions the edge mint calls
+// (databaseTarget, datastoreTarget, grpcMethodTarget, peerServiceTarget), so the
+// receiver's synchronous write can stamp it before the queue's graph effects run. A serving span, a loopback or unplaceable host, and a
 // call without a graph carry none: the field is evidence of what the caller was
 // calling, never a guess.
 export function incidentDependencyNode(span: ParsedSpan, graph?: NeatGraph): string | undefined {
@@ -453,15 +448,12 @@ export function incidentDependencyNode(span: ParsedSpan, graph?: NeatGraph): str
   const env = span.env ?? ENV_UNKNOWN
   const sourceId = resolveFusedServiceId(graph, span.service, env)
   if (span.dbSystem) return databaseTarget(graph, span, sourceId)?.id
-  const engine = knownDatastoreEngine(span.peerService)
-  if (engine && span.peerHostname) return databaseIdentity(engine, span.peerHostname).id
-  if (span.rpcSystem === 'grpc' && span.rpcService && span.rpcMethod) {
-    return grpcMethodId(span.rpcService, span.rpcMethod)
-  }
-  const host = calleeAddress(span)
-  if (!host || host === span.service || isLoopbackHost(host)) return undefined
-  const target = resolveServiceId(graph, host, env) ?? serviceIdForObservedAddress(graph, host)
-  return target && target !== sourceId ? target : undefined
+  return (
+    datastoreTarget(span)?.id ??
+    grpcMethodTarget(span)?.id ??
+    peerServiceTarget(graph, span, env, sourceId)?.id ??
+    undefined
+  )
 }
 
 function incidentDependency(span: ParsedSpan, graph?: NeatGraph): { dependencyNode?: string } {
