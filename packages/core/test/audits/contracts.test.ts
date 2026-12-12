@@ -11121,7 +11121,7 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     expect((await ensureNeatOutIgnored(bothDir)).action).toBe('unchanged')
   })
 
-  it('ADR-073 §6 — `neat.patch` is ignored next to `neat-out/`, so init never leaves it untracked (#1975)', async () => {
+  it('ADR-073 §6: `neat.patch` is ignored next to `neat-out/`, so init never leaves it untracked (#1975)', async () => {
     const fs2 = await import('node:fs/promises')
     const os2 = await import('node:os')
     const created = await fs2.mkdtemp(join(os2.tmpdir(), 'gi-patch-new-'))
