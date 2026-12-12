@@ -732,13 +732,28 @@ export function startPersistLoop(
   const exitOnSignal = opts.exitOnSignal ?? true
   let stopped = false
 
+  // One tick at a time. A tick that fired while the last one was still writing
+  // could not yet see that save, and would queue a second one behind it.
+  let ticking = false
   const tick = async (): Promise<void> => {
-    if (stopped) return
+    if (stopped || ticking) return
+    ticking = true
     try {
+      // A save to this path that is already under way, from a durable graph write
+      // say, may be the one that makes the snapshot current. Ask once it has landed.
+      // With none under way there is no wait, so the check and the question below
+      // are one synchronous step and a save cannot start unseen between them.
+      let underWay = savesInFlight.get(outPath)
+      while (underWay) {
+        await underWay
+        underWay = savesInFlight.get(outPath)
+      }
       if (await snapshotIsCurrent(graph, outPath)) return
       await saveGraphToDisk(graph, outPath)
     } catch (err) {
       console.error('persist: periodic save failed', err)
+    } finally {
+      ticking = false
     }
   }
 

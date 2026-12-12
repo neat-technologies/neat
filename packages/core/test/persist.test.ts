@@ -332,7 +332,7 @@ describe('persistence', () => {
 // The loop checks on its interval and writes only when there is something to
 // write (#2011). Saves are counted as renames into the snapshot path, which is
 // the one step every save ends with.
-describe('persist loop — saves only what changed', () => {
+describe('persist loop: saves only what changed', () => {
   let outPath: string
   let stop: (() => void) | undefined
   const INTERVAL_MS = 15
@@ -493,6 +493,60 @@ describe('persist loop — saves only what changed', () => {
     await fs.rmdir(`${outPath}.tmp`)
     await vi.waitFor(() => expect(saves()).toBe(1))
     expect(JSON.parse(await fs.readFile(outPath, 'utf8')).graph.nodes.length).toBe(graph.order)
+  })
+
+  it('makes one save, not one per tick, when a save outlasts the interval', async () => {
+    const graph = await seeded()
+    const rename = fs.rename.bind(fs)
+    let held = false
+    // Hold the first save open across several ticks, as a slow disk would.
+    const renames = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!held && to === outPath) {
+        held = true
+        await new Promise((r) => setTimeout(r, INTERVAL_MS * 6))
+      }
+      return rename(from, to)
+    })
+    const saves = (): number => renames.mock.calls.filter(([, to]) => to === outPath).length
+    stop = startPersistLoop(graph, outPath, { intervalMs: INTERVAL_MS, exitOnSignal: false })
+
+    // A change made while that save is being written is not in it, so it needs a
+    // second save: one, however many ticks fired in the meantime.
+    await vi.waitFor(() => expect(held).toBe(true))
+    graph.addNode('service:mid-save', { id: 'service:mid-save', type: 'ServiceNode', name: 'mid-save' } as never)
+
+    await vi.waitFor(async () => expect(await snapshotIsCurrent(graph, outPath)).toBe(true))
+    await quiet()
+    expect(saves()).toBe(2)
+    const keys = (JSON.parse(await fs.readFile(outPath, 'utf8')) as { graph: { nodes: { key: string }[] } }).graph.nodes.map((n) => n.key)
+    expect(keys).toContain('service:mid-save')
+  })
+
+  it('waits for a save already under way from outside the loop, and does not repeat it', async () => {
+    const graph = await seeded()
+    const rename = fs.rename.bind(fs)
+    let hold = false
+    const renames = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (hold && to === outPath) {
+        hold = false
+        await new Promise((r) => setTimeout(r, INTERVAL_MS * 6))
+      }
+      return rename(from, to)
+    })
+    const saves = (): number => renames.mock.calls.filter(([, to]) => to === outPath).length
+    stop = startPersistLoop(graph, outPath, { intervalMs: INTERVAL_MS, exitOnSignal: false })
+    await vi.waitFor(async () => expect(await snapshotIsCurrent(graph, outPath)).toBe(true))
+    expect(saves()).toBe(1)
+
+    // What a durable graph write does: the graph changes and is saved at once. Here
+    // that save stays open across several ticks, each of which finds the graph changed.
+    hold = true
+    graph.addNode('service:pushed-slowly', { id: 'service:pushed-slowly', type: 'ServiceNode', name: 'pushed-slowly' } as never)
+    await saveGraphToDisk(graph, outPath)
+    await quiet()
+
+    expect(saves()).toBe(2)
+    expect(await snapshotIsCurrent(graph, outPath)).toBe(true)
   })
 
   it('keeps each path its own: a save elsewhere does not make this snapshot current', async () => {
