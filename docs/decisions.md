@@ -7682,3 +7682,28 @@ Moving `affectedNode` to the database would make NEAT say the database is broken
 
 - An agent reading a card for a stopped database sees which caller failed, where, how often, and that the database itself was not observed, and decides the culprit from evidence.
 - Incidents recorded before this change carry no `dependencyNode` and read as before.
+
+## ADR-307: Blast-radius confidence leaves out cleanliness
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12 on #1976 item 4, option A, as relayed by the orchestrator: "Blast radius drops the cleanliness factor, because errors on an edge are evidence that the dependent exists. Root cause and every other traversal keep the full formula." Amends the confidence cascade in `traversal.md` for `getBlastRadius` only.
+
+### Contracts
+
+`traversal.md` (Confidence cascading), `get-blast-radius.md` (the `confidence` field).
+
+### Context
+
+Per-edge confidence is provenance x volume x recency x cleanliness, and `cleanlinessWeight` floors an edge at 0.3 once half its calls fail. On the #1961 shop with Postgres stopped, every call on `file:service-b:index.js -> database:postgresql:localhost` failed, so `get_blast_radius` on the database reported its callers at about 0.3 and 0.09 over an all-OBSERVED chain (0.25 in the dogfood run). The question blast radius answers is whether a node depends on the origin. A failing call answers yes as firmly as a clean one.
+
+### Decision
+
+1. `getBlastRadius` computes each affected node's confidence with the cleanliness factor switched off: provenance x volume x recency per hop, multiplied along the path.
+2. It uses the shared `confidenceForEdge` / `confidenceFromMix` with an option, not a second formula.
+3. Root cause, relate, transitive dependencies, divergence and every other caller keep cleanliness.
+
+### Consequences
+
+- A failing dependency's blast radius reads at the confidence of the evidence that reaches it, so an agent sizing a fix around a down database sees its callers as certain dependents.
+- A root-cause chain over failing edges still reads lower than a clean one.
