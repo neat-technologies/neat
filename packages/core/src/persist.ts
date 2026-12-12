@@ -18,6 +18,7 @@ import {
 import { canonicalEngine } from './compat.js'
 import { scrubEdgeText } from './credential-scrub.js'
 import type { NeatGraph } from './graph.js'
+import { mutationCount } from './ref-registry.js'
 
 export const SCHEMA_VERSION = 13
 
@@ -446,6 +447,35 @@ export function* serializeGraphChunks(payload: PersistedGraph): Generator<string
 // ADR-302) could interleave into the file that is renamed in.
 const savesInFlight = new Map<string, Promise<void>>()
 
+// What the last save to a path wrote, so the persist loop can tell a graph that
+// needs saving from one whose snapshot already holds it: the graph's mutation
+// count at the export, and the file that was renamed into place. Kept per graph,
+// weakly, like the counter itself.
+interface SavedSnapshot {
+  mutation: number
+  ino: number
+  size: number
+  mtimeMs: number
+}
+const lastSaves = new WeakMap<NeatGraph, Map<string, SavedSnapshot>>()
+
+/**
+ * Whether the snapshot at `outPath` already holds `graph` as it is now: the graph
+ * has not changed since this process last saved it there, and the file that save
+ * renamed into place is still the one on disk. A snapshot another process rewrote
+ * or removed is not current, so the loop puts this graph back on its next tick.
+ */
+export async function snapshotIsCurrent(graph: NeatGraph, outPath: string): Promise<boolean> {
+  const saved = lastSaves.get(graph)?.get(path.resolve(outPath))
+  if (!saved || saved.mutation !== mutationCount(graph)) return false
+  try {
+    const onDisk = await fs.stat(outPath)
+    return onDisk.ino === saved.ino && onDisk.size === saved.size && onDisk.mtimeMs === saved.mtimeMs
+  } catch {
+    return false
+  }
+}
+
 export async function saveGraphToDisk(graph: NeatGraph, outPath: string): Promise<void> {
   const prior = savesInFlight.get(outPath) ?? Promise.resolve()
   const run = prior.catch(() => undefined).then(() => writeGraphToDisk(graph, outPath))
@@ -459,6 +489,10 @@ export async function saveGraphToDisk(graph: NeatGraph, outPath: string): Promis
 
 async function writeGraphToDisk(graph: NeatGraph, outPath: string): Promise<void> {
   await ensureDir(outPath)
+  // Read in the same synchronous step as the export below, so it counts exactly
+  // the changes this file will hold. A change made while the file is being written
+  // moves the count on, and the next tick saves again.
+  const mutation = mutationCount(graph)
   const payload: PersistedGraph = {
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
@@ -472,6 +506,7 @@ async function writeGraphToDisk(graph: NeatGraph, outPath: string): Promise<void
   // leaves the previous snapshot intact instead of a half-truncated file.
   const tmp = `${outPath}.tmp`
   const handle = await fs.open(tmp, 'w')
+  let written: { ino: number; size: number; mtimeMs: number }
   try {
     let buffered = ''
     for (const chunk of serializeGraphChunks(payload)) {
@@ -482,11 +517,27 @@ async function writeGraphToDisk(graph: NeatGraph, outPath: string): Promise<void
       }
     }
     if (buffered.length > 0) await handle.write(buffered, null, 'utf8')
+    // Taken from the open file, which the rename then moves into place unchanged,
+    // so it is this save's file and never one another process put there since.
+    written = await handle.stat()
   } finally {
     await handle.close()
   }
   await fs.rename(tmp, outPath)
   await saveAgentSessionLayer(graph, sessions.layer, outPath)
+  // Recorded last: a save that failed anywhere above leaves the snapshot not
+  // current, and the next tick tries again.
+  let saves = lastSaves.get(graph)
+  if (!saves) {
+    saves = new Map()
+    lastSaves.set(graph, saves)
+  }
+  saves.set(path.resolve(outPath), {
+    mutation,
+    ino: written.ino,
+    size: written.size,
+    mtimeMs: written.mtimeMs,
+  })
 }
 
 /**
@@ -644,7 +695,7 @@ export async function loadGraphFromDisk(
 }
 
 export interface PersistLoopOptions {
-  // How often the periodic background save fires. Defaults to 60s.
+  // How often the loop checks whether the graph needs saving. Defaults to 60s.
   intervalMs?: number
   // Whether a SIGTERM/SIGINT should flush the graph and then exit the process.
   // Defaults to true, which is what the standalone owners (`neat serve`,
@@ -666,6 +717,12 @@ export interface PersistLoopOptions {
 // Returns a cleanup that clears the interval and unhooks any signal handlers —
 // important for tests so they don't keep the process alive, and for the daemon
 // so a torn-down slot's loop stops reacting to signals.
+//
+// A tick writes only when there is something to write: the graph has changed
+// since the last save to this path, or the snapshot that save left is no longer
+// the file on disk. Exporting and serializing a whole graph every minute to
+// rewrite the same snapshot was most of an idle daemon's CPU (#2011). The first
+// tick always saves, and so does the signal handler.
 export function startPersistLoop(
   graph: NeatGraph,
   outPath: string,
@@ -678,6 +735,7 @@ export function startPersistLoop(
   const tick = async (): Promise<void> => {
     if (stopped) return
     try {
+      if (await snapshotIsCurrent(graph, outPath)) return
       await saveGraphToDisk(graph, outPath)
     } catch (err) {
       console.error('persist: periodic save failed', err)
