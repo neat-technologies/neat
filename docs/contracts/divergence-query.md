@@ -96,7 +96,7 @@ Three-part response per ADR-039: NL summary + structured `DivergenceResult` + fo
 
 - `--type <type[,type]>` — filter by type
 - `--min-confidence <float>` — filter by minimum confidence (0.0-1.0)
-- `--node <id>` — scope to divergences involving a specific node
+- `--node <id>`: scope to divergences involving a specific node; a service scope also covers the files it owns (file-awareness §2), so `service:svc` returns the divergences on `file:svc:*` too (#1971)
 - `--json` — machine-readable output per ADR-050 rule 3
 - `--project <name>` — project scoping per ADR-026
 
