@@ -147,8 +147,12 @@ describe('a stopped database behind a two-service call (#1969)', () => {
     expect(onRoute.map((e) => e.errorMessage)).toEqual(['500 on GET /data', '500 on GET /data', '500 on GET /data'])
     // service-a's client call carries service-b's path, which is not service-a's route.
     expect(incidents.filter((e) => incidentMatchesNode(e, 'route:service-a:GET /query'))).toEqual([])
-    const rc = getRootCause(ctx.graph, route, undefined, incidents)
-    expect(rc?.rootCauseReason).toContain('500 on GET /data')
+    // /data's 500 is its handler waiting on the failing call to service-b, so the
+    // route walks out of its handler file to service-b and on to the database.
+    const rc = getRootCause(ctx.graph, route, undefined, incidents)!
+    expect(rc.traversalPath[0]).toBe(route)
+    expect(rc.traversalPath).toContain('service:service-b')
+    expect(rc.rootCauseNode).toBe(DB)
   })
 
   // ADR-306 (Deniz, 2026-12-11, option C): the caller keeps the incident, and the
