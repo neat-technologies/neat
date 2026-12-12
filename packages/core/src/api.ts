@@ -1796,7 +1796,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .code(409)
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
-    const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    // Same ledger the per-project /health reads coverage beside (#883, #1973).
+    // Absent on a legacy mount with no ledger configured, which writes nothing.
+    const scanErrorsPath = errorsPathFor(proj)
+    const result = await extractFromDirectory(proj.graph, proj.scanPath, {
+      ...(scanErrorsPath ? { errorsPath: scanErrorsPath } : {}),
+    })
     if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
