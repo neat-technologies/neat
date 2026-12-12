@@ -17,6 +17,7 @@ import { getActiveProfileSync, resolveProfileSync, type Profile } from './profil
 
 // The default daemon ports, for clients that word a daemon off them (#1975).
 export { NEAT_PORTS } from './ports.js'
+export { isLoopbackHost } from './loopback.js'
 
 // Which project a command means, and where its daemon is (ADR-273,
 // docs/contracts/project-identity.md §3–§4). One resolution for the CLI and the

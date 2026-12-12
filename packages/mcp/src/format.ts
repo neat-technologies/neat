@@ -1,4 +1,4 @@
-import { NEAT_PORTS } from '@neat.is/core/project-resolve'
+import { NEAT_PORTS, isLoopbackHost } from '@neat.is/core/project-resolve'
 
 // Standardized three-part response format for every MCP tool (ADR-039,
 // issue #143). Output shape:
@@ -61,9 +61,8 @@ export function withMovedPortNote(line: string, endpoint: string | undefined): s
   } catch {
     return line
   }
-  const loopback = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname)
   const [rest, otlp] = NEAT_PORTS
-  if (!loopback || url.port === '' || Number(url.port) === rest) return line
+  if (!isLoopbackHost(url.hostname) || url.port === '' || Number(url.port) === rest) return line
   return `${line} · daemon moved off ${rest}/${otlp} (port ${url.port})`
 }
 

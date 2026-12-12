@@ -16,7 +16,7 @@
       "map": {
         "substrate": [
           "graph.ts", "ref-registry.ts", "runtime-env.ts", "project-environments.ts", "persist.ts", "events.ts", "projects.ts", "registry.ts", "registry-index.ts",
-          "project-identity.ts", "project-resolve.ts", "ports.ts", "daemon-binding.ts", "identity/", "profiles.ts",
+          "project-identity.ts", "project-resolve.ts", "ports.ts", "loopback.ts", "daemon-binding.ts", "identity/", "profiles.ts",
           "compat.ts", "columns.ts", "spec-diff.ts", "credential-scrub.ts", "ledger-write.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
           "stacktrace.ts", "flags.ts", "connectors-config.ts", "process-log.ts", "gitignore.ts", "auth.ts",
