@@ -14,7 +14,7 @@ neat divergences: fetch failed. Is the daemon running? (NEAT_API_URL=http://loca
 
 ## Node ids: where they come from
 
-Most verbs take a node id, something like `service:checkout`, `database:postgresql:payments-db`, or `src/services/billing.ts`. You don't have to memorize the format. One way to get one:
+Most verbs take a node id, something like `service:checkout`, `database:postgresql:localhost`, or `file:billing:src/charge.ts`. A database id is the engine and the host your app connects to, so a Postgres reached at `localhost` is `database:postgresql:localhost`, and one reached at a compose service named `payments-db` is `database:postgresql:payments-db`. You don't have to memorize the format. One way to get one:
 
 - **`neat search <query>`**: type what you're looking for in plain language and it hands back the matching ids.
 
@@ -87,7 +87,7 @@ npx neat.is dependencies service:checkout --depth 2
 service:checkout has 5 dependencies reachable to depth 2 (2 direct).
 Direct (distance 1):
   • service:billing — CALLS (OBSERVED)
-  • database:sessions — CONNECTS_TO (EXTRACTED)
+  • database:redis:localhost — CONNECTS_TO (EXTRACTED)
 Distance 2:
   • database:postgresql:payments-db — CONNECTS_TO (OBSERVED)
 ```

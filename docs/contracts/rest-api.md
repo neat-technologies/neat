@@ -136,9 +136,9 @@ Six surgical instrumentation tools. Three read-only, three operative (file-scope
 
 | Path | Description | Response shape |
 |------|-------------|----------------|
-| `GET /extend/list-uninstrumented` | Libraries needing instrumentation beyond the bundle (first-party, third-party, gap) | `{ libraries: LibraryCoverageResult[] }` |
+| `GET /extend/list-uninstrumented` | Libraries needing instrumentation beyond the bundle (first-party, third-party, gap), read from each known service's `package.json` (ServiceNode `repoPath`) and the project root's; a library from a service's manifest carries `service`. 404 naming where it looked when no `package.json` exists at the root or in any service directory (#1972) | `{ libraries: LibraryCoverageResult[] }` |
 | `GET /extend/lookup?library=X&version=Y` | Registry entry for a specific library | `LibraryCoverageResult` or 404 |
-| `GET /extend/describe` | Current OTel hook state: hook files, .env.neat, installed OTel deps | `ProjectInstrumentationState` |
+| `GET /extend/describe` | Current OTel hook state: hook files, .env.neat, installed OTel deps, read from the same manifests as `/extend/list-uninstrumented`, with `byService` for each service that has its own `package.json`. Same 404 when there is none (#1972) | `ProjectInstrumentationState` |
 | `POST /extend/apply` | Install instrumentation pkg + splice registration into hook file; body `{ library, instrumentation_package, version, registration_snippet }` | `ExtensionApplyResult` |
 | `POST /extend/dry-run` | Preview what apply would do; same body as apply | `ExtensionDiff` |
 | `POST /extend/rollback` | Undo last apply for a library; body `{ library }` | `{ undone: boolean, message: string }` |
