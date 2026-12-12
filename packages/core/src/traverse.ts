@@ -1214,7 +1214,12 @@ export function getTransitiveDependencies(
     for (const [tgtId, edge] of outgoing) {
       if (enqueued.has(tgtId)) continue
       enqueued.add(tgtId)
-      queue.push({ nodeId: tgtId, distance: frame.distance + 1, edge })
+      // Stepping into an owned file costs no depth (#1971): a service and its files
+      // are one grouping (file-awareness §2), so `depth` counts dependency hops and
+      // a database two calls away is at distance 2 whether or not files sit between.
+      // The frame goes to the front so the walk stays in distance order.
+      if (edge.type === EdgeType.CONTAINS) queue.unshift({ nodeId: tgtId, distance: frame.distance, edge })
+      else queue.push({ nodeId: tgtId, distance: frame.distance + 1, edge })
     }
   }
 
@@ -1368,7 +1373,7 @@ const SATURATION_P95_MS = 1000
 // The node plus, when it is a service, the files it owns — the set whose edges
 // belong to "what this thing does at runtime" (the scope getObservedDependencies
 // walks). A service's runtime signal lands on its files (file-awareness.md §4).
-function nodeScope(graph: NeatGraph, nodeId: string): string[] {
+export function nodeScope(graph: NeatGraph, nodeId: string): string[] {
   const scope = [nodeId]
   if (!graph.hasNode(nodeId)) return scope
   const attrs = graph.getNodeAttributes(nodeId) as GraphNode
@@ -1807,12 +1812,29 @@ interface FoundPath {
 // FRONTIER-terminating primitives the rest of traversal uses, deterministic in
 // neighbour order. Returns null when `to` is unreachable within maxDepth — a
 // depth-bounded absence, honestly.
+function edgeCarriesSignal(e: GraphEdge): boolean {
+  return (
+    (e.signal?.errorCount ?? 0) > 0 ||
+    e.signal?.latencyMs !== undefined ||
+    e.signal?.anomalous !== undefined
+  )
+}
+// A hop a signal-carrying path may take: a runtime edge with signal, or ownership.
+function isSignalHop(e: GraphEdge): boolean {
+  return e.type === EdgeType.CONTAINS || edgeCarriesSignal(e)
+}
+function pathCarriesSignal(edges: GraphEdge[]): boolean {
+  const runtime = edges.filter((e) => e.type !== EdgeType.CONTAINS)
+  return runtime.length > 0 && runtime.every(edgeCarriesSignal)
+}
+
 function findPath(
   graph: NeatGraph,
   from: string,
   to: string,
   direction: 'up' | 'down',
   maxDepth: number,
+  admit?: (e: GraphEdge) => boolean,
 ): FoundPath | null {
   if (!graph.hasNode(from) || !graph.hasNode(to)) return null
   if (from === to) return { nodes: [from], edges: [] }
@@ -1829,10 +1851,10 @@ function findPath(
   while (queue.length > 0) {
     const frame = queue.shift()!
     if (frame.depth >= maxDepth) continue
+    let ids = direction === 'up' ? graph.inboundEdges(frame.nodeId) : graph.outboundEdges(frame.nodeId)
+    if (admit) ids = ids.filter((id) => admit(graph.getEdgeAttributes(id) as GraphEdge))
     const best =
-      direction === 'up'
-        ? bestEdgeBySource(graph, graph.inboundEdges(frame.nodeId))
-        : bestEdgeByTarget(graph, graph.outboundEdges(frame.nodeId))
+      direction === 'up' ? bestEdgeBySource(graph, ids) : bestEdgeByTarget(graph, ids)
     const neighbours = [...best.entries()].sort((a, b) => a[0].localeCompare(b[0]))
     for (const [nid, edge] of neighbours) {
       if (nid === to) return { nodes: [...frame.nodes, nid], edges: [...frame.edges, edge] }
@@ -1877,21 +1899,29 @@ export function expandNode(
     })
   }
   const ctx = nodeContext(graph, nodeId, incidents, now)
+  // A service steps through the files it owns (file-awareness §2): a file's
+  // OBSERVED edge to a database is the service's neighbour too, reported with the
+  // file it leaves as `via`, never rolled up onto the service (§3).
+  const scope = nodeScope(graph, nodeId)
+  const inScope = new Set(scope)
+  const edgeIds = scope.flatMap((n) =>
+    direction === 'up' ? graph.inboundEdges(n) : graph.outboundEdges(n),
+  )
   const best =
-    direction === 'up'
-      ? bestEdgeBySource(graph, graph.inboundEdges(nodeId))
-      : bestEdgeByTarget(graph, graph.outboundEdges(nodeId))
+    direction === 'up' ? bestEdgeBySource(graph, edgeIds) : bestEdgeByTarget(graph, edgeIds)
   const neighbours: ExpandNeighbour[] = []
   for (const [nid, edge] of best) {
     // CONTAINS is structural ownership, not a runtime caller/callee.
-    if (edge.type === EdgeType.CONTAINS) continue
+    if (edge.type === EdgeType.CONTAINS || inScope.has(nid)) continue
     const nctx = nodeContext(graph, nid, incidents, now)
+    const via = direction === 'up' ? edge.target : edge.source
     neighbours.push({
       node: nid,
       edgeType: edge.type,
       provenance: edge.provenance,
       classification: classifyNode(nctx),
       context: nctx,
+      ...(via !== nodeId ? { via } : {}),
     })
   }
   neighbours.sort((a, b) => a.node.localeCompare(b.node))
@@ -1919,16 +1949,11 @@ export function relate(
     edgeTypes: fp.edges.map((e) => e.type),
     provenance: fp.edges.map((e) => e.provenance),
     grain: fp.nodes.map((n) => grainOf(graph, n)),
-    // The failure runs end to end when every hop carries error / latency / alert
-    // signal — that is what turns reachability into cause-confirmation.
-    carriesSignal:
-      fp.edges.length > 0 &&
-      fp.edges.every(
-        (e) =>
-          (e.signal?.errorCount ?? 0) > 0 ||
-          e.signal?.latencyMs !== undefined ||
-          e.signal?.anomalous !== undefined,
-      ),
+    // The failure runs end to end when every runtime hop carries error / latency /
+    // alert signal: that is what turns reachability into cause-confirmation. A
+    // CONTAINS hop is ownership (a service and the file it owns), which carries
+    // no signal of its own, so it neither breaks nor makes the run (#1971).
+    carriesSignal: pathCarriesSignal(fp.edges),
   })
 
   if (!graph.hasNode(a) || !graph.hasNode(b)) {
@@ -1944,8 +1969,12 @@ export function relate(
 
   // a→b means a is upstream (its outbound chain reaches b); b→a means b is
   // upstream (a's inbound chain reaches b).
-  const down = findPath(graph, a, b, 'down', maxDepth)
-  const up = findPath(graph, a, b, 'up', maxDepth)
+  // Prefer a path whose runtime hops all carry the failure; fall back to any path.
+  // Shortest-first alone takes a declared config hop over the observed failing
+  // edge whenever the two are the same length (#1971).
+  const down =
+    findPath(graph, a, b, 'down', maxDepth, isSignalHop) ?? findPath(graph, a, b, 'down', maxDepth)
+  const up = findPath(graph, a, b, 'up', maxDepth, isSignalHop) ?? findPath(graph, a, b, 'up', maxDepth)
 
   if (!down && !up) {
     return RelateResultSchema.parse({
