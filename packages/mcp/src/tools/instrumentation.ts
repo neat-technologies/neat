@@ -278,7 +278,7 @@ export const instrumentationTools = [
   defineTool({
     name: 'neat_list_uninstrumented',
     description:
-      'When the graph lacks expected runtime evidence, list project libraries outside automatic instrumentation coverage. Returns first-party, third-party, and gap libraries that may need an explicit instrumentation package.',
+      'When the graph lacks expected runtime evidence, list project libraries outside automatic instrumentation coverage. Returns first-party, third-party, and gap libraries that may need an explicit instrumentation package. In a monorepo it reads each service\'s package.json and names the service per library; with no package.json anywhere it answers 404 naming the paths checked.',
     schema: { project: projectField },
     build: (ctx) => async (input) => neatListUninstrumented(ctx.client, { project: ctx.projectFor(input) }),
   }),
@@ -296,7 +296,7 @@ export const instrumentationTools = [
   defineTool({
     name: 'neat_describe_project_instrumentation',
     description:
-      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies before you change code.",
+      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies, per service in a monorepo (byService), before you change code. With no package.json anywhere it answers 404 naming the paths checked.",
     schema: { project: projectField },
     build: (ctx) => async (input) => neatDescribeProjectInstrumentation(ctx.client, { project: ctx.projectFor(input) }),
   }),
