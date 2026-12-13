@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runReconCommand } from './recon-cli.js'
 import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
@@ -203,6 +204,7 @@ export function usage(): void {
   console.log('                 branch), --head <ref> (default: the working tree), --tests')
   console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
   console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
+  console.log('  recon          Run Recon for this commit and exit with its verdict (--wait in CI)')
   console.log('  attach go      Attach OpenTelemetry Go automatic instrumentation (eBPF) to a')
   console.log('                 running Go service, with no source edit. Linux, needs root.')
   console.log('                 Flags: --exe <path> | --pid <n>, --service <dir>.')
@@ -1136,6 +1138,15 @@ export async function main(): Promise<void> {
     // Under the scan guard (scan-supervisor.ts): a worker process that survives a
     // native parser crash by skipping the file, inside a time budget.
     const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun, observed: fetchObservedEdges }))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // `neat recon`: run Recon for this commit and exit with its verdict, for CI (cli-surface.md,
+  // `neat recon`; neat#1992). Not a query verb: it parses its own argv and owns its exit codes.
+  // The local path runs the gate in-process, under the same scan guard.
+  if (cmd0 === 'recon') {
+    const code = await runGuarded(argv, () => runReconCommand(argv.slice(1), { gate: (a, io) => runGateCommand(a, { ...io, post: postGateRun, observed: fetchObservedEdges }) }))
     if (code !== 0) process.exit(code)
     return
   }
