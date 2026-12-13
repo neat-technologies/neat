@@ -224,6 +224,28 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     expect(docker.calls).toEqual([])
   })
 
+  it("skips a flow whole when base's deny words now match one of its steps, and says so", async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B] }, denyWords: ['b'] }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/c', '/d'])
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({ flows: { ran: [B], skipped: [] }, denied: [{ ref: A, reason: 'destructive-get' }] })
+  })
+
+  it('passes, boots nothing, and says why, when the deny list skips every step', async () => {
+    await repo({ steps: [{ name: 'sign out', request: { path: '/logout' } }, ...qa.steps.filter((st) => st.name.startsWith(A))] })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] }, denyWords: ['a'] }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(r.coverage).toEqual({ note: 'every step to run is a destructive GET under the deny list', covered: 0, total: 2 })
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({
+      outcome: 'all-denied',
+      denied: [{ ref: 'step:sign out', reason: 'destructive-get' }, { ref: A, reason: 'destructive-get' }],
+    })
+    expect(docker.calls).toEqual([])
+  })
+
   it('with no selection walks every accepted flow', async () => {
     await repo(qa)
     const docker = fakeDocker()
