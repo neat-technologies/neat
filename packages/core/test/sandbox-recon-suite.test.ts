@@ -14,6 +14,9 @@ import {
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
 import { DESTRUCTIVE_GET_WORDS, isDestructiveGet } from '../src/sandbox/destructive-get.js'
+import { routePlan } from '../src/sandbox/routes-provider.js'
+import { makeGraph } from '../src/graph.js'
+import { NodeType } from '@neat.is/types'
 
 // docs/contracts/recon-suite.md (Recon D8): `.neat/recon.yml` read quietly and strictly, and the
 // suite resolved from the preset, base and head, where base governs and head only tightens.
@@ -193,7 +196,7 @@ describe('resolveReconSuite: base governs, head only tightens (section 5)', () =
     ['head removes a persona', base, ok('personas: [expert]'), (s) => s.personas, ['idiot', 'expert']],
     ['head adds a flow', base, ok('flows:\n  add: ["flow:0123456789ab"]'), (s) => s.flows.add, ['flow:3f9a1c0b7d2e', 'flow:0123456789ab']],
     ['head adds a skip', base, ok('flows:\n  skip: ["flow:3f9a1c0b7d2e"]'), (s) => s.flows.skip, ['step:legacy health probe']],
-    ['head adds a deny word', base, ok('flows:\n  deny: [export]'), (s) => s.flows.deny, ['archive', 'export']],
+    ['head adds a deny word, which applies only once merged', base, ok('flows:\n  deny: [export]'), (s) => s.flows.deny, ['archive']],
     ['head turns warn into block', base, ok('checks:\n  replay: block'), (s) => s.checks.replay, 'block'],
     ['head turns block into warn', base, ok('checks:\n  routes: warn'), (s) => s.checks.routes, 'block'],
     ['head removes an auto-merge class', base, ok('autoMerge:\n  classes: []'), (s) => s.autoMerge.classes, []],
@@ -250,20 +253,36 @@ describe('suiteDenyWords', () => {
   const read = (text: string): ReconSuiteRead => parseReconSuite(text)
   const absent: ReconSuiteRead = { ok: true, suite: {}, present: false }
 
-  it('is base\'s and head\'s words together: head can add a word and never remove one', () => {
-    expect(suiteDenyWords(read('flows:\n  deny: [archive]'), read('flows:\n  deny: [export]'))).toEqual(['archive', 'export'])
-    expect(suiteDenyWords(read('flows:\n  deny: [archive]'), read('flows:\n  deny: []'))).toEqual(['archive'])
-    expect(suiteDenyWords(absent, absent)).toEqual([])
+  it("is base's words only: a change can't add a deny word for itself", () => {
+    expect(suiteDenyWords(read('flows:\n  deny: [archive]'))).toEqual(['archive'])
+    expect(suiteDenyWords(absent)).toEqual([])
   })
 
-  it('takes no words from a malformed side', () => {
-    expect(suiteDenyWords(read('flows: [nope'), read('flows:\n  deny: [export]'))).toEqual(['export'])
+  it('takes no words from a malformed base', () => {
+    expect(suiteDenyWords(read('flows: [nope'))).toEqual([])
   })
 
-  it('is what the resolver puts in flows.deny', () => {
+  it('is what the resolver puts in flows.deny, whatever head adds', () => {
     const preset: ReconSuitePreset = { budgets: { minutes: 30, fixAttempts: 3 }, personas: [], platforms: [] }
     const base = read('flows:\n  deny: [archive]')
     const head = read('flows:\n  deny: [export, archive]')
-    expect(resolveReconSuite({ preset, base, head }).suite.flows.deny).toEqual(suiteDenyWords(base, head))
+    expect(resolveReconSuite({ preset, base, head }).suite.flows.deny).toEqual(['archive'])
+    expect(resolveReconSuite({ preset, base, head }).suite.flows.deny).toEqual(suiteDenyWords(base))
+  })
+
+  it('a change that breaks a route and adds a deny word for it still has that route called', () => {
+    // GET /reports/archive is the route the change broke. Head adds `archive` to flows.deny in
+    // the same change; the routes check takes base's words only, so the route is still called.
+    const graph = makeGraph()
+    const route = 'route:shop:GET /reports/archive'
+    graph.addNode(route, { id: route, type: NodeType.RouteNode, service: 'shop', method: 'GET', pathTemplate: '/reports/archive' } as never)
+    const base = read('personas: [idiot]')
+    const head = read('flows:\n  deny: [archive]')
+    const plan = routePlan(graph, undefined, suiteDenyWords(base))
+    expect(plan.calls.map((c) => c.pathTemplate)).toContain('/reports/archive')
+    expect(plan.skipped).toEqual([])
+    // Once merged, base carries the word and the route is skipped, counted, and reported.
+    const merged = routePlan(graph, undefined, suiteDenyWords(head))
+    expect(merged.skipped).toEqual([{ method: 'GET', pathTemplate: '/reports/archive', reason: 'destructive-get' }])
   })
 })
