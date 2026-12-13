@@ -68,7 +68,7 @@ import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
-import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
@@ -809,7 +809,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   }
 
   const providers = input.providers ?? gateProviders.list()
-  const extra = await runGateProviders(providers, {
+  const { evaluated: extra, notes: providerNotes } = await evaluateGateProviders(providers, {
     baseDir: input.baseDir,
     headDir: input.headDir,
     baseGraph,
@@ -839,8 +839,11 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   // A CI run holds no live graph, so there is no evidence line to count, and the
   // verdict says why rather than reading as static-only (evidence-line.md §4).
   const withReason = { ...verdict, evidenceAbsent: 'no-live-graph' as const }
+  // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
+  // unlinked workspace imports (ADR-291). Notes never affect `passed`.
   const note = unlinkedImportsNote(unlinked)
-  return note ? { ...withReason, coverage: { complete: true, notes: [note] } } : withReason
+  const notes = [...providerNotes, ...(note ? [note] : [])]
+  return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
 }
 
 // Files that mark a directory as an app or service in some language: a manifest, a
