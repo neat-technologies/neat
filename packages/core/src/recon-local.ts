@@ -169,6 +169,18 @@ export class LocalReconRunner {
       stdio: 'ignore',
       shell: false,
     })
+    // Set once the process has exited (or the slot was freed without an exit). After that no signal
+    // is sent: its process group id may already belong to an unrelated group.
+    let ended = false
+    const escalation: NodeJS.Timeout[] = []
+    const signal = (sig: NodeJS.Signals) => {
+      if (ended || !child.pid) return
+      try {
+        this.deps.kill(child.pid, sig)
+      } catch {
+        // already gone
+      }
+    }
     const run: InFlight = {
       runId,
       startedAt,
@@ -176,14 +188,6 @@ export class LocalReconRunner {
       timedOut: false,
       timer: setTimeout(() => {
         run.timedOut = true
-        const signal = (sig: NodeJS.Signals) => {
-          if (!child.pid) return
-          try {
-            this.deps.kill(child.pid, sig)
-          } catch {
-            // already gone
-          }
-        }
         signal('SIGTERM')
         // A process group that ignores SIGTERM is killed, and a run whose exit never comes is
         // settled anyway, so a wedged child can't hold the project's slot forever.
@@ -191,17 +195,19 @@ export class LocalReconRunner {
           signal('SIGKILL')
           const release = setTimeout(end, KILL_GRACE_MS)
           release.unref?.()
+          escalation.push(release)
         }, KILL_GRACE_MS)
         kill.unref?.()
+        escalation.push(kill)
       }, minutes * 60_000),
     }
     run.timer.unref?.()
     this.inFlight.set(project, run)
-    let ended = false
     const end = () => {
       if (ended) return
       ended = true
       clearTimeout(run.timer)
+      for (const t of escalation) clearTimeout(t)
       if (this.inFlight.get(project) === run) this.inFlight.delete(project)
       void this.settle(project, run, ledgerPath)
     }

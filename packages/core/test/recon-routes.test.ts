@@ -130,6 +130,19 @@ describe('POST /recon/runs', () => {
     await (await h.app).close()
   })
 
+  it('sends no SIGKILL once the process has exited on SIGTERM, since its group id may be reused', async () => {
+    const h = harness()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await h.call('POST', '/recon/runs', {})
+    vi.advanceTimersByTime(30 * 60_000)
+    expect(h.killed).toEqual(['4242 SIGTERM'])
+    h.children[0]!.emit('exit', null, 'SIGTERM')
+    vi.advanceTimersByTime(60_000)
+    expect(h.killed).toEqual(['4242 SIGTERM'])
+    vi.useRealTimers()
+    await (await h.app).close()
+  })
+
   it('escalates to SIGKILL on a group that ignores SIGTERM, and frees the slot even if no exit ever comes', async () => {
     const h = harness()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
