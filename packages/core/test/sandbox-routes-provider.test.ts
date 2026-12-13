@@ -24,6 +24,8 @@ const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut:
 function fakeDocker(
   opts: {
     statusFor?: (path: string, side: 'base' | 'head') => number | null
+    // When set, the driver answers in its current form, with the media type.
+    typeFor?: (path: string) => string | null
     running?: boolean
     fail?: string[]
     failBaseBuild?: boolean
@@ -43,7 +45,9 @@ function fakeDocker(
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      return ok({ stdout: JSON.stringify(requests.map((r) => (opts.statusFor ?? (() => 200))(r.path, side))) + '\n' })
+      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
+      const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
+      return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
     return ok()
   }
@@ -276,5 +280,25 @@ describe('the QA file', () => {
     expect(await readQaConfig(dir)).toMatchObject({ ok: false })
     await fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify({ app: { start: 'node s.js', port: 4000 } }))
     expect(await readQaConfig(dir)).toMatchObject({ ok: true, config: { app: { port: 4000 } } })
+  })
+
+  it('records the GET templates that answered 2xx HTML on head, for a UI run (recon-ui.md section 3)', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/gone' ? 404 : 200),
+      typeFor: (p) => (p.startsWith('/api') ? 'application/json' : p === '/plain' ? null : 'text/html'),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(
+      ctx([['GET', '/shop'], ['GET', '/'], ['GET', '/api/items'], ['GET', '/gone'], ['GET', '/plain'], ['HEAD', '/head-only']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({ pageTemplates: ['/', '/shop'], pageTemplateCount: 2 })
+  })
+
+  it('records no page templates from a driver that answers statuses only', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
+    expect(r.evidence).toMatchObject({ pageTemplates: [], pageTemplateCount: 0 })
   })
 })

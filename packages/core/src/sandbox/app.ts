@@ -44,6 +44,9 @@ export interface AppResponse {
   status: AppStatus
   // Whether the body held the text the request asked about. null when it did not ask.
   contains: boolean | null
+  // The response's media type, lowercased with its parameters dropped (`text/html`), or null
+  // when there was no answer or no Content-Type. Never the body (recon-ui.md section 3).
+  contentType?: string | null
 }
 
 export interface BootedApp {
@@ -94,23 +97,55 @@ export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<A
 // image may have no HTTP client at all.
 export const DRIVER_IMAGE = 'node:20-slim'
 
-// Calls each request in turn and prints one result per request. Redirects are reported, not
-// followed, so a redirect to an outside host is never chased.
-const DRIVER_SCRIPT = `
+// Calls each request in turn and prints one result per request: the status, the media type
+// (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.
+// Redirects are reported, not followed, so a redirect to an outside host is never chased.
+export const DRIVER_SCRIPT = `
 const [base, json] = process.argv.slice(1)
 const out = []
 const main = async () => {
   for (const r of JSON.parse(json)) {
     try {
       const res = await fetch(base + r.path, { method: r.method, headers: r.headers, body: r.body, redirect: 'manual', signal: AbortSignal.timeout(10000) })
-      if (r.contains === undefined) out.push(res.status)
-      else out.push({ status: res.status, contains: (await res.text()).includes(r.contains) })
+      const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null
+      const answer = { status: res.status, type }
+      if (r.contains !== undefined) answer.contains = (await res.text()).includes(r.contains)
+      out.push(answer)
     } catch { out.push(null) }
   }
   console.log(JSON.stringify(out))
 }
 main()
 `
+
+/**
+ * The driver's last stdout line as one AppResponse per request, or null when it isn't a list
+ * of the right length. A bare number (the older form) is a status alone; anything unreadable
+ * is no answer.
+ */
+export function parseDriverAnswers(stdout: string, count: number): AppResponse[] | null {
+  let answers: unknown
+  try {
+    answers = JSON.parse(stdout.trim().split('\n').pop() ?? '')
+  } catch {
+    return null
+  }
+  if (!Array.isArray(answers) || answers.length !== count) return null
+  return answers.map((answer: unknown): AppResponse => {
+    if (typeof answer === 'number') return { status: answer, contains: null, contentType: null }
+    if (answer && typeof answer === 'object') {
+      const { status, contains, type } = answer as { status?: unknown; contains?: unknown; type?: unknown }
+      if (typeof status === 'number') {
+        return {
+          status,
+          contains: typeof contains === 'boolean' ? contains : null,
+          contentType: typeof type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type) ? type : null,
+        }
+      }
+    }
+    return { status: null, contains: null, contentType: null }
+  })
+}
 
 const DEFAULT_PORT = 3000
 const DEFAULT_READY_SECONDS = 60
@@ -214,16 +249,7 @@ export async function withSandboxedApp<T>(
         { timeoutMs },
       )
       if (result.code !== 0 || result.timedOut) return null
-      const answers: unknown = JSON.parse(result.stdout.trim().split('\n').pop() ?? '')
-      if (!Array.isArray(answers) || answers.length !== requests.length) return null
-      return answers.map((answer: unknown): AppResponse => {
-        if (typeof answer === 'number') return { status: answer, contains: null }
-        if (answer && typeof answer === 'object') {
-          const { status, contains } = answer as { status?: unknown; contains?: unknown }
-          if (typeof status === 'number') return { status, contains: typeof contains === 'boolean' ? contains : null }
-        }
-        return { status: null, contains: null }
-      })
+      return parseDriverAnswers(result.stdout, requests.length)
     } catch {
       return null
     } finally {
