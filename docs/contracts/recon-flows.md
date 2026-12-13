@@ -108,6 +108,8 @@ Reused, not rebuilt:
   - `deferred`: flows left out so `qa.json` stays within its 100 steps ([`sandbox-qa.md`](./sandbox-qa.md) §4), each `{ ref, reason: "qa-steps-cap" }`. The proposal takes the current `qa.json` step count and fills the room left in rank order, never splitting a flow. A flow that doesn't fit is deferred, and a later, shorter one that fits still goes in.
   - `cut`: one row per mined flow that §4 cut, `{ ref, at, reason, kept }`. `ref` is the mined flow's id before the cut, and `kept` says whether its safe prefix was still proposed. `cutCounts` gives the rows by reason.
   - `refusedSessions`: `{ rate, cap }`, the new sessions §2's bounds refused.
+  - `sessions`: how many sessions the mined rows held. An empty `add` with few sessions reads as "too few sessions yet", not as "no journeys".
+  - `basis`: `{ qaSteps, reconFileHash }`, what the proposal was built against. `qaSteps` is the `qa.json` step count it fitted under the cap. `reconFileHash` is the sha256 of `.neat/recon.yml` as read (of the empty string when absent). A consumer re-reads the proposal, and applies nothing, when either no longer matches the files it is about to change. So a stale proposal is never applied past the 100-step cap or against a changed suite.
   - Nothing else: it holds only what §6 allows.
 - **In the run's evidence.** A run records the flow ids it walked and the commit they came from.
 
