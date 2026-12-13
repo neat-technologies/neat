@@ -546,8 +546,11 @@ export {
   graduateProposalsToExtracted,
   promoteFrontierEdges,
   refuseCandidate,
+  refusesCandidate,
   stageFrontierEdge,
   stageProposal,
+  type CandidateOutcome,
+  type NotStagedReason,
   type ProposalOrigin,
   type ProposedEdge,
 } from './ingest/frontier.js'

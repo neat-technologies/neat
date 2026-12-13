@@ -119,6 +119,11 @@ export interface ExtractOptions {
   // omitted, errors are still drained and returned in the result, just
   // not persisted.
   errorsPath?: string
+  // The pass reads the repository's default branch, the branch production deploys
+  // from: the hosted bound-repo sync (connectors/hosted-repos.ts), which clones
+  // `defaultBranch`. Only such a pass graduates a Sniper or Recon proposal to
+  // EXTRACTED (ADR-309): a PR branch, a ref view or a local working tree never does.
+  defaultBranch?: boolean
   // What this pass is extracting FROM (ADR-233) — a token that outlives the
   // directory being read: `owner/name` for a bound repo on a hosted daemon, the
   // project name locally. The retire sweep uses it to stay inside its own
@@ -342,7 +347,7 @@ async function runCountedExtractionPass(
   const frontiersPromoted = promoteFrontierNodes(liveGraph)
   // A Sniper or Recon proposal whose EXTRACTED twin this pass wrote has graduated:
   // the change it proposed is in the code now (ADR-309).
-  graduateProposalsToExtracted(liveGraph)
+  if (opts.defaultBranch) graduateProposalsToExtracted(liveGraph)
 
   // Post-extract policy trigger (ADR-043). Fires after frontier promotion so
   // policies see the post-pass graph (including any FRONTIER → OBSERVED edge

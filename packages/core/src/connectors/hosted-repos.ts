@@ -276,6 +276,9 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     // outlive the directory, which the clone dir does not: it is mkdtemp'd here and removed in `finally`.
     const extracted = await extract(graph, dir, {
       source: label,
+      // The clone is the repository's default branch, so a proposal the merged code
+      // now declares graduates (ADR-309).
+      defaultBranch: true,
       ...(typeof sha === 'string' ? { sourceCommit: { repository: label, sha } } : {}),
     })
     input.onExtracted?.(label)

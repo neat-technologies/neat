@@ -11,6 +11,7 @@ import {
   handleSpan,
   readErrorEvents,
   refuseCandidate,
+  refusesCandidate,
   stageFrontierEdge,
   stageProposal,
   type IngestContext,
@@ -77,12 +78,42 @@ describe('staging a proposal', () => {
       now,
     )
     expect(r.staged).toEqual([frontierEdgeId('file:service-a:index.js', 'route:service-b:GET /query', EdgeType.CALLS)])
-    expect(r.notStaged).toEqual([{ source: 'file:service-b:index.js', target: 'database:postgresql:new-host', type: EdgeType.CONNECTS_TO }])
+    expect(r.notStaged).toEqual([{ source: 'file:service-b:index.js', target: 'database:postgresql:new-host', type: EdgeType.CONNECTS_TO, reason: 'unknown-node' }])
     expect(g.hasNode('database:postgresql:new-host')).toBe(false)
     const e = g.getEdgeAttributes(r.staged[0]!)
     expect(e.provenance).toBe(Provenance.FRONTIER)
     expect(e.proposal).toMatchObject({ proposer: 'sniper', candidateId: 'candidate:x', pr: { repo: 'acme/shop', number: 7 }, stagedAt: '2026-12-13T12:00:00.000Z' })
     expect(Date.parse(e.proposal!.expiresAt) - now).toBe(PROPOSAL_TTL_MS)
+  })
+})
+
+describe('a shared FRONTIER id and a retry', () => {
+  it('reports an id another owner holds as already-staged, and returns a retry of the same candidate as staged', async () => {
+    const g = await extract(shop)
+    const hop = { source: 'service:service-a', target: 'service:service-b', type: EdgeType.CALLS }
+    stageFrontierEdge(g, hop.source, hop.target, hop.type)
+    const byHang = stageProposal(g, [hop], origin('candidate:h'))
+    expect(byHang).toEqual({ staged: [], notStaged: [{ ...hop, reason: 'already-staged' }] })
+    expect(g.getEdgeAttributes(frontierEdgeId(hop.source, hop.target, hop.type)).proposal).toBeUndefined()
+
+    const edge = { source: 'file:service-a:index.js', target: 'route:service-b:GET /query', type: EdgeType.CALLS }
+    const first = stageProposal(g, [edge], origin('candidate:one'))
+    expect(stageProposal(g, [edge], origin('candidate:one'))).toEqual(first)
+    expect(stageProposal(g, [edge], origin('candidate:two')).notStaged).toEqual([{ ...edge, reason: 'already-staged' }])
+    expect(g.getEdgeAttributes(first.staged[0]!).proposal?.candidateId).toBe('candidate:one')
+  })
+})
+
+describe('what refuses a candidate', () => {
+  it('a fail, a block or a repo-side unknown refuses; a NEAT-side unknown or one with no reason does not', () => {
+    expect(refusesCandidate({ status: 'fail' })).toBe(true)
+    expect(refusesCandidate({ status: 'pass', blocked: true })).toBe(true)
+    expect(refusesCandidate({ status: 'unknown', reason: 'build-failed' })).toBe(true)
+    expect(refusesCandidate({ status: 'unknown', reason: 'quarantined' })).toBe(true)
+    expect(refusesCandidate({ status: 'unknown', reason: 'allowance' })).toBe(false)
+    expect(refusesCandidate({ status: 'unknown', reason: 'superseded' })).toBe(false)
+    expect(refusesCandidate({ status: 'unknown' })).toBe(false)
+    expect(refusesCandidate({ status: 'pass' })).toBe(false)
   })
 })
 
@@ -106,7 +137,7 @@ describe('settled answers stay settled, with the staged list beside them', () =>
 })
 
 describe('the exits', () => {
-  it('graduates to EXTRACTED when an extraction writes the twin (the merged code)', async () => {
+  it('graduates to EXTRACTED only when a default-branch extraction writes the twin (the merged code)', async () => {
     const g = await extract(shop)
     const edge = { source: 'file:service-a:index.js', target: 'service:service-b', type: EdgeType.CALLS }
     stageProposal(g, [edge], origin('candidate:merge'))
@@ -116,8 +147,12 @@ describe('the exits', () => {
     await fs.cp(shop, merged, { recursive: true })
     const a = path.join(merged, 'service-a', 'index.js')
     await fs.writeFile(a, (await fs.readFile(a, 'utf8')).replace('axios.get(`${B}/query`)', "axios.get('http://service-b:3102/query')"))
+    // A PR branch, a ref view or a local working tree: the twin is written, the proposal stays.
     await extractFromDirectory(g, merged)
     expect(g.hasEdge(`CALLS:${edge.source}->${edge.target}`)).toBe(true)
+    expect(g.hasEdge(frontierEdgeId(edge.source, edge.target, edge.type))).toBe(true)
+    // The default branch (the hosted sync's pass): it graduates.
+    await extractFromDirectory(g, merged, { defaultBranch: true })
     expect(g.hasEdge(frontierEdgeId(edge.source, edge.target, edge.type))).toBe(false)
   })
 

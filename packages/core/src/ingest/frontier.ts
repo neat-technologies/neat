@@ -1,9 +1,12 @@
 import {
+  GATE_UNKNOWN_REASON_SIDE,
   Provenance,
   extractedEdgeId,
   frontierEdgeId,
   type EdgeTypeValue,
   type FrontierProposal,
+  type GateStatus,
+  type GateUnknownReason,
   type GraphEdge,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
@@ -67,6 +70,9 @@ export interface ProposedEdge {
   type: EdgeTypeValue
 }
 
+/** Why a proposed edge wasn't staged. */
+export type NotStagedReason = 'unknown-node' | 'already-staged' | 'already-observed'
+
 /**
  * Stage a candidate's proposed edges in the project graph, each with its proposal
  * context. An edge to a node the graph doesn't hold isn't staged (a proposal never
@@ -78,20 +84,35 @@ export function stageProposal(
   edges: readonly ProposedEdge[],
   origin: ProposalOrigin,
   now = Date.now(),
-): { staged: string[]; notStaged: ProposedEdge[] } {
+): { staged: string[]; notStaged: (ProposedEdge & { reason: NotStagedReason })[] } {
   const proposal: FrontierProposal = {
     ...origin,
     stagedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + PROPOSAL_TTL_MS).toISOString(),
   }
   const staged: string[] = []
-  const notStaged: ProposedEdge[] = []
+  const notStaged: (ProposedEdge & { reason: NotStagedReason })[] = []
   for (const e of edges) {
     if (!graph.hasNode(e.source) || !graph.hasNode(e.target)) {
-      notStaged.push(e)
+      notStaged.push({ ...e, reason: 'unknown-node' })
       continue
     }
-    if (stageFrontierEdge(graph, e.source, e.target, e.type, proposal)) staged.push(frontierEdgeId(e.source, e.target, e.type))
+    // One FRONTIER edge per (type, source, target). One that's already there (the hang
+    // sensor's, or another candidate's) keeps its own context; this proposal is reported,
+    // never silently merged into it.
+    if (hasObservedEdge(graph, e.source, e.target, e.type)) {
+      notStaged.push({ ...e, reason: 'already-observed' })
+      continue
+    }
+    const id = frontierEdgeId(e.source, e.target, e.type)
+    if (graph.hasEdge(id)) {
+      // A retry of the same candidate is idempotent: its own edge comes back as staged.
+      const mine = (graph.getEdgeAttributes(id) as GraphEdge).proposal?.candidateId === origin.candidateId
+      if (mine) staged.push(id)
+      else notStaged.push({ ...e, reason: 'already-staged' })
+      continue
+    }
+    if (stageFrontierEdge(graph, e.source, e.target, e.type, proposal)) staged.push(id)
   }
   return { staged, notStaged }
 }
@@ -113,6 +134,30 @@ function dropProposals(graph: NeatGraph, match: (p: FrontierProposal, e: GraphEd
  */
 export function graduateProposalsToExtracted(graph: NeatGraph): number {
   return dropProposals(graph, (_p, e) => graph.hasEdge(extractedEdgeId(e.source, e.target, e.type)))
+}
+
+/** A Recon or gate outcome for a candidate, as refusal reads it. */
+export interface CandidateOutcome {
+  status: GateStatus
+  /** On an `unknown`, why (GateUnknownReason); absent on pass and fail. */
+  reason?: GateUnknownReason
+  /** A policy `block` (ADR-093). */
+  blocked?: boolean
+}
+
+/**
+ * Whether an outcome refuses the candidate (ADR-309 decision 5). A fail, a policy
+ * block, or an `unknown` with a repo-side reason refuses. A NEAT-side `unknown`
+ * (allowance, superseded, worker-lost and the rest) says nothing about the change, and
+ * an `unknown` with no reason can't be laid on it either: neither refuses. A proposal
+ * that isn't refused and never graduates stays staged until it expires, so nothing
+ * unproven lands and the fail-closed rule still holds.
+ */
+export function refusesCandidate(outcome: CandidateOutcome): boolean {
+  if (outcome.blocked) return true
+  if (outcome.status === 'fail') return true
+  if (outcome.status === 'unknown') return outcome.reason !== undefined && GATE_UNKNOWN_REASON_SIDE[outcome.reason] === 'repo'
+  return false
 }
 
 /** Refusal: a candidate whose run failed or was blocked drops every edge it staged. */
