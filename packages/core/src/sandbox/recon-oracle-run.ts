@@ -9,7 +9,7 @@ import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeC
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
-import { driverSend } from './cases-provider.js'
+import { driverSend } from './compose-run.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
