@@ -28,6 +28,9 @@ Reused, not rebuilt:
 - **Environments.** Environment keying (ADR-280, [`env-dimension.md`](./env-dimension.md)) and `environmentFor` (`runtime-env.ts`).
 - **The suite file.** `.neat/recon.yml` `flows { add, skip }` with `FlowRef = "flow:<id>"` ([D8, neat#1989](https://github.com/NEAT-Technologies/neat/issues/1989)).
 - **otel-node's processor seam.** `wire.ts` already registers NEAT's span processors (call site, query strip).
+- **Recon v0** (`NEAT-Technologies/recon`, private, last pushed 2026-11-15 at `d8792f6`). It drove a live app's routes and compared run records. The sandbox model replaces running against a live app (neat#1932), so its runner isn't reused. Two pieces are reused:
+  - **Its destructive-GET deny list and matcher** (`src/policy.ts`, `DEFAULT_DENY` and `matchesDeny`): `logout`, `delete`, `remove`, `destroy`, `reset`, `restart`, `shutdown`, `purge`, `revoke`, `unsubscribe`, matched case-insensitively as a whole word in the route template. Brought into core once (§4) as the one list, not written again.
+  - **Its rule that a skipped route stays in the record with its reason**, so coverage is never overstated (§4).
 
 **What is not there** (verified on `recon-wip` 132bea36):
 - The trace stitcher produces no journeys. It writes INFERRED edges on error spans ([`trace-stitcher.md`](./trace-stitcher.md)).
@@ -68,9 +71,10 @@ Reused, not rebuilt:
 
 - **The step shape.** A flow becomes an ordered list of steps ([`sandbox-qa.md`](./sandbox-qa.md) §4). Each step is the route's method and its template with stand-in path values, the same stand-ins the `routes` check uses.
 - **What a step expects.** The status class the flow most often saw at that step.
-- **Safe methods only.** Until a body source is ruled (decision 4, recommended (a)):
-  - a mined sequence is cut at its first step that isn't `GET` or `HEAD`, and the safe prefix is the flow, if it still has two or more steps;
-  - the number of sequences cut this way is reported with the proposal, so the gap is visible.
+- **Safe steps only.** Until a body source is ruled (decision 4, recommended (a)), a step is safe when its method is `GET` or `HEAD` **and** its route template doesn't match the destructive-GET deny list. A GET can write too (`GET /logout`, `GET /cache/purge`).
+  - **The list.** Recon v0's list, brought into core as one exported constant and matcher in the sandbox code, which the `routes` check and the flow emitter both read. The match is case-insensitive and whole-word on the template. `.neat/recon.yml` can extend the list (D8, neat#1989) but never shrink it.
+  - **Cutting.** A mined sequence is cut at its first unsafe step, and the safe prefix is the flow if it still has two or more steps.
+  - **Visible gaps.** The number of sequences cut is reported with the proposal, and each cut gives its reason (`method` or `destructive-get`), as Recon v0 kept skipped routes in its record.
 
 ## 5. Where flows live
 
