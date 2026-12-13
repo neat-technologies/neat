@@ -13,6 +13,7 @@ import {
   isCovered,
   judgeN8nWorkflows,
   N8N_IMAGE,
+  N8N_USER,
   n8nStubHosts,
   n8nWorkflows,
   placeholderCredentials,
@@ -43,6 +44,19 @@ export function n8nEnv(encryptionKey: string): Record<string, string> {
     N8N_RUNNERS_ENABLED: 'true',
     EXECUTIONS_TIMEOUT: '120',
   }
+}
+
+/** The `docker create` for one side's instance (sandbox-qa.md section 1): capped, unprivileged, nothing mounted. */
+export function n8nInstanceArgs(opts: { name: string; id: string; network: string; image: string; env: Record<string, string>; limits: SandboxLimits }): string[] {
+  const memory = `${Math.max(opts.limits.memoryMb, 1024)}m`
+  return [
+    'create', '--name', opts.name, '--label', `${SANDBOX_LABEL}=${opts.id}`, '--network', opts.network,
+    '--memory', memory, '--memory-swap', memory,
+    '--cpus', String(opts.limits.cpus), '--pids-limit', String(Math.max(opts.limits.pids, 256)),
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', N8N_USER,
+    ...Object.entries(opts.env).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
+    '--entrypoint', 'sh', opts.image, '/tmp/neat/run.sh',
+  ]
 }
 
 /** Per-workflow time limit inside the run, seconds. */
@@ -142,14 +156,7 @@ async function runSide(graph: NeatGraph, exports: SideExport[], stubHosts: strin
     const startable = exports.filter((e) => e.json !== null)
     await fs.writeFile(path.join(input, 'run.sh'), n8nRunScript(startable.map((e) => e.id), credentials.length > 0))
     const env = n8nEnv(randomBytes(24).toString('hex'))
-    const created = await exec('docker', [
-      'create', '--name', instance, '--label', `${SANDBOX_LABEL}=${id}`, '--network', network,
-      '--memory', `${Math.max(limits.memoryMb, 1024)}m`, '--memory-swap', `${Math.max(limits.memoryMb, 1024)}m`,
-      '--cpus', String(limits.cpus), '--pids-limit', String(Math.max(limits.pids, 256)),
-      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-      ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
-      '--entrypoint', 'sh', image, '/tmp/neat/run.sh',
-    ], { timeoutMs: 60_000 })
+    const created = await exec('docker', n8nInstanceArgs({ name: instance, id, network, image, env, limits }), { timeoutMs: 60_000 })
     if (created.code !== 0) return { ok: false, detail: 'the n8n instance could not be created' }
     if ((await exec('docker', ['cp', `${input}/.`, `${instance}:/tmp/neat`], { timeoutMs: 60_000 })).code !== 0) return { ok: false, detail: 'the workflows could not be copied in' }
     const started = await exec('docker', ['start', '--attach', instance], { timeoutMs: limits.runTimeoutMs })

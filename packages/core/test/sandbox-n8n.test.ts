@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { importId, n8nEnv, n8nRunScript } from '../src/sandbox/n8n-run.js'
+import { importId, n8nEnv, n8nInstanceArgs, n8nRunScript } from '../src/sandbox/n8n-run.js'
+import { DEFAULT_LIMITS } from '../src/sandbox/docker.js'
 import {
   isCovered,
   judgeN8nWorkflows,
@@ -162,6 +163,14 @@ describe('the run', () => {
     const env = n8nEnv('k123')
     expect(env).toMatchObject({ N8N_ENV_FEAT_ENCRYPTION_KEY_ROTATION: 'false', N8N_ENCRYPTION_KEY: 'k123' })
     expect(Object.keys(env).every((k) => k.startsWith('N8N_') || k.startsWith('EXECUTIONS_'))).toBe(true)
+  })
+
+  it('runs the instance as uid 1000 by number, capped, with no capabilities and nothing mounted', () => {
+    const args = n8nInstanceArgs({ name: 'i', id: 'r1', network: 'net', image: 'img', env: { A: 'b' }, limits: DEFAULT_LIMITS })
+    expect(args[args.indexOf('--user') + 1]).toBe('1000:1000')
+    expect(args).toEqual(expect.arrayContaining(['--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--network', 'net', '--label', 'neat-sandbox=r1']))
+    expect(args.some((a) => a === '-v' || a === '--volume' || a === '--mount' || a === '-p' || a === '--publish' || a === '--env-file')).toBe(false)
+    expect(args.slice(-4)).toEqual(['--entrypoint', 'sh', 'img', '/tmp/neat/run.sh'])
   })
 
   it('imports under its own id when keyed by it, else under one derived from the key', () => {

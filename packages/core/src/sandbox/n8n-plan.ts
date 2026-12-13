@@ -8,6 +8,12 @@ import type { NeatGraph } from '../graph.js'
 
 /** NEAT's default n8n image (ADR-294 decision 2), pinned by digest. */
 export const N8N_IMAGE = 'n8nio/n8n:3.4.4@sha256:239af82b5092901ccf086942e1312a535faf6e329053ba653dad310eba119d19'
+/**
+ * The user the instance runs as: the image's `node`, uid 1000 in that digest (neat#1911's spike),
+ * given by number because sandbox-qa.md section 1 keeps an image's user only as a numeric,
+ * non-zero uid. It owns /home/node, where n8n keeps its database and the run's outputs.
+ */
+export const N8N_USER = '1000:1000'
 
 /**
  * n8n's own node types that make no outside call: triggers NEAT starts, flow control and data
