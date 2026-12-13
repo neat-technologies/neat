@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286, ADR-291]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -59,7 +59,7 @@ The verb writes nothing. Both graphs are scratch, registered under no project, a
 Ruled by Deniz on 2026-12-07; built in `pr-verdict.ts` (`blastReach`, `unlinkedWorkspaceImports`, `observedEdgesAt`) and `gate-cli.ts`.
 
 - **`security` covers dependency advisories only, and says so.** The name stays `security` on the wire. Its pass detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)" and a fail names the count with "(dependency advisories only)". The CLI summary, `neat gate --help`, the `gate_verdict` MCP tool, the ship-gate hook's note and the action's label each show "dependency advisories only" beside the name.
-- **`blast-radius` is changed files plus one hop of EXTRACTED dependents.** A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, the changed files excluded; OBSERVED edges don't count. The file ceiling applies to that total and the service ceiling to the changed and dependent files' services, and the detail gives both numbers: "N file(s) (C changed, D depend on them), S service(s) (ceiling F/V)". The same count serves `neat gate` and the hosted `POST /pr-verdict`.
+- **`blast-radius` is changed files plus one hop of EXTRACTED dependents.** A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, the changed files excluded; OBSERVED edges don't count. The file ceiling applies to that total and the service ceiling to the changed and dependent files' services, and the detail gives both numbers: "N file(s) (C changed, D depend on them), S service(s) (ceiling F/V)". The same count serves `neat gate` and the hosted `POST /pr-verdict`. This is the gate condition's radius only. Recon picks a pull request's flows with a wider, transitive radius ([`recon-selection.md`](./recon-selection.md)); the two are never confused.
 - **An unlinked workspace import is a coverage note, not `unknown`.** A workspace package a changed service declares (a `workspace:`, `file:`, `link:` or `portal:` version, or a dependency named like another service in the graph) that no EXTRACTED `IMPORTS` or `CALLS` edge from the service's files reaches puts "N imports couldn't be linked; radius may be larger (names)" in `coverage.notes`, and blast radius is judged on what NEAT counted. A change NEAT has no node for stays `unknown` (#1855).
 - **Runtime evidence is findings.** When the ref form reaches this project's daemon, the OBSERVED edges it holds into the changed files and their services (`GET /graph/edges/:id`, at most 40 nodes, each bounded) are added to `findings` as `observed-edge` findings, at most 50. The hosted `POST /pr-verdict` reads them from the project's own graph. They inform the verdict and never fail it on their own; without a daemon the verdict is unchanged. The checkout form, which has no daemon, adds none.
 
@@ -84,6 +84,7 @@ The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub ch
 
   The log names the route that merged. Any other verdict, including none, turns auto-merge off and never reaches the merge API, so a later commit that doesn't pass can't merge on an earlier enable. Any other refusal from GitHub merges nothing and is logged. The route needs the repository to allow auto-merge (for route 1) and a token with `pull-requests: write` and `contents: write`.
 - NEAT never merges on a gate that failed or did not run. [`direction.md`](../direction.md) item 5 states the rule. The agent route is the agent's own merge command after the ship-gate hook has cleared it.
+- A merge NEAT starts on its own, not a repo owner's `merge-on-pass`, needs more than a passing gate: it needs merge eligibility (section 6, ADR-310).
 
 ## 5. Condition providers
 
@@ -103,8 +104,17 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   On main, `GateRunRecord` also carries an optional `testsSource` (`attested` or `provider`) (`packages/types/src/gate.ts:94-107`).
 - **Coverage notes.** A check that ran but couldn't fully evaluate is not a fail (Deniz, 2026-11-29). It says what it couldn't cover in the condition's optional `coverage`, `{ note, covered?, total? }` (`GateCoverageNoteSchema` in `gate.ts`): `note` is one line, and `covered` of `total` is the measure when the check has one, with `covered` never above `total`. It is shown beside the status and never read by `passed` (Recon D2 decision 6, ruled by Deniz 2026-12-13, neat-infra#509). A check with nothing to cover returns `pass` with a note, never `unknown`: `routes` with no route to call is the first case ([`sandbox-qa.md`](./sandbox-qa.md) section 5). `coverage` on a condition is a different thing from the verdict's `coverage` (section 3), which says how much of the two checkouts extraction read.
 - **Why a condition is unknown.** An `unknown` condition may carry a `reason` from a closed set (`GateUnknownReasonSchema` in `gate.ts`), and only an `unknown` one may; the schema refuses it on `pass` or `fail`. Each reason has a side, in `GATE_UNKNOWN_REASON_SIDE`:
-  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`;
-  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`.
+  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`;
+  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`, `no-run-spans`, `sink-truncated`, `fault-unproven`.
+
+  The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
+  - `capacity` (repo): the app's services don't fit the run's 8 GB;
+  - `service-exited` (repo): a booted service on a case's flow exited before it was ready;
+  - `no-run-spans` (NEAT): NEAT attached the instrumentation and got no spans from the run;
+  - `sink-truncated` (NEAT): the run's span sink hit its cap, so the run's graph is incomplete;
+  - `fault-unproven` (NEAT): an injected fault couldn't be shown to have taken effect, and the stub that injects it is NEAT's.
+
+  These are condition reasons. A Recon run ends `unknown` with one of them only when one of its conditions did, so neat-infra's declared copy of the list (below) carries them too.
 
   **One list for both repos.** A Recon run's reason (neat-infra `recon-runs.md` rule 8) is a string from this same set, and a run's NEAT-side reasons are the codes its conditions carry when the run ends unknown. `gate.ts` is the source. neat-infra doesn't depend on `@neat.is/types` yet, so it declares the list against this contract, as its `src/types.ts` does for every wire type, and switches to the import when it takes the dependency. A new reason is added here first.
 
@@ -114,3 +124,29 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 - **Passed through.** `runGateProviders` keeps a provider's `reason` and `coverage` on the condition it files, and `buildGateVerdict` keeps every condition as given. A provider that throws gets no reason: the throw is NEAT's error, but nothing tells which kind.
 
   On recon-wip, no provider sets either field yet, and the action's comment, the `NEAT gate` check and the `gate_verdict` MCP tool print `detail` only. Each surface shows them in a code PR after this contract.
+
+## 6. Change classes and merge eligibility (ADR-310)
+
+Recon D5, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). This section governs a merge **NEAT starts on its own**: a Sniper fix pull request, or a change Recon passed, merged with no person asking. The `merge-on-pass` input (section 4) is a repo owner's own opt-in for their pull requests, and this section doesn't change it.
+
+**Change classes.** A gate run's change class comes from a closed set, `GateChangeClassSchema` in `gate.ts`. The set has one class, Deniz's own pick: `advisory-bump`, a dependency bump the deterministic applier wrote that clears an advisory. A change is `advisory-bump` only when all of these hold:
+
+1. every changed path is an npm manifest (`package.json`) or its lockfile (`package-lock.json`), the applier's scope (`security-apply.ts`);
+2. each changed manifest is byte-equal to what the applier's manifest edit (`applyFixAction`) writes on the base checkout for the advisories the change clears. The edit moves a direct spec to the fixed version, keeping its range operator, or pins a transitive one through `overrides`. The lockfile is not compared byte for byte, because npm's resolver regenerates it and can resolve differently as new versions are published;
+3. `security` passes, and its diff removes at least one advisory and introduces none.
+
+Any other change has no class, and no class is ever eligible.
+
+**Eligibility.** `mergeEligibility` (`packages/core/src/merge-eligibility.ts`, queries layer) is the one rule, and the action and the control plane both read it. A NEAT-started merge is eligible only when all of these hold:
+
+- the gate verdict passed;
+- the Recon verdict passed for the same subject, the exact commit and file-hash digest (neat-infra `recon-runs.md` rule 2);
+- `proven-policies` is `pass`, proven, and not held heuristically under the grace period ([`formal-proofs.md`](./formal-proofs.md) section 7);
+- for a Sniper fix, `stated-conditions` is `pass` with at least one condition stated ([`formal-proofs.md`](./formal-proofs.md) section 5);
+- the change's class is in core's set (`AUTO_MERGE_CLASSES`) and in the repo's `autoMerge.classes`, read from the base checkout's `.neat/recon.yml` ([`recon-suite.md`](./recon-suite.md) sections 3 and 5). Auto-merge is off until a repo opts in (Deniz, 2026-12-13, recorded on neat#1989). With no `.neat/recon.yml` in base, no `autoMerge` key, or an empty list, no class is in the repo's set, so nothing is eligible. That holds whatever the default preset says. The file can list only classes in core's set.
+
+Anything else is not eligible, and the merge doesn't start. The result names which of these failed, by condition name or class, never with a message.
+
+**Pinned to the subject.** An eligible merge is made at the head sha eligibility was computed on, the way `merge-on-pass` pins its direct merge (section 4). A newer commit has no eligibility until it is computed again.
+
+On recon-wip, nothing here is built: `GateChangeClassSchema`, `AUTO_MERGE_CLASSES` and `merge-eligibility.ts` don't exist. Eligibility also depends on two things that aren't built. The `proven-policies` grace-period marker comes with the #1920 code PRs. The Recon verdict lookup comes with neat-infra#497.

@@ -358,4 +358,12 @@ describe('GateConditionSchema reason and coverage (no-regression-gate.md section
   it('gives every reason a side', () => {
     for (const r of GateUnknownReasonSchema.options) expect(['repo', 'neat']).toContain(GATE_UNKNOWN_REASON_SIDE[r])
   })
+
+  it("puts Recon's run-check reasons on the side that decides the check run", () => {
+    expect(GATE_UNKNOWN_REASON_SIDE.capacity).toBe('repo')
+    expect(GATE_UNKNOWN_REASON_SIDE['service-exited']).toBe('repo')
+    expect(GATE_UNKNOWN_REASON_SIDE['no-run-spans']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['sink-truncated']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['fault-unproven']).toBe('neat')
+  })
 })
