@@ -194,7 +194,7 @@ interface DrizzleTable {
 function enclosingVarName(call: Parser.SyntaxNode): string | null {
   let node: Parser.SyntaxNode | null = call
   while (node?.parent) {
-    const parent = node.parent
+    const parent: Parser.SyntaxNode = node.parent
     if (parent.type === 'variable_declarator') {
       const name = parent.childForFieldName('name')
       return name?.type === 'identifier' ? name.text : null
