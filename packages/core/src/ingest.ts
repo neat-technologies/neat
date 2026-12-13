@@ -540,7 +540,20 @@ export function promoteFrontierNodes(
 }
 
 // stageFrontierEdge and promoteFrontierEdges live in ingest/frontier.ts.
-export { promoteFrontierEdges, stageFrontierEdge } from './ingest/frontier.js'
+export {
+  PROPOSAL_TTL_MS,
+  cullProposals,
+  graduateProposalsToExtracted,
+  promoteFrontierEdges,
+  refuseCandidate,
+  refusesCandidate,
+  stageFrontierEdge,
+  stageProposal,
+  type CandidateOutcome,
+  type NotStagedReason,
+  type ProposalOrigin,
+  type ProposedEdge,
+} from './ingest/frontier.js'
 
 function rewireFrontierEdges(graph: NeatGraph, frontierId: string, serviceId: string): void {
   const inbound = [...graph.inboundEdges(frontierId)]

@@ -10,6 +10,7 @@
 
 import { z } from 'zod'
 import { RefBlockSchema } from './ref-view.js'
+import { StagedItemSchema } from './edges.js'
 import {
   EdgeErrorExemplarSchema,
   EdgeTypeSchema,
@@ -337,6 +338,9 @@ export const DivergenceResultSchema = z.object({
   // missing-observed then means "not seen yet", never "production never ran it",
   // and the result is EXTRACTED-only evidence. Absent from an older daemon.
   observedEdges: z.number().int().nonnegative().optional(),
+  // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
+  // (ADR-309), listed apart from it. Absent when nothing is staged.
+  staged: z.array(StagedItemSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
 })

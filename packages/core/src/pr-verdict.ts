@@ -65,6 +65,7 @@ import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from
 import { scanDiffGraphs } from './security-diff.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
+import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
 import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
@@ -328,7 +329,11 @@ async function computePrVerdict(
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
-    const gate = unlinkedNote ? { ...built, coverage: { complete: true, notes: [unlinkedNote] } } : built
+    // How many edges the candidate built from this PR's head has staged (ADR-309). Only the
+    // count reaches a verdict, which may be posted on a public PR.
+    const stagedCount = stagedCountForCommit(ctx.liveGraph, req.headSha)
+    const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built
+    const gate = unlinkedNote ? { ...withStaged, coverage: { complete: true, notes: [unlinkedNote] } } : withStaged
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
