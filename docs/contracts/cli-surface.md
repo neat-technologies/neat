@@ -306,6 +306,7 @@ The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local c
     - **The scope.** A push to the repository's default branch, or a `gh pr merge`, asks for `full`. Any other push asks for `blast-radius`, which a `full` pass also answers (rule 3).
     - **`passed`** gets the one-line pass note, and the command runs. A pass on another repository, commit, digest or a narrower scope never counts.
     - **`in-flight`** gets `NEAT RECON IS STILL RUNNING. Do not push this change yet.`, and says to wait on `recon_status`.
+    - **`cancelled`** is treated as `none`: the subject has no verdict, so a run starts (below).
     - **`failed` or `unknown`** gets `NEAT RECON HAS NOT PASSED for this change. Do not push this change.`, with the conditions that didn't pass and the run's directives. It starts nothing: the subject already has its verdict, and a new run needs a change or an explicit `recon_run`.
     - **`none`** starts a run (`POST /recon/runs`). If another subject's run is in flight, the route refuses, and the note says so. Either way, the note leads with `NEAT RECON HAS NOT PASSED for this change. Do not push this change.`, names the run, and says to push once `recon_status` says passed.
     - **An unreachable daemon or an unreadable answer** gets the `COULD NOT RUN` note (fail-closed).

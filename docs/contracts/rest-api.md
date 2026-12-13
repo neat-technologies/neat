@@ -252,7 +252,7 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - It answers `202` with the run as a `ReconRunView` (`where: 'local'`, `status: 'running'`).
 - **A `GET` to `/recon/runs/current`** answers the run in flight, else the newest stored gate run, as a `ReconRunView`, with the verdict computed as neat-infra recon-runs.md rule 7 computes it. `404` when neither exists.
 - **A `GET` to `/recon/verdict`**, with `owner`, `name`, `commit`, `digest` and `scope` in the query, answers this subject's verdict, the local twin of the control plane's verdict read (neat-infra `recon-api.md`):
-  - it answers `{ verdict, blocks, runId?, scope?, completedAt? }`, where `verdict` is `passed`, `failed`, `unknown`, `in-flight` or `none`, and `blocks` is false only for `passed`;
+  - it answers `{ verdict, blocks, runId?, scope?, completedAt? }`, where `verdict` is `passed`, `failed`, `unknown`, `in-flight`, `cancelled` or `none`, and `blocks` is false only for `passed` (recon-runs.md rule 8: a cancelled run blocks, and the subject keeps no verdict from it);
   - the lookup is exact on repository, commit, digest and scope, against the run in flight and the stored runs whose `subject` carries them. The newest finished run on that subject decides. A `full` run answers a `blast-radius` question, and never the reverse (recon-runs.md rules 2, 3 and 5);
   - a run on any other subject is never the answer;
   - `400` on a short SHA, a malformed digest or an unknown scope.
@@ -270,14 +270,14 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
 
   **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set, in one byte encoding, so every implementation gives the same digest for the same tree. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't inside a git checkout.
   - **The set.** It is taken over the whole repository the scan path sits in, not the scan path alone. A path is in it when one of these holds:
-    - its working-tree bytes differ from `HEAD`'s blob;
+    - it's tracked, and git's blob id for its working-tree file (`git hash-object --path=<path>`, so `core.autocrlf`, `.gitattributes` `eol` and clean filters apply as git applies them) differs from `HEAD`'s blob id for the path;
     - it's tracked in `HEAD` and gone from the working tree;
     - it's untracked and git doesn't ignore it.
 
-    So a mode-only change (chmod) or an edit staged and then reverted is not in the set, and `clean` agrees with the digest.
+    So a mode-only change (chmod), an edit staged and then reverted, or a line-ending conversion git doesn't count as a change is not in the set, and `clean` agrees with git and with the digest. Membership is decided that way; the hash on the path's line is still over the raw working-tree bytes (below).
   - **A path** is spelled as git spells it under `-z` (`git status -z`, `git ls-files -z`): relative to the repository root, `/`-separated, with no `./` and no C-quoting, whatever `core.quotepath` says.
   - **Each path's hash** is lowercase hex sha256:
-    - of the file's bytes, for a regular file;
+    - of the file's raw working-tree bytes, for a regular file;
     - of the link's target string as git stores it, for a symbolic link, never the file it points to;
     - of the checked-out commit's 40-character lowercase SHA as text, for a submodule;
     - or the literal `deleted`, for a path gone from the working tree.
