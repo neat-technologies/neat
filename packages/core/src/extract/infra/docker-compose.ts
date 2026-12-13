@@ -6,6 +6,8 @@ import { findComposeFile, makeEdgeId, readYaml, type DiscoveredService } from '.
 import { recordExtractionError } from '../errors.js'
 import { classifyImage, makeInfraNode } from './shared.js'
 import { declared } from '../declare.js'
+import { composeServiceDbConfig, type ComposeService as DbComposeService } from '../databases/docker-compose.js'
+import { toDatabaseNode } from '../databases/index.js'
 
 interface ComposeService {
   image?: string
@@ -69,6 +71,20 @@ export async function addComposeInfra(
     const matchedServiceId = serviceNameToServiceNode(composeName, services)
     if (matchedServiceId) {
       composeNameToNodeId.set(composeName, matchedServiceId)
+      continue
+    }
+    // A compose service whose image is a database engine NEAT recognises is that
+    // database's one DatabaseNode, the node the database extractors and OTel
+    // ingest key on, never a second InfraNode for the same store (#2017).
+    const db = composeServiceDbConfig(composeName, svc as DbComposeService, composePath)
+    if (db) {
+      const dbNode = toDatabaseNode(db)
+      declared(graph, 'node', dbNode.id)
+      if (!graph.hasNode(dbNode.id)) {
+        graph.addNode(dbNode.id, { ...dbNode, discoveredVia: 'static' })
+        nodesAdded++
+      }
+      composeNameToNodeId.set(composeName, dbNode.id)
       continue
     }
     const kind = svc.image ? classifyImage(svc.image) : 'container'

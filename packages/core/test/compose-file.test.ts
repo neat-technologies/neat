@@ -55,8 +55,10 @@ describe('compose file lookup (#2016)', () => {
     const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
     await extractFromDirectory(graph, tmp)
 
-    expect(graph.hasNode('infra:postgres:db')).toBe(true)
-    expect(graph.hasEdge('DEPENDS_ON:service:fixture-web->infra:postgres:db')).toBe(true)
+    // One node for the compose database (#2017).
+    expect(graph.hasNode('database:postgresql:db')).toBe(true)
+    expect(graph.hasNode('infra:postgres:db')).toBe(false)
+    expect(graph.hasEdge('DEPENDS_ON:service:fixture-web->database:postgresql:db')).toBe(true)
     const web = graph.getNodeAttributes('service:fixture-web') as ServiceNode
     expect(web.aliases).toEqual(expect.arrayContaining(['web', 'web-prod']))
 
