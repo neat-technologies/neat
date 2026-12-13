@@ -133,19 +133,19 @@ function valuesAt(body: ParsedBody, field: string): string[] {
 }
 
 // The body, parsed: form-encoded when it says so, else JSON. Undefined when it can't be read:
-// empty, over the limit, or neither. The rest of an oversized body is drained, never kept.
+// empty, over the limit, or neither. An oversized body is read to the end and discarded, never kept.
 async function readBody(req: IncomingMessage): Promise<ParsedBody | undefined> {
   const chunks: Buffer[] = []
   let size = 0
+  let over = false
+  // Read to the end even past the limit, discarding the rest: leaving the loop early would destroy
+  // the request stream and break the client's write before it gets its answer.
   for await (const chunk of req) {
     size += (chunk as Buffer).length
-    if (size > STUB_BODY_LIMIT) {
-      req.resume()
-      return undefined
-    }
-    chunks.push(chunk as Buffer)
+    if (size > STUB_BODY_LIMIT) over = true
+    else chunks.push(chunk as Buffer)
   }
-  if (size === 0) return undefined
+  if (over || size === 0) return undefined
   const text = Buffer.concat(chunks).toString('utf8')
   const type = (req.headers['content-type'] ?? '').toLowerCase()
   if (type.startsWith('application/x-www-form-urlencoded')) return { kind: 'form', value: new URLSearchParams(text) }

@@ -150,6 +150,13 @@ describe('recipient bodies the stub must read or mark unread', () => {
     expect(match.recipients).toEqual(['+15550001', '+15550002', '+15550003'].map((v) => stub.hashRecipient(v)).sort())
   })
 
+  it('answers a 4 MB body cleanly: the client gets its 200, and the effect is unread', async () => {
+    stub.activateCase({ effects: [effect] })
+    const reply = await call('api.sms.test', 'POST', '/2010-04-01/Messages.json', JSON.stringify({ To: 'x', pad: 'y'.repeat(4 * 1024 * 1024) }), 5000)
+    expect(reply.status).toBe(200)
+    expect(stub.log()[0]!.effects![0]).toEqual({ effect: 0, recipientsUnread: true })
+  })
+
   it('marks an oversized, a non-JSON and an empty body unread, never zero recipients', async () => {
     stub.activateCase({ effects: [effect] })
     await call('api.sms.test', 'POST', '/2010-04-01/Messages.json', JSON.stringify({ To: 'x', pad: 'y'.repeat(1024 * 1024) }))
