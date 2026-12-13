@@ -72,8 +72,11 @@ export function attachDockerfile(image: string): string {
   return `FROM ${image}\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`
 }
 
+/** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
+export type TrafficRequest = AppRequest & { service?: string }
+
 /** The requests a run sends, the same on both sides. */
-export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<AppRequest[] | { malformed: string }> {
+export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
   const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [])
   const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
   const seen = new Set<string>()
@@ -89,7 +92,7 @@ export async function oracleTraffic(ctx: GateContext, options: ReconOracleOption
   }
   const plan = planQaSteps(sourced, options.flows ?? { accepted: [] }, options.denyWords ?? [])
   if (!plan.ok) return { malformed: plan.reason }
-  return [...calls, ...plan.run.map((s) => toRequest(s.step))]
+  return [...calls, ...plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))]
 }
 
 type SideRun =
@@ -111,7 +114,7 @@ async function runComposeSide(
   ctx: GateContext,
   which: 'base' | 'head',
   composeFile: string,
-  requests: AppRequest[],
+  requests: TrafficRequest[],
   options: ReconOracleOptions,
   work: string,
 ): Promise<SideRun> {
@@ -141,8 +144,21 @@ async function runComposeSide(
       const state = target && target.state !== 'ready' ? target.state : undefined
       return { ok: false, result: { status: 'unknown', ...(state ? { reason: STATE_REASON[state] } : {}), detail: `the ${which} root service ${root.name} is not ready` } }
     }
-    const send = driverSend(exec, network, `http://${root.aliases[0]}:${target.port}`, id)
-    for (const r of requests) await send(r)
+    // Each request to the service its step names, else the root, as the steps check sends it.
+    // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
+    const senders = new Map<string, ReturnType<typeof driverSend> | null>()
+    const senderFor = (name: string) => {
+      if (!senders.has(name)) {
+        const planned = plan.services.find((s) => s.name === name)
+        const booted = boot!.services.find((s) => s.name === name)
+        senders.set(name, planned && booted?.state === 'ready' && booted.port !== undefined ? driverSend(exec, network, `http://${planned.aliases[0]}:${booted.port}`, id) : null)
+      }
+      return senders.get(name)!
+    }
+    for (const { service, ...request } of requests) {
+      const send = senderFor(service ?? root.name)
+      if (send) await send(request)
+    }
     await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
     const read = await readSink(exec, sinkName, work)
     if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
@@ -162,7 +178,7 @@ async function runComposeSide(
   }
 }
 
-async function runSide(ctx: GateContext, which: 'base' | 'head', requests: AppRequest[], options: ReconOracleOptions, work: string): Promise<SideRun> {
+async function runSide(ctx: GateContext, which: 'base' | 'head', requests: TrafficRequest[], options: ReconOracleOptions, work: string): Promise<SideRun> {
   const compose = await findComposeFile(which === 'base' ? ctx.baseDir : ctx.headDir)
   if (compose) return runComposeSide(ctx, which, compose, requests, options, work)
   const exec = options.exec ?? spawnExec
@@ -193,7 +209,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: AppRe
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
-    if (requests.length > 0) await sendAll(app, requests)
+    if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
     await sleep(FLUSH_MS)
     return readSink(exec, sinkName!, work)
   })

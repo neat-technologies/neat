@@ -138,5 +138,8 @@ describe('the traffic', () => {
     await fs.mkdir(path.join(head, '.neat'))
     await fs.writeFile(path.join(head, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'home', request: { path: '/' } }, { name: 'out', request: { path: '/logout' } }] }))
     expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/' }])
+    // A step naming a compose service carries it, so the compose path sends it there.
+    await fs.writeFile(path.join(head, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'charge', service: 'billing', request: { path: '/charge' } }] }))
+    expect(await oracleTraffic(ctx, {})).toEqual([{ method: 'GET', path: '/charge', service: 'billing' }])
   })
 })
