@@ -1,0 +1,233 @@
+import { EdgeType, NodeType, parseFrontierId, type GateCondition, type GraphEdge, type SymbolNode, type WorkflowNode } from '@neat.is/types'
+import type { GateProviderResult } from '../gate-providers.js'
+import type { NeatGraph } from '../graph.js'
+
+// The pure half of the `n8n-workflows` check (sandbox-qa.md section 5, ADR-294, ADR-313 step B):
+// which workflows run, which of their nodes are covered, the placeholder credentials, what one
+// `n8n execute` answered, and the verdict from base against head. Docker lives in n8n-run.ts.
+
+/** NEAT's default n8n image (ADR-294 decision 2), pinned by digest. */
+export const N8N_IMAGE = 'n8nio/n8n:3.4.4@sha256:239af82b5092901ccf086942e1312a535faf6e329053ba653dad310eba119d19'
+
+/**
+ * n8n's own node types that make no outside call: triggers NEAT starts, flow control and data
+ * shaping. Closed. Code is not here: a JavaScript Code node is covered by what its code names.
+ */
+export const N8N_LOCAL_TYPES: ReadonlySet<string> = new Set(
+  [
+    'manualTrigger', 'scheduleTrigger', 'cron', 'interval', 'start', 'executeWorkflowTrigger', 'executeWorkflow', 'webhook', 'respondToWebhook',
+    'set', 'if', 'switch', 'merge', 'filter', 'noOp', 'splitInBatches', 'wait', 'dateTime', 'itemLists',
+    'aggregate', 'sort', 'limit', 'removeDuplicates', 'splitOut', 'summarize', 'renameKeys', 'compareDatasets',
+    'stopAndError', 'crypto', 'html', 'xml', 'markdown', 'stickyNote',
+  ].map((t) => `n8n-nodes-base.${t}`),
+)
+
+const CODE = 'n8n-nodes-base.code'
+// What lets JavaScript reach the network from a Code node: n8n's helpers (named in any form,
+// `this.helpers.httpRequest` or `this['helpers']`), fetch, or a module. Any of them, anywhere in
+// the code, and the node is not covered: a pure transform never needs them, so erring here only
+// leaves a node unjudged.
+export const WAY_OUT = /helpers|\bfetch\b|\brequire\s*\(|\bimport\b|XMLHttpRequest|WebSocket/
+
+/** One workflow the graph holds, keyed as the run imports it. */
+export interface PlannedWorkflow {
+  wid: string
+  key: string
+  name: string
+  service: string
+  /** The export's path relative to its owning service. */
+  file: string
+}
+
+/** The n8n workflows in a graph, sorted by key. */
+export function n8nWorkflows(graph: NeatGraph): PlannedWorkflow[] {
+  const out: PlannedWorkflow[] = []
+  graph.forEachNode((id, a) => {
+    const n = a as WorkflowNode
+    if (n.type !== NodeType.WorkflowNode || n.platform !== 'n8n' || !n.file || !n.service) return
+    out.push({ wid: id, key: n.key, name: n.name, service: n.service, file: n.file })
+  })
+  return out.sort((x, y) => x.key.localeCompare(y.key))
+}
+
+/** A step's hosts from step A's index, and whether the index left its target unknown. */
+export function stepHostsInGraph(graph: NeatGraph, wid: string): Map<string, { hosts: string[]; unknown: boolean; type: string }> {
+  const out = new Map<string, { hosts: string[]; unknown: boolean; type: string }>()
+  if (!graph.hasNode(wid)) return out
+  for (const eid of graph.outboundEdges(wid)) {
+    const e = graph.getEdgeAttributes(eid) as GraphEdge
+    if (e.type !== EdgeType.CONTAINS) continue
+    const step = graph.getNodeAttributes(e.target) as SymbolNode
+    if (step.type !== NodeType.SymbolNode || step.kind !== 'workflow-step') continue
+    const hosts: string[] = []
+    for (const sid of graph.outboundEdges(e.target)) {
+      const se = graph.getEdgeAttributes(sid) as GraphEdge
+      const host = se.type === EdgeType.CALLS ? parseFrontierId(se.target) : null
+      if (host) hosts.push(host)
+    }
+    out.set(step.qualname, { hosts: hosts.sort(), unknown: step.outbound !== undefined, type: step.stepType ?? '' })
+  }
+  return out
+}
+
+/** The raw node fields the planner reads from an export inside the run. Never stored. */
+export interface ExportNode {
+  name: string
+  type: string
+  parameters?: { language?: unknown; jsCode?: unknown }
+  credentials?: Record<string, { id?: unknown }>
+}
+
+/** Whether a node is covered, given the stub's hosts (sandbox-qa.md section 5). */
+export function isCovered(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stubHosts: ReadonlySet<string>): boolean {
+  if (N8N_LOCAL_TYPES.has(node.type)) return true
+  if (node.type === CODE) {
+    const lang = node.parameters?.language
+    if (lang !== undefined && lang !== 'javaScript') return false
+    const code = node.parameters?.jsCode
+    return typeof code === 'string' && !WAY_OUT.test(code)
+  }
+  if (!index || index.unknown || index.hosts.length === 0) return false
+  return index.hosts.every((h) => stubHosts.has(h))
+}
+
+/** The hosts the stub serves for a run: every host the index gives a node of either side. */
+export function n8nStubHosts(...sides: Array<Map<string, { hosts: string[] }>>): string[] {
+  const hosts = new Set<string>()
+  for (const side of sides) for (const v of side.values()) for (const h of v.hosts) hosts.add(h)
+  return [...hosts].sort()
+}
+
+/** The fixed placeholder every credential field gets. Never a real value. */
+export const N8N_PLACEHOLDER = 'neat-placeholder'
+const PLACEHOLDER_DATA = Object.freeze({
+  accessToken: N8N_PLACEHOLDER, apiKey: N8N_PLACEHOLDER, token: N8N_PLACEHOLDER, password: N8N_PLACEHOLDER,
+  user: N8N_PLACEHOLDER, name: N8N_PLACEHOLDER, value: N8N_PLACEHOLDER, clientId: N8N_PLACEHOLDER, clientSecret: N8N_PLACEHOLDER,
+})
+
+/** One placeholder credential per `{ type, id }` the exports reference, for `n8n import:credentials`. */
+export function placeholderCredentials(nodes: readonly ExportNode[]): Array<{ id: string; name: string; type: string; data: Record<string, string> }> {
+  const seen = new Map<string, { id: string; name: string; type: string; data: Record<string, string> }>()
+  for (const n of nodes) {
+    for (const [type, ref] of Object.entries(n.credentials ?? {})) {
+      const id = typeof ref?.id === 'string' || typeof ref?.id === 'number' ? String(ref.id) : null
+      if (!id || seen.has(id) || !/^[\w-]{1,64}$/.test(type)) continue
+      seen.set(id, { id, name: N8N_PLACEHOLDER, type, data: { ...PLACEHOLDER_DATA } })
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id))
+}
+
+const MANUAL_TRIGGER = 'n8n-nodes-base.manualTrigger'
+/** Triggers NEAT starts by swapping them for a Manual Trigger of the same name (sandbox-qa.md section 5). */
+export const N8N_CLOCK_TRIGGERS: ReadonlySet<string> = new Set(['scheduleTrigger', 'cron', 'interval'].map((t) => `n8n-nodes-base.${t}`))
+
+/**
+ * The copy of an export NEAT imports: a clock trigger becomes a Manual Trigger of the same name,
+ * id and position, so its connections and references by name still hold. Null when the workflow
+ * can't be started by `n8n execute` this way (no Manual Trigger and no clock trigger: a webhook or
+ * an app trigger), so it stays unknown and a webhook case judges it. The checkout is never touched.
+ */
+export function startableCopy(json: Record<string, unknown>): Record<string, unknown> | null {
+  const nodes = Array.isArray(json.nodes) ? (json.nodes as Array<Record<string, unknown>>) : []
+  let startable = nodes.some((n) => n.type === MANUAL_TRIGGER && n.disabled !== true)
+  const swapped = nodes.map((n) => {
+    if (typeof n.type !== 'string' || !N8N_CLOCK_TRIGGERS.has(n.type) || n.disabled === true) return n
+    startable = true
+    return { ...(n.id !== undefined ? { id: n.id } : {}), name: n.name, type: MANUAL_TRIGGER, typeVersion: 1, position: n.position ?? [0, 0], parameters: {} }
+  })
+  return startable ? { ...json, nodes: swapped } : null
+}
+
+/** What one workflow's run answered: its status and, per node, whether it ran and its output item count. */
+export interface WorkflowRun {
+  status: 'success' | 'error' | 'not-started' | 'not-startable'
+  /** The node it errored on, when it errored. */
+  erroredAt?: string
+  nodes: Record<string, { ran: boolean; items: number }>
+}
+
+/**
+ * Reduce one `n8n execute` output to a WorkflowRun. The run JSON is the block from the first line
+ * that is exactly `{` to the last that is exactly `}` (#1911's spike); startup logs around it are
+ * ignored. Node output bodies are read only to count items and are never kept.
+ */
+export function reduceExecuteOutput(stdout: string, exitCode: number): WorkflowRun {
+  const lines = stdout.split('\n')
+  const start = lines.findIndex((l) => l === '{')
+  const end = lines.lastIndexOf('}')
+  if (start === -1 || end <= start) return { status: 'not-started', nodes: {} }
+  let run: { data?: { resultData?: { runData?: Record<string, Array<{ executionStatus?: string; data?: { main?: Array<unknown[] | null> } }>>; lastNodeExecuted?: string; error?: unknown } }; status?: string }
+  try {
+    run = JSON.parse(lines.slice(start, end + 1).join('\n'))
+  } catch {
+    return { status: 'not-started', nodes: {} }
+  }
+  const nodes: WorkflowRun['nodes'] = {}
+  let erroredAt: string | undefined
+  for (const [name, runs] of Object.entries(run.data?.resultData?.runData ?? {})) {
+    const last = Array.isArray(runs) ? runs[runs.length - 1] : undefined
+    const items = (last?.data?.main ?? []).reduce((n: number, out) => n + (Array.isArray(out) ? out.length : 0), 0)
+    nodes[name] = { ran: last !== undefined, items }
+    if (last?.executionStatus === 'error') erroredAt = name
+  }
+  const errored = exitCode !== 0 || run.status === 'error' || run.data?.resultData?.error !== undefined
+  if (errored && erroredAt === undefined) erroredAt = run.data?.resultData?.lastNodeExecuted
+  return { status: errored ? 'error' : 'success', ...(errored && erroredAt ? { erroredAt } : {}), nodes }
+}
+
+export interface WorkflowJudged {
+  key: string
+  name: string
+  base: WorkflowRun | null
+  head: WorkflowRun | null
+  covered: ReadonlySet<string>
+  /** Every node the workflow has, for the coverage total whether or not it ran. */
+  nodeCount: number
+}
+
+/** The `n8n-workflows` condition from each workflow's base and head runs (sandbox-qa.md section 5). */
+export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GateProviderResult {
+  const name = 'n8n-workflows'
+  const failures: string[] = []
+  const unknowns: string[] = []
+  let nodesCovered = 0
+  let nodesTotal = 0
+  for (const w of workflows) {
+    const label = `${w.name} (${w.key})`
+    nodesTotal += w.nodeCount
+    if (w.base?.status === 'not-startable' || w.head?.status === 'not-startable') {
+      unknowns.push(`${label}: started by a webhook or an app trigger, judged by a webhook case`)
+      continue
+    }
+    if (!w.base || !w.head || w.base.status === 'not-started' || w.head.status === 'not-started') {
+      unknowns.push(`${label}: could not start`)
+      continue
+    }
+    nodesCovered += w.covered.size
+    if (w.base.status === 'success' && w.head.status === 'error') {
+      if (w.head.erroredAt !== undefined && w.covered.has(w.head.erroredAt)) {
+        failures.push(`${label}: completed on base, errored on head at ${w.head.erroredAt}`)
+      } else unknowns.push(`${label}: errored on head at a node the stub can't serve`)
+      continue
+    }
+    for (const [node, b] of Object.entries(w.base.nodes)) {
+      if (!b.ran) continue
+      const h = w.head.nodes[node]
+      if (!w.covered.has(node)) {
+        if (!h?.ran) unknowns.push(`${label}: ${node} didn't run on head, and the stub can't serve it`)
+        continue
+      }
+      if (!h?.ran) failures.push(`${label}: ${node} ran on base and not on head`)
+      else if (h.items !== b.items) failures.push(`${label}: ${node} gave ${b.items} items on base and ${h.items} on head`)
+    }
+  }
+  const coverage: GateCondition['coverage'] = { note: 'workflow nodes the stub covers', covered: nodesCovered, total: nodesTotal }
+  const tail = (xs: string[]) => `${xs.slice(0, 5).join('; ')}${xs.length > 5 ? '; ...' : ''}`
+  if (failures.length > 0) {
+    return { name, status: 'fail', detail: `${failures.length} regression${failures.length === 1 ? '' : 's'}: ${tail(failures)}${unknowns.length > 0 ? ` (${unknowns.length} not judged)` : ''}`, coverage }
+  }
+  const ran = workflows.filter((w) => w.base && w.head && !['not-started', 'not-startable'].includes(w.base.status) && !['not-started', 'not-startable'].includes(w.head.status)).length
+  const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
+  return { name, status: 'pass', detail, coverage }
+}

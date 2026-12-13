@@ -13,8 +13,8 @@ import { caseFlow } from './case-flow.js'
 import { gradeCase, type CaseResult } from './cases-grade.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, spawnExec, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import { readQaConfig } from './qa-config.js'
-import { overlappingFaults, planStub, type StubPlan } from './stub-plan.js'
-import { caCopyArgs, STUB_LIMITS, stubControlArgs, stubEntryPath, stubRunArgs, trustLayerDockerfile, writeStubContext } from './stub-container.js'
+import { overlappingFaults, planStub } from './stub-plan.js'
+import { STUB_LIMITS, startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
@@ -66,24 +66,6 @@ function serviceIds(graph: NeatGraph): string[] {
     if ((a as { type?: string }).type === NodeType.ServiceNode) ids.push(id)
   })
   return ids.sort()
-}
-
-/** The stub, built and started on `network`, its CA copied out. Null when it couldn't be. */
-async function startStub(exec: Exec, network: string, plan: StubPlan, id: string, scratch: string): Promise<{ name: string; image: string; caPath: string } | null> {
-  const entry = stubEntryPath()
-  if (!entry) return null
-  const ctx = path.join(scratch, 'stub')
-  await writeStubContext(ctx, plan, entry)
-  const image = `neat-stub-${id}`
-  const built = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag: image, id, timeoutMs: 600_000 })
-  if (built.code !== 0) return null
-  const name = `neat-stub-${id}`
-  const args = stubRunArgs({ image, name, network, plan })
-  args.splice(1, 0, '--label', `${SANDBOX_LABEL}=${id}`)
-  if ((await exec('docker', args, { timeoutMs: 60_000 })).code !== 0) return null
-  const caPath = path.join(scratch, 'ca.pem')
-  if ((await exec('docker', caCopyArgs(name, caPath), { timeoutMs: 30_000 })).code !== 0) return null
-  return { name, image, caPath }
 }
 
 async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'log' | 'hash', payload?: unknown): Promise<T | null> {
