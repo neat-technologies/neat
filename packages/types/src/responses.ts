@@ -175,8 +175,24 @@ export const ConnectorStatusEntrySchema = z.object({
 })
 export type ConnectorStatusEntry = z.infer<typeof ConnectorStatusEntrySchema>
 
+// A connector a hosted daemon runs for one of the connections the control plane
+// brokers (connectors.md §8.2, #2105). `provider` is the control plane's
+// connection (`gcp`), `connector` the connector it drives (`cloud-run`), or the
+// provider itself when it drives one. A push drain never goes `stale`. No
+// credential, project ref or account label rides here.
+export const HostedConnectorStatusEntrySchema = z.object({
+  provider: z.string(),
+  connector: z.string(),
+  kind: z.enum(['pull', 'push']),
+  status: ConnectorStatusSchema,
+})
+export type HostedConnectorStatusEntry = z.infer<typeof HostedConnectorStatusEntrySchema>
+
 export const ConnectorsStatusResponseSchema = z.object({
   connectors: z.array(ConnectorStatusEntrySchema),
+  // Always sent, empty on a local daemon; optional so an answer from a daemon
+  // older than #2105 still parses.
+  hosted: z.array(HostedConnectorStatusEntrySchema).optional(),
 })
 export type ConnectorsStatusResponse = z.infer<typeof ConnectorsStatusResponseSchema>
 
