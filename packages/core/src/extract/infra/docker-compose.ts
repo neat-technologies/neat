@@ -2,7 +2,7 @@ import path from 'node:path'
 import type { GraphEdge } from '@neat.is/types'
 import { EdgeType, Provenance, confidenceForExtracted } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { exists, makeEdgeId, readYaml, type DiscoveredService } from '../shared.js'
+import { findComposeFile, makeEdgeId, readYaml, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
 import { classifyImage, makeInfraNode } from './shared.js'
 import { declared } from '../declare.js'
@@ -47,14 +47,7 @@ export async function addComposeInfra(
   let nodesAdded = 0
   let edgesAdded = 0
 
-  let composePath: string | null = null
-  for (const name of ['docker-compose.yml', 'docker-compose.yaml']) {
-    const abs = path.join(scanPath, name)
-    if (await exists(abs)) {
-      composePath = abs
-      break
-    }
-  }
+  const composePath = await findComposeFile(scanPath)
   if (!composePath) return { nodesAdded, edgesAdded }
 
   let compose: ComposeFile

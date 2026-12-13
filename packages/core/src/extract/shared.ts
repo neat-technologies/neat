@@ -329,6 +329,26 @@ export async function exists(p: string): Promise<boolean> {
   }
 }
 
+// The Compose spec's default file names, in the order `docker compose` looks for
+// them (#2016). Compose v2 writes `compose.yaml`; the docker-compose names are the
+// older ones it still reads.
+export const COMPOSE_FILENAMES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'] as const
+
+/** The compose file `docker compose` would pick in `dir`, or null when there is none. */
+export async function findComposeFile(dir: string): Promise<string | null> {
+  for (const name of COMPOSE_FILENAMES) {
+    const abs = path.join(dir, name)
+    if (await exists(abs)) return abs
+  }
+  return null
+}
+
+// A compose file or an override of one, by lowercased base name: `compose.yaml`,
+// `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`.
+export function isComposeFileName(base: string): boolean {
+  return /^(?:docker-)?compose(?:[.-][^/]*)?\.ya?ml$/.test(base)
+}
+
 // Thin re-export so existing callers (calls/, configs.ts, databases/, infra/)
 // keep their import path. Wire format lives in @neat.is/types/identity.ts per
 // ADR-029.

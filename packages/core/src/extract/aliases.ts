@@ -9,6 +9,7 @@ import {
   CONFIG_FILE_EXTENSIONS,
   IGNORED_DIRS,
   exists,
+  findComposeFile,
   isPythonVenvDir,
   readYaml,
   type DiscoveredService,
@@ -87,14 +88,7 @@ async function collectComposeAliases(
   scanPath: string,
   serviceIndex: Map<string, string>,
 ): Promise<void> {
-  let composePath: string | null = null
-  for (const name of ['docker-compose.yml', 'docker-compose.yaml']) {
-    const abs = path.join(scanPath, name)
-    if (await exists(abs)) {
-      composePath = abs
-      break
-    }
-  }
+  const composePath = await findComposeFile(scanPath)
   if (!composePath) return
 
   let compose: ComposeFile
