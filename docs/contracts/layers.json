@@ -20,7 +20,7 @@
           "compat.ts", "columns.ts", "spec-diff.ts", "credential-scrub.ts", "ledger-write.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
           "stacktrace.ts", "flags.ts", "connectors-config.ts", "process-log.ts", "gitignore.ts", "auth.ts",
-          "agent-directive.generated.ts", "debug-mode.ts"
+          "agent-directive.generated.ts", "debug-mode.ts", "cpu-hold.ts"
         ],
         "producers": [
           "extract/", "extract.ts", "ingest/", "ingest.ts", "sessions/", "connectors/", "advisories/", "flag-stores/",

@@ -3,7 +3,7 @@ name: rest-api
 description: Routes serve at /X, the daemon's own project (ADR-096); the /projects/:project/X mount still ships but is legacy per ADR-229. JSON errors. Live graphology only — no graph.json reads at request time. Inbound bodies are Zod-validated. Outbound responses are always JSON objects (never bare arrays) per ADR-061's envelope rule.
 governs:
   - "packages/core/src/api.ts"
-adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297]
+adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297, ADR-309]
 enforcement: [lint, review]
 ---
 
@@ -126,6 +126,8 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | `GET /refs` | the retained static layers with key, status and age. No graph content. The read routes ref-views.md §6 lists take `?ref=<key>` and answer from that layer's view with a `ref` block in the body; an unknown, evicted, building or failed ref is a `404` or `409` with a fixed `code`, never the live graph | `{ refs: [...] }` |
 | `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
+| `POST /cpu-hold` | the daemon's own request to itself, held open while it has work between requests ([`daemon.md`](./daemon.md) §Work between requests, ADR-309). Mounted once, for the process, and only doing anything when `NEAT_CPU_HOLD_URL` is set. Gated by a key this process made at start, not the REST bearer; `404` without it, `410` for a hold that is not open. Reads and writes no graph | `200` with headers and no body, ended by the daemon when the work is done |
+| `POST /cpu-hold/helper` | holds CPU for as long as a helper on the same instance keeps the request open, for at most 5 minutes (same section). Gated by `NEAT_INCIDENT_DURABLE_TOKEN`; `404` without it or with the hold off | `200` with headers once the CPU is held, no body |
 
 On a durable hosted tenant, `POST /snapshot` and `POST /graph/scan` answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
