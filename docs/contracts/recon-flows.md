@@ -82,7 +82,11 @@ Reused, not rebuilt:
 
 ## 5. Where flows live
 
-- **Proposed, then committed.** Mined flows are proposed into `.neat/recon.yml` `flows.add` for a person or an agent to accept (S5 proposes suite changes). A run executes committed flows, so a verdict is bound to inputs in the commit. A flow is accepted by committing it, and declined by listing it under `flows.skip`.
+- **Proposed, then committed.** Mined flows are proposed for a person or an agent to accept (S5 proposes suite changes). A run executes committed flows, so a verdict is bound to inputs in the commit. A flow is declined by listing it under `flows.skip`.
+- **Accepting a flow commits two things** ([`recon-suite.md`](./recon-suite.md) section 2, D8 decision 1: `recon.yml` is policy only, and QA steps live in `qa.json`):
+  - its steps go into `.neat/qa.json` `steps` as named steps carrying the flow id. Step *n* of *k* is named `flow:<id> n/k METHOD template`, cut to the step name's 100 characters;
+  - `flow:<id>` goes into `.neat/recon.yml` `flows.add`.
+- **Resolved from the commit only.** A run resolves `flow:<id>` to the committed `qa.json` steps whose names start with `flow:<id> `, in their `n/k` order. A flow ref with no committed steps, or with a missing or repeated step, is malformed: the suite is unknown. Nothing is mined at run time.
 - **Never auto-committed.** NEAT never commits a proposal itself.
 - **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5) and the ledger's refused-session counts, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
   - `env`: the environment the flows were mined from.
@@ -90,8 +94,10 @@ Reused, not rebuilt:
     - `ref`: `flow:<id>` of the safe steps (§3's id, over the steps after any cut);
     - `steps`: each step's `method`, route `template` and `statusClass`;
     - `sessions`;
-    - `qaSteps`: the §4 steps, with `expect.class` from the suite's `testData.database`.
-  - `patch`: `{ flows: { add: [ref, ...] } }`, the refs to append to `flows.add`. It's empty when there's nothing new.
+    - `qaSteps`: the §4 steps, named as above, with `expect.class` from the suite's `testData.database`.
+  - `patch`: both files' changes for accepting every proposed flow. It's empty when there's nothing new.
+    - `qa.steps`: the steps to append to `.neat/qa.json` `steps`, named as above;
+    - `recon.flows.add`: the refs to append to `.neat/recon.yml` `flows.add`.
   - `listed`: refs not proposed because `flows.add` or `flows.skip` already names them, so a declined flow is never proposed again.
   - `cut`: one row per mined flow that §4 cut, `{ ref, at, reason, kept }`. `ref` is the mined flow's id before the cut, and `kept` says whether its safe prefix was still proposed. `cutCounts` gives the rows by reason.
   - `refusedSessions`: `{ rate, cap }`, the new sessions §2's bounds refused.
