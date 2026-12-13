@@ -118,6 +118,8 @@ export const ReconSuiteReadAnswerSchema = z
     suite: ReconSuiteSchema.optional(),
     malformed: z.string().optional(),
     reconFileHash: z.string().regex(/^[0-9a-f]{64}$/),
+    // With ?dir=: whether that path is inside the daemon's project.
+    dirInProject: z.boolean().optional(),
   })
   .strict()
 export type ReconSuiteReadAnswer = z.infer<typeof ReconSuiteReadAnswerSchema>

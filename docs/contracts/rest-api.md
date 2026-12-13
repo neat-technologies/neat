@@ -292,6 +292,7 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - `suite` is the file's keys, parsed (recon-suite.md §3);
   - `malformed` is the reason when the file is malformed, naming the file and key path, never a value;
   - `reconFileHash` is sha256 over the bytes read, as the flow proposal's basis takes it.
+  - with `?dir=<absolute path>`, `dirInProject` says whether that path is inside the daemon's project (as the conditions check judges it) and in the same git working tree as the scan path, whose root is where `recon.yml` and `qa.json` are read. A nested repository's root is never that. `recon_suite_propose` writes only when it is.
 
   Keys the file leaves out come from the default preset (recon-suite.md §4), which a run resolves.
 

@@ -77,6 +77,12 @@ with the live graph, and `get_recent_stale_edges` when traffic goes quiet.
 shows only seen runtime/provider calls. `semantic_search` finds node labels,
 not arbitrary source text.
 
+After a change, run Recon, NEAT's end-to-end QA: call `recon_run`, then
+`recon_status` until it finishes, and fix what it lists. A change isn't done
+until Recon passes: `unknown`, `in-flight`, `cancelled` and `none` block like a
+failure. Its directives are for the user (a deploy, a credential, a dependency
+outside the repo): tell them rather than working around it.
+
 Trust the graph's answer by its provenance, and stop when the fault is localized,
 the failing node and what is wrong with it. Match one query to the symptom
 rather than re-running the same query or sweeping every tool; a provenance-tagged
