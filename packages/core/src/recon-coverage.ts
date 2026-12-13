@@ -49,6 +49,21 @@ export function isBehaviourEdge(graph: NeatGraph, e: GraphEdge): boolean {
   return e.type === EdgeType.CONTAINS && isServedOperationType(nodeType(graph, e.target))
 }
 
+/**
+ * The production set (section 1), the one definition recon-oracles.md's production-edge
+ * oracle reads too: the behaviour edges of `env`, restricted to a PR's slice when given.
+ */
+export function productionSet(graph: NeatGraph, env: string, scope?: ReadonlySet<string>): GraphEdge[] {
+  const out: GraphEdge[] = []
+  graph.forEachEdge((_id, attrs) => {
+    const e = attrs as GraphEdge
+    if (!isRuntimeEdgeIn(e, env) || !isBehaviourEdge(graph, e)) return
+    if (scope && !scope.has(e.source) && !scope.has(e.target)) return
+    out.push(e)
+  })
+  return out
+}
+
 export interface RunCoverageInput {
   /** The project graph: production's runtime evidence lives here. */
   graph: NeatGraph
@@ -89,14 +104,7 @@ export function computeRunCoverage(input: RunCoverageInput): RunCoverage {
   if ('refused' in resolved || resolved.env === RECON_ENV) return unknown(scope, undefined, 'no-production-evidence')
   const env = resolved.env
 
-  // Section 1: the production set, read once.
-  const production: GraphEdge[] = []
-  input.graph.forEachEdge((_id, attrs) => {
-    const e = attrs as GraphEdge
-    if (!isRuntimeEdgeIn(e, env) || !isBehaviourEdge(input.graph, e)) return
-    if (input.scope && !input.scope.has(e.source) && !input.scope.has(e.target)) return
-    production.push(e)
-  })
+  const production = productionSet(input.graph, env, input.scope)
   if (production.length === 0) return unknown(scope, env, 'no-production-evidence')
 
   // The run set: any runtime edge says the run produced spans; only OBSERVED covers.
