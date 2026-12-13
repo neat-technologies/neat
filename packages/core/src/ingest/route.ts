@@ -8,7 +8,7 @@ import {
 import { normalizePathTemplate, observedRouteTemplate } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { pickAttr } from './span.js'
+import { pickAttr, pickAttrFrom, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -64,9 +64,15 @@ export function findRouteNodeByHttpRoute(
 // the query and fragment dropped. Jaeger-era and OpenTracing HTTP instrumentation
 // records the concrete request and never the matched template.
 export function serverRequestPath(span: ParsedSpan): string | undefined {
-  let raw = pickAttr(span, 'url.path', 'http.target')
+  return requestPathFromAttrs(span.attributes)
+}
+
+// The same read off a bare attribute bag, for a caller holding an incident's span attributes
+// rather than the span (a Recon failure's failing call, incident-card.md section 7).
+export function requestPathFromAttrs(attrs: AttrBag): string | undefined {
+  let raw = pickAttrFrom(attrs, 'url.path', 'http.target')
   if (!raw) {
-    const url = pickAttr(span, 'url.full', 'http.url')
+    const url = pickAttrFrom(attrs, 'url.full', 'http.url')
     if (!url) return undefined
     try {
       raw = new URL(url).pathname
@@ -90,6 +96,21 @@ export function isTemplateParam(seg: string): boolean {
 // when the span names one. Exactly one matching route joins; none or several join
 // nothing, so a request that two declared routes could serve is never guessed at.
 // A concrete URL never mints a RouteNode; only a template does (ADR-275).
+export function templateMatchesPath(template: string, requestPath: string): boolean {
+  return templateSegmentsMatch(template, requestPath.split('/').filter((x) => x.length > 0))
+}
+
+// A param segment matches exactly one path segment, a literal matches itself (case-insensitive).
+function templateSegmentsMatch(template: string, segs: readonly string[]): boolean {
+  const tpl = template.split('?')[0]!.split('/').filter((x) => x.length > 0)
+  if (tpl.length !== segs.length) return false
+  for (let i = 0; i < tpl.length; i++) {
+    if (isTemplateParam(tpl[i]!)) continue
+    if (tpl[i]!.toLowerCase() !== segs[i]!.toLowerCase()) return false
+  }
+  return true
+}
+
 export function findRouteNodeByRequestPath(
   graph: NeatGraph,
   serviceName: string,
@@ -103,13 +124,7 @@ export function findRouteNodeByRequestPath(
     const a = attrs as RouteNode & { type?: string }
     if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
     if (m && a.method !== 'ALL' && a.method !== m) return
-    const tpl = a.pathTemplate.split('?')[0]!.split('/').filter((x) => x.length > 0)
-    if (tpl.length !== segs.length) return
-    for (let i = 0; i < tpl.length; i++) {
-      if (isTemplateParam(tpl[i]!)) continue
-      if (tpl[i]!.toLowerCase() !== segs[i]!.toLowerCase()) return
-    }
-    matches.push(id)
+    if (templateSegmentsMatch(a.pathTemplate, segs)) matches.push(id)
   })
   return matches.length === 1 ? matches[0] : undefined
 }

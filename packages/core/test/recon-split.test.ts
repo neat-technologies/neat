@@ -177,19 +177,53 @@ const cause = (node: string) => ({ node, reason: 'r', confidence: 0.5, chain: []
 
 describe('classifyFailure, step by step', () => {
   const g = graphWith()
-  const vendorRun = (over: Partial<ReconRunFacts> = {}): ReconRunFacts => ({ stubHosts: ['api.vendor.test'], booted: [], servedFaults: [], call: { host: 'api.vendor.test', method: 'POST' }, ...over })
+  const vendorRun = (over: Partial<ReconRunFacts> = {}): ReconRunFacts => ({ stubHosts: ['api.vendor.test'], booted: [], servedFaults: [], call: { host: 'api.vendor.test', method: 'POST', path: '/v1/send' }, ...over })
+  const served401 = { host: 'api.vendor.test', method: 'POST', pathTemplate: '/v1/send', fault: '401' }
 
-  it('0a: a 401 the stub injected is a fix, not an auth directive', () => {
+  it('0a: a 401 the stub injected on this host, method and path is a fix, not an auth directive', () => {
     const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
     expect(classifyFailure(c, g).kind).toBe('directive')
-    const route = classifyFailure(c, g, vendorRun({ servedFaults: [{ host: 'api.vendor.test', method: 'POST', fault: '401' }] }))
+    const route = classifyFailure(c, g, vendorRun({ servedFaults: [served401] }))
     expect(route).toMatchObject({ kind: 'fix', finding: { affectedNode: FILE, locus: { file: 'src/pay.ts', line: 12 } } })
   })
 
-  it('0a: a fault served to another method of the host does not count', () => {
+  it('0a: a template matches a concrete path segment by segment', () => {
     const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
-    const route = classifyFailure(c, g, vendorRun({ servedFaults: [{ host: 'api.vendor.test', method: 'GET', fault: '401' }] }))
-    expect(route).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+    const run = vendorRun({ call: { host: 'api.vendor.test', method: 'POST', path: '/v1/accounts/42/send' }, servedFaults: [{ ...served401, pathTemplate: '/v1/accounts/{id}/send' }] })
+    expect(classifyFailure(c, g, run).kind).toBe('fix')
+  })
+
+  it('0a: a fault served to another path, or another method, of the same host does not excuse this call', () => {
+    const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
+    const otherPath = vendorRun({ call: { host: 'api.vendor.test', method: 'POST', path: '/v1/refund' }, servedFaults: [served401] })
+    expect(classifyFailure(c, g, otherPath)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+    const otherMethod = vendorRun({ servedFaults: [{ ...served401, method: 'GET' }] })
+    expect(classifyFailure(c, g, otherMethod)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+  })
+
+  it('0a: a call whose method or path is unknown is never matched to an injected fault', () => {
+    const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
+    const noPath = vendorRun({ call: { host: 'api.vendor.test', method: 'POST' }, servedFaults: [served401] })
+    expect(classifyFailure(c, g, noPath)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+    const noMethod = vendorRun({ call: { host: 'api.vendor.test', path: '/v1/send' }, servedFaults: [served401] })
+    expect(classifyFailure(c, g, noMethod)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+  })
+
+  it('step 0 compares hosts case-insensitively', () => {
+    const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
+    expect(classifyFailure(c, g, vendorRun({ call: { host: 'API.Vendor.Test', method: 'post', path: '/v1/send' }, servedFaults: [served401] })).kind).toBe('fix')
+    const down: ReconRunFacts = { stubHosts: [], booted: [{ service: 'db', aliases: ['DB'], down: 'service-exited' }], servedFaults: [], call: { host: 'db' } }
+    expect(classifyFailure(card({ message: 'connection to db:5432 failed' }), g, down)).toEqual({ kind: 'unknown', reason: 'service-exited' })
+  })
+
+  it("a fix carries the card's line only when the card's file is the finding's file", () => {
+    // The card's locus is another file than the node the finding lands on: no line borrowed.
+    const other = classifyFailure(card({ locus: { file: 'src/other.ts', lineStart: 30, provenance: 'OBSERVED' }, rootCause: cause(FILE) }), g)
+    expect(other).toMatchObject({ kind: 'fix', finding: { locus: { file: 'src/pay.ts' } } })
+    expect((other as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
+    // An absolute path that ends with the node's file is the same file.
+    const abs = classifyFailure(card({ locus: { file: '/srv/shop/src/pay.ts', lineStart: 7, provenance: 'OBSERVED' } }), g)
+    expect(abs).toMatchObject({ kind: 'fix', finding: { locus: { file: 'src/pay.ts', line: 7 } } })
   })
 
   it('0c: an unresolved host the run neither stubs nor boots is stub-missed-host; outside a run it is dns', () => {
@@ -239,8 +273,8 @@ describe('classifyFailure, step by step', () => {
 
 describe('failingCallOf', () => {
   it('reads the peer host and method from the incident span attributes', () => {
-    expect(failingCallOf({ attributes: { 'server.address': 'api.vendor.test', 'http.request.method': 'post' } })).toEqual({ host: 'api.vendor.test', method: 'POST' })
-    expect(failingCallOf({ attributes: { 'url.full': 'https://api.vendor.test/v1/send', 'http.method': 'GET' } })).toEqual({ host: 'api.vendor.test', method: 'GET' })
+    expect(failingCallOf({ attributes: { 'server.address': 'API.vendor.test', 'http.request.method': 'post', 'url.path': '/v1/send' } })).toEqual({ host: 'api.vendor.test', method: 'POST', path: '/v1/send' })
+    expect(failingCallOf({ attributes: { 'url.full': 'https://api.vendor.test/v1/send?x=1', 'http.method': 'GET' } })).toEqual({ host: 'api.vendor.test', method: 'GET', path: '/v1/send' })
     expect(failingCallOf({})).toEqual({})
   })
 })

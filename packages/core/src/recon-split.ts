@@ -20,6 +20,7 @@ import type { NeatGraph } from './graph.js'
 import { nodeLocus } from './findings-ledger.js'
 import { observedBreakFinding } from './pr-verdict.js'
 import { peerAddressFromAttrs, pickAttrFrom } from './ingest/span.js'
+import { requestPathFromAttrs, templateMatchesPath } from './ingest/route.js'
 
 export type FailureRoute =
   | { kind: 'fix'; finding: GateFinding }
@@ -42,13 +43,28 @@ const IMPLICATES_THE_CALLER: ReadonlySet<string> = new Set(['version-mismatch', 
 const UNRESOLVED_HOST = /\b(?:ENOTFOUND|EAI_AGAIN)\b/
 const NOT_REACHED = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED)\b|\bconnection to \S+ failed\b/
 
-/** The failing call an incident is about, from its span attributes: the peer host and HTTP method. */
+/**
+ * The failing call an incident is about, from its span attributes, through ingest's own readers:
+ * the peer host (lowercased), the HTTP method and the concrete request path.
+ */
 export function failingCallOf(event: Pick<ErrorEvent, 'attributes'>): NonNullable<ReconRunFacts['call']> {
   const attrs = event.attributes ?? {}
   const host = peerAddressFromAttrs(attrs)
   const method = pickAttrFrom(attrs, 'http.request.method', 'http.method')
-  return { ...(host ? { host } : {}), ...(method ? { method: method.toUpperCase() } : {}) }
+  const reqPath = requestPathFromAttrs(attrs)
+  return {
+    ...(host ? { host: host.toLowerCase() } : {}),
+    ...(method ? { method: method.toUpperCase() } : {}),
+    ...(reqPath ? { path: reqPath } : {}),
+  }
 }
+
+const sameHost = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+
+// A card's locus file and a node's file are the same file when one is the other, or ends with it
+// as a path (the card can hold the path a span carried; a node holds its service-relative one).
+const sameFile = (cardFile: string, nodeFile: string): boolean =>
+  cardFile === nodeFile || cardFile.endsWith(`/${nodeFile}`)
 
 function typeOf(graph: NeatGraph, id: string | undefined): string | undefined {
   return id && graph.hasNode(id) ? (graph.getNodeAttributes(id) as GraphNode).type : undefined
@@ -64,7 +80,9 @@ function directive(code: ReconDirectiveCode, nodes: string[], card: IncidentCard
 function fix(card: IncidentCard, graph: NeatGraph): FailureRoute {
   const at = [card.affectedNode, card.rootCause?.node].find((id) => id && graph.hasNode(id) && nodeLocus(id))
   const base = at ? nodeLocus(at) : null
-  const locus = base && card.locus?.lineStart !== undefined ? { ...base, line: card.locus.lineStart } : base
+  // The card's line belongs to the card's file: attach it only when that is the finding's file.
+  const line = card.locus?.lineStart
+  const locus = base && line !== undefined && card.locus && sameFile(card.locus.file, base.file) ? { ...base, line } : base
   return { kind: 'fix', finding: observedBreakFinding({ id: at ?? card.affectedNode }, locus) }
 }
 
@@ -83,15 +101,25 @@ export function classifyFailure(card: IncidentCard, graph: NeatGraph, run?: Reco
   // Step 0, inside a Recon run only.
   const host = run?.call?.host
   if (run && host) {
-    const method = run.call?.method
-    // 0a. Answered by a fault the case injected: the app's handling is under test.
-    const injected = run.servedFaults.some((f) => f.host === host && (!f.method || !method || f.method.toUpperCase() === method))
+    const method = run.call?.method?.toUpperCase()
+    const reqPath = run.call?.path
+    // 0a. Answered by a fault the case injected: the app's handling is under test. Only a call
+    // whose method and path are known can be matched to the stub row's host, method and template.
+    const injected =
+      method !== undefined &&
+      reqPath !== undefined &&
+      run.servedFaults.some(
+        (f) =>
+          sameHost(f.host, host) &&
+          (f.method === undefined || f.method.toUpperCase() === method) &&
+          (f.pathTemplate === undefined || templateMatchesPath(f.pathTemplate, reqPath)),
+      )
     if (injected) return fix(card, graph)
     // 0b. A booted service that isn't up: the repo's, under that service's own reason.
-    const booted = run.booted.find((b) => b.aliases.includes(host))
+    const booted = run.booted.find((b) => b.aliases.some((a) => sameHost(a, host)))
     if (booted?.down) return { kind: 'unknown', reason: booted.down }
     // 0c. Neither stubbed nor booted: NEAT's sandbox gap, never the user's DNS.
-    if (!booted && !run.stubHosts.includes(host) && NOT_REACHED.test(message)) {
+    if (!booted && !run.stubHosts.some((h) => sameHost(h, host)) && NOT_REACHED.test(message)) {
       return { kind: 'unknown', reason: 'stub-missed-host' }
     }
   }
