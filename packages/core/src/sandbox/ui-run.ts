@@ -109,8 +109,17 @@ export async function buildUiDriverImage(exec: Exec, _id: string, scratch: strin
   return r.code === 0 ? tag : null
 }
 
-/** Whether the determinism experiment has passed (recon-ui.md section 5). Until it has, `visual` is never required. */
-export const UI_DETERMINISM_PROVEN = false
+/**
+ * The `platform engine` pairs whose determinism is proven (recon-ui.md section 5): Chromium on the
+ * web, by the runs on neat-infra#508. WebKit, Firefox, the mobile-web devices and Electron stay
+ * unproven until neat-is-stg or K3's runner measures them.
+ */
+export const UI_PROVEN_ENGINES: readonly string[] = ['web chromium']
+
+/** The `platform engine` pairs a run plans, whether or not they get to run. */
+export function runEngineKeys(platforms: readonly UiPlatform[], scope: 'blast-radius' | 'full'): string[] {
+  return [...new Set(platforms.flatMap((p) => enginesFor(p, scope).map((e) => `${p} ${e.engine}`)))]
+}
 
 /** The engines and devices per platform and scope (recon-ui.md section 4). */
 export function enginesFor(platform: UiPlatform, scope: 'blast-radius' | 'full'): Array<{ engine: UiEngine; device?: string }> {
@@ -170,7 +179,8 @@ export interface UiRunOptions {
   /** Why the resolved suite is malformed, when it is: Recon's conditions are unknown, never skipped (recon-suite.md section 7). */
   suiteMalformed?: string
   scope?: 'blast-radius' | 'full'
-  determinismProven?: boolean
+  /** The proven `platform engine` pairs; defaults to UI_PROVEN_ENGINES. */
+  provenEngines?: readonly string[]
   installScripts?: boolean
 }
 
@@ -485,13 +495,15 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     ...(base ? { base: base.side } : {}),
     ...(comparisons ? { comparisons } : base && 'runs' in base.side ? { comparisons: [] } : {}),
     checks: options.checks,
-    determinismProven: options.determinismProven ?? UI_DETERMINISM_PROVEN,
+    runEngines: runEngineKeys(plan.platforms, options.scope ?? 'full'),
+    provenEngines: options.provenEngines ?? UI_PROVEN_ENGINES,
   })
   if (!out) return null
   if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
-    return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}) } }
+    return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}), required: out.visual.required } }
   }
-  return { ui: out.ui.result, visual: out.visual.result }
+  // visual's weight depends on the engines this run had (no-regression-gate.md section 5).
+  return { ui: out.ui.result, visual: { ...out.visual.result, required: out.visual.required } }
 }
 
 /**
@@ -508,7 +520,6 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
     }
     return r
   }
-  const proven = options.determinismProven ?? UI_DETERMINISM_PROVEN
   const available = () => options.driverAvailable ?? uiDriverAvailable()
   // A malformed suite makes Recon's conditions unknown, never a skip (recon-suite.md section 7).
   const applies = (ctx: GateContext) => options.suiteMalformed !== undefined || uiApplies(uiPlatformsOf(ctx, options.suitePlatforms), available())
@@ -526,7 +537,9 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
       note: (ctx) => uiRunNote(uiPlatformsOf(ctx, options.suitePlatforms), available()),
       run: (ctx) => result(ctx, 'ui'),
     },
-    { name: 'visual', required: options.checks['visual'] === 'block' && proven, applies, run: (ctx) => result(ctx, 'visual') },
+    // Required only when block is on and every engine in the run is proven, which only the run
+    // knows: it says so in its result (recon-ui.md section 5). Static false, so a crash never blocks.
+    { name: 'visual', required: false, runWeighted: true, applies, run: (ctx) => result(ctx, 'visual') },
   ]
 }
 
@@ -551,7 +564,10 @@ export async function privateShotsDir(): Promise<string> {
 
 /** Remove a shot directory made by privateShotsDir, its private parent with it. */
 export async function removeShotsDir(shots: string): Promise<void> {
-  await fs.rm(path.dirname(shots), { recursive: true, force: true })
+  // Only ever a privateShotsDir: a stray path must never take a temp directory with it.
+  const parent = path.dirname(shots)
+  if (path.basename(shots) !== 'shots' || !path.basename(parent).startsWith('neat-ui-shots-')) return
+  await fs.rm(parent, { recursive: true, force: true })
 }
 
 /** Make a shot directory and its files readable by any user, so a container's user can read a copy. Its parent stays private. */

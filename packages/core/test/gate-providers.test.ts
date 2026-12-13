@@ -122,6 +122,39 @@ describe('runGateProviders', () => {
   })
 })
 
+describe("a run result's required (no-regression-gate.md section 5)", () => {
+  it('replaces the static required for that run, for a run-weighted provider, and says so', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'visual', required: false, runWeighted: true, run: async () => ({ ...ok('visual'), required: true }) },
+        { name: 'other', required: true, runWeighted: true, run: async () => ({ ...ok('other'), required: false }) },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.required)).toEqual([true, false])
+    expect(evaluated[0]!.condition.detail).toBe('ok (required in this run)')
+    expect(evaluated[1]!.condition.detail).toBe('ok (not required in this run)')
+  })
+
+  it("is ignored from any provider that isn't run-weighted", async () => {
+    const { evaluated } = await evaluateGateProviders([{ name: 'ui', required: true, run: async () => ({ ...ok('ui'), required: false }) }], ctx())
+    expect(evaluated[0]!.required).toBe(true)
+    expect(evaluated[0]!.condition.detail).toBe('ok')
+  })
+
+  it('keeps the static value when the run throws, or returns none', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'a', required: false, runWeighted: true, run: async () => { throw new Error('x') } },
+        { name: 'b', required: true, runWeighted: true, run: async () => ok('b') },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.required)).toEqual([false, true])
+    expect(evaluated[1]!.condition.detail).toBe('ok')
+  })
+})
+
 describe('applies and note (no-regression-gate.md section 5)', () => {
   it('leaves out a provider whose applies is false, without running it', async () => {
     let ran = false

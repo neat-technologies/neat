@@ -19,6 +19,8 @@ import {
   uiRunNote,
   uiFlowSteps,
   openForReading,
+  UI_PROVEN_ENGINES,
+  runEngineKeys,
   privateShotsDir,
   removeShotsDir,
   walkRedirect,
@@ -98,11 +100,18 @@ describe('applies and the run note', () => {
     expect(uiApplies({ ...plan, platforms: [...plan.platforms], reserved: [] }, false)).toBe(false)
   })
 
-  it('makes ui required unless warned, and visual never required before determinism is proven', () => {
+  it('makes ui required unless warned, and leaves visual to its run (static false)', () => {
     const [ui, visual] = sandboxUiProviders({ checks: { visual: 'block' } })
     expect(ui!.required).toBe(true)
     expect(visual!.required).toBe(false)
-    expect(sandboxUiProviders({ checks: { ui: 'warn', visual: 'block' }, determinismProven: true }).map((p) => p.required)).toEqual([false, true])
+    expect(visual!.runWeighted).toBe(true)
+    expect(sandboxUiProviders({ checks: { ui: 'warn', visual: 'block' } }).map((p) => p.required)).toEqual([false, false])
+  })
+
+  it('proves Chromium on the web only, and plans the run engines per scope', () => {
+    expect(UI_PROVEN_ENGINES).toEqual(['web chromium'])
+    expect(runEngineKeys(['web'], 'blast-radius')).toEqual(['web chromium'])
+    expect(runEngineKeys(['web', 'mobile-web'], 'full')).toEqual(['web chromium', 'web webkit', 'web firefox', 'mobile-web chromium', 'mobile-web webkit'])
   })
 })
 
@@ -170,7 +179,8 @@ describe('the shared run with a fake driver', () => {
     expect(visits[1]!.plan.pages).toEqual(visits[0]!.plan.pages)
     const byName = new Map(evaluated.map((e) => [e.condition.name, e]))
     expect(byName.get('ui')!.condition).toMatchObject({ status: 'pass', coverage: { note: 'pages visited', covered: 2, total: 2 } })
-    expect(byName.get('visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+    // Chromium on the web is proven, so a blast-radius web run judges visual; warn by default.
+    expect(byName.get('visual')!.condition).toMatchObject({ status: 'pass', detail: '2 pages within 0.1% (not required in this run)' })
     expect(byName.get('visual')!.required).toBe(false)
   })
 })
@@ -444,20 +454,40 @@ describe('a comparison that cannot run never reads as no difference', () => {
   const g = graph([['site', { framework: 'next' }]])
   g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
 
-  it('is unknown, sandbox-unavailable, once determinism is proven', async () => {
-    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, determinismProven: true }), ctxOf(g, g, { baseDir, headDir }))
-    const visual = evaluated.find((e) => e.condition.name === 'visual')!.condition
-    expect(visual).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+  it('is unknown, sandbox-unavailable, and required with block when every engine in the run is proven', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' }), ctxOf(g, g, { baseDir, headDir }))
+    const visual = evaluated.find((e) => e.condition.name === 'visual')!
+    expect(visual.condition).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(visual.required).toBe(true)
+    expect(visual.condition.detail).toContain('(required in this run)')
     expect(evaluated.find((e) => e.condition.name === 'ui')!.condition.status).toBe('pass')
   })
 
-  it('stays visual-unproven before then, NEAT side either way', async () => {
-    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS }), ctxOf(g, g, { baseDir, headDir }))
+  it('stays visual-unproven with no engine proven, NEAT side either way', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, provenEngines: [] }), ctxOf(g, g, { baseDir, headDir }))
     expect(evaluated.find((e) => e.condition.name === 'visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+  })
+
+  it('is non-required in a full-scope run, which has unproven engines', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'full' }), ctxOf(g, g, { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'visual')!.required).toBe(false)
   })
 })
 
 describe('screenshot directories copied into the driver', () => {
+  it('removes only a privateShotsDir, never a stray path', async () => {
+    const stray = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-other-'))
+    const inner = path.join(stray, 'shots')
+    await fs.mkdir(inner)
+    try {
+      await removeShotsDir(inner)
+      await removeShotsDir(stray)
+      expect((await fs.stat(inner)).isDirectory()).toBe(true)
+    } finally {
+      await fs.rm(stray, { recursive: true, force: true })
+    }
+  })
+
   it('sit under a private 0700 parent, which opening them for reading leaves private', async () => {
     const shots = await privateShotsDir()
     try {
