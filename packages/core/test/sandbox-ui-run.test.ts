@@ -265,3 +265,50 @@ describe('the UI driver image (recon-ui.md section 2)', () => {
     expect(d).toContain('USER pwuser')
   })
 })
+
+describe('a page broken on head is planned from base (recon-ui.md section 3)', () => {
+  let baseDir = ''
+  let headDir = ''
+  beforeEach(async () => {
+    baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-bh-base-'))
+    headDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-bh-head-'))
+    for (const [d, side] of [[baseDir, 'base'], [headDir, 'head']] as const) {
+      await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+      await fs.writeFile(path.join(d, 'side'), side)
+    }
+  })
+  afterEach(async () => {
+    for (const d of [baseDir, headDir]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  it('fails ui with loaded on base, broke on head, when head 5xxs a page base serves', async () => {
+    let side: 'base' | 'head' = 'head'
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') side = (await fs.readFile(path.join(args[args.length - 1]!, 'side'), 'utf8').catch(() => 'head')) === 'base' ? 'base' : 'head'
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && !args.includes('--detach')) {
+        const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+        return ok({ stdout: JSON.stringify(requests.map((r) => (r.path === '/about' && side === 'head' ? { status: 500, type: 'text/html' } : { status: 200, type: 'text/html' }))) + '\n' })
+      }
+      return ok()
+    }
+    const visits: Array<{ side: string; paths: string[] }> = []
+    const driver: UiDriver = {
+      async visit(_app, plan): Promise<UiSideResult> {
+        visits.push({ side, paths: plan.pages.map((p) => p.path) })
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+      },
+      async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
+    }
+    const g = graph([['site', { framework: 'next' }]])
+    for (const t of ['/', '/about']) g.addNode(`route:site:GET ${t}`, { id: `route:site:GET ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method: 'GET', pathTemplate: t } as unknown as GraphNode)
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir, headDir }))
+    // Head plans only / (its /about 500s); base visits / and /about.
+    expect(visits).toEqual([{ side: 'head', paths: ['/'] }, { side: 'base', paths: ['/', '/about'] }])
+    const ui = evaluated.find((e) => e.condition.name === 'ui')!.condition
+    expect(ui.status).toBe('fail')
+    expect(ui.detail).toContain('route /about')
+    expect(ui.coverage).toMatchObject({ total: 2 })
+  })
+})

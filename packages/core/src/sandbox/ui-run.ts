@@ -21,6 +21,7 @@ import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
 import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
+import { servesPage } from './page-answer.js'
 import { planUiPlatforms } from './ui-platforms.js'
 import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
 
@@ -131,6 +132,10 @@ interface SideRun {
   shotsDir: string | null
   planned: Partial<Record<UiPlatform, number>>
   pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>>
+  /** Head: GET templates that answered 5xx or nothing. */
+  broken?: Array<{ template: string; status: number | null }>
+  /** Base: the head-broken templates base served as a page, visited on base only. */
+  brokeOnHeadOnly?: Array<{ template: string; status: number | null }>
 }
 
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
@@ -158,18 +163,27 @@ export async function uiFlowSteps(ctx: Pick<GateContext, 'baseDir' | 'headDir'>,
   return { ok: true, steps: plan.run.map((s) => s.step).filter((s) => parseFlowStepName(s.name) !== null) }
 }
 
-async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions, flowSteps: QaStep[]): Promise<{ pages: PlannedPage[]; total: number } | null> {
+/** The head graph's GET route templates, called on a booted side: status and content type each. */
+async function routeAnswers(app: BootedApp, ctx: GateContext, options: UiRunOptions): Promise<Array<{ template: string; status: number | null; contentType?: string }> | null> {
   const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET')
   const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
   if (responses === null) return null
-  const routes = calls.map((c, i) => ({ template: c.pathTemplate, status: responses[i]?.status ?? null, contentType: responses[i]?.contentType ?? undefined }))
+  return calls.map((c, i) => ({ template: c.pathTemplate, status: responses[i]?.status ?? null, ...(responses[i]?.contentType ? { contentType: responses[i]!.contentType! } : {}) }))
+}
+
+async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions, flowSteps: QaStep[]): Promise<{ pages: PlannedPage[]; total: number; broken: Array<{ template: string; status: number | null }> } | null> {
+  const routes = await routeAnswers(app, ctx, options)
+  if (routes === null) return null
   const plan = planUiPages({ routes, flowSteps, denyWords: options.denyWords ?? [] })
   const byName = new Map(flowSteps.map((s) => [s.name, s.request.path]))
   const pages = plan.pages.map((page): PlannedPage => ({
     page,
     path: page.kind === 'route' ? fillPathTemplate(page.template) : page.kind === 'flow' ? (byName.get(page.step) ?? '/') : '/',
   }))
-  return { pages, total: plan.total }
+  // Templates that broke on head (5xx or no answer): planned too, if base serves them as a page
+  // (recon-ui.md section 3), so a change can't hide a page from ui by breaking it.
+  const broken = routes.filter((r) => r.status === null || r.status >= 500).map((r) => ({ template: r.template, status: r.status }))
+  return { pages, total: plan.total, broken }
 }
 
 async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
@@ -179,14 +193,29 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
     const planned: Partial<Record<UiPlatform, number>> = {}
-    const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = pagesFrom?.pagesByPlatform ?? {}
+    const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = { ...(pagesFrom?.pagesByPlatform ?? {}) }
+    let broken: SideRun['broken']
+    let brokeOnHeadOnly: SideRun['brokeOnHeadOnly']
     if (!pagesFrom) {
       const web = await pagesFor(app, ctx, options, flowSteps)
       if (web === null) return { side: { detail: 'the app booted, but its pages could not be listed' }, shotsDir, planned, pagesByPlatform }
+      broken = web.broken
       for (const platform of plan.platforms) {
         if (platform === 'electron') continue
         pagesByPlatform[platform] = web.pages
         planned[platform] = web.total
+      }
+    } else if ((pagesFrom.broken ?? []).length > 0) {
+      // Base: which of head's broken templates base serves as a page, from the call this boot makes.
+      const answers = await routeAnswers(app, ctx, options)
+      const htmlOnBase = new Set((answers ?? []).filter((r) => servesPage(r)).map((r) => r.template))
+      brokeOnHeadOnly = pagesFrom.broken!.filter((b) => htmlOnBase.has(b.template))
+      for (const platform of plan.platforms) {
+        if (platform === 'electron') continue
+        pagesByPlatform[platform] = [
+          ...(pagesByPlatform[platform] ?? []),
+          ...brokeOnHeadOnly.map((b) => ({ page: { kind: 'route' as const, template: b.template }, path: fillPathTemplate(b.template) })),
+        ]
       }
     }
     const runs: UiSideResult['runs'] = []
@@ -212,7 +241,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       if (!('runs' in result)) return { side: result, shotsDir, planned, pagesByPlatform }
       runs.push(...result.runs)
     }
-    return { side: { runs }, shotsDir, planned, pagesByPlatform }
+    return { side: { runs }, shotsDir, planned, pagesByPlatform, ...(broken ? { broken } : {}), ...(brokeOnHeadOnly ? { brokeOnHeadOnly } : {}) }
   })
   if (!ran.ok) {
     await fs.rm(shotsDir, { recursive: true, force: true })
@@ -309,6 +338,16 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
       base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+      // Pages base served and head broke: head counts them broke without visiting (recon-ui.md section 3).
+      const only = base.brokeOnHeadOnly ?? []
+      if (only.length > 0 && 'runs' in head.side) {
+        const statusClass = (st: number | null) => (st === null ? null : (`${Math.floor(st / 100)}xx` as '5xx'))
+        for (const run of head.side.runs) {
+          if (run.platform === 'electron') continue
+          for (const b of only) run.pages.push({ page: { kind: 'route', template: b.template }, outcome: 'broke', statusClass: statusClass(b.status), consoleErrors: 0, captured: false })
+        }
+        for (const platform of plan.platforms) if (platform !== 'electron') head.planned[platform] = (head.planned[platform] ?? 0) + only.length
+      }
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
         comparisons = (await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)) ?? undefined
       }
