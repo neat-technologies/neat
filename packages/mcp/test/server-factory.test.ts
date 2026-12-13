@@ -3,6 +3,7 @@
 // the entry point does, that importing it starts nothing, and that two servers in one process each stamp their
 // own binding line, even with their calls in flight together.
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -109,6 +110,29 @@ describe('createNeatMcpServer', () => {
 })
 
 describe('@neat.is/mcp/server', () => {
+  it("exports the error classes its own tools read, so a host's client can answer like createHttpClient", async () => {
+    // Loaded from the built CJS entry, which is what a host imports: the class a host throws must be the one the
+    // bundled tools check with instanceof.
+    const dist = createRequire(import.meta.url)(join(here, '..', 'dist', 'server.cjs')) as typeof import('../src/server.js')
+    const throwing = (err: Error): HttpClient => ({
+      async get<T>(): Promise<T> {
+        throw err
+      },
+    })
+    const noGate = await connect(dist.createNeatMcpServer({ client: throwing(new dist.HttpError(404, 'not found')) }))
+    expect(textOf(await noGate.callTool({ name: 'gate_verdict', arguments: {} }))).toContain('No gate has run for this project yet')
+
+    const elsewhere = await connect(
+      dist.createNeatMcpServer({ client: throwing(new dist.ProjectNotFoundError('other', 'GET /projects/other/gate/verdict')) }),
+    )
+    const r = await elsewhere.callTool({ name: 'gate_verdict', arguments: { project: 'other' } })
+    expect(r.isError).toBe(true)
+    expect(textOf(r)).toContain('does not serve project "other"')
+
+    const slow = await connect(dist.createNeatMcpServer({ client: throwing(new dist.RequestTimeoutError('Timed out after 30000ms')) }))
+    expect(textOf(await slow.callTool({ name: 'gate_verdict', arguments: {} }))).toContain('Timed out after 30000ms')
+  })
+
   it('starts nothing when imported: no target resolution, no stdio server, no output', () => {
     const entry = join(here, '..', 'dist', 'server.cjs')
     const env = { ...process.env }

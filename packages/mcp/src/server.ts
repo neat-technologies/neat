@@ -14,7 +14,7 @@ import { registerResources } from './resources.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 
-export { createHttpClient, type HttpClient } from './client.js'
+export { createHttpClient, HttpError, ProjectNotFoundError, RequestTimeoutError, type HttpClient } from './client.js'
 
 // Server-level orientation the MCP `initialize` handshake hands the connecting
 // agent, so it knows what NEAT's data *is* before it reads a tool result. NEAT
