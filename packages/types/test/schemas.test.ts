@@ -18,6 +18,9 @@ import {
   Provenance,
   EdgeType,
   NodeType,
+  GateConditionSchema,
+  GateUnknownReasonSchema,
+  GATE_UNKNOWN_REASON_SIDE,
 } from '../src/index.js'
 
 describe('runtime constants', () => {
@@ -332,5 +335,22 @@ describe('BlastRadiusResultSchema', () => {
       totalAffected: 2,
     }
     expect(BlastRadiusResultSchema.parse(b)).toEqual(b)
+  })
+})
+
+describe('GateConditionSchema reason and coverage (no-regression-gate.md section 5)', () => {
+  it('takes a reason on an unknown condition only', () => {
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'unknown', detail: 'x', reason: 'quarantined' }).success).toBe(true)
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'fail', detail: 'x', reason: 'quarantined' }).success).toBe(false)
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'unknown', detail: 'x', reason: 'made-up' }).success).toBe(false)
+  })
+
+  it('takes a coverage note on any status', () => {
+    expect(GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage: 'none extracted, not applicable' }).success).toBe(true)
+    expect(GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage: '' }).success).toBe(false)
+  })
+
+  it('gives every reason a side', () => {
+    for (const r of GateUnknownReasonSchema.options) expect(['repo', 'neat']).toContain(GATE_UNKNOWN_REASON_SIDE[r])
   })
 })

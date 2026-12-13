@@ -21,13 +21,55 @@ export type GateConditionName = z.infer<typeof GateConditionNameSchema>
 export const GateStatusSchema = z.enum(['pass', 'fail', 'unknown'])
 export type GateStatus = z.infer<typeof GateStatusSchema>
 
-export const GateConditionSchema = z.object({
-  name: z.string().min(1),
-  status: GateStatusSchema,
-  // One line of human-facing evidence for the status (e.g. "2 new divergences",
-  // "advisories disabled", "4 files, 1 service within ceiling 50/10").
-  detail: z.string(),
-})
+// Why a condition is `unknown`, from a closed set (neat#1932, ruled by Deniz 2026-12-07;
+// `quarantined` from Recon D5, ruled 2026-12-13). The side says whose cause it is, which
+// decides the check run's conclusion: `failure` for the repo's, `action_required` with a
+// re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
+export const GateUnknownReasonSchema = z.enum([
+  // The repo's side.
+  'no-runtime-plan',
+  'no-test-command',
+  'build-failed',
+  'repo-timeout',
+  'quarantined',
+  // NEAT's side.
+  'sandbox-unavailable',
+  'budget',
+  'allowance',
+  'superseded',
+])
+export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
+
+export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo' | 'neat'>> = {
+  'no-runtime-plan': 'repo',
+  'no-test-command': 'repo',
+  'build-failed': 'repo',
+  'repo-timeout': 'repo',
+  quarantined: 'repo',
+  'sandbox-unavailable': 'neat',
+  budget: 'neat',
+  allowance: 'neat',
+  superseded: 'neat',
+}
+
+export const GateConditionSchema = z
+  .object({
+    name: z.string().min(1),
+    status: GateStatusSchema,
+    // One line of human-facing evidence for the status (e.g. "2 new divergences",
+    // "advisories disabled", "4 files, 1 service within ceiling 50/10").
+    detail: z.string(),
+    // Only on an `unknown` condition: why, from the closed set above.
+    reason: GateUnknownReasonSchema.optional(),
+    // What a check that ran could not cover, in one line ("none extracted, not
+    // applicable", "3 of 40 production edges stubbed"). Shown beside the status and never
+    // read by `passed` (no-regression-gate.md section 5).
+    coverage: z.string().min(1).optional(),
+  })
+  .refine((c) => c.reason === undefined || c.status === 'unknown', {
+    message: 'reason is only set on an unknown condition',
+    path: ['reason'],
+  })
 export type GateCondition = z.infer<typeof GateConditionSchema>
 
 export const GateFindingKindSchema = z.enum(['vulnerability', 'divergence', 'observed-break', 'observed-edge'])
