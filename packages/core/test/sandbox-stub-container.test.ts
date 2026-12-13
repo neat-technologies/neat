@@ -96,6 +96,8 @@ describe('the image and its run', () => {
     expect(stubControlArgs('s', 'case', { faults: [] })).toEqual(['exec', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'case', '{"faults":[]}'])
     expect(stubControlArgs('s', 'log')).toEqual(['exec', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'log'])
     expect(caCopyArgs('s', '/tmp/ca.pem')).toEqual(['cp', 's:/stub/certs/ca.pem', '/tmp/ca.pem'])
+    // hash takes its values on stdin: none on the command line.
+    expect(stubControlArgs('s', 'hash', { values: ['secret@x.io'] })).toEqual(['exec', '-i', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'hash'])
   })
 })
 

@@ -62,7 +62,18 @@ export function controlServer(stub: ReturnType<typeof createStub>): http.Server 
 }
 
 /** `ctl <case|reset|log|hash> [json]`: one call to the local control port; prints its answer. */
+async function readStdin(): Promise<string> {
+  let s = ''
+  for await (const chunk of process.stdin) {
+    s += String(chunk)
+    if (s.length > CONTROL_BODY_LIMIT) break
+  }
+  return s
+}
+
 async function ctl(action: string, payload: string | undefined): Promise<number> {
+  // `hash` reads its values from stdin, never argv.
+  if (action === 'hash' && payload === undefined) payload = await readStdin()
   const path = action === 'log' ? '/log' : action === 'case' ? '/case' : action === 'reset' ? '/reset' : action === 'hash' ? '/hash' : null
   if (!path) return 2
   const r = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method: action === 'log' ? 'GET' : 'POST', ...(action === 'case' || action === 'hash' ? { body: payload ?? '{}' } : {}) })

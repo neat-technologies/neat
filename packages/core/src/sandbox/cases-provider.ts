@@ -87,7 +87,11 @@ async function startStub(exec: Exec, network: string, plan: StubPlan, id: string
 }
 
 async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'log' | 'hash', payload?: unknown): Promise<T | null> {
-  const r = await exec('docker', stubControlArgs(stub, action, payload), { timeoutMs: 30_000 })
+  // `hash` carries recipient values, so its payload goes on stdin, never argv.
+  const r = await exec('docker', stubControlArgs(stub, action, action === 'hash' ? undefined : payload), {
+    timeoutMs: 30_000,
+    ...(action === 'hash' ? { input: JSON.stringify(payload ?? {}) } : {}),
+  })
   if (r.code !== 0) return null
   try {
     return JSON.parse(r.stdout.trim().split('\n').pop() ?? '') as T
@@ -96,13 +100,62 @@ async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'log' | 'hash',
   }
 }
 
-/** Run one case against `send`: start it in the stub, send its request, read the log, grade. */
-async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>): Promise<CaseResult> {
-  const started = await ctl(exec, stub, 'case', { ...(kase.faults ? { faults: kase.faults } : {}), ...(kase.effects ? { effects: kase.effects } : {}) })
+/** How long the stub log must stay unchanged before it's read, and the most a case waits (sandbox-qa.md section 9). */
+export const LOG_QUIET_MS = 500
+export const LOG_CAP_MS = 5000
+const LOG_POLL_MS = 100
+
+export interface CaseClock {
+  now: () => number
+  sleep: (ms: number) => Promise<void>
+}
+const realClock: CaseClock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
+
+/**
+ * The stub log once it has gone `LOG_QUIET_MS` without a new row, at most `LOG_CAP_MS` after the
+ * app's answer, so a call the app makes after responding still counts. `settled: false` means rows
+ * were still arriving at the cap.
+ */
+export async function quietLog(read: () => Promise<StubLogRow[] | null>, clock: CaseClock = realClock): Promise<{ rows: StubLogRow[]; settled: boolean } | null> {
+  const start = clock.now()
+  let rows = await read()
+  if (!rows) return null
+  let changedAt = clock.now()
+  while (clock.now() - changedAt < LOG_QUIET_MS) {
+    if (clock.now() - start >= LOG_CAP_MS) return { rows, settled: false }
+    await clock.sleep(LOG_POLL_MS)
+    const next = await read()
+    if (!next) return null
+    if (next.length !== rows.length) {
+      rows = next
+      changedAt = clock.now()
+    }
+  }
+  return { rows, settled: true }
+}
+
+/** A case's faults and effects for the stub: expected recipient values are stripped, since the stub never needs them. */
+export function stubCasePayload(kase: QaCase): unknown {
+  const effects = kase.effects?.map((e) => {
+    if (!e.recipients?.values) return e
+    const { values: _values, ...recipients } = e.recipients
+    return { ...e, recipients }
+  })
+  return { ...(kase.faults ? { faults: kase.faults } : {}), ...(effects ? { effects } : {}) }
+}
+
+/** Run one case against `send`: start it in the stub, send its request, read the log once quiet, grade. */
+export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock): Promise<CaseResult> {
+  const started = await ctl(exec, stub, 'case', stubCasePayload(kase))
   if (!started) return { name: kase.name, status: 'unknown', detail: "the stub couldn't start the case" }
   const response = await send(toRequest(kase))
-  const log = await ctl<{ rows: StubLogRow[] }>(exec, stub, 'log')
+  const log = await quietLog(async () => (await ctl<{ rows: StubLogRow[] }>(exec, stub, 'log'))?.rows ?? null, clock)
   if (!log) return { name: kase.name, status: 'unknown', detail: "the stub log couldn't be read" }
+  if (!log.settled) {
+    return (kase.faults?.length ?? 0) > 0
+      ? { name: kase.name, status: 'unknown', reason: 'fault-unproven', detail: 'side effects still arriving at 5 s, so the faults are not proven' }
+      : { name: kase.name, status: 'unknown', detail: 'side effects still arriving' }
+  }
   const expected = new Map<number, string[]>()
   for (const [i, e] of (kase.effects ?? []).entries()) {
     if (!e.recipients?.values) continue

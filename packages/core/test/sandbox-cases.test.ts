@@ -6,7 +6,8 @@ import type { QaCase } from '@neat.is/types'
 import { makeGraph } from '../src/graph.js'
 import type { GateContext } from '../src/gate-providers.js'
 import { gradeCase } from '../src/sandbox/cases-grade.js'
-import { readCases, sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
+import { quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS } from '../src/sandbox/cases-provider.js'
+import { spawnExec, type Exec } from '../src/sandbox/docker.js'
 import type { StubLogRow } from '../src/sandbox/stub-server.js'
 
 // The `cases` condition (sandbox-qa.md section 9). The grader is pure; the provider's paths
@@ -101,5 +102,61 @@ describe('sandboxCasesProvider without a boot', () => {
     const r = await sandboxCasesProvider({ exec: neverDocker }).run(await checkouts(undefined, { cases: [k] }))
     expect(r).toMatchObject({ status: 'unknown' })
     expect(r.detail).toContain('double')
+  })
+})
+
+describe('reading the stub log once quiet (sandbox-qa.md section 9)', () => {
+  const clock = () => {
+    let t = 0
+    return { now: () => t, sleep: async (ms: number) => void (t += ms) }
+  }
+
+  it('waits for a call the app makes after responding, then reads', async () => {
+    const c = clock()
+    // The email arrives 300 ms after the answer.
+    const r = await quietLog(async () => (c.now() >= 300 ? [row({})] : []), c)
+    expect(r).toMatchObject({ settled: true })
+    expect(r!.rows).toHaveLength(1)
+    expect(c.now()).toBeGreaterThanOrEqual(800)
+  })
+
+  it('gives up at 5 s when rows keep arriving', async () => {
+    const c = clock()
+    const r = await quietLog(async () => Array.from({ length: Math.floor(c.now() / 100) }, () => row({})), c)
+    expect(r).toMatchObject({ settled: false })
+    expect(c.now()).toBeLessThanOrEqual(LOG_CAP_MS + 100)
+  })
+})
+
+describe('recipient values never leave the run on a command line', () => {
+  it('strips expected values from the case payload', () => {
+    const k = base({ effects: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/emails', recipients: { fields: ['to'], values: ['secret@x.io'] } }] })
+    expect(JSON.stringify(stubCasePayload(k))).not.toContain('secret@x.io')
+    expect(stubCasePayload(k)).toMatchObject({ effects: [{ recipients: { fields: ['to'] } }] })
+  })
+
+  it('sends them to the stub on stdin only, and an unsettled case is unknown, not fail', async () => {
+    const calls: Array<{ args: string[]; input?: string }> = []
+    let logs = 0
+    const exec: Exec = async (_cmd, args, opts) => {
+      calls.push({ args, ...(opts.input !== undefined ? { input: opts.input } : {}) })
+      const ok = (stdout: string) => ({ code: 0, timedOut: false, stdout, stderr: '', durationMs: 1 })
+      if (args.includes('log')) return ok(JSON.stringify({ rows: logs++ < 1 ? [] : [row({ path: '/v1/emails', effects: [{ effect: 0, recipients: ['h'] }] })] }))
+      if (args.includes('hash')) return ok(JSON.stringify({ hashes: ['h'] }))
+      return ok('{"ok":true}')
+    }
+    let t = 0
+    const k = base({ effects: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/emails', exactly: 1, recipients: { fields: ['to'], values: ['secret@x.io'] } }] })
+    const r = await runCase(exec, 'stub', k, async () => ({ status: 200, contains: null }), { now: () => t, sleep: async (ms) => void (t += ms) })
+    expect(r.status).toBe('pass')
+    for (const c of calls) expect(c.args.join(' ')).not.toContain('secret@x.io')
+    const hash = calls.find((c) => c.args.includes('hash'))!
+    expect(hash.args).toContain('-i')
+    expect(hash.input).toContain('secret@x.io')
+  })
+
+  it('spawnExec writes input to stdin', async () => {
+    const r = await spawnExec('cat', [], { timeoutMs: 10_000, input: 'on stdin' })
+    expect(r.stdout).toBe('on stdin')
   })
 })
