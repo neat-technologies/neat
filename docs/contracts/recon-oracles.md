@@ -94,7 +94,7 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | a side's sink received no spans although its services were attached | `no-run-spans` (NEAT) |
 | the sink hit its 64 MB cap | `sink-truncated` (NEAT) |
 
-  The last two codes are being added to the set in a small types PR (decided by the orchestrator, 2026-12-13).
+  `no-run-spans` and `sink-truncated` join the set in neat#2028 (decided by the orchestrator, 2026-12-13).
 - **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
 
 | Condition | Passes | Fails | Unknown |
