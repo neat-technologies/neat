@@ -57,7 +57,7 @@ export async function reconcileFrontierSurfaces(
   errorsPath: string,
 ): Promise<void> {
   promoteFrontierEdges(graph)
-  // A Sniper or Recon proposal past its expiry leaves the graph (ADR-309).
+  // A Sniper or Recon proposal past its expiry leaves the graph (ADR-310).
   cullProposals(graph, { now: Date.now() })
   let incidents: ErrorEvent[] = []
   try {

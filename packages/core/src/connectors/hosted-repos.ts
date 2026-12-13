@@ -277,7 +277,7 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     const extracted = await extract(graph, dir, {
       source: label,
       // The clone is the repository's default branch, so a proposal the merged code
-      // now declares graduates (ADR-309).
+      // now declares graduates (ADR-310).
       defaultBranch: true,
       ...(typeof sha === 'string' ? { sourceCommit: { repository: label, sha } } : {}),
     })

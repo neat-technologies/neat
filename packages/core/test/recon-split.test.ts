@@ -21,9 +21,9 @@ import { buildIncidentCard } from '../src/goodybag.js'
 import { mapWorkloadsToSignals } from '../src/connectors/kubernetes/map.js'
 import { classifyFailure, failingCallOf } from '../src/recon-split.js'
 
-// incident-card.md section 7 (Recon D9, ADR-311): who acts on a failure. The e2e cases compose
+// incident-card.md section 7 (Recon D9, ADR-312): who acts on a failure. The e2e cases compose
 // real cards with buildIncidentCard from the #1961 shop's captured @neat.is/otel-node spans and
-// from the k8s connector's fixtures, the inputs ADR-311's evidence used. The step-by-step cases
+// from the k8s connector's fixtures, the inputs ADR-312's evidence used. The step-by-step cases
 // build a card by hand where no capture exists yet (steps 0, 3 and 4 are unverified on real data).
 
 const FIX = path.join(__dirname, 'fixtures')

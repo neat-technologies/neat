@@ -340,7 +340,7 @@ export const DivergenceResultSchema = z.object({
   // and the result is EXTRACTED-only evidence. Absent from an older daemon.
   observedEdges: z.number().int().nonnegative().optional(),
   // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
-  // (ADR-309), listed apart from it. Absent when nothing is staged.
+  // (ADR-310), listed apart from it. Absent when nothing is staged.
   staged: z.array(StagedItemSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),

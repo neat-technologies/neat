@@ -12,7 +12,7 @@ import {
 } from '../format.js'
 import type { GraphNode, StagedItem } from '@neat.is/types'
 
-// Sniper and Recon proposals staged as FRONTIER (ADR-309), listed apart from the settled
+// Sniper and Recon proposals staged as FRONTIER (ADR-310), listed apart from the settled
 // answer above them: never part of it, never counted in it. One renderer for every read that
 // carries a `staged` list (the incident card, blast radius, divergences). Empty when none.
 // A stage can hold hundreds of edges; the header always gives the full count.

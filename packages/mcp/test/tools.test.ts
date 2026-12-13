@@ -2194,7 +2194,7 @@ describe('sessionIncidentLead (ADR-260, ranked by core ADR-264)', () => {
   })
 })
 
-describe('staged proposals are listed apart from the settled answer (ADR-309)', () => {
+describe('staged proposals are listed apart from the settled answer (ADR-310)', () => {
   const staged = [
     { edge: 'CALLS:FRONTIER:file:shop:src/pay.ts->service:ledger', type: 'CALLS', source: 'file:shop:src/pay.ts', target: 'service:ledger', proposer: 'sniper' as const, runId: 'run_1', candidateId: 'cand_1', pr: { repo: 'acme/shop', number: 42 } },
   ]

@@ -51,7 +51,7 @@ export function stageFrontierEdge(
   return true
 }
 
-// ── Sniper and Recon proposals (ADR-309, provenance.md) ──────────────────────
+// ── Sniper and Recon proposals (ADR-310, provenance.md) ──────────────────────
 // A proposal is a FRONTIER edge carrying `proposal`. It enters through
 // stageFrontierEdge, like every FRONTIER edge, and leaves by exactly one exit:
 // graduation to EXTRACTED (graduateProposalsToExtracted), graduation to OBSERVED
@@ -59,7 +59,7 @@ export function stageFrontierEdge(
 // (cullProposals). A hang-sensor FRONTIER edge carries no proposal, and nothing
 // here touches it.
 
-/** How long a proposal stays staged without a decision (ADR-309 decision 2). */
+/** How long a proposal stays staged without a decision (ADR-310 decision 2). */
 export const PROPOSAL_TTL_MS = 14 * 24 * 60 * 60 * 1000
 
 export type ProposalOrigin = Omit<FrontierProposal, 'stagedAt' | 'expiresAt'>
@@ -146,7 +146,7 @@ export interface CandidateOutcome {
 }
 
 /**
- * Whether an outcome refuses the candidate (ADR-309 decision 5). A fail, a policy
+ * Whether an outcome refuses the candidate (ADR-310 decision 5). A fail, a policy
  * block, or an `unknown` with a repo-side reason refuses. A NEAT-side `unknown`
  * (allowance, superseded, worker-lost and the rest) says nothing about the change, and
  * an `unknown` with no reason can't be laid on it either: neither refuses. A proposal

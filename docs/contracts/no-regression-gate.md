@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-309, ADR-310]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-310, ADR-311]
 enforcement: [lint, review]
 ---
 
@@ -46,7 +46,7 @@ The code follows the layer contract ([`substrate.md`](./substrate.md), `layers.j
 The verb writes nothing. Both graphs are scratch, registered under no project, and dropped when the process exits. Extraction runs with producers silenced, because the one line on stdout is the verdict.
 
 - **One JSON object on stdout**, the `NoRegressionGateVerdict` the caller decodes: `{ conditions, findings, passed, coverage?, evidence?, evidenceAbsent? }`. `evidence` is the PR scope's evidence line ([`evidence-line.md`](./evidence-line.md) §3 and §4): the production edges in scope, in the production environment, and `staticOnly`. It's present only when the verdict was built with a live graph and a production environment resolved; otherwise `evidenceAbsent` gives the reason (`no-live-graph` or `environment-required`), and the verdict never reads as static-only. The PR comment prints it and never recounts. Finding fields carry identifiers and loci only, never messages, snippets or source.
-- **`stagedCount`** (optional, ADR-309) is how many FRONTIER edges the PR's candidate has staged in the project graph ([`provenance.md`](./provenance.md)). Only the count: the staged edges, their run and their PR reference never appear in the verdict, which may be posted on a public PR ([`sandbox-qa.md`](./sandbox-qa.md) §2). It never affects `passed`.
+- **`stagedCount`** (optional, ADR-310) is how many FRONTIER edges the PR's candidate has staged in the project graph ([`provenance.md`](./provenance.md)). Only the count: the staged edges, their run and their PR reference never appear in the verdict, which may be posted on a public PR ([`sandbox-qa.md`](./sandbox-qa.md) §2). It never affects `passed`.
 - **`coverage`** says how much of the base and head the verdict covered: whether a file was skipped after crashing a native parser, and whether the time budget ran out ([`cli-surface.md`](./cli-surface.md), the scan guard). It is the coverage note ADR-282 decision 3 left open. Incomplete coverage is a note for every condition but `security`: whenever the time budget ran out, a passing `security` is `unknown` instead, so the gate doesn't pass (ADR-282 amendment, ruled by Deniz 2026-12-01). The hosted `POST /pr-verdict` path, which runs no guard, leaves it absent.
 - **Where a vulnerability finding points** depends on how it is fixed (ruled by Deniz 2026-11-21, #1751). A `bump-to-fixedIn` is fixed in the dependency's manifest: `affectedNode` is the importing service (the graph has no node for a manifest file) and `locus` is the card's `dependency.manifest`. Anything else (`remove-or-replace`, or no fix action) means the calling code changes: `affectedNode` is the first first-party caller, the head of the call path for a `reachable-static` card or the first importer seen running for a `reachable-observed` one, and `locus` is that node's file and symbol. A card with no such caller points at the service with a null `locus`. The finding id does not depend on where it points. The findings ledger uses the same rule ([`finding-triggers.md`](./finding-triggers.md) §2).
 - **No live OBSERVED graph.** A CI run has no connected daemon, so observed breaks are empty here, and the verdict carries `evidenceAbsent: 'no-live-graph'` in place of `evidence`. A runtime break is a Sniper target on the hosted path, never a gate condition (ADR-277).
@@ -85,7 +85,7 @@ The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub ch
 
   The log names the route that merged. Any other verdict, including none, turns auto-merge off and never reaches the merge API, so a later commit that doesn't pass can't merge on an earlier enable. Any other refusal from GitHub merges nothing and is logged. The route needs the repository to allow auto-merge (for route 1) and a token with `pull-requests: write` and `contents: write`.
 - NEAT never merges on a gate that failed or did not run. [`direction.md`](../direction.md) item 5 states the rule. The agent route is the agent's own merge command after the ship-gate hook has cleared it.
-- A merge NEAT starts on its own, not a repo owner's `merge-on-pass`, needs more than a passing gate: it needs merge eligibility (section 6, ADR-310).
+- A merge NEAT starts on its own, not a repo owner's `merge-on-pass`, needs more than a passing gate: it needs merge eligibility (section 6, ADR-311).
 
 ## 5. Condition providers
 
@@ -133,7 +133,7 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 
   On recon-wip, no provider sets either field yet, and the action's comment, the `NEAT gate` check and the `gate_verdict` MCP tool print `detail` only. Each surface shows them in a code PR after this contract.
 
-## 6. Change classes and merge eligibility (ADR-310)
+## 6. Change classes and merge eligibility (ADR-311)
 
 Recon D5, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). This section governs a merge **NEAT starts on its own**: a Sniper fix pull request, or a change Recon passed, merged with no person asking. The `merge-on-pass` input (section 4) is a repo owner's own opt-in for their pull requests, and this section doesn't change it.
 

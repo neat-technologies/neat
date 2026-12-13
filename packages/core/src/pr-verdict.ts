@@ -333,7 +333,7 @@ async function computePrVerdict(
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
-    // How many edges the candidate built from this PR's head has staged (ADR-309). Only the
+    // How many edges the candidate built from this PR's head has staged (ADR-310). Only the
     // count reaches a verdict, which may be posted on a public PR.
     const stagedCount = stagedCountForCommit(ctx.liveGraph, req.headSha)
     const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built

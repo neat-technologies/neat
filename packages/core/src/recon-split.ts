@@ -1,5 +1,5 @@
 // Fix or directive: who acts on a failure a Recon run finds (incident-card.md section 7,
-// Recon D9, ADR-311). Sniper fixes it; the user is handed a directive for what only they can
+// Recon D9, ADR-312). Sniper fixes it; the user is handed a directive for what only they can
 // change; or it is a reason the run is unknown (a booted service that went down, which is the
 // repo's, or NEAT's own sandbox gap). Pure: it reads the card's own fields, the node types of the
 // graph the card was composed on, and inside a Recon run the run's facts. It computes nothing new.

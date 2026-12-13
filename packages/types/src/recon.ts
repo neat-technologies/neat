@@ -87,7 +87,7 @@ export interface ResolvedReconSuite {
   autoMerge: { classes: z.infer<typeof GateChangeClassSchema>[] }
 }
 
-// ── Fix or directive (incident-card.md section 7, Recon D9, ADR-311) ─────────────────
+// ── Fix or directive (incident-card.md section 7, Recon D9, ADR-312) ─────────────────
 
 // The directive schema lives in recon-directive.ts, so a stored gate run (gate.ts) can carry
 // directives without gate.ts importing this file, which imports gate.ts.

@@ -516,7 +516,7 @@ function composeCard(
   }
 
   // Proposals touching the card's subject or a node on its chain, read from the same
-  // graph, listed apart from the chain (ADR-309, incident-card.md §5).
+  // graph, listed apart from the chain (ADR-310, incident-card.md §5).
   const staged = stagedTouching(graph, [affected, ...(rootCause?.chain ?? []).map((h) => h.node)])
   if (staged.length > 0) card.staged = staged
 

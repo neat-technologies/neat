@@ -1912,7 +1912,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  // The proposal routes (rest-api.md, ADR-309, neat#1988): the control plane stages, refuses
+  // The proposal routes (rest-api.md, ADR-310, neat#1988): the control plane stages, refuses
   // and culls Sniper and Recon proposals as FRONTIER edges. They write only through
   // ingest/frontier.ts and only proposal-bearing FRONTIER edges. Idempotent, so a retry after
   // a 503 is safe. A public-read daemon refuses them.

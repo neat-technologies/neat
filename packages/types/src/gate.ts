@@ -20,7 +20,7 @@ import { ReconDirectiveSchema } from './recon-directive.js'
 export const GateConditionNameSchema = z.enum(['blast-radius', 'tests', 'no-new-divergence', 'security'])
 export type GateConditionName = z.infer<typeof GateConditionNameSchema>
 
-// The kinds of change NEAT may merge on its own (no-regression-gate.md section 6, ADR-310). One
+// The kinds of change NEAT may merge on its own (no-regression-gate.md section 6, ADR-311). One
 // class, Deniz's pick on 2026-12-13: a dependency bump the deterministic applier wrote that
 // clears an advisory. A repo opts in by listing it in `.neat/recon.yml` (recon-suite.md).
 export const GateChangeClassSchema = z.enum(['advisory-bump'])
@@ -163,7 +163,7 @@ export const NoRegressionGateVerdictSchema = z.object({
   // coverage is a note and never changes `passed` (ADR-282 decision 3).
   coverage: ScanCoverageSchema.optional(),
   // How many FRONTIER edges the change's proposal has staged in the project graph
-  // (ADR-309). Only the count: a verdict may be posted on a public PR. Never affects `passed`.
+  // (ADR-310). Only the count: a verdict may be posted on a public PR. Never affects `passed`.
   stagedCount: z.number().int().nonnegative().optional(),
   // The PR scope's evidence line (evidence-line.md §3, §4), present only when the verdict was
   // built with a live graph and a production environment resolved. Shown, never read by `passed`.

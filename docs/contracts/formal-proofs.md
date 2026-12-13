@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/formal/**"
   - "packages/core/test/formal-*.test.ts"
   - "scripts/sync-lean-sources.mjs"
-adr: [ADR-281, ADR-277, ADR-297, ADR-298, ADR-310]
+adr: [ADR-281, ADR-277, ADR-297, ADR-298, ADR-311]
 enforcement: [lint, review]
 ---
 
@@ -58,7 +58,7 @@ Proofs are a library (`packages/core/src/formal/`), called inside the features t
 
 - **The gate** registers `proven-policies` and `stated-conditions` as condition providers (section 1, section 6).
 - **The Sniper flow** and **Recon's Sniper usage** are where proofs go next: a fix PR's conditions proven before it merges. Until that lands, the gate is the only caller.
-- **A Sniper fix states its conditions** (Recon D5 decision 4, ADR-310). For a NEAT-started merge to be eligible ([`no-regression-gate.md`](./no-regression-gate.md) section 6), the fix's `.neat/conditions.json` states at least one condition and `stated-conditions` is `pass`, and `proven-policies` is `pass`, proven, and not held heuristically under section 7's grace period. A fix that states nothing is not eligible, whatever else passed. On recon-wip, nothing reads this yet.
+- **A Sniper fix states its conditions** (Recon D5 decision 4, ADR-311). For a NEAT-started merge to be eligible ([`no-regression-gate.md`](./no-regression-gate.md) section 6), the fix's `.neat/conditions.json` states at least one condition and `stated-conditions` is `pass`, and `proven-policies` is `pass`, proven, and not held heuristically under section 7's grace period. A fix that states nothing is not eligible, whatever else passed. On recon-wip, nothing reads this yet.
 
 ## 6. Conditions an agent states (ADR-281 target 4)
 
