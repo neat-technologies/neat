@@ -226,6 +226,32 @@ describe('resolveReconSuite: base governs, head only tightens (section 5)', () =
   })
 })
 
+describe('isDestructiveGet decodes before it judges (recon-flows.md section 5)', () => {
+  it('matches a word hidden by percent-encoding, once or twice', () => {
+    expect(isDestructiveGet('/re%73et')).toBe(true)
+    expect(isDestructiveGet('/log%6Fut')).toBe(true)
+    expect(isDestructiveGet('/re%2573et')).toBe(true)
+    expect(isDestructiveGet('/a%2Fpurge')).toBe(true)
+    expect(isDestructiveGet('/items%2F42', ['archive'])).toBe(false)
+    expect(isDestructiveGet('/x/%61rchive', ['archive'])).toBe(true)
+  })
+
+  it('leaves a clean or harmlessly encoded path alone', () => {
+    expect(isDestructiveGet('/users/:id')).toBe(false)
+    expect(isDestructiveGet('/caf%C3%A9')).toBe(false)
+  })
+
+  it('fails closed on an encoding that will not decode, or keeps changing past the cap', () => {
+    expect(isDestructiveGet('/orders/%E0%A4%A')).toBe(true)
+    expect(isDestructiveGet('/discount/50%')).toBe(true)
+    // An encoded `%` decodes to a bare one the next pass can't read: destructive too.
+    expect(isDestructiveGet('/discount/50%25off')).toBe(true)
+    expect(isDestructiveGet('/discount/50%25')).toBe(true)
+    // Four layers of encoding of `s`: still changing after three passes.
+    expect(isDestructiveGet('/re%25252573et')).toBe(true)
+  })
+})
+
 describe('isDestructiveGet (Recon v0 matchesDeny, ported)', () => {
   it("holds v0's ten words", () => {
     expect(DESTRUCTIVE_GET_WORDS).toEqual(['logout', 'delete', 'remove', 'destroy', 'reset', 'restart', 'shutdown', 'purge', 'revoke', 'unsubscribe'])

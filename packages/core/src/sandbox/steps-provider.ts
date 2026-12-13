@@ -145,10 +145,12 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         if (toRun.length === 0 && plan.denied.length > 0 && plan.skippedFlows.length === 0) {
           // Every step that would run is a destructive GET under base's deny list. Nothing to walk
           // is not a failure (sandbox-qa.md section 5), so it passes and says so.
-          const note = 'every step to run is a destructive GET under the deny list'
+          // `total` counts steps, a flow's every step included, so it reads in the same unit as `covered`.
+          const total = plan.denied.reduce((n, d) => n + d.steps, 0)
+          const note = `${total} step${total === 1 ? '' : 's'} skipped as destructive GETs under the deny list, none left to run`
           return {
             ...result('pass', note, { ...none, outcome: 'all-denied', ...flowsRun }),
-            coverage: { note, covered: 0, total: plan.denied.length },
+            coverage: { note, covered: 0, total },
           }
         }
         if (toRun.length === 0 && plan.skippedFlows.length > 0) {
