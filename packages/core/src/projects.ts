@@ -27,6 +27,8 @@ export interface ProjectPaths {
   // The gate-runs ledger (persistence.md, ADR-282 decision 8): the `neat gate` runs
   // posted to this daemon. Optional so a hand-built ProjectPaths reads as none.
   gateRunsPath?: string
+  // The sequence ledger (recon-flows.md section 2). Optional so a hand-built ProjectPaths reads as none.
+  sessionsPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -42,6 +44,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       findingsPath: path.join(baseDir, 'findings.ndjson'),
       extractionsPath: path.join(baseDir, 'extractions.ndjson'),
       gateRunsPath: path.join(baseDir, 'gate-runs.ndjson'),
+      sessionsPath: path.join(baseDir, 'sessions.ndjson'),
     }
   }
   return {
@@ -53,6 +56,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     findingsPath: path.join(baseDir, `findings.${project}.ndjson`),
     extractionsPath: path.join(baseDir, `extractions.${project}.ndjson`),
     gateRunsPath: path.join(baseDir, `gate-runs.${project}.ndjson`),
+    sessionsPath: path.join(baseDir, `sessions.${project}.ndjson`),
   }
 }
 

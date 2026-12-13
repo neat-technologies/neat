@@ -342,6 +342,8 @@ export interface WatchOptions {
   scanPath: string
   outPath: string
   errorsPath: string
+  // The sequence ledger (recon-flows.md section 2). Absent: nothing recorded.
+  sessionsPath?: string
   staleEventsPath: string
   embeddingsCachePath?: string
   // Project name this watch instance owns. Defaults to `default` for the
@@ -637,6 +639,7 @@ export async function startWatch(
   const onSpan = makeSpanHandler({
     graph,
     errorsPath: opts.errorsPath,
+    ...(opts.sessionsPath ? { sessionsPath: opts.sessionsPath } : {}),
     scanPath: opts.scanPath,
     project: projectName,
     writeErrorEventInline: false,

@@ -1415,6 +1415,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
             {
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
+              ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               // Receiver already wrote the error event synchronously below.
@@ -1448,6 +1449,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
             {
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
+              ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               writeErrorEventInline: false,
