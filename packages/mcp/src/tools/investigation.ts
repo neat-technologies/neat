@@ -244,7 +244,6 @@ async function composeCardResponse(
   if (card.divergence && card.divergence.length > 0) {
     lines.push(`  divergence: ${card.divergence.map((d) => `${d.type} (${d.summary})`).join('; ')}`)
   }
-  lines.push(...stagedLines(card.staged))
   // The faulted workload's deploy context (ADR-240/241): the wrong host, the bad
   // flag, the boot traceback. The card carries it; this renders it.
   for (const l of deployHintLines(card.deployContext)) lines.push(`  ${l}`)
@@ -264,6 +263,8 @@ async function composeCardResponse(
       `  fix-readiness: ${g.G.toFixed(2)}, ${BAND_WORDS[g.band] ?? g.band}${failedText}. Weighted score ${g.C.toFixed(2)} from ${factors}.`,
     )
   }
+  // Staged proposals come last, after everything settled (ADR-309).
+  lines.push(...stagedLines(card.staged))
   // A card from an incident rests on an observed failure. One composed for a
   // node with none claims only what its root-cause chain carries.
   const chainProvenances = [...new Set((card.rootCause?.chain ?? []).map((h) => h.provenance))]

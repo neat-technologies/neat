@@ -2252,6 +2252,45 @@ describe('staged proposals are listed apart from the settled answer (ADR-309)', 
     expect(text).toContain(stagedLine)
   })
 
+  it('the incident card puts them after every settled line, the grade included', async () => {
+    const factor = (value: number | null, weight: number) => ({ value, weight, evidence: ['x'] })
+    const { client } = clientFor({
+      '/graph/incident-card/service:shop': {
+        kind: 'incident', id: 't:s', at: '2026-12-13T00:00:00.000Z', incidentKind: '5xx', service: 'shop',
+        affectedNode: 'service:shop', message: '500', locus: null, rootCause: null, headline: 'SERVICE shop 500', staged,
+        deployContext: { fault: 'crash-loop', waitingReason: 'CrashLoopBackOff', restartCount: 3 },
+        grade: {
+          G: 0, gamma: 0, C: 0.5, band: 'out', priorsVersion: 'p1',
+          gates: { policyNotBlock: { passed: true, evidence: [] }, notSymptomOnly: { passed: true, evidence: [] }, locusResolves: { passed: false, evidence: ['locus'] } },
+          factors: { evidence: factor(null, 3), locus: factor(null, 2), tests: factor(null, 2), reach: factor(null, 1.5), kind: factor(1, 1.5), chain: factor(null, 1), recur: factor(null, 1), div: factor(null, 1) },
+          urgency: { value: null, reason: 'r' },
+        },
+      },
+    })
+    const text = (await getIncidentCard(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text.indexOf('fix-readiness')).toBeLessThan(text.indexOf(stagedHeader))
+    expect(text.indexOf('crash-loop')).toBeLessThan(text.indexOf(stagedHeader))
+  })
+
+  it('lists the first ten and counts the rest, with the full count in the header', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => ({ ...staged[0]!, edge: `e${i}`, target: `service:t${i}` }))
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': { origin: 'service:shop', totalAffected: 0, affectedNodes: [], staged: many },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain('staged, not settled (23)')
+    expect(text).toContain('service:t9 [')
+    expect(text).not.toContain('service:t10 [')
+    expect(text).toContain('and 13 more')
+  })
+
+  it('divergences with no telemetry keep the EXTRACTED-only provenance when only staged edges remain', async () => {
+    const { client } = clientFor({ '/graph/divergences': { totalAffected: 0, divergences: [], observedEdges: 0, staged } })
+    const text = (await getDivergences(client, {})).content[0].text
+    expect(text).toContain('EXTRACTED only (0 OBSERVED edges)')
+    expect(text).toContain(stagedLine)
+  })
+
   it('prints nothing when a read carries no staged list', async () => {
     const { client } = clientFor({
       '/graph/blast-radius/service:shop': {

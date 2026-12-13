@@ -711,8 +711,11 @@ export async function getDivergences(
     const staged = stagedLines(result.staged)
     if (result.totalAffected === 0 && staged.length > 0) {
       return formatToolResponse({
-        summary: 'No divergences found. Proposals are staged against these nodes (below).',
+        summary: noTelemetry
+          ? `No divergences found, but ${NO_TELEMETRY}, so only the declared (EXTRACTED) view was checked. Proposals are staged against these nodes (below).`
+          : 'No divergences found. Proposals are staged against these nodes (below).',
         block: staged.join('\n'),
+        ...(noTelemetry ? { provenance: 'EXTRACTED only (0 OBSERVED edges)' } : {}),
       })
     }
     if (result.totalAffected === 0) {
