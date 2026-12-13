@@ -2,6 +2,7 @@ import { NodeType, type RouteNode } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
@@ -25,6 +26,15 @@ export interface SandboxRoutesOptions {
   installScripts?: boolean
   // Upper-case HTTP methods to call. Defaults to GET and HEAD.
   methods?: readonly string[]
+  // Destructive-GET words added to core's list (a suite's `flows.deny`, recon-suite.md).
+  denyWords?: readonly string[]
+}
+
+/** A route the check left uncalled, and why (sandbox-qa.md section 5, recon-flows.md section 4). */
+export interface SkippedRoute {
+  method: string
+  pathTemplate: string
+  reason: 'destructive-get'
 }
 
 export interface RouteCall extends AppRequest {
@@ -52,6 +62,10 @@ export interface SandboxRoutesEvidence {
   errored: ErroredRoute[]
   // How many routes error on head and on base alike.
   alreadyErroring: number
+  // Routes never called because their template is on the destructive-GET list. Capped like
+  // `errored`; `skippedCount` is the full count.
+  skipped: SkippedRoute[]
+  skippedCount: number
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
@@ -71,27 +85,48 @@ export function fillPathTemplate(template: string): string {
 const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)
 
 /** Whether a graph has any route the check would call. With none, the check does not apply. */
-export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): boolean {
-  return routeCalls(graph, methods).length > 0
+export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = []): boolean {
+  return routeCalls(graph, methods, denyWords).length > 0
 }
 
 /** The calls to make for a graph: one per distinct method and path, for the allowed methods. */
-export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): RouteCall[] {
+export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = []): RouteCall[] {
+  return routePlan(graph, methods, denyWords).calls
+}
+
+/**
+ * The calls to make, and the routes left out because their template is on the
+ * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
+ * is never called, whatever its method.
+ */
+export function routePlan(
+  graph: NeatGraph,
+  methods: readonly string[] = SAFE_METHODS,
+  denyWords: readonly string[] = [],
+): { calls: RouteCall[]; skipped: SkippedRoute[] } {
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
+  const skipped: SkippedRoute[] = []
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
     const route = attrs as RouteNode
     const method = route.method.toUpperCase()
     if (!allowed.has(method)) return
-    const path = fillPathTemplate(route.pathTemplate)
-    const key = `${method} ${path}`
+    const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
     seen.add(key)
+    if (isDestructiveGet(route.pathTemplate, denyWords)) {
+      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get' })
+      return
+    }
+    const path = fillPathTemplate(route.pathTemplate)
+    if (calls.some((c) => c.method === method && c.path === path)) return
     calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate) })
   })
-  return calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
+  return { calls, skipped }
 }
 
 export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateConditionProvider {
@@ -110,12 +145,15 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     async run(ctx) {
       const notes = new Set<string>()
       const out = await (async (): Promise<GateProviderResult> => {
-        const calls = routeCalls(ctx.headGraph, options.methods)
-        const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
+        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
+        const calls = plan.calls
+        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length }
+        const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
         if (calls.length === 0) {
           // Nothing to call is not a failure: a library has no server. The contract has no
           // "not applicable" status yet, so this is a pass that says so in its detail.
-          return result('pass', 'none extracted, not applicable', { ...none, outcome: 'no-routes' })
+          const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
+          return result('pass', why, { ...none, outcome: 'no-routes' })
         }
         const appOptions = { exec, limits, installScripts: options.installScripts }
         const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
@@ -137,7 +175,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             outcome: 'calls-failed',
           })
         }
-        const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs }
+        const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs, ...skips }
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
         if (onHead.length === 0) {

@@ -157,6 +157,35 @@ describe('the sandboxed routes provider', () => {
     expect(all.driven()).toContain('POST /a')
   })
 
+  it('never calls a route on the destructive-GET list, and counts it with the reason', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const routes: Array<[string, string]> = [['GET', '/'], ['GET', '/logout'], ['GET', '/users/:id/delete'], ['GET', '/deleted-items'], ['GET', '/cache/archive']]
+    const r = await sandboxRoutesProvider({ exec: docker.exec, denyWords: ['archive'] }).run(ctx(routes))
+    expect(r.status).toBe('pass')
+    // The driver also sends the boot probe, so read what reached it by route.
+    const driven = new Set(docker.driven())
+    expect(driven).toEqual(new Set(['GET /', 'GET /deleted-items']))
+    const ev = r.evidence as SandboxRoutesEvidence
+    expect(ev.called).toBe(2)
+    expect(ev.skippedCount).toBe(3)
+    expect(ev.skipped).toEqual([
+      { method: 'GET', pathTemplate: '/cache/archive', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/logout', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/users/:id/delete', reason: 'destructive-get' },
+    ])
+  })
+
+  it('with only destructive routes it boots nothing and says why', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/logout'], ['HEAD', '/cache/purge']]))
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe('2 skipped as destructive GETs, none left to call')
+    expect((r.evidence as SandboxRoutesEvidence).skippedCount).toBe(2)
+    expect(docker.calls).toEqual([])
+  })
+
   it('does not apply with no routes: it passes, says so, and boots nothing', async () => {
     await startable()
     const docker = fakeDocker()

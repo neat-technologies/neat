@@ -6,6 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
+import { QaStepSchema } from '@neat.is/types'
 import { gradeStep, sandboxStepsProvider, type SandboxStepsEvidence } from '../src/sandbox/steps-provider.js'
 
 // The sandboxed QA steps (#1777), with Docker stood in for by a scripted `Exec`. The app
@@ -198,6 +199,19 @@ describe('grading a step', () => {
   })
   it('lets a step expect an error status', () => {
     expect(gradeStep({ ...step, expect: { status: 401 } }, { status: 401, contains: null }).status).toBe('pass')
+  })
+  it('passes a status in an expected class, and fails one outside it', () => {
+    const unseeded = { ...step, expect: { class: ['2xx', '3xx', '4xx'] as const } }
+    expect(gradeStep(unseeded as never, { status: 404, contains: null }).status).toBe('pass')
+    expect(gradeStep(unseeded as never, { status: 503, contains: null })).toMatchObject({ status: 'fail', reason: 'answered 503, expected 2xx or 3xx or 4xx' })
+    const seeded = { ...step, expect: { class: ['2xx'] as const } }
+    expect(gradeStep(seeded as never, { status: 201, contains: null }).status).toBe('pass')
+    expect(gradeStep(seeded as never, { status: 404, contains: null }).status).toBe('fail')
+  })
+  it('takes expect.class instead of expect.status, never with it', () => {
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['2xx'] } }).success).toBe(true)
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['2xx'], status: 200 } }).success).toBe(false)
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['6xx'] } }).success).toBe(false)
   })
 })
 

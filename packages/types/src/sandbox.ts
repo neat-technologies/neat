@@ -35,14 +35,20 @@ export const QaRequestSchema = z
   })
   .strict()
 
-// When neat#2021's `expect.class` lands in the step shape, it lands here, and cases get it too.
+/** A status class a step can expect (recon-flows.md section 4). */
+export const StatusClassSchema = z.enum(['2xx', '3xx', '4xx', '5xx'])
+export type StatusClass = z.infer<typeof StatusClassSchema>
+
 export const QaExpectSchema = z
   .object({
-    // One status or a list of them. Without it, any status below 400 passes.
+    // One status or a list of them. Without it (and without `class`), any status below 400 passes.
     status: z.union([HttpStatus, z.array(HttpStatus).min(1)]).optional(),
+    // The status classes that pass (recon-flows.md section 4). Used instead of `status`, never with it.
+    class: z.array(StatusClassSchema).min(1).optional(),
     bodyContains: z.string().min(1).max(1000).optional(),
   })
   .strict()
+  .refine((e) => e.status === undefined || e.class === undefined, { message: 'expect.class is used instead of expect.status, never with it', path: ['class'] })
 
 // A GET or HEAD carries no body, and a body is limited to BODY_LIMIT characters.
 function checkRequestBody(request: z.infer<typeof QaRequestSchema>, ctx: z.RefinementCtx): void {
