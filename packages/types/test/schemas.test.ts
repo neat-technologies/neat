@@ -366,5 +366,6 @@ describe('GateConditionSchema reason and coverage (no-regression-gate.md section
     expect(GATE_UNKNOWN_REASON_SIDE['sink-truncated']).toBe('neat')
     expect(GATE_UNKNOWN_REASON_SIDE['fault-unproven']).toBe('neat')
     expect(GATE_UNKNOWN_REASON_SIDE['stub-missed-host']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['stub-unread-body']).toBe('neat')
   })
 })
