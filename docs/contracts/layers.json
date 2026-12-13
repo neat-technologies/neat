@@ -39,7 +39,7 @@
           "login-cli.ts", "login-connect.ts", "login-sso.ts", "project-cli.ts", "project-clone.ts",
           "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts",
           "welcome.ts", "style.ts", "connector-health.ts", "daemon-probe.ts", "version-skew.ts",
-          "debug-cli.ts", "debug-recorder.ts"
+          "debug-cli.ts", "debug-recorder.ts", "cp-creds.ts", "recon-subject.ts", "recon-run.ts", "recon-local.ts"
         ],
         "entry": [
           "cli.ts", "daemon.ts", "daemon-machine-plane.ts", "daemon-project-plane.ts", "neatd.ts", "watch.ts",

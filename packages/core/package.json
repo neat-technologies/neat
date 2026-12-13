@@ -47,6 +47,11 @@
       "import": "./dist/project-resolve.js",
       "require": "./dist/project-resolve.cjs"
     },
+    "./recon-run": {
+      "types": "./dist/recon-run.d.ts",
+      "import": "./dist/recon-run.js",
+      "require": "./dist/recon-run.cjs"
+    },
     "./security": {
       "types": "./dist/security.d.ts",
       "import": "./dist/security.js",
