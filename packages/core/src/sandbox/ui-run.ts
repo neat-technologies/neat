@@ -141,7 +141,9 @@ export interface UiCompareEntry {
   platform: UiPlatform
   engine: UiEngine
   page: UiPage
-  file: string
+  /** Each side's screenshot of the page. The sides can plan pages in different orders (base puts broke-on-head pages first), so they're named per side. */
+  baseFile: string
+  headFile: string
 }
 
 /** Drives a booted app's pages, and compares two sides' screenshots. */
@@ -356,15 +358,23 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   return ran.value
 }
 
-/** The compare entries: every page both sides captured, by platform, engine and index. */
+/**
+ * The compare entries: every page head captured, matched to base's screenshot of the same page by
+ * platform, engine and page, never by position, since base plans broke-on-head pages first
+ * (recon-ui.md section 3). A page base didn't capture gets a file that isn't there: a null ratio.
+ */
 export function compareEntries(head: UiSideResult, base: UiSideResult): UiCompareEntry[] {
-  const captured = new Set<string>()
-  for (const run of base.runs) for (const p of run.pages) if (p.captured) captured.add(`${run.platform} ${run.engine} ${pageKey(p.page)}`)
+  const baseShot = new Map<string, string>()
+  for (const run of base.runs) {
+    run.pages.forEach((p, i) => {
+      if (p.captured) baseShot.set(`${run.platform} ${run.engine} ${pageKey(p.page)}`, shotName(run.platform, run.engine, i))
+    })
+  }
   const entries: UiCompareEntry[] = []
   for (const run of head.runs) {
     run.pages.forEach((p, i) => {
       const key = `${run.platform} ${run.engine} ${pageKey(p.page)}`
-      if (p.captured) entries.push({ platform: run.platform, engine: run.engine, page: p.page, file: captured.has(key) ? shotName(run.platform, run.engine, i) : `missing-${i}` })
+      if (p.captured) entries.push({ platform: run.platform, engine: run.engine, page: p.page, baseFile: baseShot.get(key) ?? `missing-${i}`, headFile: shotName(run.platform, run.engine, i) })
     })
   }
   return entries

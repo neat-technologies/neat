@@ -5,6 +5,7 @@ import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
 import { NodeType, type GraphEdge, type GraphNode, type UiSideResult } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
+import { pageKey } from '../src/sandbox/ui-verdict.js'
 import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import type { BootedApp } from '../src/sandbox/app.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
@@ -21,6 +22,7 @@ import {
   privateShotsDir,
   removeShotsDir,
   walkRedirect,
+  compareEntries,
   uiDriverDockerfile,
   uiDriverCacheTag,
   sweepSandboxCache,
@@ -480,5 +482,23 @@ describe('screenshot directories copied into the driver', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('compare entries match pages, not positions (recon-ui.md section 3)', () => {
+  const loaded = (template: string) => ({ page: { kind: 'route' as const, template }, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })
+  it("pairs head's page with base's screenshot of the same page when base put a broke-on-head page first", () => {
+    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/'), loaded('/products')] }] }
+    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/about'), loaded('/'), loaded('/products')] }] }
+    expect(compareEntries(head, base).map((e) => [pageKey(e.page), e.baseFile, e.headFile])).toEqual([
+      ['route /', 'web-chromium-001.png', 'web-chromium-000.png'],
+      ['route /products', 'web-chromium-002.png', 'web-chromium-001.png'],
+    ])
+  })
+
+  it("gives a page base didn't capture a missing file, so its ratio is null", () => {
+    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/new')] }] }
+    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/')] }] }
+    expect(compareEntries(head, base)[0]!.baseFile).toMatch(/^missing-/)
   })
 })

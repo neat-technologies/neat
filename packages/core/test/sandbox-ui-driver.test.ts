@@ -130,10 +130,17 @@ describe('compareAll and the comparator ratio', () => {
   const plan = {
     baseDir: '/b', headDir: '/h', threshold: 0.2,
     entries: [
-      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/' }, file: 'web-chromium-000.png' },
-      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/x' }, file: 'web-chromium-001.png' },
+      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/' }, baseFile: 'web-chromium-000.png', headFile: 'web-chromium-000.png' },
+      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/x' }, baseFile: 'web-chromium-001.png', headFile: 'web-chromium-001.png' },
     ],
   }
+
+  it("reads each side's own file", async () => {
+    const read = async (f: string) => Buffer.from(f)
+    const seen: string[] = []
+    await driver.compareAll({ ...plan, entries: [{ ...plan.entries[0], baseFile: 'web-chromium-002.png' }] }, async (f: string) => { seen.push(f); return read(f) }, () => 0)
+    expect(seen.sort()).toEqual(['/b/web-chromium-002.png', '/h/web-chromium-000.png'])
+  })
 
   it('gives each entry a ratio, and null when a side has no screenshot', async () => {
     const files = new Set(['/b/web-chromium-000.png', '/h/web-chromium-000.png', '/h/web-chromium-001.png'])

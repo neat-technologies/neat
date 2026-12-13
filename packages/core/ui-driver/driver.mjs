@@ -16,7 +16,7 @@
 //     pages: [{ page: UiPage, path }], loadTimeoutMs, idleTimeoutMs,
 //     electron?: { args: string[] } }
 // Plan, compare mode:
-//   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, file }] }
+//   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, baseFile, headFile }] }
 
 import { fileURLToPath } from 'node:url'
 
@@ -160,7 +160,7 @@ export async function compareAll(plan, readFile, compare) {
   for (const e of plan.entries) {
     let ratio = null
     try {
-      const [a, b] = await Promise.all([readFile(`${plan.baseDir}/${e.file}`), readFile(`${plan.headDir}/${e.file}`)])
+      const [a, b] = await Promise.all([readFile(`${plan.baseDir}/${e.baseFile}`), readFile(`${plan.headDir}/${e.headFile}`)])
       ratio = compare(a, b, plan.threshold)
     } catch {
       ratio = null
