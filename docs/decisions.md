@@ -7736,6 +7736,60 @@ On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started
 
 - An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
 
+## ADR-310: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D5, every recommended option, with the auto-merge set his own pick: "auto-merge on a green Recon is limited to a dependency bump the deterministic applier wrote that clears an advisory. It is a closed set in core that `recon.yml` can only narrow" (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1986.
+
+### Contracts
+
+- `no-regression-gate.md` section 6 (new): change classes and merge eligibility.
+- `sandbox-qa.md` section 5 (Flakes) and section 1 (the image kept for the re-run).
+- `policy-actions.md` (block scope: merge eligibility is the third gating point).
+- `formal-proofs.md` section 5 (a Sniper fix states its conditions).
+
+### Context
+
+Recon blocks a change until it passes, and Sniper writes fixes. Neither could merge on its own: Sniper's output is an artifact, a draft or a ready pull request (neat-infra `sniper-execution.md` rule 8), and the action's `merge-on-pass` is a repo owner's opt-in for their own pull requests. `policy-actions.md` allows a new block point only with an ADR. Nothing in either repo knew what kind of change a pull request is, or what to do with a check that fails and then passes.
+
+### Decision
+
+1. **A merge NEAT starts on its own is gated by merge eligibility.** That covers a Sniper fix, or a change Recon passed, merged with no person asking. It is eligible only when all of these hold:
+   - the gate passed;
+   - Recon passed for the same subject;
+   - every policy is proven, and not held heuristically;
+   - for a Sniper fix, at least one stated condition is proven;
+   - its change class is in core's set and in the repo's `recon.yml`.
+
+   One function (`mergeEligibility`) decides it, for the action and the control plane alike. A repo owner's `merge-on-pass` is not changed.
+2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. A repo turns a class on by listing it in `recon.yml`, a reviewed change, and can list only classes in core's set. Auto-merge is off until it does (Deniz, 2026-12-13, ruled on #2023, recorded on neat#1989).
+3. **A failing required check is re-run once,** against the same subject and image. Failing twice is `fail`. Failing and then passing is `unknown` with reason `quarantined`. It blocks, it is recorded and shown, and an owner can move it to `warn` in a reviewed `recon.yml` change, for any check but `tests`.
+
+### Evidence
+
+Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (axios `^1.7.0`), with a hand-written advisory card for axios fixed in 1.7.4 and the lockfile regeneration stubbed, because the class never compares lockfile bytes.
+
+- **The applier's manifest edit is reproducible.** Two runs of `applyFixAction` wrote byte-equal manifests (`^1.7.0` to `^1.7.4`), so "byte-equal to the applier's edit" is a test a gate can run.
+- **The predicate holds on six cases.** It accepted the applier's own edit and rejected five other changes:
+  - a bump past the fixed version (`^1.8.0`);
+  - the fixed bump plus an unrelated dependency bump;
+  - the fixed bump plus a code change;
+  - a changed range operator (`~1.7.4`);
+  - the same edit, reformatted.
+- **Already covered elsewhere.** `security-apply.test.ts` covers the applier's edits (direct, operator kept, transitive override) and its re-verification by `scan_diff`.
+
+**Pending, not claimed.**
+
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. The run is held: the laptop's swap is nearly full, so it waits on neat-infra#499 giving the hosted runner Docker. It would show how often one re-run hides a real failure.
+- **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
+
+### Consequences
+
+- Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
+- A flaky check stays visible, and it never turns a run green by passing on a second try.
+- Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
+
 ## ADR-311: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
 
 ### Status
