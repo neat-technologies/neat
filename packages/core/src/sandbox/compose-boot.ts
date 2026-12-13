@@ -23,6 +23,8 @@ export interface BootedService {
   name: string
   container: string
   state: ServiceState
+  /** The port readiness probed: its `expose`, else its image's first `ExposedPorts`. */
+  port?: number
 }
 
 export interface ComposeBootOptions {
@@ -228,9 +230,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     containers.push(container)
     const started = await exec('docker', args, { timeoutMs: 60_000 })
     let state: ServiceState
+    const port = s.expose[0] ?? ports[0]
     if (started.code !== 0) state = 'service-exited'
     else {
-      const port = s.expose[0] ?? ports[0]
       if (port === undefined) {
         await sleep(o.portlessSettleMs ?? PORTLESS_SETTLE_MS)
         const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', container], { timeoutMs: 10_000 })
@@ -251,7 +253,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     states.set(s.name, state)
-    out.push({ name: s.name, container, state })
+    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}) })
   }
   return { network, services: out, notes, teardown }
 }
