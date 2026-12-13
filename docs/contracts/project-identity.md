@@ -46,7 +46,7 @@ Sibling contracts: [`project-registry.md`](./project-registry.md) (the machine i
 
 ## 2a. The `.neat/` directory is open-ended
 
-`.neat/` holds a project's NEAT files. The ones this contract defines are `project.json` (committed), `binding.json` (gitignored) and, per [`connector-config.md`](./connector-config.md), `connectors.json`. The set is **not closed**: other per-project files may sit beside them, committed or not, under their own contracts, and a reader ignores files it doesn't know. `recon.yml` is reserved for NEAT Recon's committed gate policy (proposed, R-R.4). A new file's commit status is decided by its own contract and, when gitignored, added to `.neat/.gitignore`.
+`.neat/` holds a project's NEAT files. The ones this contract defines are `project.json` (committed), `binding.json` (gitignored) and, per [`connector-config.md`](./connector-config.md), `connectors.json`. The set is **not closed**: other per-project files may sit beside them, committed or not, under their own contracts, and a reader ignores files it doesn't know. `recon.yml` is NEAT Recon's committed suite policy, committed, under [`recon-suite.md`](./recon-suite.md). A new file's commit status is decided by its own contract and, when gitignored, added to `.neat/.gitignore`.
 
 ## 3. Resolution — one algorithm for every surface
 
