@@ -251,19 +251,38 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - **A daemon restart** forgets the run in flight; its record still lands in the ledger when the process finishes.
   - It answers `202` with the run as a `ReconRunView` (`where: 'local'`, `status: 'running'`).
 - **A `GET` to `/recon/runs/current`** answers the run in flight, else the newest stored gate run, as a `ReconRunView`, with the verdict computed as neat-infra recon-runs.md rule 7 computes it. `404` when neither exists.
+- **A `GET` to `/recon/verdict`**, with `owner`, `name`, `commit`, `digest` and `scope` in the query, answers this subject's verdict, the local twin of the control plane's verdict read (neat-infra `recon-api.md`):
+  - it answers `{ verdict, blocks, runId?, scope?, completedAt? }`, where `verdict` is `passed`, `failed`, `unknown`, `in-flight` or `none`, and `blocks` is false only for `passed`;
+  - the lookup is exact on repository, commit, digest and scope, against the run in flight and the stored runs whose `subject` carries them. The newest finished run on that subject decides. A `full` run answers a `blast-radius` question, and never the reverse (recon-runs.md rules 2, 3 and 5);
+  - a run on any other subject is never the answer;
+  - `400` on a short SHA, a malformed digest or an unknown scope.
 - **`GateRunRecord` gains three optional fields:**
   - `reconRunId`, the id the daemon handed in (`^[0-9a-f]{16}$`), absent on a run nobody started through the route;
-  - `subject: { commit, subjectDigest }`, of the checkout the gate ran on;
+  - `subject: { owner, name, commit, subjectDigest, scope }`, of the checkout the gate ran on, as the subject read gives it, with the run's scope;
   - `directives: ReconDirective[]` (incident-card.md §7, D9).
 
   A record without them reads as before.
 - **A `GET` to `/recon/subject`** answers `{ owner, name, commit, clean, pushed, subjectDigest }` for the checkout:
   - `owner` and `name` come from the `origin` remote, and are `null` when it isn't a GitHub repository;
-  - `commit` is `HEAD`'s full SHA;
-  - `clean` says no file differs from `HEAD`;
+  - `commit` is `HEAD`'s full SHA, in lowercase hex;
+  - `clean` is true exactly when the file set below is empty;
   - `pushed` says a remote branch contains `HEAD`.
 
-  **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set: sha256 over the lines `<path>\0<sha256 of the file's bytes, or "deleted">\n`, sorted by path, one for each tracked file that differs from `HEAD` and each untracked file git doesn't ignore. A clean tree's digest is sha256 of the empty string. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't a git checkout.
+  **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set, in one byte encoding, so every implementation gives the same digest for the same tree. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't inside a git checkout.
+  - **The set.** It is taken over the whole repository the scan path sits in, not the scan path alone. A path is in it when one of these holds:
+    - its working-tree bytes differ from `HEAD`'s blob;
+    - it's tracked in `HEAD` and gone from the working tree;
+    - it's untracked and git doesn't ignore it.
+
+    So a mode-only change (chmod) or an edit staged and then reverted is not in the set, and `clean` agrees with the digest.
+  - **A path** is spelled as git spells it under `-z` (`git status -z`, `git ls-files -z`): relative to the repository root, `/`-separated, with no `./` and no C-quoting, whatever `core.quotepath` says.
+  - **Each path's hash** is lowercase hex sha256:
+    - of the file's bytes, for a regular file;
+    - of the link's target string as git stores it, for a symbolic link, never the file it points to;
+    - of the checked-out commit's 40-character lowercase SHA as text, for a submodule;
+    - or the literal `deleted`, for a path gone from the working tree.
+  - **The digest** is lowercase hex sha256 over the lines `<path>\0<hash>\n`, one per path, sorted bytewise over the path's UTF-8 bytes (not by UTF-16 code units). An empty set gives sha256 of the empty string (`e3b0c442...b855`), which the control plane reads as a clean commit.
+  - **Untracked files are machine-local.** Which untracked files count depends on the repository's `.gitignore`, `.git/info/exclude` and the user's global `core.excludesFile`, so a dirty tree's digest belongs to the machine that computed it. A hosted run always checks out a clean commit, whose digest is the empty set's, so a local dirty-tree pass never answers for the hosted check.
 - **A `GET` to `/recon/suite`** answers `{ present, suite?, malformed?, reconFileHash }` for the checkout's `.neat/recon.yml`:
   - `suite` is the file's keys, parsed (recon-suite.md §3);
   - `malformed` is the reason when the file is malformed, naming the file and key path, never a value;
