@@ -264,6 +264,22 @@ describe('recon_suite_propose', () => {
     await fs.writeFile(path.join(repo, '.neat', 'qa.json'), QA)
     const stuck = await reconSuitePropose(clientFor(routes(proposal('', 1))).client, { apply: true, dir: repo }, failingFs(true))
     expect(text(stuck)).toMatch(/could not put .*qa\.json back: qa\.json now has the 4 new step\(s\) and recon\.yml is unchanged/)
+    expect(text(stuck)).toContain('git checkout -- .neat/qa.json')
+    // The restore's temporary file is removed too.
+    expect((await fs.readdir(path.join(repo, '.neat'))).sort()).toEqual(['qa.json'])
+  })
+
+  it('says to delete a new qa.json it could not remove', async () => {
+    const fsys = failingFs(false)
+    const stuckNew = await reconSuitePropose(clientFor(routes(proposal('', 0))).client, { apply: true, dir: repo }, {
+      ...fsys,
+      unlink: async (p: string) => {
+        if (p.endsWith('qa.json')) throw new Error('EBUSY')
+        await fs.unlink(p)
+      },
+    })
+    expect(text(stuckNew)).toMatch(/did not exist before, so delete \.neat\/qa\.json/)
+    expect(text(stuckNew)).not.toContain('git checkout')
   })
 
   it('returns the contents over HTTP or without dir, and writes nothing', async () => {

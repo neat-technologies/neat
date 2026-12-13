@@ -104,10 +104,13 @@ export const ReconVerdictAnswerSchema = z
   .strict()
 export type ReconVerdictAnswer = z.infer<typeof ReconVerdictAnswerSchema>
 
-/** The query of GET /recon/verdict: exact on repository, commit, digest and scope. */
+/**
+ * The query of GET /recon/verdict: exact on repository, commit, digest and scope. `owner` and
+ * `name` are left out for a checkout without a GitHub origin, and then match a run that has none.
+ */
 export const ReconVerdictQuerySchema = ReconSubjectKeySchema.extend({
-  owner: z.string().min(1),
-  name: z.string().min(1),
+  owner: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
 })
 export type ReconVerdictQuery = z.infer<typeof ReconVerdictQuerySchema>
 

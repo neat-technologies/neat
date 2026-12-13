@@ -391,17 +391,22 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
     await deps.unlink(tmpRecon).catch(() => {})
     // qa.json is already replaced: put back exactly what was read (or remove it, if it was absent).
     const why = (err as Error).message
+    const tmpRestore = path.join(neatDir, `.qa.json.restore.${suffix}`)
     try {
       if (qaOriginal === null) {
         await deps.unlink(qaPath)
       } else {
-        const tmpRestore = path.join(neatDir, `.qa.json.restore.${suffix}`)
         await deps.writeFile(tmpRestore, qaOriginal)
         await deps.rename(tmpRestore, qaPath)
       }
     } catch {
+      await deps.unlink(tmpRestore).catch(() => {})
+      const fix =
+        qaOriginal === null
+          ? 'qa.json did not exist before, so delete .neat/qa.json'
+          : 'restore it with `git checkout -- .neat/qa.json`, or from your own copy if it was not committed'
       return formatErrorResponse(
-        `Could not write ${reconPath} (${why}), and could not put ${qaPath} back: qa.json now has the ${picked.steps.length} new step(s) and recon.yml is unchanged, so the QA file is malformed until they agree. Restore it with \`git checkout -- .neat/qa.json\`, or add the refs to flows.add by hand.`,
+        `Could not write ${reconPath} (${why}), and could not put ${qaPath} back: qa.json now has the ${picked.steps.length} new step(s) and recon.yml is unchanged, so the QA file is malformed until they agree. To undo it, ${fix}; or add the refs to flows.add by hand.`,
       )
     }
     return formatErrorResponse(`Could not write ${reconPath} (${why}). ${qaPath} was put back as it was, so nothing was changed.`)
