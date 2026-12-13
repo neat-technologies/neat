@@ -100,9 +100,34 @@ export function templateMatchesPath(template: string, requestPath: string): bool
   return templateSegmentsMatch(template, requestPath.split('/').filter((x) => x.length > 0))
 }
 
+function templateSegments(template: string): string[] {
+  return template.split('?')[0]!.split('/').filter((x) => x.length > 0)
+}
+
+// Whether two templates could match one concrete path: the same number of segments, and each
+// pair equal without case or a parameter on either side. The sibling of templateMatchesPath for
+// comparing two declarations: overlapping case faults (sandbox-qa.md §9) and tied stub fixtures
+// (§8) are both found with it, and the stub answers with templateMatchesPath, so the two never
+// disagree about what `/V1/send` and `/v1/send` are.
+export function templatesOverlap(a: string, b: string): boolean {
+  const x = templateSegments(a)
+  const y = templateSegments(b)
+  if (x.length !== y.length) return false
+  for (let i = 0; i < x.length; i++) {
+    if (isTemplateParam(x[i]!) || isTemplateParam(y[i]!)) continue
+    if (x[i]!.toLowerCase() !== y[i]!.toLowerCase()) return false
+  }
+  return true
+}
+
+// How many segments of a template are literal (not parameters): the stub's specificity rule.
+export function templateLiteralCount(template: string): number {
+  return templateSegments(template).filter((seg) => !isTemplateParam(seg)).length
+}
+
 // A param segment matches exactly one path segment, a literal matches itself (case-insensitive).
 function templateSegmentsMatch(template: string, segs: readonly string[]): boolean {
-  const tpl = template.split('?')[0]!.split('/').filter((x) => x.length > 0)
+  const tpl = templateSegments(template)
   if (tpl.length !== segs.length) return false
   for (let i = 0; i < tpl.length; i++) {
     if (isTemplateParam(tpl[i]!)) continue

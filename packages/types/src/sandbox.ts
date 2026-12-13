@@ -14,7 +14,7 @@ export const STEPS_LIMIT = 100
 
 // A hostname as a network alias carries it: labels of letters, digits and hyphens, no scheme,
 // port or path.
-const StubHost = z
+export const StubHostSchema = z
   .string()
   .max(253)
   .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/)
@@ -90,7 +90,7 @@ const MethodSchema = z.string().regex(/^[A-Za-z]+$/)
 
 export const CaseFaultSchema = z
   .object({
-    host: StubHost,
+    host: StubHostSchema,
     // Optional narrowing: without them, every request to the host gets the fault.
     method: MethodSchema.optional(),
     path: StubPathSchema.optional(),
@@ -100,7 +100,7 @@ export const CaseFaultSchema = z
 
 export const CaseEffectSchema = z
   .object({
-    host: StubHost,
+    host: StubHostSchema,
     method: MethodSchema,
     path: StubPathSchema,
     exactly: z.number().int().min(0).optional(),
@@ -210,7 +210,7 @@ export const STUB_FIXTURES_LIMIT = 200
 
 export const StubFixtureSchema = z
   .object({
-    host: StubHost,
+    host: StubHostSchema,
     method: z.string().regex(/^[A-Za-z]+$/),
     // A path template, `{name}` for a segment: `/v1/items/{id}`. No query string.
     path: z
