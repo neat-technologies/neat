@@ -121,6 +121,18 @@ describe('GET /recon/flows/proposal', () => {
     } finally {
       await q.app.close()
     }
+    // A qa.json that parses but breaks its schema names the key path, never the value.
+    await fs.writeFile(path.join(shop, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'ok', request: { path: 'private-token-xyz' } }] }))
+    resetSessionLedgerState()
+    const shape = await daemon()
+    try {
+      const res = await shape.get()
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error).toMatch(/^\.neat\/qa\.json: steps\.0\.request\.path: /)
+      expect(res.body).not.toContain('private-token-xyz')
+    } finally {
+      await shape.app.close()
+    }
   })
 
   it('answers 409 with the environments when evidence spans several and none is production', async () => {

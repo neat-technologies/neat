@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
-import type { ZodIssue } from 'zod'
 import {
   ReconSuiteSchema,
   type ReconSuite,
@@ -16,6 +15,7 @@ import {
 } from '@neat.is/types'
 import { canonicalJson } from '../spec-diff.js'
 import { gitRootOf } from '../formal/gate-providers.js'
+import { schemaReason } from './repo-json.js'
 
 export const RECON_SUITE_PATH = path.join('.neat', 'recon.yml')
 const LABEL = '.neat/recon.yml'
@@ -25,13 +25,6 @@ export type ReconSuiteRead =
   | { ok: true; suite: ReconSuite; present: boolean; text?: string }
   | { ok: false; reason: string }
 
-// A reason names the file, the key path and the kind of problem, never the value. The schema
-// library's own messages are not used, because some quote the value they rejected.
-function reasonOf(issue: ZodIssue): string {
-  const where = issue.path.length > 0 ? issue.path.join('.') : '(top level)'
-  const what = issue.code === 'custom' ? issue.message : issue.code
-  return `${LABEL}: ${where}: ${what}`
-}
 
 /** Parse the file's text. Any parser error or warning, including an explicit tag, is malformed. */
 export function parseReconSuite(text: string): ReconSuiteRead {
@@ -44,7 +37,7 @@ export function parseReconSuite(text: string): ReconSuiteRead {
     return { ok: false, reason: `${LABEL}: not valid YAML` }
   }
   const result = ReconSuiteSchema.safeParse(raw ?? {})
-  if (!result.success) return { ok: false, reason: reasonOf(result.error.issues[0]!) }
+  if (!result.success) return { ok: false, reason: schemaReason(LABEL, result.error.issues[0]!) }
   return { ok: true, suite: result.data, present: true }
 }
 
