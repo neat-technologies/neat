@@ -419,6 +419,11 @@ const MAX_OBSERVED_EDGE_FINDINGS = 50
 // config mismatch, a compat violation, a host mismatch, ...) are real regressions.
 const UNCOUNTED_DIVERGENCE_TYPES: ReadonlySet<string> = new Set(['missing-observed', 'missing-extracted'])
 
+/** Whether a divergence counts for "no new divergence". Recon's `recon-divergences` reads the same rule (recon-oracles.md §3). */
+export function isCountedDivergence(d: Divergence): boolean {
+  return !UNCOUNTED_DIVERGENCE_TYPES.has(d.type)
+}
+
 function sha256Hex(canonical: string): string {
   return createHash('sha256').update(canonical).digest('hex')
 }
@@ -595,12 +600,14 @@ function observedEdgeFinding(e: ObservedEdgeEvidence): GateFinding {
   }
 }
 
-function observedBreakFinding(b: { id: string }): GateFinding {
+// A broken node as a Sniper work order. The locus is null unless the caller knows one (a
+// Recon failure's card, incident-card.md section 7); it never changes the finding's id.
+export function observedBreakFinding(b: { id: string }, locus: GateFindingLocus | null = null): GateFinding {
   return {
     findingId: sha256Hex(`observed-break\u0000${b.id}`),
     kind: 'observed-break',
     affectedNode: b.id,
-    locus: null,
+    locus,
     provenance: Provenance.OBSERVED,
   }
 }
@@ -636,7 +643,7 @@ export interface GateVerdictInput {
  */
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
-  const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
+  const counted = input.introducedDivergences.filter(isCountedDivergence)
   // A card whose every call site fails the fix's option precondition (security-card.md
   // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
   // (§2e), is shown, never a gate fail.
@@ -715,7 +722,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
-    ...input.observedBreaks.map(observedBreakFinding),
+    ...input.observedBreaks.map((b) => observedBreakFinding(b)),
     ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
   return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
@@ -776,14 +783,12 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   await extract(baseGraph, input.baseDir, extractOpts)
   await extract(headGraph, input.headDir, extractOpts)
 
-  const head = graphFromExport(headGraph.export())
   const introducedDivergences = newDivergences(
     computeDivergences(baseGraph).divergences,
     computeDivergences(headGraph).divergences,
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
-  const changedFiles = changedFileNodeIds(head, changedPaths)
-  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())], checkoutDirProbe([input.headDir, input.baseDir]))
+  const { changedFiles, uncoveredPaths } = mapChangedPaths({ baseGraph, headGraph, changedPaths, baseDir: input.baseDir, headDir: input.headDir })
   const reach = blastReach(headGraph, changedFiles)
   const unlinked = unlinkedWorkspaceImports(headGraph, changedFiles)
 
@@ -842,6 +847,26 @@ const OUTPUT_SEGMENTS = new Set(['dist', 'build', 'out', 'node_modules', 'vendor
 
 /** What a directory (repo-relative, '' for the root) holds: its file names in either checkout. */
 export type DirProbe = (dir: string) => ReadonlySet<string>
+
+/**
+ * A change's paths in the graph: the file nodes they map to, and the changed source paths
+ * NEAT couldn't map to any (the gate's coverage note, and Recon selection's fallback,
+ * recon-selection.md section 2). The one place both read it.
+ */
+export function mapChangedPaths(input: {
+  baseGraph: NeatGraph
+  headGraph: NeatGraph
+  changedPaths: readonly string[]
+  baseDir: string
+  headDir: string
+}): { changedFiles: string[]; uncoveredPaths: string[] } {
+  const head = graphFromExport(input.headGraph.export())
+  const base = graphFromExport(input.baseGraph.export())
+  return {
+    changedFiles: changedFileNodeIds(head, [...input.changedPaths]),
+    uncoveredPaths: uncoveredSourcePaths(input.changedPaths, [head, base], checkoutDirProbe([input.headDir, input.baseDir])),
+  }
+}
 
 /** A DirProbe over checkouts on disk, cached per directory. */
 export function checkoutDirProbe(checkouts: readonly string[]): DirProbe {
