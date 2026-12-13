@@ -4,7 +4,7 @@ import type { NeatGraph } from '../graph.js'
 import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
-import { servesPage } from './ui-pages.js'
+import { servesPage } from './page-answer.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
 // every route NEAT extracted from it. A route that answers 5xx, or does not answer, is an
