@@ -172,6 +172,34 @@ describe('bootCompose with a fake exec', () => {
     await boot.teardown()
   })
 
+  it('attaches a planned Node service with a layer FROM its image and the OTLP variables, and no other service', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|{"6379/tcp":{}}\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api', depends_on: ['cache'] }, cache: { image: 'redis:7' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const attach = { dockerfile: (image: string) => `FROM ${image}\nRUN true\n`, env: (name: string) => ({ OTEL_SERVICE_NAME: name, NODE_OPTIONS: '--require x' }) }
+    const boot = await bootCompose({ exec, checkout, services: plan.services, attach, sleep: async () => {} })
+    expect(boot.services.find((s) => s.name === 'api')).toMatchObject({ attached: true, planned: 'node' })
+    expect(boot.services.find((s) => s.name === 'cache')!.attached).toBeUndefined()
+    const runs = calls.filter((c) => c[0] === 'run' && c[1] === '--detach')
+    const apiRun = runs.find((r) => r.some((a) => a.endsWith('-api')))!
+    const cacheRun = runs.find((r) => r.some((a) => a.endsWith('-cache')))!
+    expect(apiRun).toEqual(expect.arrayContaining(['--env', 'OTEL_SERVICE_NAME=api', '--env', 'NODE_OPTIONS=--require x']))
+    expect(apiRun.some((a) => a.endsWith('-api-otel'))).toBe(true)
+    expect(cacheRun.some((a) => a.startsWith('OTEL_') || a.startsWith('NODE_OPTIONS'))).toBe(false)
+    await boot.teardown()
+  })
+
   it('probes the port compose moved a planned service to with a literal PORT', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)

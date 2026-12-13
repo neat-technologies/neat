@@ -28,6 +28,8 @@ export interface BootedService {
   port?: number
   /** The runtime of the image NEAT planned for it (a build context with no Dockerfile), absent for the repo's own image. */
   planned?: 'node' | 'python'
+  /** It ran with the attach layer and the OTLP variables (recon-oracles.md section 2). */
+  attached?: boolean
 }
 
 export interface ComposeBootOptions {
@@ -39,6 +41,12 @@ export interface ComposeBootOptions {
   network?: string
   /** The run's CA (PEM path), when a stub serves external hosts. */
   caPath?: string
+  /**
+   * Telemetry for a service whose image NEAT planned for Node (recon-oracles.md section 2): the
+   * attach layer's Dockerfile FROM its built image, and the variables it runs with. Applied to
+   * planned Node services only; every other service runs unattached.
+   */
+  attach?: { dockerfile: (image: string) => string; env: (serviceName: string) => Record<string, string> }
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -168,6 +176,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   // Services whose image NEAT planned (sandbox-qa.md section 3, applied per service by section 7's
   // rule): their runtime and the start command the plan found.
   const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
+  // Services that run with the attach layer, so they get its variables.
+  const attached = new Set<string>()
   let copied: string | null = null
   for (const s of o.services) {
     let image: string | null = null
@@ -215,6 +225,17 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
           if (r.code === 0) image = tag
         }
       }
+    }
+    // The attach layer, FROM the planned image (the build is the only phase with network).
+    if (image && o.attach && plannedFor.get(s.name)?.runtime === 'node') {
+      const layerDir = path.join(scratch, `attach-${slug(s)}`)
+      await fs.mkdir(layerDir, { recursive: true })
+      await fs.writeFile(path.join(layerDir, 'Dockerfile'), o.attach.dockerfile(image))
+      const tag = `neat-compose-${id}-${slug(s)}-otel`
+      images.push(tag)
+      const r = await buildImage(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+      if (r.code === 0) attached.add(s.name)
+      image = r.code === 0 ? tag : null
     }
     if (image && o.caPath) {
       const layerDir = path.join(scratch, `trust-${slug(s)}`)
@@ -266,6 +287,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       const port = s.expose[0] ?? envPort ?? PLANNED_PORT
       run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
+    if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
     const asRoot = await imageRunsAsRoot(exec, image)
     const { volumes, ports } = await inspectImage(exec, image)
     const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
@@ -295,7 +317,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     states.set(s.name, state)
-    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}) })
+    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
   }
   return { network, services: out, notes, teardown }
 }

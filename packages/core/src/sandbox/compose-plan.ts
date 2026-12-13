@@ -216,3 +216,8 @@ export function planComposeBoot(input: {
     envDropped,
   }
 }
+
+/** The service the run's traffic goes to: the one built from the checkout's root, else the last in start order. */
+export function composeRootService(services: readonly PlannedService[]): PlannedService {
+  return services.find((s) => 'build' in s.source && s.source.build.context.replace(/^\.\/?$/, '') === '') ?? services.at(-1)!
+}

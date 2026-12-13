@@ -5,7 +5,11 @@ import { NodeType, type GraphNode, type QaStep } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
-import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { findComposeFile, readComposeServices } from '../extract/shared.js'
+import { bootCompose, type ServiceState } from './compose-boot.js'
+import { composeRootService, planComposeBoot } from './compose-plan.js'
+import { driverSend } from './cases-provider.js'
 import { planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
@@ -92,7 +96,75 @@ type SideRun =
   | { ok: true; side: ScratchSide; unattached: string | null }
   | { ok: false; result: Omit<GateProviderResult, 'name'> }
 
+const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'repo-timeout' | 'service-exited'> = {
+  'build-failed': 'build-failed',
+  'repo-timeout': 'repo-timeout',
+  'service-exited': 'service-exited',
+}
+
+/**
+ * One side on a compose topology (sandbox-qa.md section 7): a fresh network and sink, the
+ * services booted beside it with planned Node services attached, the traffic sent to the root
+ * service, then the sink read back. Services NEAT didn't plan run unattached.
+ */
+async function runComposeSide(
+  ctx: GateContext,
+  which: 'base' | 'head',
+  composeFile: string,
+  requests: AppRequest[],
+  options: ReconOracleOptions,
+  work: string,
+): Promise<SideRun> {
+  const exec = options.exec ?? spawnExec
+  const dir = which === 'base' ? ctx.baseDir : ctx.headDir
+  const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
+  const services = await readComposeServices(composeFile).catch(() => null)
+  if (!services) return { ok: false, result: { status: 'unknown', detail: `the ${which} compose file could not be read` } }
+  const plan = planComposeBoot({ services })
+  if (!plan.ok) {
+    return { ok: false, result: { status: 'unknown', ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), detail: `${which}: ${plan.detail}` } }
+  }
+  const id = `${which}-${Math.random().toString(16).slice(2, 10)}`
+  const network = `neat-recon-net-${id}`
+  if (!(await createInternalNetwork(exec, network))) {
+    return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run network could not be created` } }
+  }
+  let sinkName: string | null = null
+  let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
+  try {
+    sinkName = await startSink(exec, network, id)
+    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    const root = composeRootService(plan.services)
+    const target = boot.services.find((s) => s.name === root.name)
+    if (!target || target.state !== 'ready' || target.port === undefined) {
+      const state = target && target.state !== 'ready' ? target.state : undefined
+      return { ok: false, result: { status: 'unknown', ...(state ? { reason: STATE_REASON[state] } : {}), detail: `the ${which} root service ${root.name} is not ready` } }
+    }
+    const send = driverSend(exec, network, `http://${root.aliases[0]}:${target.port}`, id)
+    for (const r of requests) await send(r)
+    await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
+    const read = await readSink(exec, sinkName, work)
+    if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
+    const side = await buildScratchGraph({
+      extracted,
+      bodies: readSinkBodies(read.text).bodies,
+      truncated: read.truncated,
+      scanPath: dir,
+      errorsPath: path.join(work, `${which}-errors.ndjson`),
+    })
+    const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
+    return { ok: true, side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
+  } finally {
+    await boot?.teardown()
+    if (sinkName) await removeContainer(exec, sinkName)
+    await removeNetwork(exec, network)
+  }
+}
+
 async function runSide(ctx: GateContext, which: 'base' | 'head', requests: AppRequest[], options: ReconOracleOptions, work: string): Promise<SideRun> {
+  const compose = await findComposeFile(which === 'base' ? ctx.baseDir : ctx.headDir)
+  if (compose) return runComposeSide(ctx, which, compose, requests, options, work)
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const dir = which === 'base' ? ctx.baseDir : ctx.headDir
