@@ -212,20 +212,31 @@ This stays a recall bound, never a false claim (§2): the card offers ranked can
 
 ## 7. Fix or directive: who acts on a failure (ADR-311)
 
-Recon D9, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). A failure a Recon run finds goes one of two ways. Sniper fixes it, or the user is handed a directive for what only they can change. `classifyFailure(card, graph)` (`packages/core/src/recon-split.ts`, queries layer) decides, and it reads only the card's own fields and the node types of the graph the card was composed on. Like the card (section 1), it is pure, and computes nothing new.
+Recon D9, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). A failure a Recon run finds goes one of three ways. Sniper fixes it; the user is handed a directive for what only they can change; or it is NEAT's own sandbox gap, which goes to neither. `classifyFailure(card, graph, run?)` (`packages/core/src/recon-split.ts`, queries layer) decides. It reads only the card's own fields, the node types of the graph the card was composed on, and, inside a Recon run, the run's stub facts. Like the card (section 1), it is pure, and computes nothing new.
+
+**The run's stub facts** (`run`, present only inside a Recon run) come from the stub's own plan and log ([`sandbox-qa.md`](./sandbox-qa.md) sections 8 and 9, neat#2015):
+- the hosts the stub serves;
+- each answer the stub log records with a fault served (host, method, path template, fault).
+
+A card from production has no `run`, and steps 0a and 0b never apply to it.
 
 **The rule, in order.** The first that applies decides.
 
+0. **Inside a Recon run only:**
+   - **a. The failing call was answered by an injected fault.** The stub log shows it served a fault (`401`, `500`, `429`, `timeout`, `slow-once`) to this call's host and method, on the path template the stub matched. The case was testing how the app handles that fault, so the failure is the app's: **a fix**, with the card's locus (null when the card has none; a `GateFinding`'s locus may be null and is never guessed). Steps 1 to 8 don't apply.
+   - **b. The failing call went to a host the stub doesn't serve.** `ENOTFOUND` or `EAI_AGAIN` for a host outside the stub's set, or a refused connection to one. The run's `--internal` network resolves only what the stub aliases, so this is NEAT's gap, not the user's DNS: **a sandbox gap**, neither a fix nor a directive. The condition that recorded the failure can't count it against the change, and the run reports it under a NEAT-side reason.
 1. **The card has a deploy fault** (`deployContext.fault`): a directive, `deploy-fault`.
 2. **The incident is a connector's** (`incidentKind: 'connector'`): a directive, `connector-failing`.
-3. **The failure names a host that didn't resolve** (`ENOTFOUND` or `EAI_AGAIN` in the message, the `error.type` ingest renders, [`otel-ingest.md`](./otel-ingest.md) Exception data): a directive, `dns`.
+3. **The failure names a host that didn't resolve** (`ENOTFOUND` or `EAI_AGAIN` in the message, the `error.type` ingest renders, [`otel-ingest.md`](./otel-ingest.md) Exception data): a directive, `dns`. Inside a Recon run, step 0b catches an unresolved host the stub doesn't serve first, so this step applies to production cards and to a host the run was meant to resolve.
 4. **The call came back 401 or 403, or 402, from a dependency the repo doesn't own** (the root cause is a `DatabaseNode`, `InfraNode` or `FrontierNode`): a directive, `auth` or `billing`.
 5. **The card has a `config-mismatch` divergence:** a directive, `config-mismatch`.
-6. **The root cause is a node the user owns** (a `DatabaseNode`, `InfraNode`, `ConfigNode` or `FrontierNode`): a directive, `dependency-unreachable`, naming that node. This is ADR-306's "evidence, not a verdict": a failing call to a dependency is evidence the dependency is down, not a fault in the caller (D9 decision 2). The exception is a divergence that implicates the caller's own code. Only `version-mismatch`, `compat-violation` and `observed-symbol-mismatch` do, because each says the code the repo holds disagrees with what runs. With one of those the rule goes on to step 7. The other divergence types say what static analysis missed (`missing-extracted`), what didn't run (`missing-observed`), what failed (`observed-failing`), or state the user holds (`host-mismatch`, `deploy-mismatch`, `flag-mismatch`, `config-mismatch`). They don't implicate the code.
+6. **The root cause is a dependency outside the repo** (a `DatabaseNode`, `InfraNode`, `ConfigNode` or `FrontierNode`: the user's own database or infrastructure, or a vendor the user calls on their own account): a directive, `dependency-unreachable`, naming that node. This is ADR-306's "evidence, not a verdict": a failing call to a dependency is evidence the dependency is down, not a fault in the caller (D9 decision 2). The exception is a divergence that implicates the caller's own code. Only `version-mismatch`, `compat-violation` and `observed-symbol-mismatch` do, because each says the code the repo holds disagrees with what runs. With one of those the rule goes on to step 7. The other divergence types say what static analysis missed (`missing-extracted`), what didn't run (`missing-observed`), what failed (`observed-failing`), or state the user holds (`host-mismatch`, `deploy-mismatch`, `flag-mismatch`, `config-mismatch`). They don't implicate the code.
 7. **The card has a locus in the repo, and the root cause is code** (a `FileNode`, `SymbolNode` or `ServiceNode`, or no root cause with an OBSERVED locus): a fix. It becomes a `GateFinding` with that locus for Sniper, as every Sniper work order already is (ADR-277), never with a locus it guessed (section 2).
 8. **Anything else:** a directive, `no-locus`.
 
 D9 decision 1 is steps 7 and 8: a fix needs both a locus in the repo and a code cause. Steps 1 to 6 come first so that a user-owned cause is never sent to Sniper because its caller had a file.
+
+**The sandbox gap.** It is neither routed to Sniper nor handed to the user. Directives are only for what the user can fix. The run reports it under a NEAT-side reason, which joins the reason list ([`no-regression-gate.md`](./no-regression-gate.md) section 5) before the code that uses it lands. On recon-wip there is no such reason yet.
 
 **The directive.** `ReconDirective { code, nodes, locus }` in `@neat.is/types` (`recon.ts`). `code` is from `ReconDirectiveCodeSchema`. `nodes` is the graph ids the user should look at: the deploy-faulted workload, the dependency, or the affected node. `locus` is the card's, or null. This is the shape neat-infra `recon-runs.md` rule 11 already stores, `{ code, graph ids, locus }`. Core owns the code set, and the control plane renders a fixed template per code, so a directive carries no prose of its own (D9 decision 4).
 
@@ -235,6 +246,7 @@ D9 decision 1 is steps 7 and 8: a fix needs both a locus in the repo and a code 
 
 - A code bug that surfaces at a dependency, such as a malformed SQL query the database rejects, has no implicating divergence, so step 6 sends it to the user as `dependency-unreachable`. Telling a rejected query from an unreachable server needs the driver's error class on the span. That's a signal to add, not a guess to make.
 - A fix's locus is the card's, so its grain is the card's: a file, or a file and line when the span carried one.
+- **Steps 3 and 4 (`dns`, `auth`, `billing`) have no fixture yet and are unverified** (ADR-311 Evidence). Steps 0a and 0b are unverified too: they need the stub (neat#2015) and wait on its log.
 
 On recon-wip, nothing here is built: `classifyFailure`, `ReconDirective` and `ReconDirectiveCodeSchema` don't exist.
 
