@@ -52,10 +52,13 @@ export const UiPageSchema = z.discriminatedUnion('kind', [
 ])
 export type UiPage = z.infer<typeof UiPageSchema>
 
-/** The pages for one platform and engine: the visited ones, and how many were planned before the cap. */
+/** The pages for one platform and engine: the visited ones, how many were planned before the cap, and the flows the deny list skipped. */
 export const UiPagePlanSchema = z.object({
   pages: z.array(UiPageSchema),
   total: z.number().int().nonnegative(),
+  // Accepted flows base's deny list skipped at run time, whole (recon-flows.md section 5).
+  // Their steps still count in `total`, so the coverage note shows they weren't visited.
+  denied: z.array(z.object({ flow: z.string(), reason: z.literal('destructive-get') })),
 })
 export type UiPagePlan = z.infer<typeof UiPagePlanSchema>
 

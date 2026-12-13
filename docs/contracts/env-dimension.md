@@ -1,6 +1,6 @@
 ---
 name: env-dimension
-description: Environment is a dimension of runtime evidence, not part of a code node's identity (ADR-280). A service static extraction knows is one node whatever environments run it; OBSERVED, INFERRED and STALE edges and incidents carry the environment, and a runtime edge id includes it. `deployment.environment(.name)` is read span-attr → resource-attr → `unknown` and normalised once at ingest (trim, lower-case). `unknown` is written as absence, so an unlabelled graph is byte-identical to before. Snapshot v10 → v11 folds env-tagged service twins. Built so far is slice one, the evidence; env-scoped reads, the default environment, and per-environment divergence, policies and baseline are not built yet.
+description: Environment is a dimension of runtime evidence, not part of a code node's identity (ADR-280). A service static extraction knows is one node whatever environments run it; OBSERVED, INFERRED and STALE edges and incidents carry the environment, and a runtime edge id includes it. `deployment.environment(.name)` is read span-attr → resource-attr → `unknown` and normalised once at ingest (trim, lower-case). `unknown` is written as absence, so an unlabelled graph is byte-identical to before. Snapshot v10 → v11 folds env-tagged service twins. Built: the evidence, the default environment, policies per environment, and `?env=` on the graph reads. Per-environment divergence and baseline are not built yet.
 governs:
   - "packages/types/src/identity.ts"
   - "packages/core/src/ingest.ts"
@@ -8,6 +8,7 @@ governs:
   - "packages/core/src/otel.ts"
   - "packages/core/src/extract"
   - "packages/core/src/persist.ts"
+  - "packages/core/src/env-view.ts"
 adr: [ADR-280, ADR-074, ADR-028, ADR-031, ADR-066]
 enforcement: [lint, review]
 ---
@@ -95,7 +96,7 @@ on the ServiceNode, aligned with the JS installer's detection ([framework-instal
 - **Policies per environment** (decision 7): see [`policy-evaluation.md`](./policy-evaluation.md).
 - **`?env=` on the graph reads** (ruling (d), neat-infra#529, ruled by the orchestrator 2026-12-13). Every read that takes `?ref=` ([`ref-views.md`](./ref-views.md) §6) also takes `?env=<environment>`, and the evidence read takes it too ([`evidence-line.md`](./evidence-line.md)). It's handled once, where a read resolves the graph it answers from, the way `?ref=` is, never route by route:
   - **What it selects.** The graph a read answers from keeps only the named environment's runtime edges (OBSERVED, INFERRED and STALE, through `isRuntimeEdgeIn`). Every static, EXTRACTED and FRONTIER edge is kept, and so is every node. It's a view, never a write.
-  - **Which reads default.** The derived reads (blast radius, dependencies, root cause, divergences, the incident card) and the evidence read answer for one environment, and use the default when no `env` is named. The raw reads (`/graph`, `/graph/node/:id` and `/source-baselines`) stay the full snapshot, every environment's runtime edges, and narrow only when `env` is named.
+  - **Which reads default.** The derived reads (blast radius, dependencies, root cause, divergences, the incident card), the policy check and the evidence read answer for one environment, and use the default when no `env` is named. The raw reads (`/graph`, `/graph/node/:id` and `/source-baselines`) stay the full snapshot, every environment's runtime edges, and narrow only when `env` is named. So do the agent-session reads (`/graph/file-sessions/:nodeId`, `/graph/session-files/:nodeId`), which hand back stored records, and the security reads (`/graph/security/reachable-cves`, `is-reachable`, `fix-plan`), whose observed step has no default yet (§8). The narrowing is `envView` (`packages/core/src/env-view.ts`), applied in `resolveRead` (`api.ts`).
   - **The default.** With no `env`, `resolveEnvironment(graph, { productionEnv })`: the project's production environment, else the only one present. Several and none production is the refusal (`environment_required`, 409), with the environments listed.
   - **Unlabelled evidence beside production.** When the graph holds production evidence, the default is production, so runtime edges in `unknown` (spans with no environment label) are left out of a defaulted answer, with no 409. A project where some services set `deployment.environment=production` and others set nothing loses the unlabelled ones from those answers until they are labelled or the caller names `env=unknown`.
   - **Nothing is dropped silently.** Every answer narrowed to one environment, whether by default or by name, carries `otherEnvEdges`: how many runtime edges of other environments its graph left out. The evidence line carries it too ([`evidence-line.md`](./evidence-line.md) §1).
@@ -108,7 +109,7 @@ on the ServiceNode, aligned with the JS installer's detection ([framework-instal
 
 ADR-280 decides these; no code does them yet, and nothing above should be read as if it did.
 
-- **The incident lists and the security card's observed step taking an environment.** The graph reads take one through `?env=` (§7). The incident ledger reads (`/incidents`, `/incidents/:nodeId`) and the security card's observed step don't yet, so in a project with several environments they can mix them.
+- **The incident lists and the security card's observed step taking a default environment.** The graph reads take one through `?env=` (§7). The incident ledger reads (`/incidents`, `/incidents/:nodeId`) take none, and the security reads narrow only when `env` is named, so without it, in a project with several environments, they can mix them.
 - **Divergence per environment** (§6), with the environment in a divergence's identity and in the ADR-279 finding id.
 - **The healthy baseline per environment** (§8).
 - **Runtime attributes on a static node held per environment** (§2): a service's observed image, replicas and similar still have one value.
