@@ -34,6 +34,14 @@ export interface GateConditionProvider {
   // Where the provider's evidence lands in a stored gate run, if it returns any.
   section?: GateEvidenceSection
   run(ctx: GateContext): Promise<GateProviderResult>
+  // Whether the condition is in this run at all, decided from the built graphs. False leaves it
+  // out: not run, not listed, never touching `passed`. A throw here is `unknown`, never "left
+  // out", so a crash can't drop a check (no-regression-gate.md section 5).
+  applies?(ctx: GateContext): boolean | Promise<boolean>
+  // One plain-language line for the verdict's coverage notes, or null, asked whether or not the
+  // condition applies: how a run says why a check was left out. Never affects `passed`; a throw
+  // adds nothing. Names and counts only.
+  note?(ctx: GateContext): string | null | Promise<string | null>
 }
 
 // A condition plus an optional evidence blob for the stored gate run. The blob never
@@ -79,13 +87,40 @@ export async function runGateProviders(
   providers: readonly GateConditionProvider[],
   ctx: GateContext,
 ): Promise<EvaluatedCondition[]> {
+  return (await evaluateGateProviders(providers, ctx)).evaluated
+}
+
+/**
+ * `runGateProviders`, with the providers' run notes (no-regression-gate.md section 5). Each
+ * provider is asked for its note, then whether it applies, then run. A provider that doesn't
+ * apply is left out; one that throws in `applies` or `run` is `unknown`.
+ */
+export async function evaluateGateProviders(
+  providers: readonly GateConditionProvider[],
+  ctx: GateContext,
+): Promise<{ evaluated: EvaluatedCondition[]; notes: string[] }> {
   const seen = new Set<string>()
   for (const p of providers) {
     if (seen.has(p.name)) throw new Error(`gate provider: "${p.name}" given more than once`)
     seen.add(p.name)
   }
   const out: EvaluatedCondition[] = []
+  const notes: string[] = []
   for (const p of providers) {
+    if (p.note) {
+      try {
+        const line = await p.note(ctx)
+        if (typeof line === 'string' && line.trim() !== '') notes.push(line.trim())
+      } catch {
+        // A note never affects the verdict, so a throw adds nothing.
+      }
+    }
+    try {
+      if (p.applies && !(await p.applies(ctx))) continue
+    } catch {
+      out.push({ condition: { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }, required: p.required })
+      continue
+    }
     try {
       const result = await p.run(ctx)
       // The provider's name wins over whatever `run` returned. Its reason (only on an
@@ -107,7 +142,7 @@ export async function runGateProviders(
       out.push({ condition, required: p.required })
     }
   }
-  return out
+  return { evaluated: out, notes }
 }
 
 /**

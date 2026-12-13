@@ -7,6 +7,7 @@ import {
   GateProviderRegistry,
   gateEvidence,
   gateProviders,
+  evaluateGateProviders,
   runGateProviders,
   type GateConditionProvider,
   type GateContext,
@@ -118,6 +119,73 @@ describe('runGateProviders', () => {
     await expect(runGateProviders([provider('a', true, () => ok('a')), provider('a', false, () => ok('a'))], ctx())).rejects.toThrow(
       /more than once/,
     )
+  })
+})
+
+describe('applies and note (no-regression-gate.md section 5)', () => {
+  it('leaves out a provider whose applies is false, without running it', async () => {
+    let ran = false
+    const p: GateConditionProvider = { name: 'ui', required: true, applies: () => false, run: async () => { ran = true; return ok('ui') } }
+    const { evaluated } = await evaluateGateProviders([p, provider('other', true, () => ok('other'))], ctx())
+    expect(evaluated.map((e) => e.condition.name)).toEqual(['other'])
+    expect(ran).toBe(false)
+  })
+
+  it('runs a provider whose applies is true, sync or async', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'a', required: true, applies: () => true, run: async () => ok('a') },
+        { name: 'b', required: true, applies: async () => true, run: async () => ok('b') },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.condition.status)).toEqual(['pass', 'pass'])
+  })
+
+  it('makes a throw in applies unknown, never left out, without its message', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [{ name: 'ui', required: true, applies: () => { throw new Error('secret /home/me') }, run: async () => ok('ui') }],
+      ctx(),
+    )
+    expect(evaluated).toHaveLength(1)
+    expect(evaluated[0]!.condition).toMatchObject({ name: 'ui', status: 'unknown' })
+    expect(evaluated[0]!.condition.detail).not.toContain('secret')
+    expect(evaluated[0]!.required).toBe(true)
+  })
+
+  it('collects notes whether or not the provider applies, and drops a throwing or empty one', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(
+      [
+        { name: 'ui', required: true, applies: () => false, note: () => 'UI testing: web found; UI driver not available yet', run: async () => ok('ui') },
+        { name: 'visual', required: false, note: () => { throw new Error('x') }, run: async () => ok('visual') },
+        { name: 'other', required: false, note: async () => '  ', run: async () => ok('other') },
+      ],
+      ctx(),
+    )
+    expect(notes).toEqual(['UI testing: web found; UI driver not available yet'])
+    expect(evaluated.map((e) => e.condition.name)).toEqual(['visual', 'other'])
+  })
+
+  it("puts a provider's note on the verdict's coverage notes, which never decide passed", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-applies-test-'))
+    const baseDir = path.join(root, 'repo-base')
+    const headDir = path.join(root, 'repo-head')
+    await fs.mkdir(baseDir, { recursive: true })
+    await fs.mkdir(headDir, { recursive: true })
+    try {
+      const verdict = await gateFromCheckouts({
+        baseDir,
+        headDir,
+        gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+        providers: [{ name: 'ui', required: true, applies: () => false, note: () => 'UI driver not available yet', run: async () => ok('ui') }],
+        deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+      })
+      expect(verdict.conditions.map((c) => c.name)).not.toContain('ui')
+      expect(verdict.coverage).toEqual({ complete: true, notes: ['UI driver not available yet'] })
+      expect(verdict.passed).toBe(true)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
   })
 })
 
