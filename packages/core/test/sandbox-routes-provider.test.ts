@@ -24,6 +24,8 @@ const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut:
 function fakeDocker(
   opts: {
     statusFor?: (path: string, side: 'base' | 'head') => number | null
+    // When set, the driver answers in its current form, with the media type.
+    typeFor?: (path: string) => string | null
     running?: boolean
     fail?: string[]
     failBaseBuild?: boolean
@@ -43,7 +45,9 @@ function fakeDocker(
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      return ok({ stdout: JSON.stringify(requests.map((r) => (opts.statusFor ?? (() => 200))(r.path, side))) + '\n' })
+      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
+      const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
+      return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
     return ok()
   }
@@ -157,6 +161,35 @@ describe('the sandboxed routes provider', () => {
     expect(all.driven()).toContain('POST /a')
   })
 
+  it('never calls a route on the destructive-GET list, and counts it with the reason', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const routes: Array<[string, string]> = [['GET', '/'], ['GET', '/logout'], ['GET', '/users/:id/delete'], ['GET', '/deleted-items'], ['GET', '/cache/archive']]
+    const r = await sandboxRoutesProvider({ exec: docker.exec, denyWords: ['archive'] }).run(ctx(routes))
+    expect(r.status).toBe('pass')
+    // The driver also sends the boot probe, so read what reached it by route.
+    const driven = new Set(docker.driven())
+    expect(driven).toEqual(new Set(['GET /', 'GET /deleted-items']))
+    const ev = r.evidence as SandboxRoutesEvidence
+    expect(ev.called).toBe(2)
+    expect(ev.skippedCount).toBe(3)
+    expect(ev.skipped).toEqual([
+      { method: 'GET', pathTemplate: '/cache/archive', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/logout', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/users/:id/delete', reason: 'destructive-get' },
+    ])
+  })
+
+  it('with only destructive routes it boots nothing and says why', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/logout'], ['HEAD', '/cache/purge']]))
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe('2 skipped as destructive GETs, none left to call')
+    expect((r.evidence as SandboxRoutesEvidence).skippedCount).toBe(2)
+    expect(docker.calls).toEqual([])
+  })
+
   it('does not apply with no routes: it passes, says so, and boots nothing', async () => {
     await startable()
     const docker = fakeDocker()
@@ -247,5 +280,25 @@ describe('the QA file', () => {
     expect(await readQaConfig(dir)).toMatchObject({ ok: false })
     await fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify({ app: { start: 'node s.js', port: 4000 } }))
     expect(await readQaConfig(dir)).toMatchObject({ ok: true, config: { app: { port: 4000 } } })
+  })
+
+  it('records the GET templates that answered 2xx HTML on head, for a UI run (recon-ui.md section 3)', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/gone' ? 404 : 200),
+      typeFor: (p) => (p.startsWith('/api') ? 'application/json' : p === '/plain' ? null : 'text/html'),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(
+      ctx([['GET', '/shop'], ['GET', '/'], ['GET', '/api/items'], ['GET', '/gone'], ['GET', '/plain'], ['HEAD', '/head-only']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({ pageTemplates: ['/', '/shop'], pageTemplateCount: 2 })
+  })
+
+  it('records no page templates from a driver that answers statuses only', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
+    expect(r.evidence).toMatchObject({ pageTemplates: [], pageTemplateCount: 0 })
   })
 })

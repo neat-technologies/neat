@@ -68,6 +68,10 @@ shipped server.
 | `security_fix_plan` | What is the upgrade plan to clear this project's known vulnerabilities? Returns, per dependency, the ones a single version bump fixes (fixable: package, current version, the version to move to, and the advisories that bump clears) and the ones a bump cannot fix (skipped: the reason, plus the breaking release that would clear it when one exists). Read-only; it proposes the plan and does not apply it. Run `neat security fix --apply` in the CLI to write the fixes. Both lists are capped with "N more"; pass package=<name> for one dependency's entry, or service=<name> to narrow. For a finding's full card call get_reachable_cves. |
 | `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, and when it ran. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
 | `check_conditions` | State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it. |
+| `recon_run` | Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs hosted when the project is connected to hosted NEAT, otherwise locally (neat gate --sandbox in Docker). Answers at once with the run; it never waits it out. |
+| `recon_status` | Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block. |
+| `recon_suite_get` | Read the project's Recon suite, .neat/recon.yml as committed: budgets, personas, platforms, flows, checks and test data, any malformed entry, and the file's hash. |
+| `recon_suite_propose` | Propose user flows NEAT mined from real sessions for Recon to walk, and why others were left out. With apply and dir (an absolute path in your checkout), writes the accepted flows into .neat/qa.json and .neat/recon.yml, only if the files still match what the proposal was built from. Never commits. |
 | `neat_list_uninstrumented` | When the graph lacks expected runtime evidence, list project libraries outside automatic instrumentation coverage. Returns first-party, third-party, and gap libraries that may need an explicit instrumentation package. In a monorepo it reads each service's package.json and names the service per library; with no package.json anywhere it answers 404 naming the paths checked. |
 | `neat_lookup_instrumentation` | When a library is an instrumentation gap, look up its supported registry recipe. Returns the instrumentation package, matching version range, and registration snippet when one exists. |
 | `neat_describe_project_instrumentation` | When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies, per service in a monorepo (byService), before you change code. With no package.json anywhere it answers 404 naming the paths checked. |
@@ -190,6 +194,10 @@ Read the answers this way:
 - Ask at service grain and you get file-grain answers: `expand`,
   `get_divergences` and `get_dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
+- A `staged, not settled` section lists edges Sniper or Recon proposed (FRONTIER),
+  apart from the answer above it. They are not facts yet and never change the
+  answer. Each graduates when its change merges or production traffic confirms
+  it. `gate_verdict` gives only how many a change staged.
 - Incident history is newest first. A database id is `database:<engine>:<host>`,
   the host the app connects to.
 
@@ -200,6 +208,12 @@ with the live graph, and `get_recent_stale_edges` when traffic goes quiet.
 `get_dependencies` maps a node's outgoing graph; `get_observed_dependencies`
 shows only seen runtime/provider calls. `semantic_search` finds node labels,
 not arbitrary source text.
+
+After a change, run Recon, NEAT's end-to-end QA: call `recon_run`, then
+`recon_status` until it finishes, and fix what it lists. A change isn't done
+until Recon passes: `unknown`, `in-flight`, `cancelled` and `none` block like a
+failure. Its directives are for the user (a deploy, a credential, a dependency
+outside the repo): tell them rather than working around it.
 
 Trust the graph's answer by its provenance, and stop when the fault is localized,
 the failing node and what is wrong with it. Match one query to the symptom

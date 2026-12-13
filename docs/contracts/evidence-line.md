@@ -29,7 +29,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 ## 2. A production edge
 
 - **The definition.** A production edge is a live OBSERVED edge in the environment counted (`isRuntimeEdgeIn`) that is behaviour: a traffic edge (`isTrafficEdge`), or a CONTAINS edge to a served operation (a route, a GraphQL operation, a gRPC method or a websocket channel). STALE, INFERRED, FRONTIER and EXTRACTED edges never count. A call-site CONTAINS edge to a file or a symbol attributes a call that is already counted, so it doesn't count.
-- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They move there unchanged from `recon-coverage.ts` on `recon-wip`. After the next sync of main into `recon-wip`, `recon-coverage.ts` imports them, and [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one.
+- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They moved there unchanged from `recon-coverage.ts`, which now imports them and keeps no copy, so [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one. `recon-oracles.ts` reads it from here too.
 - **In a scope.** With a node set, an edge counts when its source or its target is in the set.
 
 ## 3. What is in scope, by view

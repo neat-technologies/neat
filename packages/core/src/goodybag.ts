@@ -37,6 +37,7 @@ import {
   healthyChangePhrase,
 } from './incidents-render.js'
 import type { NeatGraph } from './graph.js'
+import { stagedTouching } from './staged.js'
 import { getBlastRadius, getRootCause } from './traverse.js'
 import { incidentLead } from './incident-lead.js'
 import { selectApplicablePolicies } from './policy.js'
@@ -513,6 +514,11 @@ function composeCard(
     )
     if (candidates) card.rankedCandidates = candidates
   }
+
+  // Proposals touching the card's subject or a node on its chain, read from the same
+  // graph, listed apart from the chain (ADR-310, incident-card.md §5).
+  const staged = stagedTouching(graph, [affected, ...(rootCause?.chain ?? []).map((h) => h.node)])
+  if (staged.length > 0) card.staged = staged
 
   // Validate the composed shape before it leaves the assembler (§Enforcement).
   return IncidentCardSchema.parse(card)

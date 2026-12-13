@@ -46,6 +46,8 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   const lines = v.conditions.map((c) => `  • ${c.status === 'unknown' ? 'not run' : c.status}  ${label(c.name)}: ${c.detail}`)
   if (v.findings.length > 0) lines.push(`  ${v.findings.length} finding(s) a fix can target.`)
   if (run.testsSource === 'attested') lines.push('  The tests outcome was attested by the caller (--tests), not run by NEAT.')
+  // Only the count: a verdict may be posted on a public PR (ADR-310).
+  if (v.stagedCount) lines.push(`  ${v.stagedCount} edge(s) this change proposed are staged, not settled; read them on the incident card, blast radius or divergences.`)
   const sections = (['sandbox', 'proofs', 'sessions'] as const).filter((k) => run[k] && Object.keys(run[k]!).length > 0)
   if (sections.length > 0) lines.push(`  Evidence recorded: ${sections.join(', ')}.`)
   const head = `base ${short(run.baseSha)}, head ${run.headSha ? short(run.headSha) : 'the working tree'}${run.computedAt ? `, at ${run.computedAt}` : ''}`

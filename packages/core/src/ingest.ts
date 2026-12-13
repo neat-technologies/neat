@@ -47,6 +47,7 @@ import {
 } from './ingest/serving.js'
 import { ingestPeerSpan } from './ingest/peer.js'
 import { ingestServerRoute } from './ingest/route.js'
+import { recordSessionStep } from './ingest/session-sequence.js'
 import { recordSpanErrors } from './ingest/error-events.js'
 import { recordSpanFlagEvaluations } from './ingest/flag-evaluations.js'
 import {
@@ -460,7 +461,10 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
     ingestPeerSpan(s)
   }
 
-  ingestServerRoute(s)
+  const servedRoute = ingestServerRoute(s)
+  // A served request with an OTel session.id adds a row to the sequence ledger (recon-flows.md).
+  // Queued, not awaited: ingest never waits on the ledger, and the write never throws.
+  void recordSessionStep(ctx, span, servedRoute, ts, env)
   await recordSpanErrors(s)
 
   // Post-ingest policy trigger (ADR-043). The hook is awaited so failures
@@ -540,7 +544,20 @@ export function promoteFrontierNodes(
 }
 
 // stageFrontierEdge and promoteFrontierEdges live in ingest/frontier.ts.
-export { promoteFrontierEdges, stageFrontierEdge } from './ingest/frontier.js'
+export {
+  PROPOSAL_TTL_MS,
+  cullProposals,
+  graduateProposalsToExtracted,
+  promoteFrontierEdges,
+  refuseCandidate,
+  refusesCandidate,
+  stageFrontierEdge,
+  stageProposal,
+  type CandidateOutcome,
+  type NotStagedReason,
+  type ProposalOrigin,
+  type ProposedEdge,
+} from './ingest/frontier.js'
 
 function rewireFrontierEdges(graph: NeatGraph, frontierId: string, serviceId: string): void {
   const inbound = [...graph.inboundEdges(frontierId)]

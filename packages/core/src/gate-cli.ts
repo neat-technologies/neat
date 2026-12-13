@@ -2,16 +2,22 @@ import fsSync, { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
+import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
+import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
+import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
+import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
+import { sandboxUiProviders } from './sandbox/ui-run.js'
+import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -29,9 +35,9 @@ import { bold, dim, green, red, amber } from './style.js'
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget', '--conditions', '--proof']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
@@ -49,6 +55,8 @@ const USAGE = [
   '                      every extracted route, the QA steps in .neat/qa.json, and a replay',
   '                      of .neat/traffic.json. The app has no network and nothing persists',
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
+  '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
+  '                      and head with no model (recon-repro); the agent\'s own call is advisory',
   '  --max-files <N>     blast-radius ceiling on changed files plus their direct',
   '                      dependents (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
@@ -91,6 +99,10 @@ export interface GateCommandDeps {
   // nodes, in the ref form (ADR-291 ruling 3). Best-effort: findings only, never a
   // condition; absent or failing, the verdict is what it would be without them.
   observed?: (nodeIds: string[], cwd: string) => Promise<ObservedEdgeEvidence[]>
+  // The checkout's Recon subject (recon-subject.ts); injected so tests never shell out to git.
+  readSubject?: (dir: string) => Promise<ReconSubject>
+  // Where NEAT_RECON_RUN_ID is read from. Defaults to process.env.
+  env?: NodeJS.ProcessEnv
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
@@ -130,18 +142,50 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
  * a checkout has recorded traffic.
  */
-async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown): Promise<GateConditionProvider[]> {
+async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
   const providers = [sandboxTestsProvider()]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
-  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined }))
+  // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
+  // a change can't skip routes for itself (recon-suite.md section 5).
+  const baseSuite = await readReconSuite(baseDir)
+  const headSuite = await readReconSuite(headDir)
+  const denyWords = suiteDenyWords(baseSuite)
+  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
+  // selection, so every accepted flow runs (recon-flows.md section 5).
+  const flows = { accepted: suiteFlowRefs(baseSuite, headSuite) }
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {
-    providers.push(sandboxStepsProvider(callerSteps !== undefined ? { steps: callerSteps } : {}))
+    providers.push(sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
   }
+  // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
+  if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
+  // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the
+  // replay with no model is what can block. Both are left out when no pass was handed over.
+  if (agentPass !== undefined) {
+    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords }))
+  }
+  // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
+  // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
+  // when there is traffic to send.
+  providers.push(...reconOracleProviders({ denyWords, flows, methods: base.ok ? base.config.routes?.methods : undefined }))
+  // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
+  // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
+  const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
+  providers.push(
+    ...sandboxUiProviders({
+      suitePlatforms: resolved.suite.platforms,
+      checks: resolved.suite.checks,
+      denyWords,
+      flows,
+      ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
+      methods: base.ok ? base.config.routes?.methods : undefined,
+    }),
+  )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
 }
@@ -225,7 +269,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
     // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
     (parsed.sandbox && tests !== undefined) ||
-    (!parsed.sandbox && parsed.flags.has('--steps')) ||
+    (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings'))) ||
     (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
     err(USAGE)
@@ -238,6 +282,15 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       callerSteps = JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--steps')!), 'utf8'))
     } catch {
       err('neat gate: --steps must be a readable JSON file\n')
+      return 2
+    }
+  }
+  let agentPass: unknown
+  if (parsed.flags.has('--findings')) {
+    try {
+      agentPass = JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--findings')!), 'utf8'))
+    } catch {
+      err('neat gate: --findings must be a readable JSON file\n')
       return 2
     }
   }
@@ -257,7 +310,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
   // `headConditions` is where the head's .neat/conditions.json is: the ref form works it
   // out from the repository, and the checkout form leaves it to the git root above headDir.
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => [
-    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps) : gateProviders.list()),
+    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()),
     ...(await formalGateProviders({
       headDir,
       ...(headConditions !== undefined ? { headConditions } : {}),
@@ -294,7 +347,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, providersFor, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err })
 }
 
 async function runRefForm(a: {
@@ -302,6 +355,7 @@ async function runRefForm(a: {
   base: string | undefined
   head: string | undefined
   json: boolean
+  sandbox: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
   providersFor: (baseDir: string, headDir: string, headConditions?: HeadConditions | null) => Promise<GateConditionProvider[]>
@@ -353,6 +407,18 @@ async function runRefForm(a: {
     }
   }
 
+  // A sandbox run on the working tree is a Recon run's local half: it records the subject it ran
+  // on, read before the run so a later edit can't move it, so GET /recon/verdict can find it
+  // (rest-api.md, the Recon run routes). Its scope is `full` until D4's selection reaches it. A
+  // run the daemon started (POST /recon/runs) carries the id the daemon handed it.
+  let subject: ReconSubjectKey | undefined
+  if (a.sandbox && !headSha) {
+    const s = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
+    if (s) subject = { owner: s.owner, name: s.name, commit: s.commit, subjectDigest: s.subjectDigest, scope: 'full' }
+  }
+  const envRunId = (a.deps.env ?? process.env).NEAT_RECON_RUN_ID
+  const reconRunId = envRunId && /^[0-9a-f]{16}$/.test(envRunId) ? envRunId : undefined
+
   // Both sides get the same leaf directory name, so a nameless package.json is the
   // same service on both (#1557). The working tree is read in place.
   const name = path.basename(path.resolve(cwd))
@@ -394,6 +460,16 @@ async function runRefForm(a: {
       ? ('attested' as const)
       : undefined
   verdict = withCoverage(verdict, err)
+  // The build and extraction read the tree during the run, so a tree that moved meanwhile was
+  // tested as something other than the subject read before it. Then the run records no subject,
+  // which fails closed: no verdict for that commit and digest.
+  if (subject) {
+    const after = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
+    if (!after || after.commit !== subject.commit || after.subjectDigest !== subject.subjectDigest) {
+      err('neat gate: the working tree changed during the run, so the run is not recorded against it\n')
+      subject = undefined
+    }
+  }
   const run: GateRun = {
     verdict,
     baseSha,
@@ -401,6 +477,8 @@ async function runRefForm(a: {
     computedAt: (a.deps.now ?? (() => new Date()))().toISOString(),
     ...gateEvidence(evaluated),
     ...(testsSource ? { testsSource } : {}),
+    ...(reconRunId ? { reconRunId } : {}),
+    ...(subject ? { subject } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
   if (a.deps.post) {

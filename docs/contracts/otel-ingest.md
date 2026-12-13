@@ -249,6 +249,10 @@ The method's `GrpcMethodNode` then carries `streaming: true` (EXTRACTED from the
 
 Latency does **not** feed edge confidence: ADR-066 grading still reads `spanCount` / `errorCount` / recency only ([provenance.md](./provenance.md)), and `confidenceForObservedSignal` is unchanged. The latency percentiles and the alert flag are read by traversal and the `observed-dependencies` surface ([rest-api.md](./rest-api.md)), not by the confidence grader.
 
+## A served request with a session key adds a row to the sequence ledger (neat#1984)
+
+A SERVER span carrying the `session.id` attribute, whose request matches a route template, adds one row to the project's sequence ledger: the salted hash of the session id, the method, the route, the status class, the time and the environment. Nothing else from the span is stored. A span without `session.id`, or whose path matches no route, adds nothing. The ledger's caps, the miner and what flows become are [`recon-flows.md`](./recon-flows.md). It is written from `ingest/` through the ledger writer, like the errors ledger.
+
 ## Exception data from span events
 
 `OtlpSpan` is extended with `events: Array<{ name, timeUnixNano, attributes }>`. When a span has an `events[]` entry with `name === 'exception'`, the parser extracts `exception.type`, `exception.message`, and `exception.stacktrace` from its attributes.

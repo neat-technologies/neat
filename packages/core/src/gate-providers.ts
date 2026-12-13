@@ -19,6 +19,10 @@ export interface GateContext {
   headGraph: NeatGraph
   // Repo-relative paths that differ between the two checkouts, forward slashes.
   changedPaths: string[]
+  // The project's own graph, where the run has one (the hosted POST /pr-verdict holds
+  // it). A provider that needs production evidence reads it, and says so in
+  // `coverage.note` when it is absent (no-regression-gate.md section 5).
+  liveGraph?: NeatGraph
 }
 
 export interface GateConditionProvider {
@@ -30,11 +34,24 @@ export interface GateConditionProvider {
   // Where the provider's evidence lands in a stored gate run, if it returns any.
   section?: GateEvidenceSection
   run(ctx: GateContext): Promise<GateProviderResult>
+  // Whether the condition is in this run at all, decided from the built graphs. False leaves it
+  // out: not run, not listed, never touching `passed`. A throw here is `unknown`, never "left
+  // out", so a crash can't drop a check (no-regression-gate.md section 5).
+  applies?(ctx: GateContext): boolean | Promise<boolean>
+  // One plain-language line for the verdict's coverage notes, or null, asked whether or not the
+  // condition applies: how a run says why a check was left out. Never affects `passed`; a throw
+  // adds nothing. Names and counts only.
+  note?(ctx: GateContext): string | null | Promise<string | null>
+  // Set only by a provider whose own contract gives its condition a weight that depends on the
+  // run (today only Recon's `visual`, recon-ui.md section 5): its run result's `required`, when
+  // present, replaces `required` for that run, and the detail says so. Any other provider's
+  // run-result `required` is ignored, and a throw keeps `required` (no-regression-gate.md section 5).
+  runWeighted?: boolean
 }
 
 // A condition plus an optional evidence blob for the stored gate run. The blob never
 // affects the verdict.
-export type GateProviderResult = GateCondition & { evidence?: unknown }
+export type GateProviderResult = GateCondition & { evidence?: unknown; required?: boolean }
 
 // A provider's outcome, ready for buildGateVerdict.
 export interface EvaluatedCondition {
@@ -75,19 +92,55 @@ export async function runGateProviders(
   providers: readonly GateConditionProvider[],
   ctx: GateContext,
 ): Promise<EvaluatedCondition[]> {
+  return (await evaluateGateProviders(providers, ctx)).evaluated
+}
+
+/**
+ * `runGateProviders`, with the providers' run notes (no-regression-gate.md section 5). Each
+ * provider is asked for its note, then whether it applies, then run. A provider that doesn't
+ * apply is left out; one that throws in `applies` or `run` is `unknown`.
+ */
+export async function evaluateGateProviders(
+  providers: readonly GateConditionProvider[],
+  ctx: GateContext,
+): Promise<{ evaluated: EvaluatedCondition[]; notes: string[] }> {
   const seen = new Set<string>()
   for (const p of providers) {
     if (seen.has(p.name)) throw new Error(`gate provider: "${p.name}" given more than once`)
     seen.add(p.name)
   }
   const out: EvaluatedCondition[] = []
+  const notes: string[] = []
   for (const p of providers) {
+    if (p.note) {
+      try {
+        const line = await p.note(ctx)
+        if (typeof line === 'string' && line.trim() !== '') notes.push(line.trim())
+      } catch {
+        // A note never affects the verdict, so a throw adds nothing.
+      }
+    }
+    try {
+      if (p.applies && !(await p.applies(ctx))) continue
+    } catch {
+      out.push({ condition: { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }, required: p.required })
+      continue
+    }
     try {
       const result = await p.run(ctx)
-      const condition: GateCondition = { name: p.name, status: result.status, detail: result.detail }
+      const weighted = p.runWeighted === true && typeof result.required === 'boolean'
+      // The provider's name wins over whatever `run` returned. Its reason (only on an
+      // unknown, as the schema holds) and its coverage note ride along unchanged.
+      const condition: GateCondition = {
+        name: p.name,
+        status: result.status,
+        detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
+        ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
+        ...(result.coverage ? { coverage: result.coverage } : {}),
+      }
       out.push({
         condition,
-        required: p.required,
+        required: weighted ? result.required! : p.required,
         ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
       })
     } catch {
@@ -95,7 +148,7 @@ export async function runGateProviders(
       out.push({ condition, required: p.required })
     }
   }
-  return out
+  return { evaluated: out, notes }
 }
 
 /**

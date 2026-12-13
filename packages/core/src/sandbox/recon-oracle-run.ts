@@ -1,0 +1,293 @@
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { NodeType, type GraphNode, type QaStep } from '@neat.is/types'
+import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import type { NeatGraph } from '../graph.js'
+import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type BeforeStart } from './app.js'
+import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { findComposeFile, readComposeServices } from '../extract/shared.js'
+import { bootCompose, type ServiceState } from './compose-boot.js'
+import { composeRootService, planComposeBoot } from './compose-plan.js'
+import { driverSend } from './compose-run.js'
+import { planQaSteps } from './flow-steps.js'
+import { readQaConfig } from './qa-config.js'
+import { RECON_ENV, buildScratchGraph, readSinkBodies, type ScratchSide } from './recon-scratch.js'
+import { reconDivergences, reconErrors, reconObservedBreaks } from './recon-oracles.js'
+import { routeCalls, SAFE_METHODS } from './routes-provider.js'
+import { readSink, SINK_ALIAS, SINK_PORT, startSink } from './sink.js'
+import { toRequest } from './steps-provider.js'
+
+// Recon's oracles in a real `neat gate --sandbox` (recon-oracles.md sections 1 to 3, neat#1982
+// D1b). Each side boots on its own internal network beside its own neat-sink. A planned Node
+// image gets @neat.is/otel-node in a layer built FROM it (the build is the only phase with
+// network) and the OTLP variables. A repo Dockerfile, and a planned Python image until neat-otel's
+// attach is wired, run unattached and are named in the coverage note. The same traffic goes to
+// both sides: the routes check's calls on head's graph, then the QA steps planQaSteps runs. Two
+// seconds after the last request the sink is read back, and each side's scratch graph is built.
+
+/** The @neat.is/otel-node release a planned Node image installs. */
+export const OTEL_NODE_VERSION = '0.12.6'
+/** Wait after the last request so the batch processors flush (recon-oracles.md section 2). */
+const FLUSH_MS = 2000
+
+export interface ReconOracleOptions {
+  exec?: Exec
+  limits?: Partial<SandboxLimits>
+  installScripts?: boolean
+  /** Base's deny words (`suiteDenyWords`). */
+  denyWords?: readonly string[]
+  /** Accepted flows, as the steps check gets them. */
+  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  /** Methods the routes check calls (`routes.methods` in base's qa.json). */
+  methods?: readonly string[]
+  sleep?: (ms: number) => Promise<void>
+}
+
+/** The service name a side's root checkout extracts to: the root service, else the only one. */
+export function rootServiceName(graph: NeatGraph): string | null {
+  const services: GraphNode[] = []
+  graph.forEachNode((_id, a) => {
+    if ((a as GraphNode).type === NodeType.ServiceNode) services.push(a as GraphNode)
+  })
+  const root = services.find((s) => ['', '.', undefined].includes((s as { repoPath?: string }).repoPath))
+  const pick = root ?? (services.length === 1 ? services[0] : undefined)
+  return pick ? (pick as { name: string }).name : null
+}
+
+/** The OTLP variables a planned, attached service gets (recon-oracles.md section 2). */
+export function otlpEnv(serviceName: string | null): Record<string, string> {
+  return {
+    NODE_OPTIONS: '--require @neat.is/otel-node/register',
+    OTEL_EXPORTER_OTLP_ENDPOINT: `http://${SINK_ALIAS}:${SINK_PORT}`,
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    ...(serviceName ? { OTEL_SERVICE_NAME: serviceName } : {}),
+    OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${RECON_ENV}`,
+    OTEL_BSP_SCHEDULE_DELAY: '200',
+  }
+}
+
+/** The attach layer FROM a planned Node image. */
+export function attachDockerfile(image: string): string {
+  return `FROM ${image}\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`
+}
+
+/** One request of the run's traffic, with the compose service a QA step names (sandbox-qa.md section 5). */
+export type TrafficRequest = AppRequest & { service?: string }
+
+/** The requests a run sends, the same on both sides. */
+export async function oracleTraffic(ctx: GateContext, options: ReconOracleOptions): Promise<TrafficRequest[] | { malformed: string }> {
+  const calls = routeCalls(ctx.headGraph, options.methods ?? SAFE_METHODS, options.denyWords ?? [])
+  const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
+  const seen = new Set<string>()
+  for (const [from, dir] of [['base', ctx.baseDir], ['head', ctx.headDir]] as const) {
+    const qa = await readQaConfig(dir)
+    if (!qa.ok) return { malformed: `${qa.reason} (${from})` }
+    for (const step of qa.config.steps ?? []) {
+      const key = JSON.stringify(step)
+      if (seen.has(key)) continue
+      seen.add(key)
+      sourced.push({ step, from })
+    }
+  }
+  const plan = planQaSteps(sourced, options.flows ?? { accepted: [] }, options.denyWords ?? [])
+  if (!plan.ok) return { malformed: plan.reason }
+  return [...calls, ...plan.run.map((s) => ({ ...toRequest(s.step), ...(s.step.service ? { service: s.step.service } : {}) }))]
+}
+
+type SideRun =
+  | { ok: true; side: ScratchSide; unattached: string | null }
+  | { ok: false; result: Omit<GateProviderResult, 'name'> }
+
+const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, 'build-failed' | 'repo-timeout' | 'service-exited'> = {
+  'build-failed': 'build-failed',
+  'repo-timeout': 'repo-timeout',
+  'service-exited': 'service-exited',
+}
+
+/**
+ * One side on a compose topology (sandbox-qa.md section 7): a fresh network and sink, the
+ * services booted beside it with planned Node services attached, the traffic sent to the root
+ * service, then the sink read back. Services NEAT didn't plan run unattached.
+ */
+async function runComposeSide(
+  ctx: GateContext,
+  which: 'base' | 'head',
+  composeFile: string,
+  requests: TrafficRequest[],
+  options: ReconOracleOptions,
+  work: string,
+): Promise<SideRun> {
+  const exec = options.exec ?? spawnExec
+  const dir = which === 'base' ? ctx.baseDir : ctx.headDir
+  const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
+  const services = await readComposeServices(composeFile).catch(() => null)
+  if (!services) return { ok: false, result: { status: 'unknown', detail: `the ${which} compose file could not be read` } }
+  const plan = planComposeBoot({ services })
+  if (!plan.ok) {
+    return { ok: false, result: { status: 'unknown', ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), detail: `${which}: ${plan.detail}` } }
+  }
+  const id = `${which}-${Math.random().toString(16).slice(2, 10)}`
+  const network = `neat-recon-net-${id}`
+  if (!(await createInternalNetwork(exec, network))) {
+    return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run network could not be created` } }
+  }
+  let sinkName: string | null = null
+  let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
+  try {
+    sinkName = await startSink(exec, network, id)
+    if (!sinkName) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be started` } }
+    boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, attach: { dockerfile: attachDockerfile, env: otlpEnv } })
+    const root = composeRootService(plan.services)
+    const target = boot.services.find((s) => s.name === root.name)
+    if (!target || target.state !== 'ready' || target.port === undefined) {
+      const state = target && target.state !== 'ready' ? target.state : undefined
+      return { ok: false, result: { status: 'unknown', ...(state ? { reason: STATE_REASON[state] } : {}), detail: `the ${which} root service ${root.name} is not ready` } }
+    }
+    // Each request to the service its step names, else the root, as the steps check sends it.
+    // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
+    const senders = new Map<string, ReturnType<typeof driverSend> | null>()
+    const senderFor = (name: string) => {
+      if (!senders.has(name)) {
+        const planned = plan.services.find((s) => s.name === name)
+        const booted = boot!.services.find((s) => s.name === name)
+        senders.set(name, planned && booted?.state === 'ready' && booted.port !== undefined ? driverSend(exec, network, `http://${planned.aliases[0]}:${booted.port}`, id) : null)
+      }
+      return senders.get(name)!
+    }
+    for (const { service, ...request } of requests) {
+      const send = senderFor(service ?? root.name)
+      if (send) await send(request)
+    }
+    await (options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(FLUSH_MS)
+    const read = await readSink(exec, sinkName, work)
+    if (!read) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
+    const side = await buildScratchGraph({
+      extracted,
+      bodies: readSinkBodies(read.text).bodies,
+      truncated: read.truncated,
+      scanPath: dir,
+      errorsPath: path.join(work, `${which}-errors.ndjson`),
+    })
+    const unattached = boot.services.filter((s) => !s.attached).map((s) => s.name)
+    return { ok: true, side, unattached: unattached.length > 0 ? unattached.join(', ') : null }
+  } finally {
+    await boot?.teardown()
+    if (sinkName) await removeContainer(exec, sinkName)
+    await removeNetwork(exec, network)
+  }
+}
+
+async function runSide(ctx: GateContext, which: 'base' | 'head', requests: TrafficRequest[], options: ReconOracleOptions, work: string): Promise<SideRun> {
+  const compose = await findComposeFile(which === 'base' ? ctx.baseDir : ctx.headDir)
+  if (compose) return runComposeSide(ctx, which, compose, requests, options, work)
+  const exec = options.exec ?? spawnExec
+  const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  const dir = which === 'base' ? ctx.baseDir : ctx.headDir
+  const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
+  const service = rootServiceName(extracted)
+  let sinkName: string | null = null
+  let unattached: string | null = null
+  const beforeStart: BeforeStart = async ({ exec: x, network, image, id, scratch, planned }) => {
+    sinkName = await startSink(x, network, id)
+    if (!sinkName) return null
+    const stopSink = async () => removeContainer(x, sinkName!)
+    if (planned !== 'node') {
+      unattached = service ?? which
+      return { teardown: stopSink }
+    }
+    const layer = path.join(scratch, 'attach')
+    await fs.mkdir(layer, { recursive: true })
+    await fs.writeFile(path.join(layer, 'Dockerfile'), attachDockerfile(image))
+    const tag = `${image}-otel`
+    const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id, timeoutMs: 600_000 })
+    if (built.code !== 0) {
+      await stopSink()
+      return null
+    }
+    return { image: tag, env: otlpEnv(service), teardown: async () => { await stopSink(); await removeBuild(x, tag, id) } }
+  }
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts, beforeStart }, async (app) => {
+    if (requests.length > 0) await sendAll(app, requests.map(({ service: _service, ...r }) => r))
+    await sleep(FLUSH_MS)
+    return readSink(exec, sinkName!, work)
+  })
+  if (!ran.ok) {
+    const reason = bootFailureReason(ran.failure)
+    return { ok: false, result: { status: 'unknown', ...(reason ? { reason } : {}), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
+  }
+  if (ran.value === null) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
+  const side = await buildScratchGraph({
+    extracted,
+    bodies: readSinkBodies(ran.value.text).bodies,
+    truncated: ran.value.truncated,
+    scanPath: dir,
+    errorsPath: path.join(work, `${which}-errors.ndjson`),
+  })
+  return { ok: true, side, unattached }
+}
+
+const ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks'] as const
+type OracleName = (typeof ORACLES)[number]
+
+/** Both sides booted, the traffic sent, and the three oracles judged (recon-connectors waits on the stub). */
+export async function runReconOracles(ctx: GateContext, options: ReconOracleOptions = {}): Promise<Record<OracleName, GateProviderResult>> {
+  const all = (r: Omit<GateProviderResult, 'name'>) =>
+    Object.fromEntries(ORACLES.map((name) => [name, { ...r, name }])) as Record<OracleName, GateProviderResult>
+  const traffic = await oracleTraffic(ctx, options)
+  if (!Array.isArray(traffic)) return all({ status: 'unknown', detail: `.neat/qa.json: ${traffic.malformed}` })
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
+  try {
+    // Base first, then head: each side its own boot, network and sink, fresh (recon-oracles.md section 2).
+    const base = await runSide(ctx, 'base', traffic, options, work)
+    if (!base.ok) return all(base.result)
+    const head = await runSide(ctx, 'head', traffic, options, work)
+    if (!head.ok) return all(head.result)
+    const unattached = [...new Set([base.unattached, head.unattached].filter((s): s is string => s !== null))]
+    const note = unattached.length > 0 ? { note: `unattached, so its calls are missing from the run graph: ${unattached.join(', ')}` } : null
+    const withNote = (r: GateProviderResult): GateProviderResult => (note && !r.coverage ? { ...r, coverage: note } : r)
+    return {
+      'recon-errors': withNote(reconErrors(base.side, head.side)),
+      'recon-divergences': withNote(reconDivergences(base.side, head.side)),
+      'recon-observed-breaks': withNote(
+        reconObservedBreaks({
+          ...(ctx.liveGraph ? { production: ctx.liveGraph } : {}),
+          baseExtracted: ctx.baseGraph,
+          headExtracted: ctx.headGraph,
+          base: base.side,
+          head: head.side,
+        }),
+      ),
+    }
+  } finally {
+    await fs.rm(work, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The three oracle providers, sharing one run per gate context. Required, in the `sandbox`
+ * section, and in the run only when there is traffic to send (recon-oracles.md section 3).
+ */
+export function reconOracleProviders(options: ReconOracleOptions = {}): GateConditionProvider[] {
+  const runs = new WeakMap<GateContext, ReturnType<typeof runReconOracles>>()
+  const shared = (ctx: GateContext) => {
+    let r = runs.get(ctx)
+    if (!r) {
+      r = runReconOracles(ctx, options)
+      runs.set(ctx, r)
+    }
+    return r
+  }
+  const applies = async (ctx: GateContext): Promise<boolean> => {
+    const t = await oracleTraffic(ctx, options)
+    return !Array.isArray(t) || t.length > 0
+  }
+  return ORACLES.map((name) => ({
+    name,
+    required: true,
+    section: 'sandbox' as const,
+    applies,
+    run: async (ctx: GateContext) => (await shared(ctx))[name],
+  }))
+}
