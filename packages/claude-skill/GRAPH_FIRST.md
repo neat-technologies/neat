@@ -62,6 +62,10 @@ Read the answers this way:
 - Ask at service grain and you get file-grain answers: `expand`,
   `get_divergences` and `get_dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
+- A `staged, not settled` section lists edges Sniper or Recon proposed (FRONTIER),
+  apart from the answer above it. They are not facts yet and never change the
+  answer. Each graduates when its change merges or production traffic confirms
+  it. `gate_verdict` gives only how many a change staged.
 - Incident history is newest first. A database id is `database:<engine>:<host>`,
   the host the app connects to.
 

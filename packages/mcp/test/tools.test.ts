@@ -2193,3 +2193,73 @@ describe('sessionIncidentLead (ADR-260, ranked by core ADR-264)', () => {
     expect(capture.paths).toContain('/projects/alpha/incidents/lead')
   })
 })
+
+describe('staged proposals are listed apart from the settled answer (ADR-309)', () => {
+  const staged = [
+    { edge: 'CALLS:FRONTIER:file:shop:src/pay.ts->service:ledger', type: 'CALLS', source: 'file:shop:src/pay.ts', target: 'service:ledger', proposer: 'sniper' as const, runId: 'run_1', candidateId: 'cand_1', pr: { repo: 'acme/shop', number: 42 } },
+  ]
+  const stagedHeader = 'staged, not settled (1): proposed by Sniper or Recon and not part of the answer above'
+  const stagedLine = '• CALLS file:shop:src/pay.ts → service:ledger [sniper run run_1, acme/shop#42]'
+
+  it('blast radius prints them after the settled dependents', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': {
+        origin: 'service:shop',
+        totalAffected: 1,
+        affectedNodes: [{ nodeId: 'service:web', distance: 1, edgeProvenance: Provenance.OBSERVED, confidence: 0.9 }],
+        staged,
+      },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain(stagedHeader)
+    expect(text).toContain(stagedLine)
+    expect(text.indexOf('service:web')).toBeLessThan(text.indexOf(stagedHeader))
+    expect(text).toContain('1 dependent node would break')
+  })
+
+  it('blast radius with no settled dependents still shows what is staged', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': { origin: 'service:shop', totalAffected: 0, affectedNodes: [], staged },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain('service:shop has no settled dependents')
+    expect(text).toContain(stagedLine)
+  })
+
+  it('divergences print them after the divergences, and alone when there are none', async () => {
+    const d = {
+      type: 'missing-observed', source: 'service:shop', target: 'service:ledger', edgeType: 'CALLS',
+      extracted: { provenance: Provenance.EXTRACTED }, confidence: 0.8, reason: 'r', recommendation: 'x',
+    }
+    const some = clientFor({ '/graph/divergences': { totalAffected: 1, divergences: [d], observedEdges: 5, staged } })
+    const text = (await getDivergences(some.client, {})).content[0].text
+    expect(text.indexOf('recommendation: x')).toBeLessThan(text.indexOf(stagedHeader))
+    const none = clientFor({ '/graph/divergences': { totalAffected: 0, divergences: [], observedEdges: 5, staged } })
+    const alone = (await getDivergences(none.client, {})).content[0].text
+    expect(alone).toContain('No divergences found. Proposals are staged against these nodes')
+    expect(alone).toContain(stagedLine)
+  })
+
+  it('the incident card prints them after its settled fields', async () => {
+    const { client } = clientFor({
+      '/graph/incident-card/service:shop': {
+        kind: 'incident', id: 't:s', at: '2026-12-13T00:00:00.000Z', incidentKind: '5xx', service: 'shop',
+        affectedNode: 'service:shop', message: '500', locus: null, rootCause: null, headline: 'SERVICE shop 500', staged,
+      },
+    })
+    const text = (await getIncidentCard(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain(stagedHeader)
+    expect(text).toContain(stagedLine)
+  })
+
+  it('prints nothing when a read carries no staged list', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': {
+        origin: 'service:shop',
+        totalAffected: 1,
+        affectedNodes: [{ nodeId: 'service:web', distance: 1, edgeProvenance: Provenance.OBSERVED, confidence: 0.9 }],
+      },
+    })
+    expect((await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text).not.toContain('staged')
+  })
+})

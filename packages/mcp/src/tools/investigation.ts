@@ -29,6 +29,7 @@ import {
 import {
   emptyWithReadiness,
   projectPath,
+  stagedLines,
   withMissingNodeFallback,
   type SearchResponse,
 } from './shared.js'
@@ -243,6 +244,7 @@ async function composeCardResponse(
   if (card.divergence && card.divergence.length > 0) {
     lines.push(`  divergence: ${card.divergence.map((d) => `${d.type} (${d.summary})`).join('; ')}`)
   }
+  lines.push(...stagedLines(card.staged))
   // The faulted workload's deploy context (ADR-240/241): the wrong host, the bad
   // flag, the boot traceback. The card carries it; this renders it.
   for (const l of deployHintLines(card.deployContext)) lines.push(`  ${l}`)
