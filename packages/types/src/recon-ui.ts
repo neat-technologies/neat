@@ -106,3 +106,9 @@ export const UiComparisonSchema = z.object({
   ratio: z.number().min(0).max(1).nullable(),
 })
 export type UiComparison = z.infer<typeof UiComparisonSchema>
+
+/** The UI driver's answer in visit mode (recon-ui.md section 2): one side's runs, nothing else. */
+export const UiDriverVisitOutputSchema = z.object({ runs: UiSideResultSchema.shape.runs }).strict()
+
+/** The UI driver's answer in compare mode: one comparison per entry, nothing else. */
+export const UiDriverCompareOutputSchema = z.object({ comparisons: z.array(UiComparisonSchema) }).strict()
