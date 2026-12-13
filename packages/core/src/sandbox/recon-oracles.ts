@@ -17,7 +17,14 @@ import type { ScratchSide } from './recon-scratch.js'
 /** The four condition names, in the order they are reported. */
 export const RECON_ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks', 'recon-connectors'] as const
 
+// A side the oracles can't judge, before any judgement: a sink that hit its cap is
+// missing spans (a truncated head would read as "base exercised it, head didn't"), and a
+// sink with no spans has nothing to read.
 function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProviderResult | null {
+  if (base.truncated || head.truncated) {
+    const side = base.truncated ? (head.truncated ? 'base and head' : 'base') : 'head'
+    return { name, status: 'unknown', reason: 'sink-truncated', detail: `the ${side} run's sink hit its cap` }
+  }
   if (base.spans > 0 && head.spans > 0) return null
   const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
   return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
@@ -98,7 +105,7 @@ export function reconObservedBreaks(input: {
     return { name, status: 'pass', detail: note, coverage: { note } }
   }
   const prod = input.production
-  const breaks = new Map<string, { type: string; service: string; target: string }>()
+  const breaks = new Map<string, { edge: string; type: string; service: string; target: string }>()
   for (const e of productionSet(prod, env)) {
     // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
     // A source no service owns is matched as itself.
@@ -112,10 +119,12 @@ export function reconObservedBreaks(input: {
     // A stubbed peer's errors are the stub's answers, a case's injected fault included: judged
     // by the case, never here. Only "base exercised it, head didn't" counts for it.
     const stubbed = input.stubbedPeers?.has(e.target) ?? false
-    const broke = (!stubbed && h.hit && h.errors > 0 && b.errors === 0) || (b.hit && !h.hit)
-    if (broke) breaks.set(`${e.type}\u0000${service}\u0000${e.target}`, { type: e.type, service, target: e.target })
+    // The error half needs base to have exercised the edge cleanly: "whose base twin had no
+    // errors" (section 3), never an edge base didn't run.
+    const broke = (!stubbed && b.hit && b.errors === 0 && h.hit && h.errors > 0) || (b.hit && !h.hit)
+    if (broke) breaks.set(e.id, { edge: e.id, type: e.type, service, target: e.target })
   }
-  const list = [...breaks.values()].sort((a, b) => `${a.type}${a.service}${a.target}`.localeCompare(`${b.type}${b.service}${b.target}`))
+  const list = [...breaks.values()].sort((a, b) => a.edge.localeCompare(b.edge))
   if (list.length === 0) return { name, status: 'pass', detail: 'no production edge the run exercised broke' }
   return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
 }

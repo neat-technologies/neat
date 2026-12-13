@@ -19,24 +19,37 @@ export interface ScratchSide {
   incidents: ErrorEvent[]
   /** How many spans the side's sink held. 0 means the run produced none (`no-run-spans`). */
   spans: number
+  /** The sink hit its cap and stopped storing spans (`sink-truncated`): the graph is missing some. */
+  truncated: boolean
 }
+
+/**
+ * The record the sink appends as its last line when it hits its cap and stops storing
+ * (recon-oracles.md section 2). Never an OTLP body.
+ */
+export const SINK_TRUNCATED_RECORD = '{"neatSinkTruncated":true}'
 
 /**
  * The sink's file: one OTLP/JSON export body per line (recon-oracles.md section 2). A line
  * that is not JSON is counted and skipped; the bodies that parsed are still read.
  */
-export function readSinkBodies(text: string): { bodies: OtlpTracesRequest[]; malformed: number } {
+export function readSinkBodies(text: string): { bodies: OtlpTracesRequest[]; malformed: number; truncated: boolean } {
   const bodies: OtlpTracesRequest[] = []
   let malformed = 0
+  let truncated = false
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue
+    if (line.trim() === SINK_TRUNCATED_RECORD) {
+      truncated = true
+      continue
+    }
     try {
       bodies.push(JSON.parse(line) as OtlpTracesRequest)
     } catch {
       malformed++
     }
   }
-  return { bodies, malformed }
+  return { bodies, malformed, truncated }
 }
 
 /**
@@ -49,6 +62,8 @@ export async function buildScratchGraph(input: {
   bodies: readonly OtlpTracesRequest[]
   scanPath: string
   errorsPath: string
+  /** From `readSinkBodies`: the sink recorded that it hit its cap. */
+  truncated?: boolean
 }): Promise<ScratchSide> {
   const graph = input.extracted.copy() as NeatGraph
   const ctx: IngestContext = { graph, errorsPath: input.errorsPath, scanPath: input.scanPath }
@@ -59,5 +74,5 @@ export async function buildScratchGraph(input: {
       await handleSpan(ctx, { ...span, env: RECON_ENV })
     }
   }
-  return { graph, incidents: await readErrorEvents(input.errorsPath), spans }
+  return { graph, incidents: await readErrorEvents(input.errorsPath), spans, truncated: input.truncated ?? false }
 }

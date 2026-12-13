@@ -8,7 +8,7 @@ import { extractFromDirectory } from '../src/extract.js'
 import { handleSpan, type IngestContext } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
-import { buildScratchGraph, readSinkBodies, RECON_ENV, type ScratchSide } from '../src/sandbox/recon-scratch.js'
+import { buildScratchGraph, readSinkBodies, RECON_ENV, SINK_TRUNCATED_RECORD, type ScratchSide } from '../src/sandbox/recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from '../src/sandbox/recon-oracles.js'
 
 // Recon's graph oracles (recon-oracles.md, neat#1982) on real @neat.is/otel-node spans: the
@@ -44,7 +44,8 @@ async function sinkText(phase: 'healthy' | 'failing', root: string, rewrite: (li
 
 let n = 0
 async function side(extracted: NeatGraph, text: string, root: string): Promise<ScratchSide> {
-  return buildScratchGraph({ extracted, bodies: readSinkBodies(text).bodies, scanPath: root, errorsPath: path.join(dir, `scratch-${n++}.ndjson`) })
+  const read = readSinkBodies(text)
+  return buildScratchGraph({ extracted, bodies: read.bodies, truncated: read.truncated, scanPath: root, errorsPath: path.join(dir, `scratch-${n++}.ndjson`) })
 }
 
 // Production: the extracted shop with its captured healthy traffic, in its own environment.
@@ -93,7 +94,9 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head })
     expect(breaks.status).toBe('fail')
     const list = (breaks.evidence as { breaks: { type: string; service: string; target: string }[] }).breaks
-    expect(list).toContainEqual({ type: 'CONNECTS_TO', service: 'service:service-b', target: DB })
+    expect(list).toContainEqual(expect.objectContaining({ type: 'CONNECTS_TO', service: 'service:service-b', target: DB }))
+    // Each break is listed by its production edge key (section 3).
+    expect(list.every((b) => prod.hasEdge((b as { edge: string }).edge))).toBe(true)
     expect(list).toHaveLength(4)
   })
 
@@ -131,7 +134,7 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const dropped = await side(headStat, await sinkText('healthy', renamed, dropDb), renamed)
     const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: headStat, base, head: dropped })
     expect(breaks.status).toBe('fail')
-    expect((breaks.evidence as { breaks: unknown[] }).breaks).toEqual([{ type: 'CONNECTS_TO', service: 'service:service-b', target: DB }])
+    expect((breaks.evidence as { breaks: unknown[] }).breaks).toEqual([expect.objectContaining({ type: 'CONNECTS_TO', service: 'service:service-b', target: DB })])
   })
 
   it('a stubbed peer reads only the unexercised half', async () => {
@@ -164,6 +167,27 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
     const d = reconDivergences(litBase, litHead)
     expect(d.status).toBe('fail')
     expect((d.evidence as { counted: { type: string }[] }).counted.map((c) => c.type)).toEqual(['observed-failing', 'observed-failing'])
+  })
+
+  it('a sink that hit its cap is unknown with sink-truncated, before any judgement', async () => {
+    const cut = await side(stat, (await sinkText('healthy', shop)) + SINK_TRUNCATED_RECORD + '\n', shop)
+    expect(cut.truncated).toBe(true)
+    expect(cut.spans).toBeGreaterThan(0)
+    for (const c of [reconErrors(base, cut), reconDivergences(base, cut), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: cut })]) {
+      expect(c).toMatchObject({ status: 'unknown', reason: 'sink-truncated' })
+    }
+  })
+
+  it('a head erroring on an edge the base run never exercised is not an error-half break', async () => {
+    const dropDb = (l: string) => {
+      const body = JSON.parse(l) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }
+      for (const rs of body.resourceSpans) for (const ss of rs.scopeSpans) ss.spans = ss.spans.filter((sp) => !/^pg|tcp\.connect/.test(sp.name))
+      return JSON.stringify(body)
+    }
+    const quietBase = await side(stat, await sinkText('healthy', shop, dropDb), shop)
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base: quietBase, head })
+    expect((breaks.evidence as { breaks: { target: string }[] } | undefined)?.breaks.map((b) => b.target) ?? []).not.toContain(DB)
   })
 
   it('no spans from a side is unknown with no-run-spans', async () => {
