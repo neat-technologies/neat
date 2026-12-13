@@ -78,7 +78,7 @@ export async function fetchPgStatStatements(
   connectionString: string,
   limit: number = DEFAULT_STATEMENT_LIMIT,
   accountKey: string = 'unknown',
-  clientFactory: (connectionString: string) => PgClientLike = (cs) => new Client({ connectionString: cs }),
+  clientFactory: (connectionString: string) => PgClientLike = (cs) => new Client({ connectionString: cs }) as unknown as PgClientLike,
 ): Promise<PgStatStatementsRow[]> {
   return dbJunction(
     async () => {

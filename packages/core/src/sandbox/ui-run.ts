@@ -219,7 +219,7 @@ export async function uiFlowSteps(ctx: Pick<GateContext, 'baseDir' | 'headDir'>,
 }
 
 /** The head graph's GET route templates, called on a booted side: status and content type each. */
-async function routeAnswers(app: BootedApp, ctx: GateContext, options: UiRunOptions): Promise<Array<{ template: string; status: number | null; contentType?: string }> | null> {
+async function routeAnswers(app: BootedApp, ctx: GateContext, options: UiRunOptions): Promise<Array<{ template: string; path: string; status: number | null; contentType?: string; location?: string }> | null> {
   const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET')
   const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
   if (responses === null) return null
