@@ -163,12 +163,37 @@ describe('bootCompose with a fake exec', () => {
     const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
     expect(boot.services).toEqual([expect.objectContaining({ name: 'api', state: 'ready', port: 3000, planned: 'node' })])
     const build = calls.find((c) => c[0] === 'build')!
-    const written = await fs.readFile(build[build.indexOf('--file') + 1]!, 'utf8').catch(() => '')
     expect(build[build.indexOf('--file') + 1]).toMatch(/Dockerfile-0-api$/)
-    expect(written === '' || written.startsWith('FROM node:')).toBe(true)
+    // The planned Dockerfile was built, from outside the context: never the context's own.
+    expect(build[build.indexOf('--file') + 1]!.startsWith(path.join(checkout, 'api'))).toBe(false)
     const run = calls.find((c) => c[0] === 'run' && c[1] === '--detach')!
     expect(run).toEqual(expect.arrayContaining(['--env', 'PORT=3000']))
     expect(run.slice(-2)).toEqual(['npm', 'start'])
+    await boot.teardown()
+  })
+
+  it('probes the port compose moved a planned service to with a literal PORT', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api', environment: { PORT: '8080' } } }) })
+    if (!plan.ok) throw new Error('plan')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
+    expect(boot.services).toEqual([expect.objectContaining({ name: 'api', state: 'ready', port: 8080 })])
+    const probe = calls.find((c) => c[0] === 'run' && c[1] === '--rm')!
+    expect(probe.slice(-3, -1)).toEqual(['api', '8080'])
+    const run = calls.find((c) => c[0] === 'run' && c[1] === '--detach')!
+    expect(run).toEqual(expect.arrayContaining(['--env', 'PORT=8080']))
+    expect(run).not.toContain('PORT=3000')
     await boot.teardown()
   })
 
@@ -183,7 +208,7 @@ describe('bootCompose with a fake exec', () => {
     if (!plan.ok) throw new Error('plan')
     const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
     expect(boot.services.map((s) => [s.name, s.state]).sort()).toEqual([['docs', 'build-failed'], ['lib', 'build-failed']])
-    expect(boot.notes.join(' ')).toMatch(/lib: no start command/)
+    expect(boot.notes.join(' ')).toMatch(/lib: its planned node image has no start command/)
     expect(boot.notes.join(' ')).toMatch(/docs: no Dockerfile, and no image could be planned/)
     await boot.teardown()
   })

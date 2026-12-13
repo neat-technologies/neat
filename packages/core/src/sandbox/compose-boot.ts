@@ -253,12 +253,17 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     if (plan) {
       const command = s.command ?? (s.entrypoint ? undefined : plan.startCommand ?? undefined)
       if (!command && !s.entrypoint) {
-        notes.push(`${s.name}: no start command was found for its planned image`)
+        notes.push(
+          `${s.name}: its planned ${plan.runtime} image has no start command NEAT can read (a package.json start script for Node); give the compose service a command`,
+        )
         states.set(s.name, 'build-failed')
         out.push({ name: s.name, container: '', state: 'build-failed', planned: plan.runtime })
         continue
       }
-      const port = s.expose[0] ?? PLANNED_PORT
+      // The port it listens on: compose's expose, else a literal PORT compose sets, else 3000.
+      // Readiness probes the same one, so a service compose moved to another port isn't a timeout.
+      const envPort = /^\d{1,5}$/.test(s.env['PORT'] ?? '') ? Number(s.env['PORT']) : undefined
+      const port = s.expose[0] ?? envPort ?? PLANNED_PORT
       run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
     const asRoot = await imageRunsAsRoot(exec, image)
