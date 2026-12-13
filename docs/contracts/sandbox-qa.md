@@ -169,10 +169,20 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
   - `timeout`, where the stub accepts the connection and answers nothing until the case's time limit;
   - `slow-once`, where the first matching request waits 5 seconds and then gets the normal answer;
   - `observed`, the host's last OBSERVED error status (section 8).
+- **Faults in one case don't overlap.** Two faults of one case overlap when one request could match both:
+  - the same host, compared without case;
+  - the same method, or either names none;
+  - path templates that could match one path, or either names none. Two templates match one path when they have the same number of segments, and each pair of segments is equal compared without case, or one of them is a `{name}`. That is the comparison `templateMatchesPath` (`ingest/route.ts`, neat#2038) makes between a template and a path, with a `{name}` allowed on either side. The stub's own matching and this check share that one matcher, so `/V1/send` and `/v1/send` are the same path to both.
+
+  Cases run one at a time. Only the running case's faults are active in the stub, and the stub log is read per case, so a served fault always belongs to the case that ran. Faults of different cases therefore never overlap one another.
+
+  A case with overlapping faults is malformed, because which fault a request gets would be a guess. `cases` is then `unknown` with the case named in the detail. The check belongs to `cases`, not the `.neat/qa.json` schema, so `steps` and the other conditions reading the file are unaffected.
 - **A fault must be proven served.** It counts as served only when the stub log shows it answered with that fault. A case whose fault was never served is `unknown`, never a pass.
 - **Side effects.** A case may expect, per host, method and path template:
   - a call count: `exactly` N or `atMost` N;
   - a number of distinct recipients, read from named request-body fields (for example `to`).
+
+  Effects are counted independently: a request that matches two effects of a case counts toward both, and effects never take a request from each other.
 
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
 - **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
