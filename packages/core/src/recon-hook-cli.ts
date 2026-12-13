@@ -23,6 +23,10 @@ export type ReconHookDecision =
   | { decision: 'started'; scope: ReconScope; view: ReconRunView }
   | { decision: 'busy'; scope: ReconScope; view: ReconRunView }
   | { decision: 'could-not-run'; why: string }
+  // A hosted-bound project: hosted Recon verdicts can't be read yet (neat-infra K1), so the hook
+  // runs the plain ship gate (`neat gate`) and says so. Once K1's verdict read exists, the hook
+  // asks hosted for this subject instead (cli-surface.md, the ship gate).
+  | { decision: 'hosted' }
 
 export interface ReconHookDeps {
   cwd?: string
@@ -88,9 +92,7 @@ export async function reconHookDecision(verb: 'push' | 'merge', command: string,
   } catch (err) {
     return { decision: 'could-not-run', why: (err as Error).message.split('\n')[0]! }
   }
-  if (daemon.binding === 'hosted') {
-    return { decision: 'could-not-run', why: "this project is hosted: the hook judges local Recon runs, and a hosted project's verdict reaches its pull request through the hosted check" }
-  }
+  if (daemon.binding === 'hosted') return { decision: 'hosted' }
   const base = daemon.endpoint.replace(/\/+$/, '')
   const headers: Record<string, string> = daemon.authToken ? { authorization: `Bearer ${daemon.authToken}` } : {}
   const get = async (p: string): Promise<{ status: number; body: unknown }> => {

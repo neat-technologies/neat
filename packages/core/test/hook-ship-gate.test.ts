@@ -22,9 +22,11 @@ let fakeCli: string
 const FAKE = `
 const fs = require('node:fs')
 fs.writeFileSync(process.env.FAKE_GATE_LOG, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }))
-if (process.env.FAKE_GATE_OUT) process.stdout.write(process.env.FAKE_GATE_OUT)
+const reconOut = process.argv[2] === 'recon-hook' ? process.env.FAKE_RECON_OUT : undefined
+if (reconOut) process.stdout.write(reconOut)
+else if (process.env.FAKE_GATE_OUT) process.stdout.write(process.env.FAKE_GATE_OUT)
 if (process.env.FAKE_GATE_ERR) process.stderr.write(process.env.FAKE_GATE_ERR)
-process.exit(Number(process.env.FAKE_GATE_CODE || 0))
+process.exit(reconOut ? 0 : Number(process.env.FAKE_GATE_CODE || 0))
 `
 
 beforeEach(async () => {
@@ -226,6 +228,19 @@ describe("the ship-gate hook's Recon mode (cli-surface.md, neat#1991)", () => {
     const denied = await run('git push', { ...recon({ decision: 'could-not-run', why: 'no daemon' }), NEAT_SHIP_BLOCK: '1' })
     expect(denied?.hookSpecificOutput?.permissionDecision).toBe('deny')
     expect(denied?.hookSpecificOutput?.permissionDecisionReason).toContain('no daemon')
+  })
+
+  it("runs the plain gate for a hosted project, says why, and never denies for that alone", async () => {
+    const hosted = { NEAT_SHIP_RECON: '1', FAKE_RECON_OUT: JSON.stringify({ decision: 'hosted' }) }
+    const pass = await run('git push', { ...hosted, ...out(0, passingRun) })
+    const note = pass!.hookSpecificOutput!.additionalContext!
+    expect(note.split('\n')[0]).toBe("Hosted Recon verdicts aren't available yet, so this ran the local gate (`neat gate`) instead.")
+    expect(note).toMatch(/NEAT gate passed .*Clear to push/)
+    expect(JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8')).argv).toEqual(['gate', '--json'])
+    expect(pass!.hookSpecificOutput!.permissionDecision).toBeUndefined()
+    const blocked = await run('git push', { ...hosted, NEAT_SHIP_BLOCK: '1', ...out(1, failingRun) })
+    expect(blocked!.hookSpecificOutput!.permissionDecision).toBe('deny')
+    expect(blocked!.hookSpecificOutput!.permissionDecisionReason).toMatch(/^Hosted Recon verdicts aren't available yet[\s\S]*NEAT GATE DID NOT PASS/)
   })
 
   it('reads the opt-in flag, and NEAT_SHIP_RECON=0 goes back to `neat gate`', async () => {

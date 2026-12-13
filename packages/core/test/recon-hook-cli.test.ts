@@ -96,11 +96,12 @@ describe('reconHookDecision', () => {
     expect((await reconHookDecision('push', 'git push', other.opts)).decision).toBe('busy')
   })
 
-  it('could not run: no daemon, a hosted project, or a daemon that refuses', async () => {
+  it('could not run: no daemon, or a daemon that refuses; a hosted project is handed back', async () => {
     const none = await reconHookDecision('push', 'git push', { daemonFor: () => { throw new Error("shop's daemon isn't running") } })
     expect(none).toEqual({ decision: 'could-not-run', why: "shop's daemon isn't running" })
+    // A hosted project goes back to the plain gate (the hook's job), never a permanent deny.
     const hosted = await reconHookDecision('push', 'git push', { daemonFor: () => ({ endpoint: 'https://x', binding: 'hosted' }) })
-    expect(hosted.decision).toBe('could-not-run')
+    expect(hosted).toEqual({ decision: 'hosted' })
     const { opts } = deps({ '/recon/subject': { status: 409, body: { error: 'no scan path' } } })
     expect((await reconHookDecision('push', 'git push', opts)).decision).toBe('could-not-run')
   })

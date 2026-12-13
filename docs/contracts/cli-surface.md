@@ -311,7 +311,7 @@ The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local c
     - **`none`** starts a run (`POST /recon/runs`). If another subject's run is in flight, the route refuses, and the note says so. Either way, the note leads with `NEAT RECON HAS NOT PASSED for this change. Do not push this change.`, names the run, and says to push once `recon_status` says passed.
     - **An unreachable daemon or an unreadable answer** gets the `COULD NOT RUN` note (fail-closed).
   - **Block.** The note is a nudge, and `--block-ship` turns it into a block, as for the plain gate.
-  - **Local only.** The hook asks the local daemon. A hosted project's Recon verdict reaches a pull request through its hosted check (neat-infra #498).
+  - **A hosted project.** Hosted Recon verdicts can't be read yet (neat-infra K1, #497), so for a hosted-bound project the hook runs the plain ship gate, `neat gate`, and its note leads with "Hosted Recon verdicts aren't available yet, so this ran the local gate (`neat gate`) instead." That is never a permanent deny. Once K1's verdict read exists, the hook asks hosted for this subject instead (ruled by the orchestrator, 2026-12-13).
 - Silent on every other command and tool. The hook only reads: the gate it runs writes nothing. With Recon on, it may start a Recon run, which writes the gate-runs ledger and nothing else.
 
 ### The search hook (`neat hooks`, the plugin)
