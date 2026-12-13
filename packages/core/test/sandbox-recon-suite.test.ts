@@ -244,6 +244,9 @@ describe('isDestructiveGet decodes before it judges (recon-flows.md section 5)',
   it('fails closed on an encoding that will not decode, or keeps changing past the cap', () => {
     expect(isDestructiveGet('/orders/%E0%A4%A')).toBe(true)
     expect(isDestructiveGet('/discount/50%')).toBe(true)
+    // An encoded `%` decodes to a bare one the next pass can't read: destructive too.
+    expect(isDestructiveGet('/discount/50%25off')).toBe(true)
+    expect(isDestructiveGet('/discount/50%25')).toBe(true)
     // Four layers of encoding of `s`: still changing after three passes.
     expect(isDestructiveGet('/re%25252573et')).toBe(true)
   })
