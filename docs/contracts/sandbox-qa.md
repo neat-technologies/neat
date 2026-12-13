@@ -146,6 +146,7 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
 
 - **Which hosts.** Hosts with an OBSERVED edge from a booted service to a `frontier:<host>` node, hosts EXTRACTED as outbound calls of a booted service, the n8n workflow index's hosts (ADR-294), and hosts the fixture file names. A host that is a booted service's alias is never stubbed.
 - **HTTP and HTTPS.** HTTPS uses a CA made for the run, with `openssl` in the stub's image build, and no npm dependency. A booted container trusts it through `NODE_EXTRA_CA_CERTS` for Node and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` for Python. A runtime NEAT can't point at the CA, a cert-pinned client and a host reached by IP literal are `unknown` for any case that needs that host. They are never a pass and never a fail.
+- **A host with no alias.** A call to a host the stub doesn't serve fails name resolution inside the run's network. A case whose expectation or side effect fails on such a call is `unknown` with the reason `stub-missed-host` (NEAT's side, neat#2029), never `fail`: it is NEAT's gap in the host list, not the repo's or the user's DNS. NEAT knows it from the attempt's scratch graph ([`recon-oracles.md`](./recon-oracles.md)): an OBSERVED edge with errors from the caller to `frontier:<host>`, and no stub-log row for that host. A caller that isn't attached leaves no span, so NEAT can't claim `stub-missed-host` there: the case keeps its own outcome, and the attach gap shows in the run's `coverage.note`. The detail names the host. An IP literal and a cert-pinned client keep the rule above.
 - **No proxy.** The stub answers under network aliases. Nothing sets `HTTP_PROXY`, and no traffic is intercepted.
 - **What it answers.**
   - A request matching a fixture gets the fixture's status and body.
@@ -173,6 +174,9 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
 
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
 - **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
+- **A Flakes re-run is a fresh attempt.**
+  - **`cases` and the stub.** A Flakes re-run of `cases` (section 5) starts from a fresh stub container and an empty stub log; side-effect counts and served faults are per attempt, never summed. Otherwise a slow-once fault wouldn't fire again and an exactly-once case that is correct would count two calls.
+  - **The four `recon-*` conditions and the sink.** A Flakes re-run of `recon-errors`, `recon-divergences`, `recon-observed-breaks` or `recon-connectors` ([`recon-oracles.md`](./recon-oracles.md) §2, neat#2019) boots base and head again. Each side gets a fresh `neat-sink` container and an empty sink file with its own 64 MB cap, and each side's scratch graph and its errors file are built from that attempt's file only. So a first attempt's errors can't fail the re-run, the attempts never share the cap, and an attempt's head is only ever compared with the same attempt's base.
 
 ## 10. Evidence and pending experiments
 
