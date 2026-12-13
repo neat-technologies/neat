@@ -59,7 +59,7 @@ testData:
   seeds: [shop-items]
   database: seeded            # branch | seeded | staging (neat-infra#517)
 autoMerge:
-  classes: []                 # a subset of core's auto-merge classes
+  classes: [advisory-bump]    # opt in; a subset of core's auto-merge classes
 ```
 
 - **A name** (a persona, a platform, a test-data entry) is lowercase letters, digits and dashes, up to 63 characters. A persona or platform name the run doesn't know makes the run's plan `unknown`. It is never skipped quietly.
@@ -70,9 +70,9 @@ autoMerge:
   - the four built-ins (`blast-radius`, `tests`, `no-new-divergence`, `security`), which a provider replacing one "always counts toward `passed`, whatever its `required` says" (`no-regression-gate.md` section 5, ADR-277);
   - `proven-policies` and `stated-conditions`, which are required once registered ([`formal-proofs.md`](./formal-proofs.md) section 1).
 
-  A `warn` on one of those names makes the file malformed. So a quarantined `tests` stays blocking. Moving it to warn would need an amendment to ADR-277, which is open for Deniz (section 8).
+  A `warn` on one of those names makes the file malformed. So a quarantined `tests` stays blocking. Deniz ruled on 2026-12-13 (on #2023, recorded on neat#1989): "A quarantined `tests` can't be moved to warn. ADR-277 stands: built-ins and proofs always count, and every other sandbox and Recon check can be warned."
 - **`testData`** names entries in the vault and the kind of database a run uses. Never production (neat-infra#517). Test data reaches Recon's own flows only, never the `n8n-workflows` check, whose credentials are always fakes NEAT writes ([`sandbox-qa.md`](./sandbox-qa.md) section 1, ADR-294).
-- **`autoMerge.classes`** can only narrow core's closed set of auto-merge classes. That set is a dependency bump the deterministic applier wrote and that clears an advisory, `advisory-bump` (D5 decisions 1 and 2, Deniz's own pick). A class core doesn't have is rejected. An empty list turns auto-merge off for the repo.
+- **`autoMerge.classes`** turns on auto-merge for the classes it lists, from core's closed set. That set is a dependency bump the deterministic applier wrote and that clears an advisory, `advisory-bump` (D5 decisions 1 and 2, Deniz's own pick). A class core doesn't have is rejected. **Auto-merge is off until a repo opts in** (Deniz, 2026-12-13, ruled on #2023 and recorded on neat#1989): with no `autoMerge` key, or an empty list, NEAT starts no merge on its own. Listing a class is a change to this file, so it takes effect only once merged (section 5), which makes it a reviewed change.
 
 ## 4. The default preset
 
@@ -83,7 +83,7 @@ What the file leaves out comes from one default preset, derived from the graph (
 - the flows Recon plans, with no skips;
 - every check `block`;
 - no test data;
-- auto-merge at core's whole set.
+- no auto-merge classes: auto-merge stays off until the repo lists one (section 3).
 
 The preset is whatever those owners define (the planner, D3, S2, J4); this contract only fixes that the file overrides it key by key, and that there is one preset, not named ones.
 
@@ -97,7 +97,7 @@ The suite a pull request runs under is resolved from the preset, the base checko
 | `personas`, `platforms`, `flows.add` | add | remove |
 | `flows.skip` | (nothing) | add a skip |
 | `checks` | turn `warn` into `block` | turn `block` into `warn` |
-| `autoMerge.classes` | remove | add |
+| `autoMerge.classes` | remove | add (turning auto-merge on is a reviewed change) |
 | `testData` | (nothing) | anything: read from base only, as `routes.methods` is |
 
 On the change that first adds the file, base has none, so base is the preset and the head's tightenings apply. A file whose head copy is malformed doesn't loosen anything: base and the preset still govern, and the run reports the head file as malformed (section 7).
@@ -118,7 +118,7 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 - The flow id format (Recon D3), and the persona and platform name sets (S2, J4).
 - Per-service boot for a repo with several services: still a `qa.json` concern ([`sandbox-qa.md`](./sandbox-qa.md) section 6), Recon D6.
 - How a quarantine is recorded (Recon D5).
-- **Open for Deniz: a quarantined `tests`.** D5 decision 3 lets an owner move a quarantined check to warn. The sandbox `tests` check replaces the built-in `tests` condition, and ADR-277 keeps a built-in counting whatever its `required` says. So `tests` can't be moved to warn without amending ADR-277. Until he rules, it stays blocking (section 3).
+
 
 ## Evidence
 
