@@ -83,7 +83,7 @@ The interesting AI-side queries (root-cause, blast-radius) prefer OBSERVED over 
 
 ## Persistence
 
-In-memory graph snapshots to `${NEAT_OUT_PATH:-./neat-out/graph.json}` on a 60s loop and on SIGTERM/SIGINT. Loaded on startup if the file exists. No database, the graph is small and the bottleneck is extraction, not storage.
+In-memory graph snapshots to `${NEAT_OUT_PATH:-./neat-out/graph.json}` on a 60s loop, when it has changed since the last save, and on SIGTERM/SIGINT. Loaded on startup if the file exists. No database, the graph is small and the bottleneck is extraction, not storage.
 
 ## Compat matrix
 
