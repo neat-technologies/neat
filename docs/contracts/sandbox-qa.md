@@ -64,7 +64,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 { "fixtures": [ { "host": "api.vendor.test", "method": "GET", "path": "/v1/items/{id}", "status": 200, "body": … } ] }
 ```
 
-A case's `service` is a compose service name, and without it the case goes to the root app. `profiles` boots profiled services for that case (section 7). An effect has `exactly` or `atMost`, not both. Sections 8 and 9 give the rules.
+A case's `request` and `expect` have exactly a step's shape and rules, including whichever of `expect.status` or `expect.class` the step shape allows (neat#2021 adds `class`), so cases and steps never diverge. A case's `service` is a compose service name, and without it the case goes to the root app. `profiles` boots profiled services for that case (section 7). An effect has `exactly` or `atMost`, not both. Sections 8 and 9 give the rules.
 
 `.neat/traffic.json`:
 
