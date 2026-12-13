@@ -200,7 +200,9 @@ async function expandWorkspaceGlobs(
 // Remix records `framework: 'remix'` on its ServiceNode. The static
 // extractor sees only manifest data, so detection is dep-presence based —
 // it doesn't crack open config files. Detection precedence: Next → Remix
-// → SvelteKit → Nuxt → Astro → NestJS → vanilla Node.
+// → SvelteKit → Nuxt → Astro → NestJS → Expo → React Native → Electron →
+// vanilla Node. Expo sits before React Native because every Expo app depends
+// on react-native (#2070).
 function detectJsFramework(pkg: PackageJson): string | undefined {
   const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) }
   if (deps['next'] !== undefined) return 'next'
@@ -212,6 +214,9 @@ function detectJsFramework(pkg: PackageJson): string | undefined {
   if (deps['nuxt'] !== undefined) return 'nuxt'
   if (deps['astro'] !== undefined) return 'astro'
   if (deps['@nestjs/core'] !== undefined) return 'nestjs'
+  if (deps['expo'] !== undefined) return 'expo'
+  if (deps['react-native'] !== undefined) return 'react-native'
+  if (deps['electron'] !== undefined) return 'electron'
   return undefined
 }
 

@@ -34,7 +34,7 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | Path | Returns | Response shape |
 |------|---------|----------------|
 | `GET /health` | receiver health + project name, and the incident sink's held and lost counts (#1678, `otel-ingest.md` §When an incident can't be stored) | `{ ok, project, uptimeMs, incidentSink: { pending, dropped, failing } }` |
-| `GET /graph` | full snapshot plus process-local hosted source evidence, one entry per bound repository ([source-baseline.md](./source-baseline.md)) | `{ nodes, edges, sourceBaselines }` |
+| `GET /graph` | full snapshot, every environment's runtime edges unless `?env=` names one ([env-dimension.md](./env-dimension.md) §7), plus process-local hosted source evidence, one entry per bound repository ([source-baseline.md](./source-baseline.md)) | `{ nodes, edges, sourceBaselines }` |
 | `GET /source-baselines` | the source evidence alone, the same entries `GET /graph` carries, for a reader that needs only the commit ([source-baseline.md](./source-baseline.md)). Takes `?ref=<key>` like `/graph` | `{ sourceBaselines }` |
 | `GET /graph/node/:id` | single node by id | `{ node: GraphNode }` |
 | `GET /graph/edges/:id` | inbound + outbound edges from a node | `{ inbound: GraphEdge[], outbound: GraphEdge[] }` |
@@ -288,5 +288,9 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - `reconFileHash` is sha256 over the bytes read, as the flow proposal's basis takes it.
 
   Keys the file leaves out come from the default preset (recon-suite.md §4), which a run resolves.
+
+**The evidence read and `?env=` (neat-infra#529).** Ruled here and not registered yet. The read joins the endpoint table above when its code lands; until then the table and the ADR-061 #6 audit hold only what `api.ts` registers.
+- **A `GET` to `/graph/evidence`** answers an `EvidenceLine` ([`evidence-line.md`](./evidence-line.md)): the production edges in scope, the runtime edges the ref hides, an incomplete layer's counts, and `staticOnly`. It takes `?env=` and `?ref=`, carries the `ref` block on a view, and answers 401 without the bearer and 409 with the environment refusal.
+- **`?env=` on every view-capable read.** Every read that takes `?ref=` also takes `?env=`, resolved once where the read picks its graph ([`env-dimension.md`](./env-dimension.md) §7). With no `env`, the derived reads and the evidence read use the default environment and say which, and the raw reads (`/graph`, `/graph/node/:id`, `/source-baselines`) stay every environment's. A narrowed answer carries `otherEnvEdges`. `/graph/edges/:id` takes neither parameter.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

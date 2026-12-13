@@ -56,7 +56,8 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 - **Loaded once at startup.** `loadGraphFromDisk` runs in `server.ts` / `watch.ts` boot.
 
   On main, `daemon.ts` also loads each project slot's snapshot (`packages/core/src/daemon.ts:637`).
-- **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
+- **Persisted on interval + shutdown.** `startPersistLoop` ticks every 60s (configurable) and saves on `SIGTERM` / `SIGINT`.
+- **A tick writes only what changed (#2011).** It saves when the graph has changed since the last save to that path, or when the file that save left is no longer the one on disk (removed, or rewritten by another process such as `neat init`). Otherwise it writes nothing. "Changed" is the graph's mutation count (`mutationCount`, [ref-views.md](./ref-views.md) §5.2), read in the same synchronous step as the export, so a change made while a save is being written is saved on the next tick. Any save to the path counts, including a durable graph write. The first tick after a start always saves, a failed save is tried again on the next tick, and the signal handler and the daemon's shutdown flush save unconditionally. One tick runs at a time: a tick that fires while the last is still saving does nothing, and a tick waits for a save already under way to the path before it decides.
 
 Nothing else reads `graph.json` per Rule 6.
 
