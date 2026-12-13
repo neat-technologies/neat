@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,7 +15,7 @@ import {
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { withSandboxedApp, type BootedApp } from './app.js'
-import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { DEFAULT_LIMITS, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
@@ -50,16 +50,59 @@ export function uiDriverDockerfile(): string {
   ].join('\n')
 }
 
-/** Build the UI driver image for one run, tagged and labelled so teardown removes it. Null when it couldn't be built. */
-export async function buildUiDriverImage(exec: Exec, id: string, scratch: string, timeoutMs = 900_000): Promise<string | null> {
+/** The label NEAT's kept images carry (sandbox-qa.md section 1): never a run's own label. */
+export const SANDBOX_CACHE_LABEL = 'neat-sandbox-cache'
+/** Cached images created longer ago than this are swept by the next run that uses the cache. */
+export const SANDBOX_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+
+/** The cached tag: a sha256 of every build input, so a changed input is a new image, never a stale one. */
+export function uiDriverCacheTag(dockerfile: string, driverSource: Buffer | string): string {
+  const h = createHash('sha256')
+  for (const part of [UI_DRIVER_BASE_IMAGE, dockerfile, driverSource]) {
+    h.update(String(Buffer.byteLength(part)))
+    h.update('\0')
+    h.update(part)
+  }
+  return `neat-ui-driver:${h.digest('hex')}`
+}
+
+/**
+ * Remove cached images created more than 14 days ago, with a plain `docker rmi`, never forced, so
+ * an image another run is using is refused rather than untagged (sandbox-qa.md section 1).
+ */
+export async function sweepSandboxCache(exec: Exec, now = Date.now()): Promise<void> {
+  const listed = await exec('docker', ['images', '--quiet', '--filter', `label=${SANDBOX_CACHE_LABEL}`], { timeoutMs: 30_000 })
+  const ids = [...new Set(listed.stdout.split('\n').map((l) => l.trim()).filter(Boolean))]
+  if (listed.code !== 0 || ids.length === 0) return
+  // `Created` is RFC 3339, which Date.parse reads as it is.
+  const inspected = await exec('docker', ['image', 'inspect', '--format', '{{.Id}} {{.Created}}', ...ids], { timeoutMs: 30_000 })
+  if (inspected.code !== 0) return
+  for (const line of inspected.stdout.split('\n')) {
+    const [id, created] = line.trim().split(' ')
+    if (!id || !created) continue
+    const at = Date.parse(created)
+    if (Number.isFinite(at) && now - at > SANDBOX_CACHE_MAX_AGE_MS) await exec('docker', ['rmi', id], { timeoutMs: 60_000 })
+  }
+}
+
+/**
+ * The UI driver image, from the cache or built into it (sandbox-qa.md section 1): it holds no
+ * checkout content, so it is kept between runs under a tag that digests its inputs and the
+ * `neat-sandbox-cache` label. Old cached images are swept first. Null when it couldn't be built.
+ */
+export async function buildUiDriverImage(exec: Exec, _id: string, scratch: string, timeoutMs = 900_000): Promise<string | null> {
   const asset = uiDriverPath()
   if (!asset) return null
+  const dockerfile = uiDriverDockerfile()
+  const source = await fs.readFile(asset)
+  const tag = uiDriverCacheTag(dockerfile, source)
+  await sweepSandboxCache(exec).catch(() => undefined)
+  if ((await exec('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { timeoutMs: 30_000 })).code === 0) return tag
   const ctx = path.join(scratch, 'ui-driver')
   await fs.mkdir(ctx, { recursive: true })
-  await fs.copyFile(asset, path.join(ctx, 'driver.mjs'))
-  await fs.writeFile(path.join(ctx, 'Dockerfile'), uiDriverDockerfile())
-  const tag = `neat-ui-driver-${id}`
-  const r = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag, id, timeoutMs })
+  await fs.writeFile(path.join(ctx, 'driver.mjs'), source)
+  await fs.writeFile(path.join(ctx, 'Dockerfile'), dockerfile)
+  const r = await exec('docker', ['build', '--quiet', '--label', `${SANDBOX_CACHE_LABEL}=1`, '--file', path.join(ctx, 'Dockerfile'), '--tag', tag, ctx], { timeoutMs })
   return r.code === 0 ? tag : null
 }
 
@@ -297,7 +340,6 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     driverTag = await buildUiDriverImage(exec, runId, buildDir!)
     if (!driverTag) {
       await fs.rm(buildDir!, { recursive: true, force: true })
-      await removeBuild(exec, `neat-ui-driver-${runId}`, runId)
       return unknownBoth("the UI driver image didn't build", 'sandbox-unavailable')
     }
   }
@@ -320,7 +362,7 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     }
   } finally {
     for (const dir of [head?.shotsDir, base?.shotsDir]) if (dir) await fs.rm(dir, { recursive: true, force: true })
-    if (driverTag) await removeBuild(exec, driverTag, runId)
+    // The driver image is NEAT's own and cached (sandbox-qa.md section 1); only this run's containers go.
     if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
   }
   const out = uiConditions({
