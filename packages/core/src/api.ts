@@ -101,6 +101,7 @@ import {
 import { handleFindingTriggers, handleSse, loadIncidentReplay } from './streaming.js'
 import { loadFindingReplay } from './findings-ledger.js'
 import { BEARER_DELEGATED, mountBearerAuth, readAuthEnv } from './auth.js'
+import { CPU_HOLD_ID_HEADER, CPU_HOLD_KEY_HEADER, cpuHold } from './cpu-hold.js'
 import type { RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
   createPrVerdictRunner,
@@ -2291,6 +2292,42 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
   }
 }
 
+// The daemon's own request, held open while it has work between requests, and
+// the one a helper beside it holds while it works (cpu-hold.ts, ADR-309,
+// daemon.md §Work between requests).
+//
+// Like the OTLP door these belong to the process, not to a project, so they
+// mount once and outside the project scope. Each is gated by its own secret,
+// never the graph token: the first by a key only this process knows, the second
+// by the token the daemon shares with its sidecar. A caller without the secret
+// is told there is nothing here.
+//
+// The paths are written out, as every route in this file is, so the audit that
+// holds rest-api.md's table to the routes can read them. They are the two
+// cpu-hold.ts calls: CPU_HOLD_PATH and CPU_HOLD_HELPER_PATH.
+async function cpuHoldRoutes(scope: FastifyInstance): Promise<void> {
+  scope.post('/cpu-hold', { config: BEARER_DELEGATED }, (req, reply) => {
+    if (!cpuHold.owns(req.headers[CPU_HOLD_KEY_HEADER])) return reply.code(404).send({ error: 'not found' })
+    reply.hijack()
+    cpuHold.attach(req.headers[CPU_HOLD_ID_HEADER], reply.raw)
+    return reply
+  })
+  scope.post('/cpu-hold/helper', { config: BEARER_DELEGATED }, (req, reply) => {
+    const token = process.env.NEAT_INCIDENT_DURABLE_TOKEN
+    const header = req.headers.authorization
+    const supplied = typeof header === 'string' && header.startsWith('Bearer ')
+      ? Buffer.from(header.slice('Bearer '.length), 'utf8')
+      : undefined
+    const expected = token !== undefined && Buffer.byteLength(token, 'utf8') >= 32 ? Buffer.from(token, 'utf8') : undefined
+    if (!cpuHold.enabled || !expected || !supplied || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      return reply.code(404).send({ error: 'not found' })
+    }
+    reply.hijack()
+    cpuHold.attachHelper(reply.raw)
+    return reply
+  })
+}
+
 export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> {
   // Node ids are how the graph is addressed over REST, and under file-awareness
   // (ADR-087) an id is `code:<filepath>:<symbol>` — which the CLI and MCP
@@ -2373,6 +2410,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     authProxy: trustProxy === true,
     requiresAuth,
   }))
+
+  await app.register(cpuHoldRoutes)
 
   if (opts.otlpReceiver) await app.register(otlpOnRest(opts.otlpReceiver))
 

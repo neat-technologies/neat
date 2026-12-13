@@ -7735,3 +7735,59 @@ On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started
 ### Consequences
 
 - An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
+
+## ADR-309: The daemon holds a request to itself while it works between requests
+
+### Status
+
+Accepted. Sinan asked for it on 2026-12-13 as option B of neat-infra #519 ("do the real fix and just merge into main"), and it merges under Deniz's standing authorisation on neat-infra #422 (2026-12-08). Deniz has not ruled on it himself; a ruling from him replaces this status. The hosting half, the tenant template's switch and the sidecar's side of it, is neat-infra #540 (INFRA-ADR-038).
+
+### Contracts
+
+`daemon.md` (§Work between requests), `rest-api.md` (the write-side table).
+
+### Context
+
+A hosted tenant runs on Cloud Run with CPU allocated around the clock, and is billed around the clock whether or not anything is happening (neat-infra #519). Cloud Run's other mode allocates and bills CPU only while a request is open, at about 1.54 times the rate. The daemon could not use it, because much of what it does happens after a request has been answered or with no request at all.
+
+Two measurements say how far from usable it was. On a probe service on 12 December (neat-infra #519), 1.6 CPU-seconds of work started after the response took 3 to 9 minutes to finish, and a one-second timer fired on 41% of its ticks, with gaps of up to 5.6 seconds. On 13 December this daemon ran as a hosted staging tenant with CPU only while a request is open and nothing else changed. It took 178 seconds to load its project, and got there only because a trace arrived. The spans in that trace were applied 5 minutes 14 seconds after the trace was accepted, when the next trace arrived. The hosted connection list timed out four times, the sidecar's upload of the graph timed out twice, and nothing either trace changed reached the archive in the 10 minutes the tenant was watched after the first.
+
+The same probe showed the way out and the trap. While a request the service had sent to itself was open, a 1.6 second job ran in 1.6 seconds and a 30 second job in 29.5, and the host charged for those seconds and no others. A request the caller hung up on left the host charging 60 seconds a minute until the service was deleted.
+
+### Decision
+
+1. **The daemon holds its own CPU.** With `NEAT_CPU_HOLD_URL` set to the address its host routes to it, the daemon keeps one `POST /cpu-hold` to that address open for as long as it has work between requests. The request comes back in on its own listener and is held with headers sent and no body. The daemon ends the response when the work is done. It never hangs up from the calling side.
+2. **Off unless configured.** Without the variable there is no request and every call into the hold is a no-op, so a local or self-hosted daemon is unchanged. The core names no host: the variable is an address and nothing else.
+3. **Work counts itself in and out, and one request covers all of it.** The request opens with the first piece of work and ends 250 ms after the last. Work that must not start starved waits for the request to arrive back, at most 5 seconds, then starts either way.
+4. **What holds.** A telemetry batch until its queue drains; a periodic save that has something to save; findings from trigger to the end of evaluation; a connector poll; the hosted connector listing; a repository sync pass; a dependency-code tick; an incident-commit retry; project loading at boot.
+5. **What does not.** A save tick on an unchanged graph, which can tell from memory there is nothing to do. The staleness loop, the ref sweep, the machine plane and the session recorder, which only read and mark memory and run the next time the process has CPU.
+6. **Never in the way.** A hold that can't be had never stops the work. The daemon says so once, carries on, retries with a backoff of 1 to 30 seconds, and says once when it is back.
+7. **Bounded.** A request is replaced after 240 seconds, the new one arriving before the old one ends, so it stays under a host's request timeout. One piece of work holds for at most 15 minutes, 30 for boot and a repository sync pass, then is let go with a warning.
+8. **The door answers only its own process.** `POST /cpu-hold` sits outside the graph token and answers only the key the process made at start (32 random bytes, constant-time compare), which leaves the process only in its own request. Anything else gets the 404 of a path that does not exist. The route reads and writes no graph.
+9. **A helper on the same instance can ask.** `POST /cpu-hold/helper`, gated by the token the daemon already shares with its sidecar, holds CPU for as long as the caller keeps the request open, up to 5 minutes, and answers 200 once the CPU is held. The hosted snapshot sidecar uses it for its periodic backup. Who commits the archive and when is unchanged: A2 of ADR-302 stays not taken.
+
+### Evidence
+
+Measured on 2026-12-13 with this branch's daemon as one hosted staging tenant: 1 vCPU and 2 GiB, a 0.25 vCPU sidecar beside it, one instance. Three revisions of the same service ran for 12 minutes each, and each was sent one trace after two minutes and another five minutes later.
+
+| | CPU around the clock | CPU only while a request is open, hold off | the same, hold on |
+|---|---|---|---|
+| Project loaded, after the listener was up | 1.6 s | 178 s | 8.8 s |
+| Spans applied, after the trace was accepted | 83 ms | 5 min 14 s | 52 ms |
+| Archive changed, after each trace | 114 s, 109 s | not in the 10 minutes watched | 109 s, 106 s |
+| Timeouts logged | none | 4 connection lists, 2 archive uploads | none |
+| Instance seconds billed, over the ten minutes of the two traces | 600 | 3.5 | 17.2 |
+
+With the hold on, the host's request log and the daemon's own `cpu held` lines agree on what was held: 0.45 to 0.5 seconds once a minute for the hosted connection list, 0.25 seconds for a trace, 0.95 and 1.15 seconds for the save after each trace, and 1.9 to 2.9 seconds for each of the sidecar's three backups. The 3.5 seconds billed with the hold off are what starving costs: almost nothing, because almost nothing was done. The 8.8 seconds to load are the rollout. The new instance's first hold request reached the outgoing revision and was answered 404, and the hold arrived 7 seconds after the listener was up, once traffic had moved.
+
+`packages/core/test/cpu-hold.test.ts` holds the behaviour in 24 tests: one request for any number of overlapping pieces of work, ended by the daemon and never by hanging up; the replacement of a request that has grown old, with no gap; the cap on one piece of work; work going ahead when nothing answers, when the answer is slow and when it is not a 200, and the recovery from each; a new request when the host cuts the one it had; the 404 and 410 of the door; the helper door and its token; both routes through a real daemon's listener without the graph token; and a persist loop that takes no hold while the graph is unchanged.
+
+### Consequences
+
+- A daemon on a host that gives CPU only while a request is open does its work between requests at full speed, and the host charges for the seconds it works. What that comes to for a hosted tenant is in neat-infra INFRA-ADR-038.
+- Work the daemon does on a timer under a hold is a request to its host. A hosted daemon lists its connections once a minute, so it never goes a minute without a request and its host never scales it to zero. Polling less often when nothing is connected is the next saving, and is not taken here.
+- New work between requests has to count itself in. Work that does not is starved on such a host, the way the daemon without the hold was above, and no check catches it. The lists in `daemon.md` of what holds and what does not are what a review reads it against.
+- The hold assumes one instance behind the address. With more, a hold request can reach another instance, which answers 404 because the key is its process's own, and the work runs unheld until a request lands at home. On a rollout this happens once, as measured.
+- A daemon that cannot reach its own address says so once and runs as it would have without the hold.
+- The host's request log gains one `POST /cpu-hold` line per hold, and each is a request the host counts.
+- The loops that take no hold run late on an idle instance. They act when the process next has CPU, which on a hosted daemon is within the minute.
