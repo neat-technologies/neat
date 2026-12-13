@@ -9,10 +9,11 @@ import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
-import { readReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
+import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
+import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
@@ -156,6 +157,19 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   }
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
+  // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
+  // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
+  const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
+  providers.push(
+    ...sandboxUiProviders({
+      suitePlatforms: resolved.suite.platforms,
+      checks: resolved.suite.checks,
+      denyWords,
+      flows,
+      ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
+      methods: base.ok ? base.config.routes?.methods : undefined,
+    }),
+  )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
 }

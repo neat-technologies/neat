@@ -1,0 +1,377 @@
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  UI_PLATFORMS,
+  type QaStep,
+  type UiComparison,
+  type UiEngine,
+  type UiPage,
+  type UiPlatform,
+  type UiPlatformPlan,
+  type UiSideResult,
+} from '@neat.is/types'
+import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
+import { withSandboxedApp, type BootedApp } from './app.js'
+import { DEFAULT_LIMITS, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { parseFlowStepName, planQaSteps } from './flow-steps.js'
+import { readQaConfig } from './qa-config.js'
+import { fillPathTemplate, routePlan } from './routes-provider.js'
+import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
+import { planUiPages } from './ui-pages.js'
+import { planUiPlatforms } from './ui-platforms.js'
+import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
+
+// The `ui` and `visual` conditions as gate providers (recon-ui.md sections 2 to 6, Recon J4).
+// One shared run per gate context feeds both: boot head, find its HTML pages, drive them on
+// each platform and engine, boot base for the same pages, compare. The browser work goes
+// through a UiDriver, so the orchestration here is tested with a fake one. The Docker-backed
+// driver runs the static driver asset in the pinned UI driver image.
+
+/**
+ * The pinned UI driver image. null until the Docker go: then it's the
+ * `mcr.microsoft.com/playwright` tag and digest the image build and the determinism
+ * experiment use. While it's null, `ui` and `visual` don't apply, and the run's note says the
+ * platforms found have no UI driver yet (no-regression-gate.md section 5).
+ */
+export const UI_DRIVER_IMAGE: string | null = null
+
+/** Whether the determinism experiment has passed (recon-ui.md section 5). Until it has, `visual` is never required. */
+export const UI_DETERMINISM_PROVEN = false
+
+/** The engines and devices per platform and scope (recon-ui.md section 4). */
+export function enginesFor(platform: UiPlatform, scope: 'blast-radius' | 'full'): Array<{ engine: UiEngine; device?: string }> {
+  if (platform === 'electron') return [{ engine: 'electron' }]
+  if (platform === 'mobile-web') {
+    return scope === 'full' ? [{ engine: 'chromium', device: 'Pixel 7' }, { engine: 'webkit', device: 'iPhone 14' }] : [{ engine: 'chromium', device: 'Pixel 7' }]
+  }
+  return scope === 'full' ? [{ engine: 'chromium' }, { engine: 'webkit' }, { engine: 'firefox' }] : [{ engine: 'chromium' }]
+}
+
+/** One page with the concrete path the driver opens. The path stays in the container. */
+export interface PlannedPage {
+  page: UiPage
+  path: string
+}
+
+export interface UiVisitPlan {
+  mode: 'visit'
+  baseUrl: string
+  platform: UiPlatform
+  engines: Array<{ engine: UiEngine; device?: string }>
+  pages: PlannedPage[]
+  loadTimeoutMs: number
+  idleTimeoutMs: number
+}
+
+export interface UiCompareEntry {
+  platform: UiPlatform
+  engine: UiEngine
+  page: UiPage
+  file: string
+}
+
+/** Drives a booted app's pages, and compares two sides' screenshots. */
+export interface UiDriver {
+  visit(app: BootedApp, plan: UiVisitPlan, shotsDir: string): Promise<UiSideResult | UiUnavailable>
+  compare(entries: UiCompareEntry[], baseShots: string, headShots: string): Promise<UiComparison[] | null>
+}
+
+const shotName = (platform: string, engine: string, index: number): string => `${platform}-${engine}-${String(index).padStart(3, '0')}.png`
+
+export interface UiRunOptions {
+  exec?: Exec
+  limits?: SandboxLimits
+  driver?: UiDriver
+  /** The suite's `platforms`, base's and head's together (recon-suite.md section 5: head adds). */
+  suitePlatforms?: readonly string[]
+  /** Whether a UI driver can run. Defaults to a pinned image and the asset being present. */
+  driverAvailable?: boolean
+  checks: Readonly<Record<string, 'block' | 'warn'>>
+  denyWords?: readonly string[]
+  methods?: readonly string[]
+  /** The accepted flows, and the run's selection; no selection walks every accepted flow (recon-flows.md section 5). */
+  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  /** Why the resolved suite is malformed, when it is: Recon's conditions are unknown, never skipped (recon-suite.md section 7). */
+  suiteMalformed?: string
+  scope?: 'blast-radius' | 'full'
+  determinismProven?: boolean
+  installScripts?: boolean
+}
+
+interface SideRun {
+  side: UiSideResult | UiUnavailable
+  shotsDir: string | null
+  planned: Partial<Record<UiPlatform, number>>
+  pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>>
+}
+
+/** The pages for one side, from its route answers and the selected accepted flow steps. */
+/**
+ * The selected accepted flows' steps, read the way the `steps` check reads them: base's QA file
+ * then head's, through planQaSteps, so a change can't repoint a base flow step (an edited step
+ * repeats its position, and the file is malformed). The deny list is left to planUiPages, which
+ * reports a denied flow. A malformed QA file comes back with its reason.
+ */
+export async function uiFlowSteps(ctx: Pick<GateContext, 'baseDir' | 'headDir'>, flows: UiRunOptions['flows']): Promise<{ ok: true; steps: QaStep[] } | { ok: false; reason: string }> {
+  const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
+  const seen = new Set<string>()
+  for (const from of ['base', 'head'] as const) {
+    const qa = await readQaConfig(from === 'base' ? ctx.baseDir : ctx.headDir)
+    if (!qa.ok) return { ok: false, reason: `${qa.reason} (${from})` }
+    for (const step of qa.config.steps ?? []) {
+      const key = JSON.stringify(step)
+      if (seen.has(key)) continue
+      seen.add(key)
+      sourced.push({ step, from })
+    }
+  }
+  const plan = planQaSteps(sourced, flows ?? { accepted: [] })
+  if (!plan.ok) return { ok: false, reason: `.neat/qa.json: ${plan.reason}` }
+  return { ok: true, steps: plan.run.map((s) => s.step).filter((s) => parseFlowStepName(s.name) !== null) }
+}
+
+async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions, flowSteps: QaStep[]): Promise<{ pages: PlannedPage[]; total: number } | null> {
+  const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET')
+  const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
+  if (responses === null) return null
+  const routes = calls.map((c, i) => ({ template: c.pathTemplate, status: responses[i]?.status ?? null, contentType: responses[i]?.contentType ?? undefined }))
+  const plan = planUiPages({ routes, flowSteps, denyWords: options.denyWords ?? [] })
+  const byName = new Map(flowSteps.map((s) => [s.name, s.request.path]))
+  const pages = plan.pages.map((page): PlannedPage => ({
+    page,
+    path: page.kind === 'route' ? fillPathTemplate(page.template) : page.kind === 'flow' ? (byName.get(page.step) ?? '/') : '/',
+  }))
+  return { pages, total: plan.total }
+}
+
+async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
+  const exec = options.exec ?? spawnExec
+  const limits = options.limits ?? DEFAULT_LIMITS
+  const shotsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
+  const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts }, async (app): Promise<SideRun> => {
+    // Base visits head's pages, so the two sides compare like for like.
+    const planned: Partial<Record<UiPlatform, number>> = {}
+    const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = pagesFrom?.pagesByPlatform ?? {}
+    if (!pagesFrom) {
+      const web = await pagesFor(app, ctx, options, flowSteps)
+      if (web === null) return { side: { detail: 'the app booted, but its pages could not be listed' }, shotsDir, planned, pagesByPlatform }
+      for (const platform of plan.platforms) {
+        if (platform === 'electron') continue
+        pagesByPlatform[platform] = web.pages
+        planned[platform] = web.total
+      }
+    }
+    const runs: UiSideResult['runs'] = []
+    for (const platform of plan.platforms) {
+      if (platform === 'electron') {
+        // Electron launches inside the driver container, not against a booted server: pending
+        // the Docker go, it's reported as not runnable rather than skipped.
+        return { side: { reason: 'sandbox-unavailable', detail: 'Electron runs are not built yet' }, shotsDir, planned, pagesByPlatform }
+      }
+      const result = await driver.visit(
+        app,
+        {
+          mode: 'visit',
+          baseUrl: app.url,
+          platform,
+          engines: enginesFor(platform, options.scope ?? 'full'),
+          pages: pagesByPlatform[platform] ?? [],
+          loadTimeoutMs: 30_000,
+          idleTimeoutMs: 5_000,
+        },
+        shotsDir,
+      )
+      if (!('runs' in result)) return { side: result, shotsDir, planned, pagesByPlatform }
+      runs.push(...result.runs)
+    }
+    return { side: { runs }, shotsDir, planned, pagesByPlatform }
+  })
+  if (!ran.ok) {
+    await fs.rm(shotsDir, { recursive: true, force: true })
+    return { side: { reason: ran.failure === 'no-docker' ? 'sandbox-unavailable' : undefined, detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+  }
+  return ran.value
+}
+
+/** The compare entries: every page both sides captured, by platform, engine and index. */
+export function compareEntries(head: UiSideResult, base: UiSideResult): UiCompareEntry[] {
+  const captured = new Set<string>()
+  for (const run of base.runs) for (const p of run.pages) if (p.captured) captured.add(`${run.platform} ${run.engine} ${pageKey(p.page)}`)
+  const entries: UiCompareEntry[] = []
+  for (const run of head.runs) {
+    run.pages.forEach((p, i) => {
+      const key = `${run.platform} ${run.engine} ${pageKey(p.page)}`
+      if (p.captured) entries.push({ platform: run.platform, engine: run.engine, page: p.page, file: captured.has(key) ? shotName(run.platform, run.engine, i) : `missing-${i}` })
+    })
+  }
+  return entries
+}
+
+/**
+ * The run's platforms from base and head together (no-regression-gate.md section 5, `applies`;
+ * recon-ui.md section 1): a change can't drop a platform base had by removing its marker.
+ */
+export function uiPlatformsOf(ctx: Pick<GateContext, 'baseGraph' | 'headGraph'>, suitePlatforms: readonly string[] = []): UiPlatformPlan {
+  const head = planUiPlatforms(ctx.headGraph, suitePlatforms)
+  const base = planUiPlatforms(ctx.baseGraph, [])
+  const platforms = new Set<UiPlatform>([...head.platforms, ...base.platforms])
+  const seen = new Set(head.picks.map((p) => `${p.platform} ${p.service}`))
+  return {
+    platforms: UI_PLATFORMS.filter((p) => platforms.has(p)),
+    picks: [...head.picks, ...base.picks.filter((p) => !seen.has(`${p.platform} ${p.service}`))],
+    reserved: head.reserved,
+    unknownNames: head.unknownNames,
+  }
+}
+
+/** Whether the pinned UI driver can run here. */
+export function uiDriverAvailable(): boolean {
+  return UI_DRIVER_IMAGE !== null && uiDriverPath() !== null
+}
+
+/**
+ * The run note for UI testing, or null when there's nothing to say (recon-ui.md section 1): the
+ * platforms found that can't be driven yet, and the reserved ones the suite named.
+ */
+export function uiRunNote(plan: UiPlatformPlan, driverAvailable: boolean): string | null {
+  const parts: string[] = []
+  if (plan.platforms.length > 0 && !driverAvailable) parts.push(`${plan.platforms.join(', ')} found; UI driver not available yet`)
+  if (plan.reserved.length > 0) parts.push(`${plan.reserved.join(', ')} not built yet`)
+  return parts.length > 0 ? `UI testing: ${parts.join('; ')}` : null
+}
+
+/** Whether ui and visual are in the run: a platform to drive and a driver, or a suite naming a platform the run doesn't know. */
+export function uiApplies(plan: UiPlatformPlan, driverAvailable: boolean): boolean {
+  return plan.unknownNames.length > 0 || (plan.platforms.length > 0 && driverAvailable)
+}
+
+/** One shared run per gate context, giving both conditions. */
+export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ ui: GateProviderResult; visual: GateProviderResult } | null> {
+  const plan = uiPlatformsOf(ctx, options.suitePlatforms)
+  const unknownBoth = (detail: string) => ({ ui: { name: 'ui', status: 'unknown' as const, detail }, visual: { name: 'visual', status: 'unknown' as const, detail } })
+  if (options.suiteMalformed) return unknownBoth(options.suiteMalformed)
+  // A platform name the run doesn't know makes its plan unknown, never a skip (recon-suite.md section 3).
+  if (plan.unknownNames.length > 0) {
+    return unknownBoth(`.neat/recon.yml: platforms names one the run doesn't know: ${plan.unknownNames.join(', ')}`)
+  }
+  if (plan.platforms.length === 0) return null
+  const flowSteps = await uiFlowSteps(ctx, options.flows)
+  if (!flowSteps.ok) return unknownBoth(flowSteps.reason)
+  const driver = options.driver ?? dockerUiDriver(options.exec ?? spawnExec, options.limits ?? DEFAULT_LIMITS)
+  const head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
+  let base: SideRun | undefined
+  let comparisons: UiComparison[] | undefined
+  try {
+    if ('runs' in head.side) {
+      base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
+      if ('runs' in base.side && head.shotsDir && base.shotsDir) {
+        comparisons = (await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)) ?? undefined
+      }
+    }
+  } finally {
+    for (const dir of [head.shotsDir, base?.shotsDir]) if (dir) await fs.rm(dir, { recursive: true, force: true })
+  }
+  const out = uiConditions({
+    platforms: plan.platforms,
+    reserved: plan.reserved,
+    planned: head.planned,
+    head: head.side,
+    ...(base ? { base: base.side } : {}),
+    ...(comparisons ? { comparisons } : base && 'runs' in base.side ? { comparisons: [] } : {}),
+    checks: options.checks,
+    determinismProven: options.determinismProven ?? UI_DETERMINISM_PROVEN,
+  })
+  return out && { ui: out.ui.result, visual: out.visual.result }
+}
+
+/**
+ * The two providers, sharing one run per gate context. `ui` is required unless the suite says
+ * warn; `visual` only with block and determinism proven (recon-ui.md section 6).
+ */
+export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider[] {
+  const runs = new WeakMap<GateContext, ReturnType<typeof runUi>>()
+  const shared = (ctx: GateContext) => {
+    let r = runs.get(ctx)
+    if (!r) {
+      r = runUi(ctx, options)
+      runs.set(ctx, r)
+    }
+    return r
+  }
+  const proven = options.determinismProven ?? UI_DETERMINISM_PROVEN
+  const available = () => options.driverAvailable ?? uiDriverAvailable()
+  // A malformed suite makes Recon's conditions unknown, never a skip (recon-suite.md section 7).
+  const applies = (ctx: GateContext) => options.suiteMalformed !== undefined || uiApplies(uiPlatformsOf(ctx, options.suitePlatforms), available())
+  const result = async (ctx: GateContext, name: 'ui' | 'visual'): Promise<GateProviderResult> => {
+    const r = await shared(ctx)
+    // applies said yes, so a run with nothing to drive can't happen; if it does, it isn't a pass.
+    return r?.[name] ?? { name, status: 'unknown', detail: 'no client platform to drive' }
+  }
+  return [
+    {
+      name: 'ui',
+      required: options.checks['ui'] !== 'warn',
+      applies,
+      // One note for both conditions, on `ui`.
+      note: (ctx) => uiRunNote(uiPlatformsOf(ctx, options.suitePlatforms), available()),
+      run: (ctx) => result(ctx, 'ui'),
+    },
+    { name: 'visual', required: options.checks['visual'] === 'block' && proven, applies, run: (ctx) => result(ctx, 'visual') },
+  ]
+}
+
+/**
+ * The Docker-backed driver. Each run is a container from the pinned UI driver image on the
+ * app's internal network, with the plan copied in and the screenshots copied out with
+ * `docker cp`: nothing is mounted or published (sandbox-qa.md section 1). Pending the Docker
+ * go: the image build and real engines.
+ */
+export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null = UI_DRIVER_IMAGE): UiDriver {
+  let runs = 0
+  const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null): Promise<string | null> => {
+    if (image === null || uiDriverPath() === null) return null
+    const name = `neat-ui-driver-${process.pid}-${runs++}`
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-plan-'))
+    try {
+      await fs.writeFile(path.join(scratch, 'plan.json'), JSON.stringify(plan))
+      const created = await exec(
+        'docker',
+        [
+          'create', '--name', name,
+          ...(network ? ['--network', network] : ['--network', 'none']),
+          '--memory', `${limits.memoryMb}m`, '--memory-swap', `${limits.memoryMb}m`,
+          '--cpus', String(limits.cpus), '--pids-limit', String(limits.pids),
+          '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', 'pwuser',
+          image, 'node', '/driver/driver.mjs', '/tmp/plan.json', '/tmp/out',
+        ],
+        { timeoutMs: 30_000 },
+      )
+      if (created.code !== 0) return null
+      for (const [from, to] of [[path.join(scratch, 'plan.json'), '/tmp/plan.json'] as [string, string], ...copyIn]) {
+        if ((await exec('docker', ['cp', from, `${name}:${to}`], { timeoutMs: 60_000 })).code !== 0) return null
+      }
+      const started = await exec('docker', ['start', '--attach', name], { timeoutMs: limits.runTimeoutMs })
+      if (started.code !== 0 || started.timedOut) return null
+      if (copyOut && (await exec('docker', ['cp', `${name}:/tmp/out/.`, copyOut], { timeoutMs: 60_000 })).code !== 0) return null
+      return started.stdout
+    } finally {
+      await removeContainer(exec, name)
+      await fs.rm(scratch, { recursive: true, force: true })
+    }
+  }
+  return {
+    async visit(app, plan, shotsDir) {
+      const stdout = await runDriver(app.network, plan, [], shotsDir)
+      const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
+      if (!parsed || parsed.kind !== 'visit') return { reason: 'sandbox-unavailable', detail: 'the UI driver did not answer' }
+      return parsed.side
+    },
+    async compare(entries, baseShots, headShots) {
+      const plan = { mode: 'compare', baseDir: '/tmp/base', headDir: '/tmp/head', threshold: 0.2, entries }
+      const stdout = await runDriver(null, plan, [[`${baseShots}/.`, '/tmp/base'], [`${headShots}/.`, '/tmp/head']], null)
+      const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
+      return parsed && parsed.kind === 'compare' ? parsed.comparisons : null
+    },
+  }
+}

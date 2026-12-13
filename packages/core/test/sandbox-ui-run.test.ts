@@ -1,0 +1,253 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { MultiDirectedGraph } from 'graphology'
+import { NodeType, type GraphEdge, type GraphNode, type UiSideResult } from '@neat.is/types'
+import type { NeatGraph } from '../src/graph.js'
+import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
+import type { BootedApp } from '../src/sandbox/app.js'
+import type { Exec, ExecResult } from '../src/sandbox/docker.js'
+import { DEFAULT_LIMITS } from '../src/sandbox/docker.js'
+import {
+  dockerUiDriver,
+  enginesFor,
+  sandboxUiProviders,
+  uiApplies,
+  uiPlatformsOf,
+  uiRunNote,
+  uiFlowSteps,
+  type UiDriver,
+  type UiVisitPlan,
+} from '../src/sandbox/ui-run.js'
+
+// Recon's ui and visual conditions wired into the gate (recon-ui.md, no-regression-gate.md
+// section 5). The browser is a fake UiDriver and Docker a fake exec. A real run is pending the
+// Docker go.
+
+const newGraph = (): NeatGraph => new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+function graph(services: Array<[string, Record<string, unknown>]>): NeatGraph {
+  const g = newGraph()
+  for (const [name, fields] of services) {
+    g.addNode(`service:${name}`, { id: `service:${name}`, type: NodeType.ServiceNode, name, language: 'javascript', ...fields } as unknown as GraphNode)
+  }
+  return g
+}
+const web = graph([['site', { framework: 'next' }]])
+const api = graph([['api', { dependencies: { express: '4' } }]])
+const ctxOf = (baseGraph: NeatGraph, headGraph: NeatGraph, dirs = { baseDir: '/b', headDir: '/h' }): GateContext => ({ ...dirs, baseGraph, headGraph, changedPaths: [] })
+
+describe('which platforms a run has: base and head together', () => {
+  it('keeps a platform base had when head drops its marker, so the check stays in', async () => {
+    const ctx = ctxOf(web, api)
+    expect(uiPlatformsOf(ctx).platforms).toEqual(['web'])
+    const { evaluated } = await evaluateGateProviders(
+      sandboxUiProviders({ checks: {}, driverAvailable: true, driver: unreachableDriver() }).map((p) => ({ ...p, run: async () => ({ name: p.name, status: 'pass' as const, detail: 'stub' }) })),
+      ctx,
+    )
+    expect(evaluated.map((e) => e.condition.name)).toEqual(['ui', 'visual'])
+  })
+
+  it('adds a platform head brings', () => {
+    expect(uiPlatformsOf(ctxOf(api, web)).platforms).toEqual(['web'])
+    expect(uiPlatformsOf(ctxOf(api, api)).platforms).toEqual([])
+  })
+})
+
+describe('applies and the run note', () => {
+  it('is left out with a note when a platform is found and no driver is pinned', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: false }), ctxOf(web, web))
+    expect(evaluated).toEqual([])
+    expect(notes).toEqual(['UI testing: web found; UI driver not available yet'])
+  })
+
+  it('is left out with a note when the suite names only reserved platforms', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, suitePlatforms: ['ios'] }), ctxOf(api, api))
+    expect(evaluated).toEqual([])
+    expect(notes).toEqual(['UI testing: ios not built yet'])
+  })
+
+  it('says nothing for a server with no client platform', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: false }), ctxOf(api, api))
+    expect(evaluated).toEqual([])
+    expect(notes).toEqual([])
+  })
+
+  it('applies, and is unknown, when the suite names a platform the run does not know', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: false, suitePlatforms: ['tablet'] }), ctxOf(api, api))
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status])).toEqual([['ui', 'unknown'], ['visual', 'unknown']])
+  })
+
+  it('pieces: the note and applies', () => {
+    const plan = { platforms: ['web', 'mobile-web'] as const, picks: [], reserved: ['ios'] as const, unknownNames: [] }
+    expect(uiRunNote({ ...plan, platforms: [...plan.platforms], reserved: [...plan.reserved] }, false)).toBe('UI testing: web, mobile-web found; UI driver not available yet; ios not built yet')
+    expect(uiRunNote({ ...plan, platforms: [...plan.platforms], reserved: [] }, true)).toBeNull()
+    expect(uiApplies({ ...plan, platforms: [...plan.platforms], reserved: [] }, true)).toBe(true)
+    expect(uiApplies({ ...plan, platforms: [...plan.platforms], reserved: [] }, false)).toBe(false)
+  })
+
+  it('makes ui required unless warned, and visual never required before determinism is proven', () => {
+    const [ui, visual] = sandboxUiProviders({ checks: { visual: 'block' } })
+    expect(ui!.required).toBe(true)
+    expect(visual!.required).toBe(false)
+    expect(sandboxUiProviders({ checks: { ui: 'warn', visual: 'block' }, determinismProven: true }).map((p) => p.required)).toEqual([false, true])
+  })
+})
+
+describe('engines per scope (recon-ui.md section 4)', () => {
+  it('runs Chromium on a PR and all three on full scope', () => {
+    expect(enginesFor('web', 'blast-radius')).toEqual([{ engine: 'chromium' }])
+    expect(enginesFor('web', 'full').map((e) => e.engine)).toEqual(['chromium', 'webkit', 'firefox'])
+    expect(enginesFor('mobile-web', 'full')).toEqual([{ engine: 'chromium', device: 'Pixel 7' }, { engine: 'webkit', device: 'iPhone 14' }])
+    expect(enginesFor('electron', 'blast-radius')).toEqual([{ engine: 'electron' }])
+  })
+})
+
+function unreachableDriver(): UiDriver {
+  return {
+    visit: async () => { throw new Error('not reached') },
+    compare: async () => { throw new Error('not reached') },
+  }
+}
+
+// A fake Docker for withSandboxedApp: builds succeed, the app answers, and the request driver
+// answers each route with HTML.
+const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1, ...over })
+function fakeDocker(): Exec {
+  return async (_cmd, args) => {
+    if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+    if (args[0] === 'run' && !args.includes('--detach')) {
+      const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+      return ok({ stdout: JSON.stringify(requests.map(() => ({ status: 200, type: 'text/html' }))) + '\n' })
+    }
+    return ok()
+  }
+}
+
+describe('the shared run with a fake driver', () => {
+  let base = ''
+  let head = ''
+  beforeEach(async () => {
+    base = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-run-base-'))
+    head = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-run-head-'))
+    for (const d of [base, head]) await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+  })
+  afterEach(async () => {
+    for (const d of [base, head]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  it('drives head and base on the same pages, compares them, and gives ui and visual', async () => {
+    const visits: Array<{ url: string; plan: UiVisitPlan }> = []
+    const driver: UiDriver = {
+      async visit(app: BootedApp, plan): Promise<UiSideResult> {
+        visits.push({ url: app.url, plan })
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+      },
+      async compare(entries) {
+        return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 }))
+      },
+    }
+    const g = graph([['site', { framework: 'next' }]])
+    g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+    g.addNode('route:site:GET /shop/:id', { id: 'route:site:GET /shop/:id', type: NodeType.RouteNode, name: '/shop/:id', service: 'site', method: 'GET', pathTemplate: '/shop/:id' } as unknown as GraphNode)
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec: fakeDocker(), limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated, notes } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir: base, headDir: head }))
+    expect(notes).toEqual([])
+    expect(visits).toHaveLength(2)
+    expect(visits[0]!.plan.pages.map((p) => p.path)).toEqual(['/', '/shop/1'])
+    expect(visits[1]!.plan.pages).toEqual(visits[0]!.plan.pages)
+    const byName = new Map(evaluated.map((e) => [e.condition.name, e]))
+    expect(byName.get('ui')!.condition).toMatchObject({ status: 'pass', coverage: { note: 'pages visited', covered: 2, total: 2 } })
+    expect(byName.get('visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+    expect(byName.get('visual')!.required).toBe(false)
+  })
+})
+
+describe('the Docker-backed driver', () => {
+  it('runs from the pinned image on the app network, copies files in and out, and mounts or publishes nothing', async () => {
+    const calls: string[][] = []
+    const exec: Exec = async (cmd, args) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'start') return ok({ stdout: JSON.stringify({ runs: [{ platform: 'web', engine: 'chromium', pages: [] }] }) + '\n' })
+      return ok()
+    }
+    const app = { network: 'neat-sandbox-net-1', url: 'http://app:3000' } as BootedApp
+    const out = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-out-'))
+    try {
+      const side = await dockerUiDriver(exec, DEFAULT_LIMITS, 'mcr.microsoft.com/playwright:vX@sha256:abc').visit(
+        app,
+        { mode: 'visit', baseUrl: app.url, platform: 'web', engines: [{ engine: 'chromium' }], pages: [], loadTimeoutMs: 1, idleTimeoutMs: 1 },
+        out,
+      )
+      expect(side).toEqual({ runs: [{ platform: 'web', engine: 'chromium', pages: [] }] })
+    } finally {
+      await fs.rm(out, { recursive: true, force: true })
+    }
+    const flat = calls.flat()
+    for (const banned of ['-v', '--volume', '--mount', '-p', '--publish', '--privileged']) expect(flat).not.toContain(banned)
+    const create = calls.find((c) => c[1] === 'create')!
+    expect(create).toEqual(expect.arrayContaining(['--network', 'neat-sandbox-net-1', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']))
+    expect(calls.map((c) => c[1])).toEqual(['create', 'cp', 'start', 'cp', 'rm'])
+  })
+
+  it('answers unavailable without touching Docker when no image is pinned', async () => {
+    const calls: string[][] = []
+    const exec: Exec = async (cmd, args) => { calls.push([cmd, ...args]); return ok() }
+    const side = await dockerUiDriver(exec, DEFAULT_LIMITS, null).visit({ network: 'n', url: 'u' } as BootedApp, { mode: 'visit', baseUrl: 'u', platform: 'web', engines: [], pages: [], loadTimeoutMs: 1, idleTimeoutMs: 1 }, '/tmp/x')
+    expect(side).toMatchObject({ reason: 'sandbox-unavailable' })
+    expect(calls).toEqual([])
+  })
+})
+
+describe('flow steps and the suite, read the way the steps check reads them', () => {
+  const A = 'flow:aaaaaaaaaaaa'
+  const step = (n: number, k: number, route: string, p = route) => ({ name: `${A} ${n}/${k} GET ${route}`, request: { path: p } })
+  let base = ''
+  let head = ''
+  const qa = async (dir: string, steps: unknown[]) => {
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps }))
+  }
+  beforeEach(async () => {
+    base = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-flow-base-'))
+    head = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-flow-head-'))
+  })
+  afterEach(async () => {
+    for (const d of [base, head]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  it("takes base's flow steps when head keeps them", async () => {
+    await qa(base, [step(1, 2, '/cart'), step(2, 2, '/checkout')])
+    await qa(head, [step(1, 2, '/cart'), step(2, 2, '/checkout')])
+    const r = await uiFlowSteps({ baseDir: base, headDir: head }, { accepted: [A] })
+    expect(r).toEqual({ ok: true, steps: [step(1, 2, '/cart'), step(2, 2, '/checkout')] })
+  })
+
+  it("never lets head repoint a base flow step: the edit repeats its position, and the file is malformed", async () => {
+    await qa(base, [step(1, 1, '/checkout')])
+    await qa(head, [step(1, 1, '/checkout', '/about')])
+    const r = await uiFlowSteps({ baseDir: base, headDir: head }, { accepted: [A] })
+    expect(r.ok).toBe(false)
+    let visited = false
+    const driver: UiDriver = { visit: async () => { visited = true; return { runs: [] } }, compare: async () => [] }
+    const { evaluated } = await evaluateGateProviders(
+      sandboxUiProviders({ checks: {}, driverAvailable: true, driver, flows: { accepted: [A] } }),
+      ctxOf(web, web, { baseDir: base, headDir: head }),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status])).toEqual([['ui', 'unknown'], ['visual', 'unknown']])
+    expect(evaluated[0]!.condition.detail).toContain('.neat/qa.json')
+    expect(visited).toBe(false)
+  })
+
+  it('makes both unknown, never skipped, when the suite is malformed', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(
+      sandboxUiProviders({ checks: {}, driverAvailable: false, suiteMalformed: '.neat/recon.yml: checks.ui: invalid_enum_value (head)' }),
+      ctxOf(api, api),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status, e.condition.detail])).toEqual([
+      ['ui', 'unknown', '.neat/recon.yml: checks.ui: invalid_enum_value (head)'],
+      ['visual', 'unknown', '.neat/recon.yml: checks.ui: invalid_enum_value (head)'],
+    ])
+    expect(notes).toEqual([])
+  })
+})
