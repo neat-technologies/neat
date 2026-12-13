@@ -160,7 +160,8 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
       suitePlatforms: resolved.suite.platforms,
       checks: resolved.suite.checks,
       denyWords,
-      flows: flows.accepted,
+      flows,
+      ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
       methods: base.ok ? base.config.routes?.methods : undefined,
     }),
   )

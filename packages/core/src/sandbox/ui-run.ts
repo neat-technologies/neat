@@ -14,7 +14,7 @@ import {
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { withSandboxedApp, type BootedApp } from './app.js'
 import { DEFAULT_LIMITS, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
-import { parseFlowStepName } from './flow-steps.js'
+import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
 import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
@@ -90,8 +90,10 @@ export interface UiRunOptions {
   checks: Readonly<Record<string, 'block' | 'warn'>>
   denyWords?: readonly string[]
   methods?: readonly string[]
-  /** The accepted flow refs the run selected; a local gate selects every accepted one. */
-  flows?: readonly string[]
+  /** The accepted flows, and the run's selection; no selection walks every accepted flow (recon-flows.md section 5). */
+  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  /** Why the resolved suite is malformed, when it is: Recon's conditions are unknown, never skipped (recon-suite.md section 7). */
+  suiteMalformed?: string
   scope?: 'blast-radius' | 'full'
   determinismProven?: boolean
   installScripts?: boolean
@@ -105,19 +107,35 @@ interface SideRun {
 }
 
 /** The pages for one side, from its route answers and the selected accepted flow steps. */
-async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions): Promise<{ pages: PlannedPage[]; total: number } | null> {
+/**
+ * The selected accepted flows' steps, read the way the `steps` check reads them: base's QA file
+ * then head's, through planQaSteps, so a change can't repoint a base flow step (an edited step
+ * repeats its position, and the file is malformed). The deny list is left to planUiPages, which
+ * reports a denied flow. A malformed QA file comes back with its reason.
+ */
+export async function uiFlowSteps(ctx: Pick<GateContext, 'baseDir' | 'headDir'>, flows: UiRunOptions['flows']): Promise<{ ok: true; steps: QaStep[] } | { ok: false; reason: string }> {
+  const sourced: Array<{ step: QaStep; from: 'base' | 'head' }> = []
+  const seen = new Set<string>()
+  for (const from of ['base', 'head'] as const) {
+    const qa = await readQaConfig(from === 'base' ? ctx.baseDir : ctx.headDir)
+    if (!qa.ok) return { ok: false, reason: `${qa.reason} (${from})` }
+    for (const step of qa.config.steps ?? []) {
+      const key = JSON.stringify(step)
+      if (seen.has(key)) continue
+      seen.add(key)
+      sourced.push({ step, from })
+    }
+  }
+  const plan = planQaSteps(sourced, flows ?? { accepted: [] })
+  if (!plan.ok) return { ok: false, reason: `.neat/qa.json: ${plan.reason}` }
+  return { ok: true, steps: plan.run.map((s) => s.step).filter((s) => parseFlowStepName(s.name) !== null) }
+}
+
+async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions, flowSteps: QaStep[]): Promise<{ pages: PlannedPage[]; total: number } | null> {
   const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET')
   const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
   if (responses === null) return null
   const routes = calls.map((c, i) => ({ template: c.pathTemplate, status: responses[i]?.status ?? null, contentType: responses[i]?.contentType ?? undefined }))
-  const qa = await readQaConfig(ctx.headDir)
-  const selected = new Set(options.flows ?? [])
-  const flowSteps: QaStep[] = qa.ok
-    ? (qa.config.steps ?? []).filter((s) => {
-        const ref = parseFlowStepName(s.name)?.ref
-        return ref !== undefined && selected.has(ref)
-      })
-    : []
   const plan = planUiPages({ routes, flowSteps, denyWords: options.denyWords ?? [] })
   const byName = new Map(flowSteps.map((s) => [s.name, s.request.path]))
   const pages = plan.pages.map((page): PlannedPage => ({
@@ -127,7 +145,7 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions)
   return { pages, total: plan.total }
 }
 
-async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, pagesFrom?: SideRun): Promise<SideRun> {
+async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
   const shotsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
@@ -136,7 +154,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
     const planned: Partial<Record<UiPlatform, number>> = {}
     const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = pagesFrom?.pagesByPlatform ?? {}
     if (!pagesFrom) {
-      const web = await pagesFor(app, ctx, options)
+      const web = await pagesFor(app, ctx, options, flowSteps)
       if (web === null) return { side: { detail: 'the app booted, but its pages could not be listed' }, shotsDir, planned, pagesByPlatform }
       for (const platform of plan.platforms) {
         if (platform === 'electron') continue
@@ -231,19 +249,22 @@ export function uiApplies(plan: UiPlatformPlan, driverAvailable: boolean): boole
 /** One shared run per gate context, giving both conditions. */
 export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ ui: GateProviderResult; visual: GateProviderResult } | null> {
   const plan = uiPlatformsOf(ctx, options.suitePlatforms)
+  const unknownBoth = (detail: string) => ({ ui: { name: 'ui', status: 'unknown' as const, detail }, visual: { name: 'visual', status: 'unknown' as const, detail } })
+  if (options.suiteMalformed) return unknownBoth(options.suiteMalformed)
   // A platform name the run doesn't know makes its plan unknown, never a skip (recon-suite.md section 3).
   if (plan.unknownNames.length > 0) {
-    const detail = `.neat/recon.yml: platforms names one the run doesn't know: ${plan.unknownNames.join(', ')}`
-    return { ui: { name: 'ui', status: 'unknown', detail }, visual: { name: 'visual', status: 'unknown', detail } }
+    return unknownBoth(`.neat/recon.yml: platforms names one the run doesn't know: ${plan.unknownNames.join(', ')}`)
   }
   if (plan.platforms.length === 0) return null
+  const flowSteps = await uiFlowSteps(ctx, options.flows)
+  if (!flowSteps.ok) return unknownBoth(flowSteps.reason)
   const driver = options.driver ?? dockerUiDriver(options.exec ?? spawnExec, options.limits ?? DEFAULT_LIMITS)
-  const head = await runSide(ctx.headDir, ctx, options, plan, driver)
+  const head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
   let base: SideRun | undefined
   let comparisons: UiComparison[] | undefined
   try {
     if ('runs' in head.side) {
-      base = await runSide(ctx.baseDir, ctx, options, plan, driver, head)
+      base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
         comparisons = (await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)) ?? undefined
       }
@@ -280,7 +301,8 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
   }
   const proven = options.determinismProven ?? UI_DETERMINISM_PROVEN
   const available = () => options.driverAvailable ?? uiDriverAvailable()
-  const applies = (ctx: GateContext) => uiApplies(uiPlatformsOf(ctx, options.suitePlatforms), available())
+  // A malformed suite makes Recon's conditions unknown, never a skip (recon-suite.md section 7).
+  const applies = (ctx: GateContext) => options.suiteMalformed !== undefined || uiApplies(uiPlatformsOf(ctx, options.suitePlatforms), available())
   const result = async (ctx: GateContext, name: 'ui' | 'visual'): Promise<GateProviderResult> => {
     const r = await shared(ctx)
     // applies said yes, so a run with nothing to drive can't happen; if it does, it isn't a pass.

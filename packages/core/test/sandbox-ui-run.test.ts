@@ -16,6 +16,7 @@ import {
   uiApplies,
   uiPlatformsOf,
   uiRunNote,
+  uiFlowSteps,
   type UiDriver,
   type UiVisitPlan,
 } from '../src/sandbox/ui-run.js'
@@ -195,5 +196,58 @@ describe('the Docker-backed driver', () => {
     const side = await dockerUiDriver(exec, DEFAULT_LIMITS, null).visit({ network: 'n', url: 'u' } as BootedApp, { mode: 'visit', baseUrl: 'u', platform: 'web', engines: [], pages: [], loadTimeoutMs: 1, idleTimeoutMs: 1 }, '/tmp/x')
     expect(side).toMatchObject({ reason: 'sandbox-unavailable' })
     expect(calls).toEqual([])
+  })
+})
+
+describe('flow steps and the suite, read the way the steps check reads them', () => {
+  const A = 'flow:aaaaaaaaaaaa'
+  const step = (n: number, k: number, route: string, p = route) => ({ name: `${A} ${n}/${k} GET ${route}`, request: { path: p } })
+  let base = ''
+  let head = ''
+  const qa = async (dir: string, steps: unknown[]) => {
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps }))
+  }
+  beforeEach(async () => {
+    base = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-flow-base-'))
+    head = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-flow-head-'))
+  })
+  afterEach(async () => {
+    for (const d of [base, head]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  it("takes base's flow steps when head keeps them", async () => {
+    await qa(base, [step(1, 2, '/cart'), step(2, 2, '/checkout')])
+    await qa(head, [step(1, 2, '/cart'), step(2, 2, '/checkout')])
+    const r = await uiFlowSteps({ baseDir: base, headDir: head }, { accepted: [A] })
+    expect(r).toEqual({ ok: true, steps: [step(1, 2, '/cart'), step(2, 2, '/checkout')] })
+  })
+
+  it("never lets head repoint a base flow step: the edit repeats its position, and the file is malformed", async () => {
+    await qa(base, [step(1, 1, '/checkout')])
+    await qa(head, [step(1, 1, '/checkout', '/about')])
+    const r = await uiFlowSteps({ baseDir: base, headDir: head }, { accepted: [A] })
+    expect(r.ok).toBe(false)
+    let visited = false
+    const driver: UiDriver = { visit: async () => { visited = true; return { runs: [] } }, compare: async () => [] }
+    const { evaluated } = await evaluateGateProviders(
+      sandboxUiProviders({ checks: {}, driverAvailable: true, driver, flows: { accepted: [A] } }),
+      ctxOf(web, web, { baseDir: base, headDir: head }),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status])).toEqual([['ui', 'unknown'], ['visual', 'unknown']])
+    expect(evaluated[0]!.condition.detail).toContain('.neat/qa.json')
+    expect(visited).toBe(false)
+  })
+
+  it('makes both unknown, never skipped, when the suite is malformed', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(
+      sandboxUiProviders({ checks: {}, driverAvailable: false, suiteMalformed: '.neat/recon.yml: checks.ui: invalid_enum_value (head)' }),
+      ctxOf(api, api),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status, e.condition.detail])).toEqual([
+      ['ui', 'unknown', '.neat/recon.yml: checks.ui: invalid_enum_value (head)'],
+      ['visual', 'unknown', '.neat/recon.yml: checks.ui: invalid_enum_value (head)'],
+    ])
+    expect(notes).toEqual([])
   })
 })
