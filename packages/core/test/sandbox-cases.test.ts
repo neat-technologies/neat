@@ -160,3 +160,16 @@ describe('recipient values never leave the run on a command line', () => {
     expect(r.stdout).toBe('on stdin')
   })
 })
+
+describe('a truncated stub log (sandbox-qa.md section 9)', () => {
+  it('makes the case unknown, never a pass, even when the rows it kept would pass', async () => {
+    const exec: Exec = async (_cmd, args) => ({
+      code: 0, timedOut: false, stderr: '', durationMs: 1,
+      stdout: args.includes('log') ? JSON.stringify({ rows: [row({ status: 500, fault: '500' })], truncated: true }) : '{"ok":true}',
+    })
+    let t = 0
+    const k = base({ faults: [{ host: 'api.stripe.com', fault: '500' }] })
+    const r = await runCase(exec, 'stub', k, async () => ({ status: 200, contains: null }), { now: () => t, sleep: async (ms) => void (t += ms) })
+    expect(r).toMatchObject({ status: 'unknown', detail: 'the stub log was truncated' })
+  })
+})
