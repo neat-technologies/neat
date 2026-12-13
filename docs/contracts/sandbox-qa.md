@@ -155,7 +155,17 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
   - Any other request gets status 200 and the empty JSON object `{}` (ADR-294 decision 3).
   - The graph keeps, per external host, only span and error counts and the last error's status (`ingest/edges.ts`), not a distribution. That mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
 - **Fixtures.** A repo may commit stub fixtures in `.neat/stubs.json`, the sandbox's own file beside `qa.json` and `traffic.json` (`.neat/recon.yml` has no stub key, neat#1989). Its schema is in `@neat.is/types` (`sandbox.ts`), strict like the other two. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
-- **The stub log.** The stub appends one row per answer: host, method, the path template of the fixture or case that matched (otherwise none), status, the fault served if any, timing, and for side-effect matches the recipient hashes. The log stays inside the stub container and is read back before the container is removed. It is the only evidence for sections 9 and 2.
+- **The stub log.** The stub appends one row per answer, and it saw the request, so every row carries:
+  - the host;
+  - the request's method;
+  - its concrete path, with no query string or fragment;
+  - the path template of the fixture or case that matched, when one did;
+  - the status;
+  - the fault served, if any;
+  - the timing;
+  - for side-effect matches, the recipient hashes.
+
+  A fault with no method or path narrowing (section 9) still leaves a row naming the method and path it answered, so a later step that must match a served fault by host, method and path has them (Recon D9, neat#2038). The log stays inside the stub container and is read back before the container is removed. It is internal evidence for sections 9 and 2 and never goes into a verdict itself. Concrete paths stay in the run, because one can carry a reset token or an email address. A verdict names only the template when there is one, and the method and host otherwise (section 2). A concrete path also never reaches a run artifact (K5 storage, neat-infra#501), a log line or an error message. Only the in-memory classifier reads it.
 - **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
 
 ## 9. Cases
@@ -169,10 +179,20 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
   - `timeout`, where the stub accepts the connection and answers nothing until the case's time limit;
   - `slow-once`, where the first matching request waits 5 seconds and then gets the normal answer;
   - `observed`, the host's last OBSERVED error status (section 8).
+- **Faults in one case don't overlap.** Two faults of one case overlap when one request could match both:
+  - the same host, compared without case;
+  - the same method, or either names none;
+  - path templates that could match one path, or either names none. Two templates match one path when they have the same number of segments, and each pair of segments is equal compared without case, or one of them is a `{name}`. That is the comparison `templateMatchesPath` (`ingest/route.ts`, neat#2038) makes between a template and a path, with a `{name}` allowed on either side. The stub's own matching and this check share that one matcher, so `/V1/send` and `/v1/send` are the same path to both.
+
+  Cases run one at a time. Only the running case's faults are active in the stub, and the stub log is read per case, so a served fault always belongs to the case that ran. Faults of different cases therefore never overlap one another.
+
+  A case with overlapping faults is malformed, because which fault a request gets would be a guess. `cases` is then `unknown` with the case named in the detail. The check belongs to `cases`, not the `.neat/qa.json` schema, so `steps` and the other conditions reading the file are unaffected.
 - **A fault must be proven served.** It counts as served only when the stub log shows it answered with that fault. A case whose fault was never served is `unknown`, never a pass.
 - **Side effects.** A case may expect, per host, method and path template:
   - a call count: `exactly` N or `atMost` N;
   - a number of distinct recipients, read from named request-body fields (for example `to`).
+
+  Effects are counted independently: a request that matches two effects of a case counts toward both, and effects never take a request from each other.
 
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
 - **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
