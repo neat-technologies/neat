@@ -90,7 +90,7 @@ export interface VulnerabilityTarget {
 
 // The repo-relative locus of a first-party file or symbol node, with no line:
 // the node itself carries the span a reader needs.
-function nodeLocus(nodeId: string): GateFindingLocus | null {
+export function nodeLocus(nodeId: string): GateFindingLocus | null {
   const symbol = parseSymbolId(nodeId)
   if (symbol) return { file: symbol.relPath.replace(/^\/+/, ''), symbol: symbol.qualname }
   const file = parseFileId(nodeId)

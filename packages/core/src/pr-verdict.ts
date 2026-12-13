@@ -590,12 +590,14 @@ function observedEdgeFinding(e: ObservedEdgeEvidence): GateFinding {
   }
 }
 
-function observedBreakFinding(b: { id: string }): GateFinding {
+// A broken node as a Sniper work order. The locus is null unless the caller knows one (a
+// Recon failure's card, incident-card.md section 7); it never changes the finding's id.
+export function observedBreakFinding(b: { id: string }, locus: GateFindingLocus | null = null): GateFinding {
   return {
     findingId: sha256Hex(`observed-break\u0000${b.id}`),
     kind: 'observed-break',
     affectedNode: b.id,
-    locus: null,
+    locus,
     provenance: Provenance.OBSERVED,
   }
 }
@@ -710,7 +712,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
-    ...input.observedBreaks.map(observedBreakFinding),
+    ...input.observedBreaks.map((b) => observedBreakFinding(b)),
     ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
   return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
