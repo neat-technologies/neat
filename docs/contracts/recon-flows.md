@@ -56,7 +56,7 @@ Reused, not rebuilt:
   - `env`.
 - **Never kept:** the concrete path, the query string, a parameter value, a header, a body, a user id, or any other attribute.
 - **No route, no row.** A served request whose path matches no route template is dropped rather than stored as a path.
-- **Bounded.** At most 200 rows per session, 10,000 sessions per environment, and 7 days of age; past any cap the oldest goes first. The ledger lives next to the errors ledger and is written through the same writer, so the credential scrub runs on it.
+- **Bounded.** At most 200 rows per session, 10,000 sessions per environment, and 7 days of age; past the age cap the oldest goes first. At the session cap a new session is refused, never a held one evicted; age alone frees a place. The ledger lives next to the errors ledger and is written through the same writer, so the credential scrub runs on it.
 - **Not flushable from outside.** `session.id` can arrive in W3C baggage, which a client sets in a request header. So a burst of made-up session ids must not push real sessions out of the window. At most 60 **new** sessions are admitted per minute per environment. A request starting a session past that rate adds no row, and the dropped count is kept and shown with the mined flows. A flood can cost the ledger new sessions for a minute, never the sessions it already holds.
 - **Per environment.** Rows carry `env`. The miner reads only the production environment, `environmentFor(graph)` (`runtime-env.ts`): `productionEnv` from `.neat/environments.json`, else `production`, else the only environment present. With runtime evidence in several environments and none of them production, nothing is mined, the same rule [`recon-coverage.md`](./recon-coverage.md) §1 uses.
 
