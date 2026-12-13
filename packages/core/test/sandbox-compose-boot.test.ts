@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ComposeService } from '../src/extract/shared.js'
-import { composeArgv, literalEnv, planComposeBoot, type PlannedService } from '../src/sandbox/compose-plan.js'
+import { composeArgv, isImageReference, literalEnv, planComposeBoot, type PlannedService } from '../src/sandbox/compose-plan.js'
 import { bootCompose, serviceRunArgs } from '../src/sandbox/compose-boot.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 
@@ -62,6 +62,19 @@ describe('planComposeBoot', () => {
     expect(planComposeBoot({ services: svcs({ a: { image: 'a', command: 'echo "unclosed' } as ComposeService }) })).toMatchObject({ ok: false, reason: 'malformed' })
   })
 
+  it('refuses an image that is not an image reference, without echoing it', () => {
+    const r = planComposeBoot({ services: svcs({ a: { image: '--privileged' } }) })
+    expect(r).toMatchObject({ ok: false, reason: 'malformed' })
+    expect(JSON.stringify(r)).not.toContain('--privileged')
+    for (const ok of ['postgres:15', 'redis:7-alpine', 'ghcr.io/acme/api:1.2', 'localhost:5000/x/y@sha256:' + 'a'.repeat(64), 'node']) expect(isImageReference(ok)).toBe(true)
+    for (const bad of ['-x', '--privileged', 'Postgres', 'a b', 'x;rm', '']) expect(isImageReference(bad)).toBe(false)
+  })
+
+  it('counts container_name and hostname as ignored', () => {
+    const r = planComposeBoot({ services: svcs({ a: { image: 'a', container_name: 'x', hostname: 'y' } }) })
+    expect(r.ok && r.ignored).toBe(2)
+  })
+
   it('pieces: argv splitting and literal env', () => {
     expect(composeArgv(['a', 1])).toEqual(['a', '1'])
     expect(composeArgv("sh -c 'echo hi'")).toEqual(['sh', '-c', 'echo hi'])
@@ -111,7 +124,11 @@ describe('bootCompose with a fake exec', () => {
     const boot = await bootCompose({ exec, checkout, services: plan.services, caPath: ca, sleep: async () => {} })
     expect(boot.services.map((s) => [s.name, s.state])).toEqual([['db', 'ready'], ['web', 'ready']])
     const verbs = calls.map((c) => c[0] + (c[0] === 'image' ? ' ' + c[1] : ''))
-    expect(verbs.filter((v) => v === 'pull' || v === 'build')).toEqual(['pull', 'build', 'build', 'build'])
+    // The driver image first (the probe's), then postgres; web's build and both trust layers.
+    expect(verbs.filter((v) => v === 'pull' || v === 'build')).toEqual(['pull', 'pull', 'build', 'build', 'build'])
+    // web's Dockerfile went through stage labelling, from outside the context.
+    const webBuild = calls.find((c) => c[0] === 'build' && c.at(-2)?.endsWith('-1-web'))!
+    expect(webBuild[webBuild.indexOf('--file') + 1]).toMatch(/Dockerfile-1-web$/)
     const runs = calls.filter((c) => c[0] === 'run' && c[1] === '--detach')
     expect(runs.map((r) => r[r.indexOf('--name') + 1]!.split('-').at(-1))).toEqual(['db', 'web'])
     expect(runs[0]).toEqual(expect.arrayContaining(['--user', '65534:65534', '--tmpfs', '/var/lib/postgresql/data:uid=65534,gid=65534']))
@@ -121,7 +138,11 @@ describe('bootCompose with a fake exec', () => {
     expect(probes.map((p) => p.slice(-3, -1))).toEqual([['db', '5432'], ['web', '3000']])
     calls.length = 0
     await boot.teardown()
-    expect(calls.filter((c) => c[0] === 'rm' || (c[0] === 'image' && c[1] === 'rm') || (c[0] === 'network' && c[1] === 'rm')).length).toBeGreaterThan(0)
+    // Every container and built image removed, and a sweep by this boot's label for stages and probes.
+    expect(calls.some((c) => c[0] === 'ps' && c.some((a) => a.startsWith('label=neat-sandbox=')))).toBe(true)
+    expect(calls.some((c) => c[0] === 'images' && c.some((a) => a.startsWith('label=neat-sandbox=')))).toBe(true)
+    expect(calls.some((c) => c[0] === 'rmi' && c.includes('postgres:15'))).toBe(false)
+    expect(calls.some((c) => c[0] === 'network' && c[1] === 'rm')).toBe(true)
   })
 
   it('marks a failed build, and a dependent that never started, without starting them', async () => {
@@ -151,5 +172,22 @@ describe('bootCompose with a fake exec', () => {
     expect((await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })).services[0]!.state).toBe('repo-timeout')
     running = 'false'
     expect((await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })).services[0]!.state).toBe('service-exited')
+  })
+
+  it('keeps two services whose names differ only in case apart', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args.includes('{{.Config.User}}')) return ok({ stdout: '1000\n' })
+      if (args[0] === 'image') return ok({ stdout: 'null|null\n' })
+      return ok({ stdout: 'true\n' })
+    }
+    const plan = planComposeBoot({ services: svcs({ API: { image: 'a' }, api: { image: 'b' } }) })
+    if (!plan.ok) throw new Error('plan')
+    await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
+    const names = calls.filter((c) => c[0] === 'run' && c[1] === '--detach').map((c) => c[c.indexOf('--name') + 1])
+    expect(new Set(names).size).toBe(2)
   })
 })

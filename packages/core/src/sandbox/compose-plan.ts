@@ -52,6 +52,17 @@ export type ComposePlan =
     }
   | { ok: false; reason: 'capacity' | 'malformed'; detail: string }
 
+/**
+ * A Docker image reference: an optional registry host (and port), lowercase path components, an
+ * optional tag and an optional sha256 digest. Anything else, a leading `-` included, never
+ * reaches `docker pull` or `docker run`, where it could be read as a flag.
+ */
+const IMAGE_REF = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/
+
+export function isImageReference(ref: string): boolean {
+  return ref.length <= 255 && IMAGE_REF.test(ref)
+}
+
 /** A compose `command` or `entrypoint` as argv. A string is split the way Compose does, on whitespace, with quotes kept together. Never a shell. */
 export function composeArgv(value: unknown): string[] | null {
   if (Array.isArray(value)) return value.every((v) => typeof v === 'string' || typeof v === 'number') ? value.map(String) : null
@@ -145,13 +156,17 @@ export function planComposeBoot(input: {
   for (const [name, svc] of chosen) {
     for (const key of Object.keys(svc)) {
       if ((COMPOSE_DROPPED as readonly string[]).includes(key)) dropped[key] = (dropped[key] ?? 0) + 1
-      else if (!(COMPOSE_HONOURED as readonly string[]).includes(key) && key !== 'container_name' && key !== 'hostname') ignored++
+      else if (!(COMPOSE_HONOURED as readonly string[]).includes(key)) ignored++
     }
     let source: PlannedService['source']
     if (svc.build !== undefined) {
       const b = typeof svc.build === 'string' ? { context: svc.build } : svc.build
       source = { build: { context: b.context ?? '.', ...(b.dockerfile ? { dockerfile: b.dockerfile } : {}), ...(b.target ? { target: b.target } : {}) } }
-    } else if (typeof svc.image === 'string' && svc.image) source = { image: svc.image }
+    } else if (typeof svc.image === 'string' && svc.image) {
+      // The value is never echoed: it could be anything the file says.
+      if (!isImageReference(svc.image)) return { ok: false, reason: 'malformed', detail: `compose service ${name} has an image that isn't an image reference` }
+      source = { image: svc.image }
+    }
     else return { ok: false, reason: 'malformed', detail: `compose service ${name} has neither image nor build` }
     const entrypoint = svc.entrypoint === undefined ? undefined : composeArgv(svc.entrypoint)
     const command = svc.command === undefined ? undefined : composeArgv(svc.command)
