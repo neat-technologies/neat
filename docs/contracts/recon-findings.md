@@ -65,18 +65,22 @@ waits on his acceptance.
 - **Required** like every Recon condition, in the `sandbox` section. `.neat/recon.yml` can set it to `warn`
   ([`recon-suite.md`](./recon-suite.md) §3). In the run only when findings are handed over.
 - **The replay.** Base and head each boot once, from empty state. Every finding's steps are sent in order, finding by
-  finding, the same requests in the same order on both sides, and graded with `gradeStep`. No model is involved.
+  finding, the same requests in the same order on both sides, built by the steps check's own `toRequest` and graded
+  with `gradeStep`, so a finding is sent and judged exactly as a QA step is. No model is involved.
 - **Per finding**, comparing step by step:
   - **regressed:** a step passes on base and fails on head;
   - **pre-existing:** a step fails on head, and every step that fails on head fails on base too;
   - **not reproduced:** every step passes on head.
 - **The condition:**
   - **fails** when any finding regressed;
-  - otherwise **unknown** when any finding was refused (below), or when either side couldn't boot or answer;
+  - otherwise **unknown** when any finding was refused (below), with the reason `finding-refused`, or when either side couldn't boot or answer, with the boot's own reason where one fits (`sandbox-unavailable` without Docker, `build-failed`, `repo-timeout` for a build that ran out of time, `no-runtime-plan` with no plan or start command; [`no-regression-gate.md`](./no-regression-gate.md) §5);
   - otherwise **passes**. Pre-existing findings are listed in the detail and evidence, and never block.
 - **Refused findings.** The findings don't parse (the whole condition is `unknown`), or a finding has a step that is a
-  destructive GET under base's deny list (that finding is refused, and its steps aren't sent). A refusal is `unknown`,
-  never a skip, so a pass can't hide a step by getting it refused.
+  destructive GET under base's deny list (that finding is refused, and its steps aren't sent). A refusal is `unknown`
+  with the reason `finding-refused` (the repo's side: the findings are the user's agent's, and a re-run can't change
+  them), never a skip, so a pass can't hide a step by getting it refused. The deny list is base's only
+  (`suiteDenyWords`), and `isDeniedStep` judges a step's path after percent-decoding it, as for every step
+  ([`recon-flows.md`](./recon-flows.md) §5).
 - **Flakes** follow D5 when D5's re-run lands (neat#1986): a fail re-run once, a flip `unknown` with `quarantined`.
   Until then a fail is a fail.
 

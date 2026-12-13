@@ -158,8 +158,46 @@ describe('the recon-repro provider', () => {
     const docker = fakeDocker()
     const r = await reconReproProvider({ pass, exec: docker.exec, denyWords: ['archive'] }).run(ctx())
     expect(r.status).toBe('unknown')
+    expect(r.reason).toBe('finding-refused')
     expect(docker.sent.head).toEqual(['GET /fine'])
     expect(evidence(r).findings.map((f) => f.outcome)).toEqual(['not-reproduced', 'refused'])
+  })
+
+  it('refuses a destructive word hidden by percent-encoding, once or twice, as every step is judged', async () => {
+    for (const p of ['/re%73et', '/re%2573et', '/discount/50%']) {
+      const docker = fakeDocker()
+      const r = await reconReproProvider({ pass: { findings: [finding('dead-end', step('d', p))] }, exec: docker.exec }).run(ctx())
+      expect(r).toMatchObject({ status: 'unknown', reason: 'finding-refused' })
+      expect(docker.sent.head).toEqual([])
+    }
+  })
+
+  it('never lets anything the agent wrote reach the verdict', async () => {
+    const planted = 'AGENT-WROTE-THIS'
+    const pass = {
+      findings: [
+        {
+          code: 'server-error',
+          nodes: [`service:${planted}`],
+          steps: [
+            {
+              name: `${planted} name`,
+              request: { method: 'POST', path: `/orders/${planted}`, headers: { 'x-note': planted }, body: { note: planted } },
+              expect: { status: 200 },
+            },
+          ],
+        },
+      ],
+    }
+    const docker = fakeDocker({ answer: (_p, side) => (side === 'head' ? 500 : 200) })
+    const repro = await reconReproProvider({ pass, exec: docker.exec }).run(ctx())
+    const agent = await reconAgentProvider({ pass }).run(ctx())
+    expect(repro.status).toBe('fail')
+    for (const r of [repro, agent]) expect(JSON.stringify(r)).not.toContain(planted)
+    // A body-text expectation the agent wrote stays out too, whatever the grade.
+    const withContains = { findings: [{ ...pass.findings[0]!, steps: [{ ...pass.findings[0]!.steps[0]!, expect: { bodyContains: planted } }] }] }
+    const r2 = await reconReproProvider({ pass: withContains, exec: fakeDocker().exec }).run(ctx())
+    expect(JSON.stringify(r2)).not.toContain(planted)
   })
 
   it('still fails when a refused finding sits beside one that regressed', async () => {
@@ -173,7 +211,7 @@ describe('the recon-repro provider', () => {
     const docker = fakeDocker()
     for (const bad of [{}, { findings: [{ code: 'looks-odd', nodes: [], steps: [step('a', '/a')] }] }, { findings: [], note: 'x' }]) {
       const r = await reconReproProvider({ pass: bad, exec: docker.exec }).run(ctx())
-      expect(r.status).toBe('unknown')
+      expect(r).toMatchObject({ status: 'unknown', reason: 'finding-refused' })
       expect(evidence(r).outcome).toBe('bad-findings')
     }
     expect(docker.calls).toEqual([])
@@ -185,6 +223,8 @@ describe('the recon-repro provider', () => {
     const noHead = await reconReproProvider({ pass, exec: fakeDocker({ failBuild: 'head' }).exec }).run(ctx())
     expect([noBase.status, noHead.status]).toEqual(['unknown', 'unknown'])
     expect(evidence(noBase)).toMatchObject({ outcome: 'base-not-bootable', baseFailure: 'build-failed' })
+    // A boot failure carries the boot's own reason from the one list.
+    expect([noBase.reason, noHead.reason]).toEqual(['build-failed', 'build-failed'])
   })
 
   it('is required, and in the run only when a pass was handed over', async () => {

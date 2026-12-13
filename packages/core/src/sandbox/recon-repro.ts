@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import {
   ReconAgentPassSchema,
+  type GateUnknownReason,
   type ReconFinding,
   type ReconFindingCode,
   type ReconReproOutcome,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import { canonicalJson } from '../spec-diff.js'
-import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { isDeniedStep } from './flow-steps.js'
 import { gradeStep, toRequest, type StepResult } from './steps-provider.js'
@@ -116,10 +117,17 @@ export function reconAgentProvider(options: Pick<ReconReproOptions, 'pass'> = {}
 export function reconReproProvider(options: ReconReproOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
-  const result = (status: GateProviderResult['status'], detail: string, evidence: ReconReproEvidence): GateProviderResult => ({
+  const result = (
+    status: GateProviderResult['status'],
+    detail: string,
+    evidence: ReconReproEvidence,
+    reason?: GateUnknownReason,
+  ): GateProviderResult => ({
     name: 'recon-repro',
     status,
     detail,
+    // Only an unknown carries a reason, from the one list (no-regression-gate.md section 5).
+    ...(status === 'unknown' && reason ? { reason } : {}),
     evidence,
   })
 
@@ -133,7 +141,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
       const out = await (async (): Promise<GateProviderResult> => {
         const parsed = ReconAgentPassSchema.safeParse(options.pass)
         if (!parsed.success) {
-          return result('unknown', 'the agent pass does not match the expected shape', { outcome: 'bad-findings', findings: [] })
+          return result('unknown', 'the agent pass does not match the expected shape', { outcome: 'bad-findings', findings: [] }, 'finding-refused')
         }
         const findings = parsed.data.findings
         if (findings.length === 0) {
@@ -162,12 +170,12 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
               outcome: 'base-not-bootable',
               findings: [],
               baseFailure: base.failure,
-            })
+            }, bootFailureReason(base.failure))
           }
           const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
           for (const n of head.notes) notes.add(n)
           if (!head.ok) {
-            return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { outcome: head.failure, findings: [] })
+            return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { outcome: head.failure, findings: [] }, bootFailureReason(head.failure))
           }
           if (base.value === null || head.value === null) {
             return result('unknown', 'the apps booted, but the findings could not be replayed', { outcome: 'calls-failed', findings: [] })
@@ -213,7 +221,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
           )
         }
         if (refused.size > 0) {
-          return result('unknown', `no finding regressed on replay${suffix}`, evidence)
+          return result('unknown', `no finding regressed on replay${suffix}`, evidence, 'finding-refused')
         }
         return result('pass', `replayed ${plural(findings.length, 'finding')} in the sandbox, none regressed${suffix}`, evidence)
       })()
