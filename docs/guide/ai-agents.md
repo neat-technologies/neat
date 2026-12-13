@@ -31,11 +31,11 @@ Or edit `~/.claude/settings.json` by hand:
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The thirty-five tools
+## The thirty-six tools
 
-NEAT exposes thirty-five tools by default, in four groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
+NEAT exposes thirty-six tools by default, in four groups. Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
 
-### Twenty-one read tools, query the graph
+### Twenty-two read tools, query the graph
 
 These are the same questions the [CLI query verbs](./querying.md) answer, handed to the agent as callable tools:
 
@@ -62,6 +62,7 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
 | `security_fix_plan` | The upgrade plan to clear your reachable vulnerabilities: per dependency, the bump that fixes the most. |
 | `gate_verdict` | Did the last `neat gate` run pass? The stored verdict, each condition with its evidence, and the base and head it compared. |
+| `check_conditions` | State the conditions your change keeps true, check them now against the graph, and save them where `neat gate` reads them. |
 
 For `ask`, phrases such as “talks to,” “connects to,” “uses,” “hits,” “calls,”
 “reads from,” and “writes to” request dependencies. Add “actually,” “in
@@ -105,7 +106,7 @@ These are the headless half of `neat connect`: an agent pastes a provider API to
 
 ### Four Recon tools, QA for each change
 
-Recon runs a change in a sandbox and judges it against the base. It runs hosted when the project is connected to hosted NEAT, otherwise locally in your Docker, and answers in one shape either way. Only `passed` is clear.
+Recon runs a change in a sandbox and judges it against the base. Runs are local, in your Docker: hosted Recon isn't available yet (it waits on the hosted run API), and a hosted project's run says so rather than passing. Only `passed` is clear.
 
 | Tool | What it does |
 | --- | --- |
