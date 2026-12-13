@@ -1,3 +1,4 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -74,6 +75,27 @@ export type BootFailure =
   | 'build-timed-out'
   | 'start-failed'
   | 'not-ready'
+
+/**
+ * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
+ * no Docker is NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are
+ * the repo's. Other failures carry no reason.
+ */
+export function bootFailureReason(failure: BootFailure): GateUnknownReason | undefined {
+  switch (failure) {
+    case 'no-docker':
+      return 'sandbox-unavailable'
+    case 'build-failed':
+      return 'build-failed'
+    case 'build-timed-out':
+      return 'repo-timeout'
+    case 'no-plan':
+    case 'no-start-command':
+      return 'no-runtime-plan'
+    default:
+      return undefined
+  }
+}
 
 // `notes` are things the check's report should say whatever the outcome, such as a
 // Dockerfile built without stage labels.
