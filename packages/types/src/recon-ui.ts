@@ -41,11 +41,14 @@ export const UI_PAGE_CAP = 25
 
 /**
  * One page a UI run visits (recon-ui.md section 3), named so no concrete path appears:
- * a route by its template, a flow step by its `flow:<12hex> n/k METHOD template` name.
+ * a route by its template, a flow step by its `flow:<12hex> n/k METHOD template` name, an
+ * Electron window by its open order.
  */
 export const UiPageSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('route'), template: z.string() }),
   z.object({ kind: z.literal('flow'), flow: z.string(), step: z.string() }),
+  // An Electron window, by the order it opened in (`window:N`), never by title or URL.
+  z.object({ kind: z.literal('window'), n: z.number().int().positive() }),
 ])
 export type UiPage = z.infer<typeof UiPageSchema>
 
@@ -55,3 +58,48 @@ export const UiPagePlanSchema = z.object({
   total: z.number().int().nonnegative(),
 })
 export type UiPagePlan = z.infer<typeof UiPagePlanSchema>
+
+/** The engines a UI run drives (recon-ui.md section 4). Electron runs its own Chromium. */
+export const UiEngineSchema = z.enum(['chromium', 'webkit', 'firefox', 'electron'])
+export type UiEngine = z.infer<typeof UiEngineSchema>
+
+/** A page differs when more than this share of its pixels changed (recon-ui.md section 5). */
+export const UI_VISUAL_MAX_DIFF_RATIO = 0.001
+
+/**
+ * What one side's driver saw on one page (recon-ui.md sections 6 and 7). Names, classes and
+ * counts only: never a URL, page text, a window title, a console message or an image.
+ * - `broke`: navigation failed, the answer was 5xx or never came, or the page threw an uncaught error.
+ * - `statusClass`: null when no answer came (and for an Electron window, which has no status).
+ * - `captured`: whether a screenshot was taken, for the diff.
+ */
+export const UiPageResultSchema = z.object({
+  page: UiPageSchema,
+  outcome: z.enum(['loaded', 'broke']),
+  statusClass: z.enum(['2xx', '3xx', '4xx', '5xx']).nullable(),
+  consoleErrors: z.number().int().nonnegative(),
+  captured: z.boolean(),
+})
+export type UiPageResult = z.infer<typeof UiPageResultSchema>
+
+/** One platform and engine's pages on one side. `device` names the emulated phone for mobile-web. */
+export const UiEngineRunSchema = z.object({
+  platform: UiPlatformSchema,
+  engine: UiEngineSchema,
+  device: z.string().optional(),
+  pages: z.array(UiPageResultSchema),
+})
+export type UiEngineRun = z.infer<typeof UiEngineRunSchema>
+
+/** One side's result, as the driver script returns it. */
+export const UiSideResultSchema = z.object({ runs: z.array(UiEngineRunSchema) })
+export type UiSideResult = z.infer<typeof UiSideResultSchema>
+
+/** One page's comparison, base against head on the same platform and engine. `ratio` is null when either side has no screenshot. */
+export const UiComparisonSchema = z.object({
+  platform: UiPlatformSchema,
+  engine: UiEngineSchema,
+  page: UiPageSchema,
+  ratio: z.number().min(0).max(1).nullable(),
+})
+export type UiComparison = z.infer<typeof UiComparisonSchema>
