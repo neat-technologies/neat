@@ -325,7 +325,7 @@ export function registerResources(
       const events = incidents.events
       const next = {
         total: incidents.total,
-        lastId: events.length > 0 ? events[events.length - 1].id : undefined,
+        lastId: events.at(-1)?.id,
       }
       if (incidentsChanged(lastIncidents, next)) {
         await server.server.sendResourceUpdated({ uri: INCIDENTS_URI }).catch(() => {})
@@ -344,8 +344,7 @@ export function registerResources(
       const violations = polBody.violations
       const next = {
         total: violations.length,
-        lastId:
-          violations.length > 0 ? violations[violations.length - 1].id : undefined,
+        lastId: violations.at(-1)?.id,
       }
       if (incidentsChanged(lastViolations, next)) {
         await server.server
