@@ -45,6 +45,14 @@ describe('a case', () => {
     expect(QaCaseSchema.safeParse({ ...fullCase, expect: { status: 201, class: ['2xx'] } }).success).toBe(false)
   })
 
+  it('accepts expect.class on a case, as on a step', () => {
+    for (const expectation of [{ class: ['2xx'] }, { class: ['2xx', '3xx', '4xx'] }, { class: ['4xx'], bodyContains: 'out of stock' }]) {
+      expect(QaCaseSchema.safeParse({ ...fullCase, expect: expectation }).success).toBe(true)
+      expect(QaStepSchema.safeParse({ name: 's', request, expect: expectation }).success).toBe(true)
+    }
+    expect(QaCaseSchema.safeParse({ ...fullCase, expect: { class: [] } }).success).toBe(false)
+  })
+
   it('takes the six faults, optionally narrowed, and nothing else', () => {
     for (const fault of ['429', '500', '401', 'timeout', 'slow-once', 'observed']) {
       expect(QaCaseSchema.safeParse({ ...fullCase, faults: [{ host: 'api.mail.test', fault }] }).success).toBe(true)
