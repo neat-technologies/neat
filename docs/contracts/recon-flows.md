@@ -108,7 +108,7 @@ Reused, not rebuilt:
   - `cut`: one row per mined flow that §4 cut, `{ ref, at, reason, kept }`. `ref` is the mined flow's id before the cut, and `kept` says whether its safe prefix was still proposed. `cutCounts` gives the rows by reason.
   - `refusedSessions`: `{ rate, cap }`, the new sessions §2's bounds refused.
   - `sessions`: how many sessions the mined rows held. An empty `add` with few sessions reads as "too few sessions yet", not as "no journeys".
-  - `basis`: `{ qaSteps, suiteHash }`, what the proposal was built against. `qaSteps` is the `qa.json` step count it fitted under the cap. `suiteHash` is the sha256 of `.neat/recon.yml` as read (of the empty string when absent). A consumer re-reads the proposal, and applies nothing, when either no longer matches the files it is about to change. So a stale proposal is never applied past the 100-step cap or against a changed suite.
+  - `basis`: `{ qaSteps, reconFileHash }`, what the proposal was built against. `qaSteps` is the `qa.json` step count it fitted under the cap. `reconFileHash` is the sha256 of `.neat/recon.yml` as read (of the empty string when absent). A consumer re-reads the proposal, and applies nothing, when either no longer matches the files it is about to change. So a stale proposal is never applied past the 100-step cap or against a changed suite.
   - Nothing else: it holds only what §6 allows.
 - **In the run's evidence.** A run records the flow ids it walked and the commit they came from.
 
