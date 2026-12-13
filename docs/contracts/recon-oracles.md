@@ -37,7 +37,8 @@ Recon reuses all of it; none of it is rebuilt.
 ## 1. The scratch graph
 
 - **One per side.** Base and head each get their own: a `copy()` of that side's extracted graph (the `baseGraph` and `headGraph` the gate already extracts) with the side's run spans ingested into it through `parseOtlpRequest` and `handleSpan`. Each side has a scratch `IngestContext`: a temporary errors file, and `scanPath` set to that side's checkout.
-- **The run environment.** Every booted service is given `deployment.environment.name=recon` (§2), so ingest keys the run's runtime edges apart from production's ([`env-dimension.md`](./env-dimension.md)). The head side's runtime edge keys are the run set [`recon-coverage.md`](./recon-coverage.md) §1 reads.
+- **The run environment.** Every booted service is given `deployment.environment.name=recon` (§2), so ingest keys the run's runtime edges apart from production's ([`env-dimension.md`](./env-dimension.md)).
+- **What D2 gets.** The run set [`recon-coverage.md`](./recon-coverage.md) §1 reads is the head scratch graph's runtime edges (OBSERVED and INFERRED), each given as its `(type, source, target)` key from `parseEdgeId`, with the environment segment dropped. Its node ids are production's: services are fused by name as ingest always does (`resolveFusedServiceId`), and files are keyed by repo-relative path, so a run edge and its production twin share a key.
 - **In memory only.** A scratch graph and its errors file are dropped when the run ends. Nothing in them is written to the project graph or a ledger. What a run may stage as FRONTIER is [`provenance.md`](./provenance.md)'s and ADR-309's (neat#1988), and it goes through the proposal path, never from here.
 
 ## 2. Telemetry: attach and sink
@@ -70,7 +71,20 @@ Recon reuses all of it; none of it is rebuilt.
 
 Each is a required condition provider ([`no-regression-gate.md`](./no-regression-gate.md) §5) in the `sandbox` evidence section. Each runs only after both sides have booted and the traffic has been sent.
 
-- **Unknowns.** An `unknown` carries `GateCondition.reason`, one of the closed `GateUnknownReason` set (neat#2018). A boot failure caused by the repo is a repo-side reason, and a sink or runner failure is a NEAT-side one (neat#1932, ruling 7).
+- **Unknowns.** An `unknown` carries `GateCondition.reason` from the closed `GateUnknownReason` set (`packages/types/src/gate.ts`, neat#2018), each with a repo or NEAT side (neat#1932, ruling 7):
+
+| Cause | Reason |
+|---|---|
+| a booted service has no planned runtime, so it can't be attached | `no-runtime-plan` (repo) |
+| an image didn't build, or a service didn't come up | `build-failed` (repo) |
+| the app's own steps ran past their time | `repo-timeout` (repo) |
+| the run's 30 minutes ran out | `budget` (NEAT) |
+| the sandbox or the sink container couldn't start | `sandbox-unavailable` (NEAT) |
+| a newer push replaced the run | `superseded` (NEAT) |
+| the runner was lost mid-run | `worker-lost` (NEAT) |
+| the condition is quarantined as flaky (D5) | `quarantined` (repo) |
+
+  **Two causes have no code yet:** a side whose sink received no spans although its services were attached, and a sink that hit its cap. Until the set gains codes for them, both are `unknown` with no `reason`, and the detail names the cause. Open with neat#2018's owners.
 - **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
 
 | Condition | Passes | Fails | Unknown |
