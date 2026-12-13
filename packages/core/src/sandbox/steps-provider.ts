@@ -55,7 +55,8 @@ export interface SandboxStepsEvidence {
   denied?: DeniedStep[]
 }
 
-function toRequest(step: QaStep): AppRequest {
+/** The request one QA step sends. Shared with `recon-repro`, so a finding replays exactly as a step runs. */
+export function stepRequest(step: QaStep): AppRequest {
   const { method = 'GET', path, headers, body } = step.request
   const request: AppRequest = { method: method.toUpperCase(), path }
   if (body !== undefined) {
@@ -167,7 +168,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
         }
 
-        const requests = steps.map(toRequest)
+        const requests = steps.map(stepRequest)
         const ran = await withSandboxedApp(
           ctx.headDir,
           { exec, limits, installScripts: options.installScripts },

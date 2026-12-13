@@ -8,6 +8,7 @@ import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
+import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
@@ -32,9 +33,9 @@ import { bold, dim, green, red, amber } from './style.js'
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--budget', '--conditions', '--proof']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
 const USAGE = [
-  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>]]',
+  'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
   '',
@@ -52,6 +53,8 @@ const USAGE = [
   '                      every extracted route, the QA steps in .neat/qa.json, and a replay',
   '                      of .neat/traffic.json. The app has no network and nothing persists',
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
+  '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
+  '                      and head with no model (recon-repro); the agent\'s own call is advisory',
   '  --max-files <N>     blast-radius ceiling on changed files plus their direct',
   '                      dependents (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
@@ -137,7 +140,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
  * a checkout has recorded traffic.
  */
-async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown): Promise<GateConditionProvider[]> {
+async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
   const providers = [sandboxTestsProvider()]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
@@ -157,6 +160,11 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   }
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
+  // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the
+  // replay with no model is what can block. Both are left out when no pass was handed over.
+  if (agentPass !== undefined) {
+    providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords }))
+  }
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
@@ -253,7 +261,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     (tests !== undefined && tests !== 'pass' && tests !== 'fail') ||
     // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
     (parsed.sandbox && tests !== undefined) ||
-    (!parsed.sandbox && parsed.flags.has('--steps')) ||
+    (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings'))) ||
     (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
   ) {
     err(USAGE)
@@ -266,6 +274,15 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       callerSteps = JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--steps')!), 'utf8'))
     } catch {
       err('neat gate: --steps must be a readable JSON file\n')
+      return 2
+    }
+  }
+  let agentPass: unknown
+  if (parsed.flags.has('--findings')) {
+    try {
+      agentPass = JSON.parse(await fs.readFile(path.resolve(cwd, parsed.flags.get('--findings')!), 'utf8'))
+    } catch {
+      err('neat gate: --findings must be a readable JSON file\n')
       return 2
     }
   }
@@ -285,7 +302,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
   // `headConditions` is where the head's .neat/conditions.json is: the ref form works it
   // out from the repository, and the checkout form leaves it to the git root above headDir.
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => [
-    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps) : gateProviders.list()),
+    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()),
     ...(await formalGateProviders({
       headDir,
       ...(headConditions !== undefined ? { headConditions } : {}),
