@@ -86,7 +86,12 @@ Reused, not rebuilt:
 - **Accepting a flow commits two things** ([`recon-suite.md`](./recon-suite.md) section 2, D8 decision 1: `recon.yml` is policy only, and QA steps live in `qa.json`):
   - its steps go into `.neat/qa.json` `steps` as named steps carrying the flow id. Step *n* of *k* is named `flow:<id> n/k METHOD template`, cut to the step name's 100 characters;
   - `flow:<id>` goes into `.neat/recon.yml` `flows.add`.
-- **Resolved from the commit only.** A run resolves `flow:<id>` to the committed `qa.json` steps whose names start with `flow:<id> `, in their `n/k` order. A flow ref with no committed steps, or with a missing or repeated step, is malformed: the suite is unknown. Nothing is mined at run time.
+- **Resolved from the commit only.** A run resolves `flow:<id>` to the committed `qa.json` steps whose names start with `flow:<id> `, in their `n/k` order. It reads them from [`sandbox-qa.md`](./sandbox-qa.md) §4's base-then-head step set, so a head can't loosen or drop a base flow's steps. A flow ref with no committed steps, or with a missing or repeated step, is malformed: the suite is unknown. Nothing is mined at run time.
+- **The name prefix is reserved.** A step name starting `flow:<12 hex> n/k ` belongs to an accepted flow. A step with that prefix whose `flow:<id>` is not in the resolved `flows.add`, or that doesn't complete its flow's `1/k` to `k/k`, makes the QA file malformed.
+- **Walked once, by `steps`.** An accepted flow's steps run as part of sandbox-qa.md §5's `steps` condition, and only for the flows in the run's selected set:
+  - on a PR, D4's selection ([`recon-selection.md`](./recon-selection.md));
+  - on a merge, publish or deploy, every accepted flow.
+- **Other steps are unchanged.** A step not named after a flow always runs, as before. One deterministic runner walks each flow once, and selection decides which.
 - **Never auto-committed.** NEAT never commits a proposal itself.
 - **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5), the ledger's refused-session counts and the current `qa.json` step count, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
   - `env`: the environment the flows were mined from.
