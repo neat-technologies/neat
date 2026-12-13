@@ -208,4 +208,8 @@ Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) tr
 
 On main, `/snapshot` replaces the project's static layer with the incoming snapshot through `replaceStaticLayer` (ADR-300, [`sync.md`](./sync.md) §1), and the other write routes write ledgers, files or scratch graphs.
 
+**The evidence read and `?env=` (neat-infra#529).** Ruled here and not registered yet. The read joins the endpoint table above when its code lands; until then the table and the ADR-061 #6 audit hold only what `api.ts` registers.
+- **A `GET` to `/graph/evidence`** answers an `EvidenceLine` ([`evidence-line.md`](./evidence-line.md)): the production edges in scope, the runtime edges the ref hides, an incomplete layer's counts, and `staticOnly`. It takes `?env=` and `?ref=`, carries the `ref` block on a view, and answers 401 without the bearer and 409 with the environment refusal.
+- **`?env=` on every view-capable read.** Every read that takes `?ref=` also takes `?env=`, resolved once where the read picks its graph ([`env-dimension.md`](./env-dimension.md) §7). With no `env`, the default environment applies, and every answer says which.
+
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

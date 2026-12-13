@@ -76,7 +76,7 @@ On main, the defaults are 4 layers per project and a 30-minute TTL (packages/cor
 
 - **`POST /projects/:p/refs`** `{ repository, sha }` returns `{ ref, status: building | ready | incomplete | failed }`.
 - **`GET /projects/:p/refs`** lists the retained layers with key, status and age. No graph content.
-- **Read routes:** `/graph`, `/graph/node/:id`, blast radius, dependencies, root cause, divergences and the incident card accept `?ref=<key>`.
+- **Read routes:** `/graph`, `/graph/node/:id`, blast radius, dependencies, root cause, divergences and the incident card accept `?ref=<key>`. Every read that accepts `?ref=` also accepts `?env=`, resolved in the same place, with the ref composed first ([`env-dimension.md`](./env-dimension.md) §7).
 
   On main, `/source-baselines` accepts `?ref=` too (packages/core/src/api.ts:587).
 
