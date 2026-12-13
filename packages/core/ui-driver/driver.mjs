@@ -121,15 +121,32 @@ export async function visitWindows(app, plan, outDir, join) {
   const windows = app.windows()
   for (let i = 0; i < windows.length; i++) {
     const win = windows[i]
+    let threw = false
+    let consoleErrors = 0
+    const onPageError = () => {
+      threw = true
+    }
+    const onConsole = (msg) => {
+      if (msg.type() === 'error') consoleErrors++
+    }
+    win.on?.('pageerror', onPageError)
+    win.on?.('console', onConsole)
     let captured = false
+    let loaded = false
     try {
       await win.waitForLoadState('load', { timeout: plan.loadTimeoutMs })
-      await win.screenshot({ ...SCREENSHOT_OPTIONS, path: join(outDir, shotName('electron', 'electron', i)) })
-      captured = true
+      loaded = true
+      if (!threw) {
+        await win.screenshot({ ...SCREENSHOT_OPTIONS, path: join(outDir, shotName('electron', 'electron', i)) })
+        captured = true
+      }
     } catch {
       captured = false
     }
-    results.push({ page: { kind: 'window', n: i + 1 }, outcome: captured ? 'loaded' : 'broke', statusClass: null, consoleErrors: 0, captured })
+    win.off?.('pageerror', onPageError)
+    win.off?.('console', onConsole)
+    const broke = !loaded || threw
+    results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured })
   }
   return { platform: 'electron', engine: 'electron', pages: results }
 }
@@ -153,17 +170,33 @@ export async function compareAll(plan, readFile, compare) {
   return { comparisons }
 }
 
+/** A PNG's width and height from its IHDR chunk, or null when the bytes aren't a PNG. */
+export function pngSize(buf) {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+  if (!buf || buf.length < 24 || sig.some((b, i) => buf[i] !== b)) return null
+  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+}
+
 /**
- * The changed-pixel ratio from Playwright's own comparator, in the pinned image. Its message
- * carries "(ratio N of all image pixels)"; a null result is a match.
+ * The changed-pixel ratio from Playwright's own comparator, in the pinned image. Two
+ * screenshots of different sizes (a full-page height change) differ entirely: ratio 1. Same
+ * size: a null result is a match, otherwise the message's changed-pixel count over the image's
+ * pixels. The printed ratio is rounded, so it's never read. No count in the message throws,
+ * and the entry's ratio is null.
  */
 export function ratioFromComparator(comparator) {
   return (a, b, threshold) => {
+    const sa = pngSize(a)
+    const sb = pngSize(b)
+    if (!sa || !sb) throw new Error('not a PNG')
+    if (sa.width !== sb.width || sa.height !== sb.height) return 1
     const result = comparator(a, b, { threshold, maxDiffPixels: 0 })
     if (result === null) return 0
-    const m = /ratio ([0-9.]+) of all image pixels/.exec(result.errorMessage ?? '')
-    if (!m) throw new Error('comparator gave no ratio')
-    return Number(m[1])
+    const m = /([0-9]+) pixels? \(ratio/.exec(result.errorMessage ?? '')
+    if (!m) throw new Error('comparator gave no pixel count')
+    const pixels = sa.width * sa.height
+    return pixels === 0 ? 1 : Math.min(1, Number(m[1]) / pixels)
   }
 }
 
@@ -181,6 +214,8 @@ async function main() {
     const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
     try {
       await app.firstWindow({ timeout: plan.loadTimeoutMs }).catch(() => {})
+      // Windows opened within the settle bound after the first count too (recon-ui.md section 3).
+      await new Promise((resolve) => setTimeout(resolve, plan.windowSettleMs ?? 2000))
       out = { runs: [await visitWindows(app, plan, outDir, path.join)] }
     } finally {
       await app.close()

@@ -100,17 +100,27 @@ describe('visitAll and visitWindows', () => {
     expect(run).toMatchObject({ platform: 'mobile-web', engine: 'webkit', device: 'iPhone 14' })
   })
 
-  it('names Electron windows window:N by open order, never by title', async () => {
-    const win = (fails: boolean) => ({
-      title: async () => 'Secret Window',
-      url: () => 'file:///home/runner/app/index.html',
-      waitForLoadState: async () => { if (fails) throw new Error('x') },
-      screenshot: async () => {},
-    })
-    const run = await driver.visitWindows({ windows: () => [win(false), win(true)] }, { loadTimeoutMs: 1 }, '/out', path.posix.join)
-    expect(run.pages.map((p: { page: unknown; outcome: string }) => [p.page, p.outcome])).toEqual([
-      [{ kind: 'window', n: 1 }, 'loaded'],
-      [{ kind: 'window', n: 2 }, 'broke'],
+  it('names Electron windows window:N by open order, never by title, and breaks one that throws', async () => {
+    const win = (opts: { fails?: boolean; throws?: boolean; consoleErrors?: number }) => {
+      const handlers = new Map<string, Handler[]>()
+      return {
+        title: async () => 'Secret Window',
+        url: () => 'file:///home/runner/app/index.html',
+        on(ev: string, h: Handler) { handlers.set(ev, [...(handlers.get(ev) ?? []), h]) },
+        off() {},
+        waitForLoadState: async () => {
+          for (let i = 0; i < (opts.consoleErrors ?? 0); i++) for (const h of handlers.get('console') ?? []) h({ type: () => 'error' })
+          if (opts.throws) for (const h of handlers.get('pageerror') ?? []) h(new Error('at file:///home/runner'))
+          if (opts.fails) throw new Error('x')
+        },
+        screenshot: async () => {},
+      }
+    }
+    const run = await driver.visitWindows({ windows: () => [win({ consoleErrors: 1 }), win({ fails: true }), win({ throws: true })] }, { loadTimeoutMs: 1 }, '/out', path.posix.join)
+    expect(run.pages.map((p: { page: unknown; outcome: string; consoleErrors: number; captured: boolean }) => [p.page, p.outcome, p.consoleErrors, p.captured])).toEqual([
+      [{ kind: 'window', n: 1 }, 'loaded', 1, true],
+      [{ kind: 'window', n: 2 }, 'broke', 0, false],
+      [{ kind: 'window', n: 3 }, 'broke', 0, false],
     ])
     expect(JSON.stringify(run)).not.toMatch(/Secret|file:/)
   })
@@ -132,14 +142,43 @@ describe('compareAll and the comparator ratio', () => {
     expect(out.comparisons.map((c: { ratio: number | null }) => c.ratio)).toEqual([0.0005, null])
   })
 
-  it('reads the ratio from a Playwright-style comparator message, 0 for a match', () => {
+  // A PNG header with a given size: the signature and an IHDR chunk, enough for pngSize.
+  const png = (width: number, height: number) => {
+    const b = Buffer.alloc(33)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
+    b.writeUInt32BE(13, 8)
+    b.write('IHDR', 12, 'ascii')
+    b.writeUInt32BE(width, 16)
+    b.writeUInt32BE(height, 20)
+    return b
+  }
+
+  it('reads the size from a PNG header, and null from anything else', () => {
+    expect(driver.pngSize(png(1280, 720))).toEqual({ width: 1280, height: 720 })
+    expect(driver.pngSize(Buffer.from('not a png at all, really not'))).toBeNull()
+  })
+
+  it('computes the ratio from the pixel count, not the rounded printed ratio', () => {
+    // 1280x720 = 921600 pixels; 3686 changed is 0.4%, which Playwright prints as "ratio 0.00".
     const ratio = driver.ratioFromComparator((_a: unknown, _b: unknown, o: { maxDiffPixels: number; threshold: number }) => {
       expect(o).toEqual({ threshold: 0.2, maxDiffPixels: 0 })
-      return { errorMessage: '120 pixels (ratio 0.01 of all image pixels) are different.' }
+      return { errorMessage: '3686 pixels (ratio 0.00 of all image pixels) are different.' }
     })
-    expect(ratio(Buffer.from(''), Buffer.from(''), 0.2)).toBe(0.01)
-    expect(driver.ratioFromComparator(() => null)(Buffer.from(''), Buffer.from(''), 0.2)).toBe(0)
-    expect(() => driver.ratioFromComparator(() => ({ errorMessage: 'sizes differ' }))(Buffer.from(''), Buffer.from(''), 0.2)).toThrow()
+    expect(ratio(png(1280, 720), png(1280, 720), 0.2)).toBeCloseTo(3686 / 921600, 10)
+    expect(ratio(png(1280, 720), png(1280, 720), 0.2)).toBeGreaterThan(0.001)
+    expect(driver.ratioFromComparator(() => null)(png(10, 10), png(10, 10), 0.2)).toBe(0)
+  })
+
+  it('calls two screenshots of different sizes entirely different, without asking the comparator', () => {
+    let asked = false
+    const ratio = driver.ratioFromComparator(() => { asked = true; return null })
+    expect(ratio(png(1280, 2000), png(1280, 2400), 0.2)).toBe(1)
+    expect(asked).toBe(false)
+  })
+
+  it('throws, so the entry is null, when the message has no count or a side is not a PNG', () => {
+    expect(() => driver.ratioFromComparator(() => ({ errorMessage: 'something else' }))(png(1, 1), png(1, 1), 0.2)).toThrow()
+    expect(() => driver.ratioFromComparator(() => null)(Buffer.from('x'), png(1, 1), 0.2)).toThrow()
   })
 })
 
