@@ -159,6 +159,29 @@ On main, the route is `GET /connectors` (also under `/projects/:project`), and i
 
 On main, the route also answers `500` when the connectors file can't be read (packages/core/src/api.ts:865).
 
+## 8.2. A hosted daemon lists its brokered connections on the same endpoint (#2105)
+
+A hosted daemon has no `.neat/connectors.json`; its connectors are the connections the control plane brokers (§3, `connectors/hosted.ts`). They answer on the same `GET /connectors`, in an additive `hosted` list beside `connectors`:
+
+```ts
+{ connectors: [...],                       // as above; empty on a hosted daemon
+  hosted: Array<{
+    provider: string,                      // the control plane's connection ('gcp')
+    connector: string,                     // the connector it drives ('cloud-run'); the provider itself
+                                           // when one connection drives one connector
+    kind: 'pull' | 'push',
+    status: ConnectorStatus,               // the same block, from the same tracker, id `hosted:<connector>`
+  }> }
+```
+
+- **What is listed.** One entry per connector the latest discovery pass decided on, whether it is polling or not. `hosted.ts` owns that set, per project. A local daemon, and a hosted one before its first pass, answer `hosted: []`.
+- **The tracker records what `hosted.ts` already decides.** A pull loop's ticks are recorded by `startConnectorPollLoop` as before (a credential the control plane refused is an error tick). A connection that starts no loop (no project picked yet, no pull connector, no option mapping) is a skip, `recordConnectorSkip`, with the reason the daemon already logs. A push provider's drain records its `validate` or `provision` outcome as a tick with `signalsLastPoll: 0`, or a skip when it couldn't be checked.
+- **A push entry never goes `stale`.** A drain has no poll cadence; its state is its last confirmed outcome until the next pass re-checks it.
+- **A stopped connection is forgotten.** When a connection leaves the control plane's list, or restarts against a newly picked project, its ids are dropped from the tracker, so a restart reads `idle` until its first tick and a disconnected provider leaves no entry behind.
+- **Nothing secret.** The entry names a provider and a connector and carries the status block; no credential, `projectRef` or account label. The redaction rules above hold unchanged.
+
+This is the daemon-side fact the control plane reads to show a connection as live rather than only stored (neat-infra#409), and what an end-to-end run checks after a connect.
+
 ## 9. Push providers (drains) — provision instead of poll (ADR-146)
 
 The intro named two connector shapes. §1–§8 govern the **pull** shape: a `poll()` the daemon calls on a cadence. A **push** provider inverts the direction: its telemetry has no pull API but the provider *can be told to forward* it, so NEAT configures the provider to push to the daemon's own OTLP receiver (`/v1/traces`, `otel.ts`). The OBSERVED layer then falls out of the exact ingest path an instrumented app uses: no new receive path, no `poll()`. **Vercel is the first push provider** (its runtime traces have no pull endpoint; a Vercel *Drain* forwards them as OTLP/HTTP).
@@ -297,7 +320,7 @@ An n8n step that reads or writes a HubSpot object type has a `step ──CALLS�
 
 ## Authority
 
-`packages/core/src/connectors/index.ts` owns the provider-agnostic pull/map/fuse pipeline. Each `packages/core/src/connectors/<provider>/` owns its own signal-fetch and target-resolution logic and answers to nothing else for that provider's shape. `packages/core/src/connectors/write.ts` owns the gated write seam (§11): it is the only module that mints a gate pass or reaches a provider with a write. `packages/core/src/connectors/status.ts` owns the in-process poll-status tracker (§8): the poll loop is its only writer, the connector-status endpoint its only reader. The endpoint itself is a route in `packages/core/src/api.ts`, governed by `rest-api.md`.
+`packages/core/src/connectors/index.ts` owns the provider-agnostic pull/map/fuse pipeline. Each `packages/core/src/connectors/<provider>/` owns its own signal-fetch and target-resolution logic and answers to nothing else for that provider's shape. `packages/core/src/connectors/write.ts` owns the gated write seam (§11): it is the only module that mints a gate pass or reaches a provider with a write. `packages/core/src/connectors/status.ts` owns the in-process poll-status tracker (§8): the poll loop is its writer, with the skip paths, the manual poll route and `connectors/hosted.ts` (§8.2) recording what they decide, and the connector-status endpoint is its only reader. `packages/core/src/connectors/hosted.ts` owns which hosted connections a project runs, and so which `hosted` entries the endpoint lists. The endpoint itself is a route in `packages/core/src/api.ts`, governed by `rest-api.md`.
 
 ## Enforcement
 
