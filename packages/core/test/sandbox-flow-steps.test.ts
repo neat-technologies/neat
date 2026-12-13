@@ -82,7 +82,8 @@ describe('planQaSteps', () => {
   })
 
   it('checkFlowSteps is the one malformed rule, and planQaSteps answers what it does', () => {
-    for (const [steps, accepted] of [[set, [A]], [[s('login')], [A]], [[s(`${A} 1/2 GET /a`)], [A]]]] as const) {
+    const cases: Array<[ReturnType<typeof s>[], string[]]> = [[set, [A]], [[s('login')], [A]], [[s(`${A} 1/2 GET /a`)], [A]]]
+    for (const [steps, accepted] of cases) {
       const checked = checkFlowSteps(steps, accepted)
       expect(checked.ok).toBe(false)
       expect(planQaSteps(steps, { accepted })).toEqual(checked)
