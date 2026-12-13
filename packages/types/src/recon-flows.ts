@@ -65,6 +65,17 @@ export const FlowProposalSchema = z
     cut: z.array(z.object({ ref: FlowRefSchema, at: z.number().int().nonnegative(), reason: FlowCutReasonSchema, kept: z.boolean() }).strict()),
     cutCounts: z.object({ method: z.number().int().nonnegative(), 'destructive-get': z.number().int().nonnegative() }).strict(),
     refusedSessions: z.object({ rate: z.number().int().nonnegative(), cap: z.number().int().nonnegative() }).strict(),
+    // How many sessions the mined rows held: an empty `add` with few reads as "too few sessions yet".
+    sessions: z.number().int().nonnegative(),
+    // What the proposal was built against (recon-flows.md section 5). A consumer applies nothing when
+    // either no longer matches the files it is about to change.
+    basis: z
+      .object({
+        qaSteps: z.number().int().nonnegative(),
+        // sha256 hex of .neat/recon.yml as read, of the empty string when absent.
+        reconFileHash: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .strict(),
   })
   .strict()
 export type FlowProposal = z.infer<typeof FlowProposalSchema>

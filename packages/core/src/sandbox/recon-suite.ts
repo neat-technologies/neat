@@ -21,7 +21,8 @@ export const RECON_SUITE_PATH = path.join('.neat', 'recon.yml')
 const LABEL = '.neat/recon.yml'
 
 export type ReconSuiteRead =
-  | { ok: true; suite: ReconSuite; present: boolean }
+  // `text`: the file as read ('' when absent), for a reader that hashes it (a flow proposal's basis).
+  | { ok: true; suite: ReconSuite; present: boolean; text?: string }
   | { ok: false; reason: string }
 
 // A reason names the file, the key path and the kind of problem, never the value. The schema
@@ -55,10 +56,11 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   } catch (err) {
     // Only an absent file is the preset. One that is there and can't be read (a directory, no
     // permission) is malformed: unknown fails closed, so it must never read as missing.
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, suite: {}, present: false }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, suite: {}, present: false, text: '' }
     return { ok: false, reason: `${LABEL}: could not be read` }
   }
-  return parseReconSuite(text)
+  const parsed = parseReconSuite(text)
+  return parsed.ok ? { ...parsed, text } : parsed
 }
 
 export interface ResolveReconSuiteInput {

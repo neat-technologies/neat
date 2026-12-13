@@ -1,4 +1,4 @@
-import { EnvironmentRequiredError, envField, resolveEnvironment } from './runtime-env.js'
+import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -6,7 +6,7 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from 'fastify'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import zlib from 'node:zlib'
 import type { Readable, Transform } from 'node:stream'
 import cors from '@fastify/cors'
@@ -30,7 +30,11 @@ import {
   Provenance,
   RefBuildBodySchema,
 } from '@neat.is/types'
-import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
+import type { RefBlock, RefErrorCode, RefListEntry, ReconSuitePreset } from '@neat.is/types'
+import { readReconSuite, resolveReconSuite } from './sandbox/recon-suite.js'
+import { readQaConfig } from './sandbox/qa-config.js'
+import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
+import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
 import { ConditionsCheckRequestSchema, EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
@@ -569,6 +573,10 @@ async function committed(ctx: RouteContext, proj: ProjectContext, reply: Fastify
 // same handlers run when the URL names a project explicitly.
 // One scan diff at a time per daemon (two scratch extractions each).
 let scanDiffBusy = false
+
+// The flow proposal reads only a resolved suite's flows and testData; budgets, personas and
+// platforms come from the preset and play no part, so the read passes this neutral one.
+const PROPOSAL_PRESET: ReconSuitePreset = { budgets: { minutes: 0, fixAttempts: 0 }, personas: [], platforms: [] }
 
 function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   const { registry, startedAt, errorsPathFor, staleEventsPathFor } = ctx
@@ -1846,6 +1854,40 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/cull', (req, reply) =>
     proposalWrite(req, reply, CullProposalsRequestSchema, (proj, { pr }) => ({ dropped: cullProposals(proj.graph, { pr }) }), 200),
   )
+
+  // The flow proposal read (rest-api.md, recon-flows.md section 5, neat#1984): the daemon's half
+  // of J1's recon_suite_propose. It proposes and never writes recon.yml or qa.json. Mined
+  // journeys come from user sessions, so a public-read daemon withholds them.
+  scope.get<{ Params: { project?: string } }>('/recon/flows/proposal', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve mined flows' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    let env: string
+    try {
+      env = environmentFor(proj.graph, { productionEnv: await readProductionEnv(proj.scanPath) })
+    } catch (err) {
+      if (err instanceof EnvironmentRequiredError) return refuseEnvironment(reply, err)
+      throw err
+    }
+    const suiteRead = await readReconSuite(proj.scanPath)
+    if (!suiteRead.ok) return reply.code(409).send({ error: suiteRead.reason })
+    const qa = await readQaConfig(proj.scanPath)
+    if (!qa.ok) return reply.code(409).send({ error: qa.reason })
+    const ledger = proj.paths.sessionsPath
+    const rows = ledger ? await readSessionSteps(ledger, env) : []
+    // One checkout, so its recon.yml is both sides of the resolver; only flows and testData are read.
+    const { suite } = resolveReconSuite({ preset: PROPOSAL_PRESET, base: suiteRead, head: suiteRead })
+    return proposeFlows({
+      env,
+      flows: mineFlows(rows),
+      suite,
+      refused: ledger ? await refusedSessions(ledger, env) : { rate: 0, cap: 0 },
+      qaStepCount: qa.config.steps?.length ?? 0,
+      sessions: new Set(rows.map((r) => r.session)).size,
+      reconFileHash: createHash('sha256').update(suiteRead.text ?? '').digest('hex'),
+    })
+  })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
   // policy.json; /policies/violations is the persistent log; /policies/check

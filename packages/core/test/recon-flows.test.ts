@@ -81,7 +81,7 @@ describe('the sequence ledger on real spans', () => {
     expect(flows[0]).toMatchObject({ steps: [{ method: 'GET', route: 'route:service-a:GET /data' }, { method: 'GET', route: 'route:service-b:GET /query' }], sessions: 3 })
 
     // And proposed: templates, not route ids or paths, and nothing from the session.
-    const proposal = proposeFlows({ env: rows[0]!.env, flows, suite: suite(), refused: { rate: 0, cap: 0 }, qaStepCount: 0 })
+    const proposal = proposeFlows({ env: rows[0]!.env, flows, suite: suite(), refused: { rate: 0, cap: 0 }, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(FlowProposalSchema.safeParse(proposal).success).toBe(true)
     expect(proposal.add[0]).toMatchObject({ ref: flows[0]!.id, steps: [{ method: 'GET', template: '/data' }, { method: 'GET', template: '/query' }], sessions: 3 })
     expect(proposal.patch.recon.flows.add).toContain(flows[0]!.id)
@@ -271,6 +271,9 @@ function suite(over: Partial<{ add: string[]; skip: string[]; deny: string[]; da
   }
 }
 
+// sha256 of the empty string: the basis of a project with no recon.yml.
+const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
 describe('proposeFlows', () => {
   const r = (method: string, template: string, statusClass: SessionStep['statusClass'] = '2xx') => ({ method, route: `route:shop:${method} ${template}`, statusClass })
   const mined = (steps: ReturnType<typeof r>[], sessions = 5): MinedFlow => ({ id: flowId(steps), steps, sessions })
@@ -278,7 +281,7 @@ describe('proposeFlows', () => {
 
   it('proposes a safe flow with its template steps, its QA steps, and a patch for flows.add', () => {
     const f = mined([r('GET', '/login'), r('GET', '/users/:id', '4xx')])
-    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(FlowProposalSchema.safeParse(p).success).toBe(true)
     expect(p).toEqual({
       env: 'production',
@@ -305,13 +308,15 @@ describe('proposeFlows', () => {
       cut: [],
       cutCounts: { method: 0, 'destructive-get': 0 },
       refusedSessions: { rate: 4, cap: 2 },
+      sessions: 5,
+      basis: { qaSteps: 0, reconFileHash: EMPTY_HASH },
     })
   })
 
   it('names each committed step by flow id and position, and keeps both when a long template is cut', () => {
     const long = `/${'segment/'.repeat(15)}end`
     const f = mined([r('GET', '/a'), r('GET', long)])
-    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     const names = p.patch.qa.steps.map((q) => q.name)
     expect(names[0]).toBe(`${f.id} 1/2 GET /a`)
     expect(names[1]!.length).toBe(100)
@@ -326,26 +331,26 @@ describe('proposeFlows', () => {
     const four = mined([r('GET', '/d'), r('GET', '/e'), r('GET', '/f'), r('GET', '/g')], 8)
     const two = mined([r('GET', '/h'), r('GET', '/i')], 7)
     // 95 steps already: room for 5. The three-step flow fits, the four-step one doesn't, the two-step one does.
-    const p = proposeFlows({ env: 'production', flows: [three, four, two], suite: suite(), refused, qaStepCount: 95 })
+    const p = proposeFlows({ env: 'production', flows: [three, four, two], suite: suite(), refused, qaStepCount: 95, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(p.patch.recon.flows.add).toEqual([three.id, two.id])
     expect(p.patch.qa.steps).toHaveLength(5)
     expect(p.deferred).toEqual([{ ref: four.id, reason: 'qa-steps-cap' }])
     // A full qa.json defers everything; one already past the cap does too.
-    expect(proposeFlows({ env: 'production', flows: [three], suite: suite(), refused, qaStepCount: 100 }).deferred.map((d) => d.ref)).toEqual([three.id])
-    expect(proposeFlows({ env: 'production', flows: [three], suite: suite(), refused, qaStepCount: 120 }).add).toEqual([])
+    expect(proposeFlows({ env: 'production', flows: [three], suite: suite(), refused, qaStepCount: 100, sessions: 5, reconFileHash: EMPTY_HASH }).deferred.map((d) => d.ref)).toEqual([three.id])
+    expect(proposeFlows({ env: 'production', flows: [three], suite: suite(), refused, qaStepCount: 120, sessions: 5, reconFileHash: EMPTY_HASH }).add).toEqual([])
     // What's appended keeps qa.json valid.
     const existing = Array.from({ length: 95 }, (_, i) => ({ name: `s${i}`, request: { path: '/' } }))
     expect(QaConfigSchema.safeParse({ steps: [...existing, ...p.patch.qa.steps] }).success).toBe(true)
   })
 
   it('on seeded data each QA step expects production\'s class', () => {
-    const p = proposeFlows({ env: 'production', flows: [mined([r('GET', '/a'), r('GET', '/b', '3xx')])], suite: suite({ database: 'seeded' }), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [mined([r('GET', '/a'), r('GET', '/b', '3xx')])], suite: suite({ database: 'seeded' }), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(p.add[0]!.qaSteps.map((q) => q.expect)).toEqual([{ class: ['2xx'] }, { class: ['3xx'] }])
   })
 
   it('proposes a cut flow\'s safe prefix under the prefix\'s own id, and records the cut', () => {
     const f = mined([r('GET', '/a'), r('GET', '/b'), r('POST', '/checkout'), r('GET', '/c')])
-    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     const prefix = flowId([r('GET', '/a'), r('GET', '/b')])
     expect(p.add.map((a) => a.ref)).toEqual([prefix])
     expect(prefix).not.toBe(f.id)
@@ -356,7 +361,7 @@ describe('proposeFlows', () => {
   it('drops a flow cut below two steps, by core\'s words or the suite\'s, and counts it', () => {
     const logout = mined([r('GET', '/a'), r('GET', '/logout'), r('GET', '/b')])
     const exported = mined([r('GET', '/export'), r('GET', '/b')])
-    const p = proposeFlows({ env: 'production', flows: [logout, exported], suite: suite({ deny: ['export'] }), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [logout, exported], suite: suite({ deny: ['export'] }), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(p.add).toEqual([])
     expect(p.patch.recon.flows.add).toEqual([])
     expect(p.cut).toEqual([
@@ -370,7 +375,7 @@ describe('proposeFlows', () => {
     const accepted = mined([r('GET', '/a'), r('GET', '/b')])
     const declined = mined([r('GET', '/c'), r('GET', '/d')])
     const fresh = mined([r('GET', '/e'), r('GET', '/f')])
-    const p = proposeFlows({ env: 'production', flows: [accepted, declined, fresh], suite: suite({ add: [accepted.id], skip: [declined.id] }), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [accepted, declined, fresh], suite: suite({ add: [accepted.id], skip: [declined.id] }), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(p.patch.recon.flows.add).toEqual([fresh.id])
     expect(p.listed).toEqual([accepted.id, declined.id])
   })
@@ -378,7 +383,7 @@ describe('proposeFlows', () => {
   it('proposes once when two mined flows cut to the same safe flow, in mined rank', () => {
     const one = mined([r('GET', '/a'), r('GET', '/b'), r('POST', '/x')], 9)
     const two = mined([r('GET', '/a'), r('GET', '/b'), r('DELETE', '/y')], 7)
-    const p = proposeFlows({ env: 'production', flows: [one, two], suite: suite(), refused, qaStepCount: 0 })
+    const p = proposeFlows({ env: 'production', flows: [one, two], suite: suite(), refused, qaStepCount: 0, sessions: 5, reconFileHash: EMPTY_HASH })
     expect(p.add).toHaveLength(1)
     expect(p.add[0]!.sessions).toBe(9)
     expect(p.cut.map((c) => c.ref)).toEqual([one.id, two.id])

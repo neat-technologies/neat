@@ -105,7 +105,7 @@ describe('readReconSuite on a real checkout', () => {
   it('reads a checkout with no file as an empty suite, not present', async () => {
     const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-none-'))
     try {
-      expect(await readReconSuite(empty)).toEqual({ ok: true, suite: {}, present: false })
+      expect(await readReconSuite(empty)).toEqual({ ok: true, suite: {}, present: false, text: '' })
     } finally {
       await fs.rm(empty, { recursive: true, force: true })
     }
