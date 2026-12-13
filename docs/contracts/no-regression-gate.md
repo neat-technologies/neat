@@ -134,7 +134,7 @@ Any other change has no class, and no class is ever eligible.
 - the Recon verdict passed for the same subject, the exact commit and file-hash digest (neat-infra `recon-runs.md` rule 2);
 - `proven-policies` is `pass`, proven, and not held heuristically under the grace period ([`formal-proofs.md`](./formal-proofs.md) section 7);
 - for a Sniper fix, `stated-conditions` is `pass` with at least one condition stated ([`formal-proofs.md`](./formal-proofs.md) section 5);
-- the change's class is in core's set (`AUTO_MERGE_CLASSES`) and in the repo's `autoMerge.classes`, read from the base checkout's `.neat/recon.yml` ([`recon-suite.md`](./recon-suite.md) sections 3 and 5). Auto-merge is off until a repo opts in: with no class listed, nothing is eligible (Deniz, 2026-12-13, recorded on neat#1989). The file can list only classes in core's set.
+- the change's class is in core's set (`AUTO_MERGE_CLASSES`) and in the repo's `autoMerge.classes`, read from the base checkout's `.neat/recon.yml` ([`recon-suite.md`](./recon-suite.md) sections 3 and 5). Auto-merge is off until a repo opts in (Deniz, 2026-12-13, recorded on neat#1989). With no `.neat/recon.yml` in base, no `autoMerge` key, or an empty list, no class is in the repo's set, so nothing is eligible. That holds whatever the default preset says. The file can list only classes in core's set.
 
 Anything else is not eligible, and the merge doesn't start. The result names which of these failed, by condition name or class, never with a message.
 

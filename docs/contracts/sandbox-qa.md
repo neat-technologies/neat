@@ -86,6 +86,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
   - Fails again: the check is `fail`.
   - Passes on the re-run: it flipped, so it is flaky. The condition is `unknown` with reason `quarantined` ([`no-regression-gate.md`](./no-regression-gate.md) section 5), so a required one still blocks, and its detail says it failed and then passed (D5 decision 3).
   - The control plane records the check as quarantined for the project, shown on the run page and the pull request check, never hidden. The record holds only the check's name, when it first flipped and how many runs it has flipped in (neat-infra `recon-runs.md` rule 10, source-free).
+  - **The re-run must fit the run's budget.** A re-run of a sandbox check reuses its image and is cheap. A re-run of one of Recon's own conditions boots the services and sends the traffic again, inside the same 30 minutes (neat#1932 point 3). A re-run that wouldn't fit in the run's remaining time isn't started: the condition is `unknown` with reason `budget`, never `quarantined` and never a pass, so a budget squeeze can't pass for a flake.
   - The verdict effect is the run's own: a later run in which the check passes on its first try passes it. The record is what stays.
   - An owner can move a flaky check to `warn` in a reviewed `.neat/recon.yml` change. That works for every check but `tests`, which stays blocking ([`recon-suite.md`](./recon-suite.md) section 3).
 
