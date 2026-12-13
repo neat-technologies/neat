@@ -345,9 +345,14 @@ describe('GateConditionSchema reason and coverage (no-regression-gate.md section
     expect(GateConditionSchema.safeParse({ name: 'tests', status: 'unknown', detail: 'x', reason: 'made-up' }).success).toBe(false)
   })
 
-  it('takes a coverage note on any status', () => {
-    expect(GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage: 'none extracted, not applicable' }).success).toBe(true)
-    expect(GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage: '' }).success).toBe(false)
+  it('takes a coverage note on any status, with counts that add up', () => {
+    const c = (coverage: unknown) => GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage }).success
+    expect(c({ note: 'none extracted, not applicable' })).toBe(true)
+    expect(c({ note: 'production edges exercised', covered: 37, total: 40 })).toBe(true)
+    expect(c({ note: '' })).toBe(false)
+    expect(c({ note: 'x', covered: 41, total: 40 })).toBe(false)
+    expect(c({ note: 'x', covered: -1 })).toBe(false)
+    expect(c('a bare string')).toBe(false)
   })
 
   it('gives every reason a side', () => {

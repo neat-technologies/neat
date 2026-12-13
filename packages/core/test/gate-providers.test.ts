@@ -77,19 +77,19 @@ describe('runGateProviders', () => {
     const [u, p] = await runGateProviders(
       [
         provider('routes', true, () => ({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })),
-        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: 'none declared, not applicable' })),
+        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
       ],
       ctx(),
     )
     expect(u!.condition).toEqual({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })
-    expect(p!.condition).toEqual({ name: 'steps', status: 'pass', detail: 'ok', coverage: 'none declared, not applicable' })
+    expect(p!.condition).toEqual({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })
     // A coverage note never decides the verdict; a reason never turns an unknown into a pass.
     const verdict = buildGateVerdict(greenInput([
       { condition: p!.condition, required: true },
       { condition: u!.condition, required: false },
     ]))
     expect(verdict.passed).toBe(true)
-    expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toBe('none declared, not applicable')
+    expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
     expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
   })
 

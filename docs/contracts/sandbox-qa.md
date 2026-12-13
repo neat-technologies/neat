@@ -77,7 +77,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 
 - **`tests`** replaces the built-in tests condition, so `--tests` cannot be given with `--sandbox`. A run made this way is `testsSource: 'provider'`.
 - **`routes`** calls each distinct method and path among the head graph's RouteNodes, for GET and HEAD unless `routes.methods` in the base checkout names more. Path parameters are filled with stand-in values, and the evidence says which calls used them. An error is a 5xx or no answer. A 4xx is an answer. Base is booted only when head has an erroring route, and is asked only those calls. A route that errors on both sides is counted and does not fail the check.
-- **`routes` with no route to call** passes with the coverage note `none extracted, not applicable` and boots nothing ([`no-regression-gate.md`](./no-regression-gate.md) section 5).
+- **`routes` with no route to call** passes with the coverage note `{ note: 'none extracted, not applicable' }` and boots nothing ([`no-regression-gate.md`](./no-regression-gate.md) section 5).
 
   On recon-wip, the routes provider still puts that text in `detail` and sets no `coverage` (`packages/core/src/sandbox/routes-provider.ts`). Moving it is a code PR after this contract.
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
