@@ -32,7 +32,7 @@
           "security-scan.ts", "security-diff.ts", "security-apply.ts", "security.ts", "search.ts", "ask.ts",
           "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts",
           "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts",
-          "production-edges.ts", "env-view.ts", "evidence-line.ts"
+          "production-edges.ts", "env-view.ts", "evidence-line.ts", "service-coverage.ts"
         ],
         "tooling": ["installers/", "extend/", "deploy/", "sandbox/"],
         "surfaces": [
