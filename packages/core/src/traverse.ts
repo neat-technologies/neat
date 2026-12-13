@@ -132,7 +132,7 @@ function isFrontierNode(graph: NeatGraph, nodeId: string): boolean {
 // the file or symbol stays on the traversal path, the service is only named as
 // the compat carrier. Anything else has no service to resolve to. Returns the
 // resolved ServiceNode's id + attributes, or null.
-function resolveOwningService(
+export function resolveOwningService(
   graph: NeatGraph,
   nodeId: string,
 ): { id: string; svc: ServiceNode } | null {

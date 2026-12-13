@@ -1,6 +1,7 @@
 import { EnvironmentRequiredError, envField, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
+import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -811,6 +812,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         : {}),
     })
     return ref ? { ...line, ref } : line
+  })
+
+  // Per-service coverage (service-coverage.md, neat#2085): the facts behind the
+  // hosted omniscience score, so the control plane relays them and never re-derives
+  // the graph's rules. One environment, resolved like every derived read; the live
+  // graph only, since a ref's static layer has no extraction-health record.
+  scope.get<{ Params: { project?: string } }>('/graph/coverage', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if ((req.query as { ref?: unknown } | undefined)?.ref !== undefined) {
+      return reply.code(400).send({ error: 'coverage answers for the live graph only; it takes no ref' })
+    }
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const health = await readExtractionHealth(extractionHealthPathFor(proj.paths.errorsPath))
+    return serviceCoverage(read.whole, read.env as string, health)
   })
 
   scope.get<{ Params: { project?: string; id: string } }>(
