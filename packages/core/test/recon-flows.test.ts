@@ -19,7 +19,8 @@ import {
   sessionSaltPath,
   trimSessionLedger,
 } from '../src/ingest/session-sequence.js'
-import { flowId, flowStepName, mineFlows, proposeFlows, readSessionSteps } from '../src/recon-flows.js'
+import { flowId, mineFlows, proposeFlows, readSessionSteps } from '../src/recon-flows.js'
+import { flowStepName } from '../src/sandbox/flow-steps.js'
 import { QaConfigSchema } from '../src/sandbox/qa-config.js'
 
 // The sequence ledger and the miner (recon-flows.md sections 1 to 3, neat#1984). The ledger

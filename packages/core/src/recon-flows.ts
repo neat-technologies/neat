@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { STEPS_LIMIT, parseRouteId, type FlowProposal, type MinedFlow, type ResolvedReconSuite, type SessionStep } from '@neat.is/types'
 import type { RefusedSessions } from './ingest/session-sequence.js'
-import { flowToSteps } from './sandbox/flow-steps.js'
+import { flowStepName, flowToSteps } from './sandbox/flow-steps.js'
 import { boundSessionRows, readSessionLedger } from './ingest/session-sequence.js'
 
 // The flow miner (recon-flows.md section 3, neat#1984). A pure read of the sequence ledger:
@@ -184,14 +184,4 @@ export function proposeFlows({ env, flows, suite, refused, qaStepCount }: Propos
     cutCounts,
     refusedSessions: { rate: refused.rate, cap: refused.cap },
   }
-}
-
-/**
- * The committed name of step `i` (0-based) of a flow's `k` steps (recon-flows.md section 5):
- * `flow:<id> n/k METHOD template`, cut to a step name's 100 characters. A run finds a flow's
- * steps by the `flow:<id> ` prefix and orders them by `n/k`, so the cut only ever shortens the
- * route text, never the id or the position.
- */
-export function flowStepName(ref: string, i: number, k: number, label: string): string {
-  return `${ref} ${i + 1}/${k} ${label}`.slice(0, 100)
 }
