@@ -1834,7 +1834,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return reply.code(code).send(out)
   }
   scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals', (req, reply) =>
-    proposalWrite(req, reply, StageProposalRequestSchema, (proj, { edges, ...origin }) => stageProposal(proj.graph, edges, origin), 201),
+    proposalWrite(req, reply, StageProposalRequestSchema, (proj, { edges, ...origin }) => {
+      // The same edge twice in one body is staged, and listed, once.
+      const unique = [...new Map(edges.map((e) => [`${e.type}\u0000${e.source}\u0000${e.target}`, e])).values()]
+      return stageProposal(proj.graph, unique, origin)
+    }, 201),
   )
   scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/refuse', (req, reply) =>
     proposalWrite(req, reply, RefuseProposalRequestSchema, (proj, { candidateId }) => ({ dropped: refuseCandidate(proj.graph, candidateId) }), 200),

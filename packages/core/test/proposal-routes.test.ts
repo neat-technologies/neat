@@ -60,6 +60,11 @@ describe('the proposal routes', () => {
       expect(again.statusCode).toBe(201)
       expect(again.json().staged).toEqual([id])
       expect(d.graph.size).toBe(3)
+      // The same edge twice in one body: one id, once.
+      const twice = { source: 'service:web', target: 'service:db', type: EdgeType.CALLS }
+      const dup = await d.post('/graph/proposals', { ...origin, candidateId: 'cand-dup', edges: [twice, twice] })
+      expect(dup.json().staged).toHaveLength(1)
+      expect(dup.json().notStaged).toEqual([])
     } finally {
       await d.app.close()
     }
