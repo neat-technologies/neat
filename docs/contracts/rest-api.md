@@ -269,12 +269,11 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - `pushed` says a remote branch contains `HEAD`.
 
   **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set, in one byte encoding, so every implementation gives the same digest for the same tree. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't inside a git checkout.
-  - **The set.** It is taken over the whole repository the scan path sits in, not the scan path alone. A path is in it when one of these holds:
-    - it's tracked, and git's blob id for its working-tree file (`git hash-object --path=<path>`, so `core.autocrlf`, `.gitattributes` `eol` and clean filters apply as git applies them) differs from `HEAD`'s blob id for the path;
-    - it's tracked in `HEAD` and gone from the working tree;
-    - it's untracked and git doesn't ignore it.
+  - **The set.** It is taken over the whole repository the scan path sits in, not the scan path alone. Git decides which paths are in it, so eol attributes, clean filters, symbolic links and submodules are judged as git judges them:
+    - **changed or deleted:** the paths `git -c core.fileMode=false diff HEAD --name-only -z --no-renames --ignore-submodules=dirty` names. That compares the working tree with `HEAD` itself, not the index, so an edit staged and then reverted is out. A chmod alone is out. A symbolic link counts when its target string changed, and a submodule when its checked-out commit changed, never for edits inside it. A rename is its old path (deleted) plus its new one;
+    - **untracked:** the paths `git ls-files -z --others --exclude-standard` names, files git doesn't ignore.
 
-    So a mode-only change (chmod), an edit staged and then reverted, or a line-ending conversion git doesn't count as a change is not in the set, and `clean` agrees with git and with the digest. Membership is decided that way; the hash on the path's line is still over the raw working-tree bytes (below).
+    `git status --porcelain=v2` isn't used for membership, because it also reports index-versus-`HEAD` changes: a tree whose files all equal `HEAD`, with an edit staged and then reverted, would read as dirty.
   - **A path** is spelled as git spells it under `-z` (`git status -z`, `git ls-files -z`): relative to the repository root, `/`-separated, with no `./` and no C-quoting, whatever `core.quotepath` says.
   - **Each path's hash** is lowercase hex sha256:
     - of the file's raw working-tree bytes, for a regular file;
