@@ -144,8 +144,8 @@ function spliceNeatBlock(raw: string): string {
   // first unrelated table header (or EOF).
   let end = start + 1
   for (;;) {
-    while (end < lines.length && !isTableHeader(lines[end])) end++
-    if (end < lines.length && isNeatChildHeader(lines[end])) {
+    while (end < lines.length && !isTableHeader(lines[end]!)) end++
+    if (end < lines.length && isNeatChildHeader(lines[end]!)) {
       end++
       continue
     }
