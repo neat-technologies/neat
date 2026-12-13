@@ -6,12 +6,12 @@ import { trace } from '@opentelemetry/api'
 import { NeatCallSiteSpanProcessor } from './processor.js'
 import { installFacades } from './facades/index.js'
 import type { ModuleLoaders } from './facades/kit.js'
-import { applyNeatEnv, loadExtraInstrumentations } from './env.js'
+import { applyNeatEnv, loadExtraInstrumentations, loadRedactor } from './env.js'
 import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
-import { NeatQueryStripSpanProcessor, stripClientEnabled, stripQueryEnabled } from './privacy.js'
+import { NeatQueryStripSpanProcessor, stripClientEnabled, stripPathEnabled, stripQueryEnabled, stripRedisEnabled } from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
@@ -138,10 +138,22 @@ export function wire(deps: WireDeps): void {
   // (recon-flows.md section 1). It sets the attribute at start, so it needs no place
   // ahead of the exporter.
   delegate.addSpanProcessor(new NeatSessionIdSpanProcessor())
+  // The app's own redaction (NEAT_OTEL_REDACT_MODULE, #1978) goes ahead of the
+  // exporter too. It is placed first here and the built-in strip is placed
+  // first after it, so the order is: built-in strip, the app's rules, exporter.
+  const redactor = loadRedactor()
+  if (redactor && !placeFirst(delegate, redactor)) {
+    console.warn('[neat] could not place NEAT_OTEL_REDACT_MODULE ahead of the exporter; it may miss attributes set after a span starts')
+  }
   const query = stripQueryEnabled()
   const client = stripClientEnabled()
-  if (query || client) {
-    if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client }))) {
+  // Also on by default (#1978): the templated route in place of a server span's
+  // concrete path, no path on calls to push services (NEAT_OTEL_STRIP_PATH=0),
+  // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
+  const pathStrip = stripPathEnabled()
+  const redis = stripRedisEnabled()
+  if (query || client || pathStrip || redis) {
+    if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
       console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
     }
   }

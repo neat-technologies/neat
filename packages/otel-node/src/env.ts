@@ -91,3 +91,59 @@ export function loadExtraInstrumentations(
   }
   return out
 }
+
+// An app's own redaction, named in `NEAT_OTEL_REDACT_MODULE` as a path (from the
+// working directory) or a package the app can resolve (#1978). The built-in
+// strips can't know an app's own secrets: a token in a path the router didn't
+// template, a file name in a storage URL. The module exports one of:
+//   - a function `(span) => void`, called when each span starts and again when
+//     it ends, free to change or delete `span.attributes`;
+//   - a span processor (an object with `onEnd`, and optionally `onStart`).
+// as its default export, as `redact`, or as the module itself. The preload puts
+// it ahead of the exporter. One that won't load is skipped with a warning and
+// the app runs on: tracing is ambient, and a typo here must not stop a deploy.
+// The warning is the only sign, so it says plainly that nothing is redacted by it.
+export interface RedactProcessor {
+  onStart(span: unknown, ctx?: unknown): void
+  onEnd(span: unknown): void
+  forceFlush(): Promise<void>
+  shutdown(): Promise<void>
+}
+
+export function loadRedactor(
+  spec: string | undefined = process.env.NEAT_OTEL_REDACT_MODULE,
+  cwd: string = process.cwd(),
+  warn: (message: string) => void = console.warn,
+): RedactProcessor | undefined {
+  const name = (spec ?? '').trim()
+  if (!name) return undefined
+  try {
+    const req = createRequire(path.join(cwd, 'package.json'))
+    const target = name.startsWith('.') || path.isAbsolute(name) ? path.resolve(cwd, name) : name
+    const mod = req(target) as Record<string, unknown> | ((span: unknown) => void)
+    const picked =
+      typeof mod === 'function' ? mod : ((mod.default ?? mod.redact ?? mod) as unknown)
+    const guarded = (fn: (span: unknown) => void) => (span: unknown) => {
+      try {
+        fn(span)
+      } catch {
+        // A throwing rule must never break the app's request; the span exports as the built-in strips left it.
+      }
+    }
+    if (typeof picked === 'function') {
+      const run = guarded(picked as (span: unknown) => void)
+      return { onStart: run, onEnd: run, forceFlush: () => Promise.resolve(), shutdown: () => Promise.resolve() }
+    }
+    const proc = picked as { onStart?: (span: unknown, ctx?: unknown) => void; onEnd?: (span: unknown) => void } | null
+    if (proc && typeof proc.onEnd === 'function') {
+      const end = guarded((span) => proc.onEnd!(span))
+      const start = typeof proc.onStart === 'function' ? guarded((span) => proc.onStart!(span)) : () => {}
+      return { onStart: start, onEnd: end, forceFlush: () => Promise.resolve(), shutdown: () => Promise.resolve() }
+    }
+    throw new Error('it exports neither a function nor a span processor')
+  } catch (err) {
+    warn(`[neat] NEAT_OTEL_REDACT_MODULE (${name}) was not loaded, so its redaction is NOT applied: ${String((err as Error)?.message ?? err)}`)
+    return undefined
+  }
+}
+
