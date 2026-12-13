@@ -11,6 +11,7 @@
 import { z } from 'zod'
 import { RefBlockSchema } from './ref-view.js'
 import { StagedItemSchema } from './edges.js'
+import { EnvFieldsSchema } from './evidence-line.js'
 import {
   EdgeErrorExemplarSchema,
   EdgeTypeSchema,
@@ -343,6 +344,8 @@ export const DivergenceResultSchema = z.object({
   staged: z.array(StagedItemSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type DivergenceResult = z.infer<typeof DivergenceResultSchema>
 
