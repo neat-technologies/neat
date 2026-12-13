@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/extract/candidate-stage.ts"
   - "packages/core/src/assess-cli.ts"
   - "packages/core/test/assess*.test.ts"
-adr: [ADR-093, ADR-094, ADR-226, ADR-030]
+adr: [ADR-093, ADR-094, ADR-226, ADR-030, ADR-309]
 enforcement: [lint, review]
 ---
 
@@ -77,6 +77,7 @@ The **staged** graph is a `copy()` of the settled graph with the delta staged on
 - **Added nodes.** FRONTIER is an edge provenance; nodes carry no provenance. A node the candidate adds is placed on the staged copy as a plain node and recorded in the candidate's staging ledger. It has no settled edge, only FRONTIER ones, so settled traversal can't reach it. **This contract does not give nodes a provenance and changes no node schema.**
 - **Removed and changed elements** are recorded in the ledger only. Staging never deletes or rewrites a settled fact.
 - **The staging ledger** is the assessment's in-memory record of every id staged under the candidate id. It is not a schema field and is never persisted. `graphDiff` (§7) is read from it.
+- **Persisted staging** (ADR-309, neat#1988). `neat assess` itself still persists nothing. When the proposer is a Sniper or Recon run, the same delta's added edges are also staged in the project graph, through `stageFrontierEdge`, with `proposal` carrying this candidate id ([`provenance.md`](./provenance.md)). This contract's copies and verdict are unchanged.
 
 ## 6. The promoted surface
 
