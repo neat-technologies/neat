@@ -65,6 +65,7 @@ import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from
 import { scanDiffGraphs } from './security-diff.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
+import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
 import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
@@ -328,7 +329,11 @@ async function computePrVerdict(
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
-    const gate = unlinkedNote ? { ...built, coverage: { complete: true, notes: [unlinkedNote] } } : built
+    // How many edges the candidate built from this PR's head has staged (ADR-309). Only the
+    // count reaches a verdict, which may be posted on a public PR.
+    const stagedCount = stagedCountForCommit(ctx.liveGraph, req.headSha)
+    const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built
+    const gate = unlinkedNote ? { ...withStaged, coverage: { complete: true, notes: [unlinkedNote] } } : withStaged
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
@@ -413,6 +418,11 @@ const MAX_OBSERVED_EDGE_FINDINGS = 50
 // fail the gate on any PR that adds a call. They do not count; the remaining types (a new
 // config mismatch, a compat violation, a host mismatch, ...) are real regressions.
 const UNCOUNTED_DIVERGENCE_TYPES: ReadonlySet<string> = new Set(['missing-observed', 'missing-extracted'])
+
+/** Whether a divergence counts for "no new divergence". Recon's `recon-divergences` reads the same rule (recon-oracles.md §3). */
+export function isCountedDivergence(d: Divergence): boolean {
+  return !UNCOUNTED_DIVERGENCE_TYPES.has(d.type)
+}
 
 function sha256Hex(canonical: string): string {
   return createHash('sha256').update(canonical).digest('hex')
@@ -590,12 +600,14 @@ function observedEdgeFinding(e: ObservedEdgeEvidence): GateFinding {
   }
 }
 
-function observedBreakFinding(b: { id: string }): GateFinding {
+// A broken node as a Sniper work order. The locus is null unless the caller knows one (a
+// Recon failure's card, incident-card.md section 7); it never changes the finding's id.
+export function observedBreakFinding(b: { id: string }, locus: GateFindingLocus | null = null): GateFinding {
   return {
     findingId: sha256Hex(`observed-break\u0000${b.id}`),
     kind: 'observed-break',
     affectedNode: b.id,
-    locus: null,
+    locus,
     provenance: Provenance.OBSERVED,
   }
 }
@@ -631,7 +643,7 @@ export interface GateVerdictInput {
  */
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
-  const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
+  const counted = input.introducedDivergences.filter(isCountedDivergence)
   // A card whose every call site fails the fix's option precondition (security-card.md
   // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
   // (§2e), is shown, never a gate fail.
@@ -710,7 +722,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
-    ...input.observedBreaks.map(observedBreakFinding),
+    ...input.observedBreaks.map((b) => observedBreakFinding(b)),
     ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
   return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }

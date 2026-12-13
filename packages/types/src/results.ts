@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ProvenanceSchema, EdgeTypeSchema, GraphEdgeSchema } from './edges.js'
+import { ProvenanceSchema, EdgeTypeSchema, GraphEdgeSchema, StagedItemSchema } from './edges.js'
 import { RefBlockSchema } from './ref-view.js'
 
 // Per-node classification inputs, kept separate so a caller can classify a node
@@ -185,6 +185,9 @@ export const BlastRadiusResultSchema = z.object({
   origin: z.string(),
   affectedNodes: z.array(BlastRadiusAffectedNodeSchema),
   totalAffected: z.number().int().nonnegative(),
+  // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
+  // (ADR-309), listed apart from it. Absent when nothing is staged.
+  staged: z.array(StagedItemSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
 })
