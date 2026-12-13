@@ -1,6 +1,7 @@
-import { NodeType, Provenance, parseFileId, type GraphNode } from '@neat.is/types'
+import { NodeType, parseFileId, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { getTransitiveDependencies } from '../traverse.js'
+import { declaredOrObservedView } from '../runtime-view.js'
 
 // A Recon case's flow (sandbox-qa.md §7, neat#1987): the compose services a case depends on. Its
 // own service (the root app when it names none), plus every compose service the head graph says
@@ -25,8 +26,6 @@ export interface CaseFlowInput {
 }
 
 export type CaseFlowResult = { ok: true; services: string[] } | { ok: false; reason: string }
-
-const FLOW_PROVENANCE = new Set<string>([Provenance.EXTRACTED, Provenance.OBSERVED])
 
 // The names a graph node can be known by: its name and its aliases. A file is known by its owning
 // service's, since the file id carries the service's manifest name, which the compose name may
@@ -69,21 +68,21 @@ export function caseFlow(graph: NeatGraph, input: CaseFlowInput): CaseFlowResult
   }
 
   // The head graph's node for the case's service: a ServiceNode first, then any node known by
-  // that compose name (a compose database or broker).
-  let origin: string | undefined
-  graph.forEachNode((id, attrs) => {
-    if (composeFor(id) !== start) return
-    if (origin === undefined || (attrs.type === NodeType.ServiceNode && graph.getNodeAttributes(origin).type !== NodeType.ServiceNode)) {
-      origin = id
-    }
+  // that compose name (a compose database or broker), the lowest id breaking a tie.
+  const candidates: string[] = []
+  graph.forEachNode((id) => {
+    if (composeFor(id) === start) candidates.push(id)
   })
+  const isService = (id: string): number => (graph.getNodeAttributes(id).type === NodeType.ServiceNode ? 0 : 1)
+  const origin = candidates.sort((a, b) => isService(a) - isService(b) || a.localeCompare(b))[0]
   if (origin === undefined) return { ok: false, reason: `the case's service ${start} is not in the head graph` }
 
-  // A depth of the graph's size reaches every node the walk can reach.
-  const deps = getTransitiveDependencies(graph, origin, Math.max(1, graph.order))
+  // The walk runs on EXTRACTED and OBSERVED edges only (section 7), so every node it returns is
+  // on the flow. A depth of the graph's size reaches every node the walk can reach.
+  const view = declaredOrObservedView(graph)
+  const deps = getTransitiveDependencies(view, origin, Math.max(1, view.order))
   const services = new Set<string>([start])
   for (const d of deps.dependencies) {
-    if (!FLOW_PROVENANCE.has(d.provenance)) continue
     const c = composeFor(d.nodeId)
     if (c) services.add(c)
   }

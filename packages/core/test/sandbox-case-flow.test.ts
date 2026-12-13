@@ -64,6 +64,34 @@ describe('caseFlow on a graph with runtime edges', () => {
     expect(r.ok && r.services.includes('mail')).toBe(false)
   })
 
+  it('keeps a dependency that has both an EXTRACTED and an INFERRED edge', () => {
+    const g = graph()
+    // INFERRED outranks EXTRACTED in the walk's edge choice; the flow must still see the EXTRACTED one.
+    g.addEdgeWithKey('x1', 'service:shop-api', 'service:shop-mail', { id: 'x1', source: 'service:shop-api', target: 'service:shop-mail', type: EdgeType.DEPENDS_ON, provenance: Provenance.EXTRACTED } as unknown as GraphEdge)
+    g.addEdgeWithKey('i1', 'service:shop-api', 'service:shop-mail', { id: 'i1', source: 'service:shop-api', target: 'service:shop-mail', type: EdgeType.CALLS, provenance: Provenance.INFERRED } as unknown as GraphEdge)
+    const r = caseFlow(g, { rootService: 'api', composeServices: compose })
+    expect(r.ok && r.services.includes('mail')).toBe(true)
+  })
+
+  it('does not reach past an INFERRED-only hop', () => {
+    const g = newGraph()
+    for (const n of ['a', 'b', 'c']) g.addNode(`service:${n}`, { id: `service:${n}`, type: NodeType.ServiceNode, name: n } as unknown as GraphNode)
+    g.addEdgeWithKey('i', 'service:a', 'service:b', { id: 'i', source: 'service:a', target: 'service:b', type: EdgeType.CALLS, provenance: Provenance.INFERRED } as unknown as GraphEdge)
+    g.addEdgeWithKey('o', 'service:b', 'service:c', { id: 'o', source: 'service:b', target: 'service:c', type: EdgeType.CALLS, provenance: Provenance.OBSERVED } as unknown as GraphEdge)
+    const names = [{ name: 'a' }, { name: 'b' }, { name: 'c' }]
+    expect(caseFlow(g, { rootService: 'a', composeServices: names })).toEqual({ ok: true, services: ['a'] })
+  })
+
+  it('picks the origin deterministically: a ServiceNode, else the lowest id', () => {
+    const g = newGraph()
+    g.addNode('infra:postgres:db', { id: 'infra:postgres:db', type: NodeType.InfraNode, name: 'db' } as unknown as GraphNode)
+    g.addNode('database:postgresql:db', { id: 'database:postgresql:db', type: NodeType.DatabaseNode, name: 'db' } as unknown as GraphNode)
+    g.addNode('service:x', { id: 'service:x', type: NodeType.ServiceNode, name: 'x' } as unknown as GraphNode)
+    g.addEdgeWithKey('e', 'database:postgresql:db', 'service:x', { id: 'e', source: 'database:postgresql:db', target: 'service:x', type: EdgeType.DEPENDS_ON, provenance: Provenance.EXTRACTED } as unknown as GraphEdge)
+    // database:… sorts before infra:…, so the walk starts there and reaches x.
+    expect(caseFlow(g, { rootService: 'db', composeServices: [{ name: 'db' }, { name: 'x' }] })).toEqual({ ok: true, services: ['db', 'x'] })
+  })
+
   it('reaches every service however long the chain, not the default depth of 3', () => {
     const g = newGraph()
     const names = ['s0', 's1', 's2', 's3', 's4', 's5']
