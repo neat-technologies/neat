@@ -4,6 +4,7 @@ import type { NeatGraph } from '../graph.js'
 import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { servesPage } from './page-answer.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
 // every route NEAT extracted from it. A route that answers 5xx, or does not answer, is an
@@ -69,9 +70,16 @@ export interface SandboxRoutesEvidence {
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
+  // GET templates that answered 2xx with a `text/html` media type on head: the route pages a UI
+  // run may visit (recon-ui.md section 3), sorted and capped at 200. `pageTemplateCount` is
+  // the full count. Absent when head's calls weren't made.
+  pageTemplates?: string[]
+  pageTemplateCount?: number
 }
 
 const ERRORED_CAP = 50
+// Enough for every page a UI run plans (25 per platform and engine) with room to count past it.
+const PAGE_TEMPLATE_CAP = 200
 
 // Stand-in values for path parameters, across the template styles the extractors emit:
 // `:id`, `{id}`, `[id]`, `<int:id>` and `*`.
@@ -160,22 +168,38 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         const isError = (status: number | null): boolean => status === null || status >= 500
 
         const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
-          statuses: await app.call(wire(calls)),
+          responses: await app.send(wire(calls)),
           bootMs: app.bootMs,
         }))
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
           return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
         }
-        const { statuses, bootMs } = ran.value
-        if (statuses === null) {
+        const { responses, bootMs } = ran.value
+        if (responses === null) {
           return result('unknown', 'the app booted, but the route calls could not be made', {
             ...none,
             bootMs,
             outcome: 'calls-failed',
           })
         }
-        const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs, ...skips }
+        const statuses = responses.map((r) => r.status)
+        const pages = [
+          ...new Set(
+            calls
+              .map((call, i) => ({ call, response: responses[i] }))
+              .filter(({ call, response }) => call.method === 'GET' && response !== undefined && servesPage({ template: call.pathTemplate, status: response.status, contentType: response.contentType ?? undefined }))
+              .map(({ call }) => call.pathTemplate),
+          ),
+        ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        const counts = {
+          called: calls.length,
+          calledWithStandIns: calls.filter((c) => c.standIn).length,
+          bootMs,
+          ...skips,
+          pageTemplates: pages.slice(0, PAGE_TEMPLATE_CAP),
+          pageTemplateCount: pages.length,
+        }
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
         if (onHead.length === 0) {

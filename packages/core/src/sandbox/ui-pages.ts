@@ -1,6 +1,9 @@
 import { UI_PAGE_CAP, type QaStep, type UiPage, type UiPagePlan } from '@neat.is/types'
 import { isDestructiveGet } from './destructive-get.js'
 import { isDeniedStep, parseFlowStepName } from './flow-steps.js'
+import { servesPage, type RouteAnswer } from './page-answer.js'
+
+export { servesPage, type RouteAnswer }
 
 // Which pages a Recon UI run visits on web and mobile-web (recon-ui.md section 3, Recon J4).
 // Pure and deterministic. Routes are those the run's `routes` check called that answered 2xx
@@ -8,20 +11,6 @@ import { isDeniedStep, parseFlowStepName } from './flow-steps.js'
 // windows, not pages, so it has no page plan. A flow with a step base's deny list matches is
 // skipped whole through `isDeniedStep`, the same test the `steps` check uses, so the two
 // readers can't disagree (recon-flows.md section 5).
-
-/** One answer the `routes` check got: the template it called, the status, and the content type. */
-export interface RouteAnswer {
-  template: string
-  status: number | null
-  contentType?: string
-}
-
-/** True for a 2xx answer whose content type is HTML, parameters ignored. */
-export function servesPage(answer: RouteAnswer): boolean {
-  if (answer.status === null || answer.status < 200 || answer.status > 299) return false
-  const media = (answer.contentType ?? '').split(';')[0]!.trim().toLowerCase()
-  return media === 'text/html'
-}
 
 /**
  * The page plan. Routes come first, sorted by template, then flows in the order given (the
