@@ -6,7 +6,7 @@ import type { QaCase } from '@neat.is/types'
 import { makeGraph } from '../src/graph.js'
 import type { GateContext } from '../src/gate-providers.js'
 import { gradeCase } from '../src/sandbox/cases-grade.js'
-import { quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS } from '../src/sandbox/cases-provider.js'
+import { quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS, LOG_EFFECTS_FLOOR_MS } from '../src/sandbox/cases-provider.js'
 import { spawnExec, type Exec } from '../src/sandbox/docker.js'
 import type { StubLogRow } from '../src/sandbox/stub-server.js'
 
@@ -171,5 +171,29 @@ describe('a truncated stub log (sandbox-qa.md section 9)', () => {
     const k = base({ faults: [{ host: 'api.stripe.com', fault: '500' }] })
     const r = await runCase(exec, 'stub', k, async () => ({ status: 200, contains: null }), { now: () => t, sleep: async (ms) => void (t += ms) })
     expect(r).toMatchObject({ status: 'unknown', detail: 'the stub log was truncated' })
+  })
+})
+
+describe('the 2 s floor for side effects (sandbox-qa.md section 9)', () => {
+  it('counts a call the app makes 1.2 s after answering', async () => {
+    let t = 0
+    const r = await quietLog(async () => (t >= 1200 ? [row({})] : []), { now: () => t, sleep: async (ms) => void (t += ms) }, LOG_EFFECTS_FLOOR_MS)
+    expect(r).toMatchObject({ settled: true })
+    expect(r!.rows).toHaveLength(1)
+    expect(t).toBeGreaterThanOrEqual(LOG_EFFECTS_FLOOR_MS + 500)
+  })
+
+  it('reads a faults-only case at once, with no wait', async () => {
+    let t = 0
+    let reads = 0
+    const exec: Exec = async (_c, args) => {
+      if (args.includes('log')) reads++
+      return { code: 0, timedOut: false, stderr: '', durationMs: 1, stdout: args.includes('log') ? JSON.stringify({ rows: [row({ status: 500, fault: '500' })] }) : '{"ok":true}' }
+    }
+    const k = base({ faults: [{ host: 'api.stripe.com', fault: '500' }] })
+    const r = await runCase(exec, 'stub', k, async () => ({ status: 200, contains: null }), { now: () => t, sleep: async (ms) => void (t += ms) })
+    expect(r.status).toBe('pass')
+    expect(t).toBe(0)
+    expect(reads).toBe(1)
   })
 })

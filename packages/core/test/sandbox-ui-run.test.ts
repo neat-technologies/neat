@@ -20,6 +20,7 @@ import {
   openForReading,
   privateShotsDir,
   removeShotsDir,
+  walkRedirect,
   uiDriverDockerfile,
   uiDriverCacheTag,
   sweepSandboxCache,
@@ -272,46 +273,93 @@ describe('the UI driver image (recon-ui.md section 2)', () => {
   })
 })
 
-describe('a comparison that cannot run never reads as no difference', () => {
+describe('a page broken on head is planned from base (recon-ui.md section 3)', () => {
   let baseDir = ''
   let headDir = ''
   beforeEach(async () => {
-    baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-base-'))
-    headDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-head-'))
-    for (const d of [baseDir, headDir]) await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+    baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-bh-base-'))
+    headDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-bh-head-'))
+    for (const [d, side] of [[baseDir, 'base'], [headDir, 'head']] as const) {
+      await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+      await fs.writeFile(path.join(d, 'side'), side)
+    }
   })
   afterEach(async () => {
     for (const d of [baseDir, headDir]) await fs.rm(d, { recursive: true, force: true })
   })
 
-  const exec: Exec = async (_cmd, args) => {
-    if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
-    if (args[0] === 'run' && !args.includes('--detach')) {
-      const requests = JSON.parse(args[args.length - 1]!) as unknown[]
-      return ok({ stdout: JSON.stringify(requests.map(() => ({ status: 200, type: 'text/html' }))) + '\n' })
+  it('fails ui with loaded on base, broke on head, when head 5xxs a page base serves', async () => {
+    let side: 'base' | 'head' = 'head'
+    const exec: Exec = async (_cmd, args) => {
+      if (args[0] === 'build') side = (await fs.readFile(path.join(args[args.length - 1]!, 'side'), 'utf8').catch(() => 'head')) === 'base' ? 'base' : 'head'
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      if (args[0] === 'run' && !args.includes('--detach')) {
+        const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
+        return ok({ stdout: JSON.stringify(requests.map((r) => (r.path === '/about' && side === 'head' ? { status: 500, type: 'text/html' } : { status: 200, type: 'text/html' }))) + '\n' })
+      }
+      return ok()
     }
-    return ok()
-  }
-  // The driver loads, visits, and then can't compare: what a missing comparator export looks like.
-  const driver: UiDriver = {
-    async visit(_app, plan): Promise<UiSideResult> {
-      return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
-    },
-    async compare() { return null },
-  }
-  const g = graph([['site', { framework: 'next' }]])
-  g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+    const visits: Array<{ side: string; paths: string[] }> = []
+    const driver: UiDriver = {
+      async visit(_app, plan): Promise<UiSideResult> {
+        visits.push({ side, paths: plan.pages.map((p) => p.path) })
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+      },
+      async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
+    }
+    const g = graph([['site', { framework: 'next' }]])
+    for (const t of ['/', '/about']) g.addNode(`route:site:GET ${t}`, { id: `route:site:GET ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method: 'GET', pathTemplate: t } as unknown as GraphNode)
+    const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
+    const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir, headDir }))
+    // Head plans only / (its /about 500s); base visits /about first, inside the cap, then /.
+    expect(visits).toEqual([{ side: 'head', paths: ['/'] }, { side: 'base', paths: ['/about', '/'] }])
+    const ui = evaluated.find((e) => e.condition.name === 'ui')!.condition
+    expect(ui.status).toBe('fail')
+    expect(ui.detail).toContain('route /about')
+    expect(ui.coverage).toMatchObject({ total: 2 })
+  })
+})
 
-  it('is unknown, sandbox-unavailable, once determinism is proven', async () => {
-    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, determinismProven: true }), ctxOf(g, g, { baseDir, headDir }))
-    const visual = evaluated.find((e) => e.condition.name === 'visual')!.condition
-    expect(visual).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
-    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition.status).toBe('pass')
+describe('following a head redirect within its origin (recon-ui.md section 3)', () => {
+  const origin = 'http://neat-sandbox-app-1:3000'
+  const answers = (m: Record<string, { status: number | null; location?: string; contentType?: string }>) => async (p: string) => {
+    const a = m[p]
+    return a ? { status: a.status, contains: null, ...(a.contentType ? { contentType: a.contentType } : {}), ...(a.location ? { location: a.location } : {}) } : null
+  }
+
+  it('is a page when the chain ends on 2xx HTML, relative or absolute', async () => {
+    const send = answers({ '/login': { status: 302, location: `${origin}/home` }, '/home': { status: 200, contentType: 'text/html' } })
+    expect(await walkRedirect(send, origin, '/account', '/login')).toEqual({ outcome: 'page', status: 200 })
   })
 
-  it('stays visual-unproven before then, NEAT side either way', async () => {
-    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS }), ctxOf(g, g, { baseDir, headDir }))
-    expect(evaluated.find((e) => e.condition.name === 'visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+  it('is broke on a loop, a final 4xx or 5xx, or no answer', async () => {
+    expect((await walkRedirect(answers({ '/a': { status: 302, location: '/b' }, '/b': { status: 302, location: '/a' } }), origin, '/start', '/a')).outcome).toBe('broke')
+    expect(await walkRedirect(answers({ '/x': { status: 404 } }), origin, '/start', '/x')).toEqual({ outcome: 'broke', status: 404 })
+    expect((await walkRedirect(answers({}), origin, '/start', '/nowhere')).outcome).toBe('broke')
+    // A redirect back to the start is a loop.
+    expect((await walkRedirect(answers({}), origin, '/start', '/start')).outcome).toBe('broke')
+  })
+
+  it('is broke at the 10-hop bound', async () => {
+    const m: Record<string, { status: number; location: string }> = {}
+    for (let i = 0; i < 20; i++) m[`/h${i}`] = { status: 302, location: `/h${i + 1}` }
+    expect((await walkRedirect(answers(m), origin, '/start', '/h0')).outcome).toBe('broke')
+  })
+
+  it('never sends a destructive GET, core words or the suite deny words', async () => {
+    const asked: string[] = []
+    const send = async (p: string) => { asked.push(p); return null }
+    expect((await walkRedirect(send, origin, '/account', '/logout')).outcome).toBe('stands')
+    expect((await walkRedirect(send, origin, '/account', '/session/delete?x=1')).outcome).toBe('stands')
+    expect((await walkRedirect(send, origin, '/account', '/archive', ['archive'])).outcome).toBe('stands')
+    expect(asked).toEqual([])
+  })
+
+  it('never follows another origin: the page stands', async () => {
+    let asked = 0
+    const r = await walkRedirect(async () => { asked++; return null }, origin, '/start', 'https://accounts.example.com/login')
+    expect(r.outcome).toBe('stands')
+    expect(asked).toBe(0)
   })
 })
 
@@ -361,6 +409,49 @@ describe('the UI driver image cache (sandbox-qa.md section 1)', () => {
     const rmis = calls.filter((c) => c[0] === 'rmi')
     expect(rmis).toEqual([['rmi', 'sha256:old1']])
     expect(rmis.flat()).not.toContain('--force')
+  })
+})
+
+describe('a comparison that cannot run never reads as no difference', () => {
+  let baseDir = ''
+  let headDir = ''
+  beforeEach(async () => {
+    baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-base-'))
+    headDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-head-'))
+    for (const d of [baseDir, headDir]) await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+  })
+  afterEach(async () => {
+    for (const d of [baseDir, headDir]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  const exec: Exec = async (_cmd, args) => {
+    if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+    if (args[0] === 'run' && !args.includes('--detach')) {
+      const requests = JSON.parse(args[args.length - 1]!) as unknown[]
+      return ok({ stdout: JSON.stringify(requests.map(() => ({ status: 200, type: 'text/html' }))) + '\n' })
+    }
+    return ok()
+  }
+  // The driver loads, visits, and then can't compare: what a missing comparator export looks like.
+  const driver: UiDriver = {
+    async visit(_app, plan): Promise<UiSideResult> {
+      return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+    },
+    async compare() { return null },
+  }
+  const g = graph([['site', { framework: 'next' }]])
+  g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+
+  it('is unknown, sandbox-unavailable, once determinism is proven', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, determinismProven: true }), ctxOf(g, g, { baseDir, headDir }))
+    const visual = evaluated.find((e) => e.condition.name === 'visual')!.condition
+    expect(visual).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition.status).toBe('pass')
+  })
+
+  it('stays visual-unproven before then, NEAT side either way', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS }), ctxOf(g, g, { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
   })
 })
 
