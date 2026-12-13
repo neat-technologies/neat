@@ -52,8 +52,11 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   let text: string
   try {
     text = await fs.readFile(path.join(await gitRootOf(dir), RECON_SUITE_PATH), 'utf8')
-  } catch {
-    return { ok: true, suite: {}, present: false }
+  } catch (err) {
+    // Only an absent file is the preset. One that is there and can't be read (a directory, no
+    // permission) is malformed: unknown fails closed, so it must never read as missing.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, suite: {}, present: false }
+    return { ok: false, reason: `${LABEL}: could not be read` }
   }
   return parseReconSuite(text)
 }

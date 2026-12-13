@@ -114,7 +114,7 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 
 ## 7. Missing or malformed
 
-- **Missing.** The preset alone.
+- **Missing.** The preset alone. Only a file that isn't there is missing: one that is there and can't be read (a directory, no permission) is malformed, with the reason `.neat/recon.yml: could not be read`, because unknown fails closed.
 - **Malformed** (not YAML, a parser warning, an unknown key, a value outside its type). Recon's conditions are `unknown`, so a required one fails the verdict. It is never a skip. The reason names the file, the key path and the kind of problem, never the value: `.neat/recon.yml: checks.tests: invalid_enum_value`. The schema library's own messages are not used, because some quote the value they rejected.
 
 ## 8. Not decided here

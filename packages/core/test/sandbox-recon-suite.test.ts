@@ -73,6 +73,30 @@ describe('readReconSuite on a real checkout', () => {
     expect(r.suite.flows?.deny).toEqual(['archive'])
   })
 
+  it('reads a suite path that is a directory as malformed, never as missing', async () => {
+    const odd = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-dir-'))
+    try {
+      await fs.mkdir(path.join(odd, RECON_SUITE_PATH), { recursive: true })
+      expect(await readReconSuite(odd)).toEqual({ ok: false, reason: '.neat/recon.yml: could not be read' })
+    } finally {
+      await fs.rm(odd, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.getuid?.() === 0)('reads a suite it has no permission to open as malformed, never as missing', async () => {
+    const locked = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-locked-'))
+    const file = path.join(locked, RECON_SUITE_PATH)
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, 'personas: [idiot]')
+      await fs.chmod(file, 0o000)
+      expect(await readReconSuite(locked)).toEqual({ ok: false, reason: '.neat/recon.yml: could not be read' })
+    } finally {
+      await fs.chmod(file, 0o600).catch(() => {})
+      await fs.rm(locked, { recursive: true, force: true })
+    }
+  })
+
   it('reads a checkout with no file as an empty suite, not present', async () => {
     const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-none-'))
     try {
