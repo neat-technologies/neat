@@ -18,6 +18,12 @@ import { ScanCoverageSchema } from './coverage.js'
 export const GateConditionNameSchema = z.enum(['blast-radius', 'tests', 'no-new-divergence', 'security'])
 export type GateConditionName = z.infer<typeof GateConditionNameSchema>
 
+// The kinds of change NEAT may merge on its own (no-regression-gate.md section 6, ADR-310). One
+// class, Deniz's pick on 2026-12-13: a dependency bump the deterministic applier wrote that
+// clears an advisory. A repo opts in by listing it in `.neat/recon.yml` (recon-suite.md).
+export const GateChangeClassSchema = z.enum(['advisory-bump'])
+export type GateChangeClass = z.infer<typeof GateChangeClassSchema>
+
 export const GateStatusSchema = z.enum(['pass', 'fail', 'unknown'])
 export type GateStatus = z.infer<typeof GateStatusSchema>
 

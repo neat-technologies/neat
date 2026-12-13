@@ -15,7 +15,7 @@ Recon is NEAT's one sandbox system (Deniz, 2026-12-07, neat#1932): it plans an e
 
 The schema is `ReconSuiteSchema` in `@neat.is/types` (`recon.ts`). The reader and resolver are `packages/core/src/sandbox/recon-suite.ts`, in the tooling layer beside `qa-config.ts`.
 
-On recon-wip, neither file exists yet. They land in the code PR after this contract.
+The destructive-GET list that `flows.deny` extends is `DESTRUCTIVE_GET_WORDS` and `isDestructiveGet` in `packages/core/src/sandbox/destructive-get.ts`, ported from Recon v0. Nothing reads the resolved suite yet: the planner, the oracles and the control plane's budget pin take it in their own code PRs.
 
 ## 1. The file
 
@@ -114,7 +114,7 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 
 ## 7. Missing or malformed
 
-- **Missing.** The preset alone.
+- **Missing.** The preset alone. Only a file that isn't there is missing: one that is there and can't be read (a directory, no permission) is malformed, with the reason `.neat/recon.yml: could not be read`, because unknown fails closed.
 - **Malformed** (not YAML, a parser warning, an unknown key, a value outside its type). Recon's conditions are `unknown`, so a required one fails the verdict. It is never a skip. The reason names the file, the key path and the kind of problem, never the value: `.neat/recon.yml: checks.tests: invalid_enum_value`. The schema library's own messages are not used, because some quote the value they rejected.
 
 ## 8. Not decided here
