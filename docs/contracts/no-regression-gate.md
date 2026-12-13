@@ -104,8 +104,17 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   On main, `GateRunRecord` also carries an optional `testsSource` (`attested` or `provider`) (`packages/types/src/gate.ts:94-107`).
 - **Coverage notes.** A check that ran but couldn't fully evaluate is not a fail (Deniz, 2026-11-29). It says what it couldn't cover in the condition's optional `coverage`, `{ note, covered?, total? }` (`GateCoverageNoteSchema` in `gate.ts`): `note` is one line, and `covered` of `total` is the measure when the check has one, with `covered` never above `total`. It is shown beside the status and never read by `passed` (Recon D2 decision 6, ruled by Deniz 2026-12-13, neat-infra#509). A check with nothing to cover returns `pass` with a note, never `unknown`: `routes` with no route to call is the first case ([`sandbox-qa.md`](./sandbox-qa.md) section 5). `coverage` on a condition is a different thing from the verdict's `coverage` (section 3), which says how much of the two checkouts extraction read.
 - **Why a condition is unknown.** An `unknown` condition may carry a `reason` from a closed set (`GateUnknownReasonSchema` in `gate.ts`), and only an `unknown` one may; the schema refuses it on `pass` or `fail`. Each reason has a side, in `GATE_UNKNOWN_REASON_SIDE`:
-  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`;
-  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`.
+  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`;
+  - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`, `no-run-spans`, `sink-truncated`, `fault-unproven`.
+
+  The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
+  - `capacity` (repo): the app's services don't fit the run's 8 GB;
+  - `service-exited` (repo): a booted service on a case's flow exited before it was ready;
+  - `no-run-spans` (NEAT): NEAT attached the instrumentation and got no spans from the run;
+  - `sink-truncated` (NEAT): the run's span sink hit its cap, so the run's graph is incomplete;
+  - `fault-unproven` (NEAT): an injected fault couldn't be shown to have taken effect, and the stub that injects it is NEAT's.
+
+  These are condition reasons. A Recon run ends `unknown` with one of them only when one of its conditions did, so neat-infra's declared copy of the list (below) carries them too.
 
   **One list for both repos.** A Recon run's reason (neat-infra `recon-runs.md` rule 8) is a string from this same set, and a run's NEAT-side reasons are the codes its conditions carry when the run ends unknown. `gate.ts` is the source. neat-infra doesn't depend on `@neat.is/types` yet, so it declares the list against this contract, as its `src/types.ts` does for every wire type, and switches to the import when it takes the dependency. A new reason is added here first.
 

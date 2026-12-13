@@ -23,7 +23,9 @@ export type GateStatus = z.infer<typeof GateStatusSchema>
 
 // Why a condition (or a Recon run) is `unknown`, from one closed set (neat#1932, ruled by
 // Deniz 2026-12-07; `quarantined` from Recon D5, ruled 2026-12-13; `worker-lost` and
-// `teardown-failed` from neat-infra recon-runs.md rule 8). This is the one list: the
+// `teardown-failed` from neat-infra recon-runs.md rule 8; `no-run-spans`, `sink-truncated`,
+// `fault-unproven`, `capacity` and `service-exited` for Recon's run checks, decided by the
+// orchestrator on 2026-12-13). This is the one list: the
 // control plane's run reasons are these strings. The side says whose cause it is, which
 // decides the check run's conclusion: `failure` for the repo's, `action_required` with a
 // re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
@@ -34,6 +36,8 @@ export const GateUnknownReasonSchema = z.enum([
   'build-failed',
   'repo-timeout',
   'quarantined',
+  'capacity',
+  'service-exited',
   // NEAT's side.
   'sandbox-unavailable',
   'budget',
@@ -41,6 +45,9 @@ export const GateUnknownReasonSchema = z.enum([
   'superseded',
   'worker-lost',
   'teardown-failed',
+  'no-run-spans',
+  'sink-truncated',
+  'fault-unproven',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -50,12 +57,17 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'build-failed': 'repo',
   'repo-timeout': 'repo',
   quarantined: 'repo',
+  capacity: 'repo',
+  'service-exited': 'repo',
   'sandbox-unavailable': 'neat',
   budget: 'neat',
   allowance: 'neat',
   superseded: 'neat',
   'worker-lost': 'neat',
   'teardown-failed': 'neat',
+  'no-run-spans': 'neat',
+  'sink-truncated': 'neat',
+  'fault-unproven': 'neat',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
