@@ -46,7 +46,8 @@ describe('uiConditions', () => {
       base: side(res(shop, 'loaded')),
     })))
     expect(out.ui.result.status).toBe('fail')
-    expect(out.ui.result.detail).toContain('route /shop/:id')
+    expect(out.ui.result.detail).toContain('web chromium route /shop/:id')
+    expect(out.ui.result.detail).not.toContain('|')
   })
 
   it('passes ui when a page broke on both sides, and is unknown when base was not asked', () => {
@@ -79,6 +80,19 @@ describe('uiConditions', () => {
     expect(out.ui.result.coverage).toEqual({ note: 'pages visited', covered: 1, total: 2 })
   })
 
+  it('is unknown, never a pass, when pages were planned and none was visited', () => {
+    const out = valid(uiConditions(input({ head: side(), base: side(), comparisons: [] })))
+    expect(out.ui.result.status).toBe('unknown')
+    expect(out.visual.result.status).toBe('unknown')
+    expect(out.ui.required).toBe(true)
+  })
+
+  it('passes both, saying so, when no page was planned', () => {
+    const out = valid(uiConditions(input({ planned: { web: 0 }, head: side(), base: side(), comparisons: [] })))
+    expect(out.ui.result).toMatchObject({ status: 'pass', detail: 'no pages to visit' })
+    expect(out.visual.result).toMatchObject({ status: 'pass', detail: 'no pages to compare' })
+  })
+
   it('lets checks.ui warn make ui non-required', () => {
     expect(uiConditions(input({ checks: { ui: 'warn' } }))!.ui.required).toBe(false)
   })
@@ -108,6 +122,10 @@ describe('visual', () => {
   it('passes at or under 0.1% and fails over it', () => {
     expect(valid(uiConditions(input({ base, comparisons: [comp(home, 0.001), comp(shop, 0)] }))).visual.result.status).toBe('pass')
     expect(valid(uiConditions(input({ base, comparisons: [comp(home, 0.0011)] }))).visual.result.status).toBe('fail')
+  })
+
+  it('is unknown when base was booted but nothing was compared', () => {
+    expect(valid(uiConditions(input({ base, comparisons: [] }))).visual.result.status).toBe('unknown')
   })
 
   it('is unknown when a page could not be captured, and when base was not booted', () => {

@@ -53,7 +53,7 @@ const isUnavailable = (side: UiSideResult | UiUnavailable | undefined): side is 
 
 function outcomes(side: UiSideResult): Map<string, 'loaded' | 'broke'> {
   const out = new Map<string, 'loaded' | 'broke'>()
-  for (const run of side.runs) for (const p of run.pages) out.set(`${run.platform}|${run.engine}|${pageKey(p.page)}`, p.outcome)
+  for (const run of side.runs) for (const p of run.pages) out.set(`${run.platform} ${run.engine} ${pageKey(p.page)}`, p.outcome)
   return out
 }
 
@@ -104,7 +104,13 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   const headOut = outcomes(input.head)
   const brokeOnHead = [...headOut].filter(([, o]) => o === 'broke').map(([k]) => k)
   let ui: GateProviderResult
-  if (brokeOnHead.length === 0) {
+  if (headOut.size === 0) {
+    // Nothing visited is never a pass when pages were planned. With none planned there was
+    // nothing to visit, the way `routes` passes with no route to call.
+    ui = cov.total! > 0
+      ? unknown('ui', `no page was visited of ${cov.total} planned`)
+      : { name: 'ui', status: 'pass', detail: 'no pages to visit', coverage: cov }
+  } else if (brokeOnHead.length === 0) {
     ui = { name: 'ui', status: 'pass', detail: `${headOut.size} page visits, none broke on head`, coverage: cov }
   } else if (input.base === undefined || isUnavailable(input.base)) {
     const why = isUnavailable(input.base) ? input.base.detail : 'base was not booted'
@@ -132,6 +138,10 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     visual = unknown('visual', input.base.detail, input.base.reason)
   } else if (input.base === undefined) {
     visual = unknown('visual', 'base was not booted, so there is nothing to compare')
+  } else if (comps.length === 0) {
+    visual = cov.total! > 0
+      ? unknown('visual', `no page was compared of ${cov.total} planned`)
+      : { name: 'visual', status: 'pass', detail: 'no pages to compare', coverage: cov }
   } else {
     const over = comps.filter((c) => c.ratio !== null && c.ratio > UI_VISUAL_MAX_DIFF_RATIO)
     const missing = comps.filter((c) => c.ratio === null)
