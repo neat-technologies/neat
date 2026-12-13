@@ -6,7 +6,7 @@ import type { ErrorEvent } from '@neat.is/types'
 import { buildErrorEventForReceiver } from '../src/ingest.js'
 import type { ParsedSpan } from '../src/otel.js'
 import { scrubIncidentEvent } from '../src/credential-scrub.js'
-import { scrubLedgerAtRest } from '../src/ledger-scrub.js'
+import { LEDGER_SCRUB_VERSION, ledgerScrubMarkerPath, scrubLedgerAtRest } from '../src/ledger-scrub.js'
 
 // User-identity span attributes never reach errors.ndjson (otel-ingest.md, neat#1984). An app's
 // SDK, or otel-node's baggage copy, can put session.id on every span, and an SDK may add
@@ -79,5 +79,19 @@ describe('user-identity attributes are dropped from incidents', () => {
     const text = await fs.readFile(p, 'utf8')
     for (const s of SECRETS) expect(text).not.toContain(s)
     expect(text).toContain('src/cart.ts')
+  })
+
+  it('at rest: a ledger the previous scrub version already marked is rewritten once more', async () => {
+    const p = path.join(dir, 'errors.marked.ndjson')
+    await fs.writeFile(p, JSON.stringify(old) + '\n', { mode: 0o600 })
+    // Version 3 is what every ledger scrubbed before this fix is marked with. A literal, not
+    // LEDGER_SCRUB_VERSION - 1, so the test fails if the version isn't bumped past it.
+    const previous = 3
+    expect(LEDGER_SCRUB_VERSION - 1).toBe(previous)
+    await fs.writeFile(ledgerScrubMarkerPath(p), JSON.stringify({ version: previous }) + '\n')
+    expect(await scrubLedgerAtRest(p)).toMatchObject({ status: 'rewritten', scrubbed: 1 })
+    const text = await fs.readFile(p, 'utf8')
+    for (const s of SECRETS) expect(text).not.toContain(s)
+    expect(JSON.parse(await fs.readFile(ledgerScrubMarkerPath(p), 'utf8')).version).toBe(LEDGER_SCRUB_VERSION)
   })
 })
