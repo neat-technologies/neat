@@ -1,7 +1,7 @@
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { SandboxLimits } from './docker.js'
+import { buildImage, SANDBOX_LABEL, type Exec, type SandboxLimits } from './docker.js'
 import { DRIVER_IMAGE } from './app.js'
 import type { StubPlan } from './stub-plan.js'
 
@@ -127,4 +127,22 @@ export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset' |
 /** Copy the run's CA out of the built stub image, for the services' trust layers. */
 export function caCopyArgs(container: string, dest: string): string[] {
   return ['cp', `${container}:${STUB_DIR}/certs/ca.pem`, dest]
+}
+
+/** The stub, built and started on `network`, its CA copied out. Null when it couldn't be. */
+export async function startStub(exec: Exec, network: string, plan: StubPlan, id: string, scratch: string): Promise<{ name: string; image: string; caPath: string } | null> {
+  const entry = stubEntryPath()
+  if (!entry) return null
+  const ctx = path.join(scratch, 'stub')
+  await writeStubContext(ctx, plan, entry)
+  const image = `neat-stub-${id}`
+  const built = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag: image, id, timeoutMs: 600_000 })
+  if (built.code !== 0) return null
+  const name = `neat-stub-${id}`
+  const args = stubRunArgs({ image, name, network, plan })
+  args.splice(1, 0, '--label', `${SANDBOX_LABEL}=${id}`)
+  if ((await exec('docker', args, { timeoutMs: 60_000 })).code !== 0) return null
+  const caPath = path.join(scratch, 'ca.pem')
+  if ((await exec('docker', caCopyArgs(name, caPath), { timeoutMs: 30_000 })).code !== 0) return null
+  return { name, image, caPath }
 }
