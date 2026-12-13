@@ -1,4 +1,4 @@
-// Recon D9's directive (incident-card.md section 7, ADR-311): what a run hands the user to fix
+// Recon D9's directive (incident-card.md section 7, ADR-312): what a run hands the user to fix
 // on the repo's side. Its own file so gate.ts (a stored run's `directives`) and recon.ts can
 // both import it without a cycle.
 

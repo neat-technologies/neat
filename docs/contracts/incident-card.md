@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/goodybag.ts"
   - "packages/types/src/incident-card.ts"
   - "packages/core/src/recon-split.ts"
-adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270, ADR-306, ADR-309, ADR-311]
+adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270, ADR-306, ADR-310, ADR-312]
 enforcement: [lint, review]
 ---
 
@@ -193,7 +193,7 @@ IncidentCard.policies[].onViolation?: 'log' | 'alert' | 'block'
 
 Every factor names the card fields it read. A factor the card can't support is `null` with a `reason` and drops out of `C`; it is never estimated. The grade rides on the card's REST read, the MCP tool and the monitor line, never on the lean `incident` SSE payload. It informs; Sniper's gates and Jev decide (SNIPER-ADR-003).
 
-**Staged proposals (ADR-309).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
+**Staged proposals (ADR-310).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 
@@ -212,7 +212,7 @@ The single root-cause verdict is right on a minority of real faults: on the SREG
 
 This stays a recall bound, never a false claim (§2): the card offers ranked candidates with their evidence and names the top one, it does not assert a cause it cannot stand behind.
 
-## 7. Fix or directive: who acts on a failure (ADR-311)
+## 7. Fix or directive: who acts on a failure (ADR-312)
 
 Recon D9, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). A failure a Recon run finds goes one of three ways. Sniper fixes it; the user is handed a directive for what only they can change; or it is NEAT's own sandbox gap, which goes to neither. `classifyFailure(card, graph, run?)` (`packages/core/src/recon-split.ts`, queries layer) decides. It reads only the card's own fields, the node types of the graph the card was composed on, and, inside a Recon run, the run's stub facts. Like the card (section 1), it is pure, and computes nothing new.
 
@@ -252,7 +252,7 @@ On recon-wip, `stub-missed-host` joins the reason list with neat#2029.
 
 - A code bug that surfaces at a dependency, such as a malformed SQL query the database rejects, has no implicating divergence, so step 6 sends it to the user as `dependency-unreachable`. Telling a rejected query from an unreachable server needs the driver's error class on the span. That's a signal to add, not a guess to make.
 - A fix's locus is the card's, so its grain is the card's: a file, or a file and line when the span carried one.
-- **Steps 3 and 4 (`dns`, `auth`, `billing`) have no fixture yet and are unverified** (ADR-311 Evidence). Step 0 is unverified too: it needs the stub and the compose boot (neat#2015) and waits on their plan and log.
+- **Steps 3 and 4 (`dns`, `auth`, `billing`) have no fixture yet and are unverified** (ADR-312 Evidence). Step 0 is unverified too: it needs the stub and the compose boot (neat#2015) and waits on their plan and log.
 
 `classifyFailure` and `failingCallOf` are in `packages/core/src/recon-split.ts`. `failingCallOf(event)` reads the failing call's host (lowercased), method and request path off the incident's span attributes, through ingest's own `peerAddressFromAttrs`, `pickAttrFrom` and `requestPathFromAttrs`, for the run's `call` fact. Step 0a applies only to a call whose method and path are known, and matches the stub row's template with ingest's `templateMatchesPath` (ADR-253's segment rule). Hosts compare case-insensitively. A served-fault row is matched on its concrete request path (`sandbox-qa.md` section 8, neat#2043), else on the template it matched; one with no method, or with neither path nor template, is incomplete and excuses nothing. A fix carries the card's line only when the card's locus names the finding's file: the same path, or a path ending in it when the card names the node's own service. A fix is `observedBreakFinding` (`pr-verdict.ts`) with `nodeLocus` (`findings-ledger.ts`), so it shares the gate's finding id and locus rules. Nothing calls `classifyFailure` yet: the run workflow (neat-infra#504) does.
 

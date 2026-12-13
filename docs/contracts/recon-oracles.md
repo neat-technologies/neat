@@ -48,7 +48,7 @@ Recon reuses all of it; none of it is rebuilt.
 - **What D2 gets.** The run set [`recon-coverage.md`](./recon-coverage.md) §1 reads is the head scratch graph itself and its runtime edges, OBSERVED and INFERRED, and **only OBSERVED ones cover**. D2 judges a production edge exercised the way §3 does for `recon-observed-breaks`: `nodeScope` of the source's owning service, exact target. An INFERRED edge is the stitcher bridging a hop, not something the run exercised. Any OBSERVED or INFERRED id still shows the run produced spans. The oracles below may use INFERRED edges.
 - **Shared node ids.** The run's node ids are production's: services are fused by name as ingest always does (`resolveFusedServiceId`), and files are keyed by repo-relative path, so a run edge and its production twin share a key.
 - **Calls show only from attached services.** A call reaches the run graph only when the services on both ends are attached. A loopback call to an unattached service resolves no peer and produces no edge, so it reads as uncovered.
-- **In memory only.** A scratch graph and its errors file are dropped when the run ends. Nothing in them is written to the project graph or a ledger. What a run may stage as FRONTIER is [`provenance.md`](./provenance.md)'s and ADR-309's (neat#1988), and it goes through the proposal path, never from here.
+- **In memory only.** A scratch graph and its errors file are dropped when the run ends. Nothing in them is written to the project graph or a ledger. What a run may stage as FRONTIER is [`provenance.md`](./provenance.md)'s and ADR-310's (neat#1988), and it goes through the proposal path, never from here.
 
 ## 2. Telemetry: attach and sink
 

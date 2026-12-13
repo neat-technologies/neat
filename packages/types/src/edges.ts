@@ -209,7 +209,7 @@ export const CallOptionsSchema = z.object({
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 
-// A Sniper or Recon proposal staged as FRONTIER in the project graph (ADR-309,
+// A Sniper or Recon proposal staged as FRONTIER in the project graph (ADR-310,
 // provenance.md): what proposed it, the run and candidate, the commit it came from,
 // the PR when there is one, and when it expires. Only ever on a FRONTIER edge; a
 // hang-sensor FRONTIER edge carries none. Optional growth (ADR-031).
@@ -229,7 +229,7 @@ export type FrontierProposal = z.infer<typeof FrontierProposalSchema>
 /** At most this many edges in one staging request (rest-api.md, the proposal routes). */
 export const PROPOSAL_EDGES_LIMIT = 500
 
-// The proposal routes' bodies (rest-api.md, ADR-309): ids and the proposal context only.
+// The proposal routes' bodies (rest-api.md, ADR-310): ids and the proposal context only.
 export const StageProposalRequestSchema = FrontierProposalSchema.omit({ stagedAt: true, expiresAt: true })
   .extend({
     edges: z
@@ -242,7 +242,7 @@ export type StageProposalRequest = z.infer<typeof StageProposalRequestSchema>
 export const RefuseProposalRequestSchema = FrontierProposalSchema.pick({ candidateId: true }).strict()
 export const CullProposalsRequestSchema = z.object({ pr: FrontierProposalSchema.shape.pr.unwrap() }).strict()
 
-// One staged proposal as a read lists it beside a settled answer (ADR-309): never
+// One staged proposal as a read lists it beside a settled answer (ADR-310): never
 // part of the answer itself.
 export const StagedItemSchema = z.object({
   edge: z.string(),

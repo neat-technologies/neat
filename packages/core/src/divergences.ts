@@ -1585,7 +1585,7 @@ export function computeDivergences(
     if ((attrs as GraphEdge).provenance === Provenance.OBSERVED) observedEdges++
   })
 
-  // Proposals touching a node a divergence names, beside them and never among them (ADR-309).
+  // Proposals touching a node a divergence names, beside them and never among them (ADR-310).
   const staged = stagedTouching(graph, filtered.flatMap((d) => [d.source, d.target]))
   return DivergenceResultSchema.parse({
     divergences: filtered,

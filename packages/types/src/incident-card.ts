@@ -197,7 +197,7 @@ export const IncidentCardSchema = z.object({
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
   // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
-  // (ADR-309), listed apart from it. Absent when nothing is staged.
+  // (ADR-310), listed apart from it. Absent when nothing is staged.
   staged: z.array(StagedItemSchema).optional(),
   exceptionType: z.string().optional(),
   httpStatusCode: z.number().int().optional(),

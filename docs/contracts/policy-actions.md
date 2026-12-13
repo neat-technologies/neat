@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/ingest.ts"
   - "packages/mcp/src/resources.ts"
-adr: [ADR-044, ADR-093, ADR-094, ADR-277, ADR-297, ADR-310]
+adr: [ADR-044, ADR-093, ADR-094, ADR-277, ADR-297, ADR-311]
 enforcement: [lint, review]
 ---
 
@@ -70,7 +70,7 @@ Adding new block points requires an ADR amendment. The FRONTIER-graduation gate 
 
 The pre-merge no-regression gate (ADR-277) is the second sanctioned block point: an opt-in, fail-closed gate that refuses a pull request's merge when its blast radius, test suite, divergence delta or security scan does not pass. Like the graduation gate it is a prevention primitive, not a revert, and it gates a pull request in CI or at the host rather than a developer's live edits. It is off unless a repo turns it on, and when on a condition it cannot evaluate counts as not passed.
 
-Merge eligibility (ADR-310, [`no-regression-gate.md`](./no-regression-gate.md) section 6) is the third. A merge NEAT starts on its own, a Sniper fix or a change Recon passed, is refused unless its class is in core's closed set and the repo's `.neat/recon.yml`, every policy is proven, and the gate and Recon both passed for that exact subject. Like the other two, it prevents and never reverts: an ineligible change is left for a person to merge. A repo owner's own `merge-on-pass` is not this gating point.
+Merge eligibility (ADR-311, [`no-regression-gate.md`](./no-regression-gate.md) section 6) is the third. A merge NEAT starts on its own, a Sniper fix or a change Recon passed, is refused unless its class is in core's closed set and the repo's `.neat/recon.yml`, every policy is proven, and the gate and Recon both passed for that exact subject. Like the other two, it prevents and never reverts: an ineligible change is left for a person to merge. A repo owner's own `merge-on-pass` is not this gating point.
 
 ## What the gate holds (ADR-297)
 

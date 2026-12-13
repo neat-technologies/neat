@@ -1,7 +1,7 @@
 import { Provenance, type GraphEdge, type StagedItem } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 
-// The staged list a read gives beside its settled answer (ADR-309, provenance.md): the
+// The staged list a read gives beside its settled answer (ADR-310, provenance.md): the
 // Sniper and Recon proposals (FRONTIER edges carrying `proposal`) that touch any of the
 // answer's nodes. Read off the same graph the answer came from; it computes nothing and
 // is never part of the answer. Settled traversal still skips FRONTIER.

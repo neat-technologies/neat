@@ -77,7 +77,7 @@ describe('gate_verdict', () => {
   })
 })
 
-describe('gate_verdict and staged proposals (ADR-309)', () => {
+describe('gate_verdict and staged proposals (ADR-310)', () => {
   it('names only the count of staged edges, never a run or a PR', async () => {
     const r = run()
     const { client } = clientFor({ '/gate/verdict': { ...r, verdict: { ...r.verdict, stagedCount: 3 } } })

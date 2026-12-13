@@ -1277,7 +1277,7 @@ export function getBlastRadius(
   const affectedNodes = [...seen.values()]
     .filter((n) => n.distance === 1 || !servedViaContains(graph, n) || onPath.has(n.nodeId))
     .sort((a, b) => a.distance - b.distance || a.nodeId.localeCompare(b.nodeId))
-  // Proposals touching the radius, beside it and never in it (ADR-309).
+  // Proposals touching the radius, beside it and never in it (ADR-310).
   const staged = stagedTouching(graph, [nodeId, ...affectedNodes.map((n) => n.nodeId)])
   return BlastRadiusResultSchema.parse({
     origin: nodeId,

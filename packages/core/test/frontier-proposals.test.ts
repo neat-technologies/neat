@@ -24,7 +24,7 @@ import { composeNodeCard } from '../src/goodybag.js'
 import { reconcileFrontierSurfaces } from '../src/hang-sensor.js'
 import { stagedCountForCommit } from '../src/staged.js'
 
-// Sniper and Recon proposals staged as FRONTIER in the project graph (ADR-309,
+// Sniper and Recon proposals staged as FRONTIER in the project graph (ADR-310,
 // provenance.md, neat#1988), on the #1961 shop's real @neat.is/otel-node spans
 // (fixtures/otel-node-shop, neat#2008).
 const FIXTURE = path.join(__dirname, 'fixtures', 'otel-node-shop')

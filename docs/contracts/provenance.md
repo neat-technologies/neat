@@ -9,7 +9,7 @@ governs:
   - "packages/types/src/identity.ts"
   - "packages/types/src/edges.ts"
   - "packages/types/src/constants.ts"
-adr: [ADR-029, ADR-024, ADR-027, ADR-066, ADR-068, ADR-094, ADR-157, ADR-213, ADR-219, ADR-236, ADR-309]
+adr: [ADR-029, ADR-024, ADR-027, ADR-066, ADR-068, ADR-094, ADR-157, ADR-213, ADR-219, ADR-236, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -130,7 +130,7 @@ Both are outside the graph, both carry FRONTIER, and both resolve by **graduate*
 - **refused**: a `block` violation at the gate (ADR-093); the edge never lands.
 - **culled**: the observation window expired without confirming traffic; the staged edge is retired.
 
-  On main, nothing culls a FRONTIER edge, and a staged edge carries no proposal context or observation window (packages/core/src/ingest/frontier.ts:37). The proposal fields and the exits for Sniper and Recon proposals are ruled below (ADR-309) and not built yet.
+  On main, nothing culls a FRONTIER edge, and a staged edge carries no proposal context or observation window (packages/core/src/ingest/frontier.ts:37). The proposal fields and the exits for Sniper and Recon proposals are ruled below (ADR-310) and not built yet.
 
 **Two graduation mechanisms, one tense (ADR-226).** The exit path depends on the face. The **future** face is *preventable*, so it graduates through the policy **gate** (ADR-093): the gate sits on the **FRONTIER→OBSERVED** transition, evaluated against the proposed final state (`real ∪ delta`, the gate path in [`policy-overlay.md`](./policy-overlay.md) / ADR-105); positive OTel evidence cannot override a `block`, only a human can. The **present** face *cannot be prevented* (a hang is a fact NEAT could not see, not a change it might stop) so it graduates by **promotion**: the FRONTIER surface is replaced when its OBSERVED twin arrives, the same mechanism `FrontierNode` promotion already uses (ADR-044), never gated. Sharper than ADR-093's "FRONTIER → gate": **proposed-change FRONTIER gates; unseen-reality FRONTIER promotes-on-observe.**
 
@@ -138,7 +138,7 @@ Both are outside the graph, both carry FRONTIER, and both resolve by **graduate*
 
 **Required fields.** A FRONTIER edge carries the proposal context: minimally what proposed it and when, plus the observation window that bounds the cull. The exact field shape opens with the kernel build (ADR-093); this contract fixes that the edge is a staged proposal, gate-bound, and write-restricted to the proposal path.
 
-**Proposals from Sniper and Recon (ADR-309, neat#1988).** Ruled by Deniz on 2026-12-13 ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159)).
+**Proposals from Sniper and Recon (ADR-310, neat#1988).** Ruled by Deniz on 2026-12-13 ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159)).
 
 - **Who stages.** A Sniper fix's added edges, and the edges a Recon run observed on that fix that production doesn't have, are staged as FRONTIER in the **project graph**, not only on a copy. They go through `stageFrontierEdge` and nothing else.
 - **What a proposal carries.** Each such edge carries `proposal`: an optional object on the edge, set only on FRONTIER:

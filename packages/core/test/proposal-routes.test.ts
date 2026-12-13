@@ -7,7 +7,7 @@ import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { buildApi } from '../src/api.js'
 import { Projects, pathsForProject } from '../src/projects.js'
 
-// The proposal routes (rest-api.md, ADR-309, neat#1988): the control plane stages, refuses and
+// The proposal routes (rest-api.md, ADR-310, neat#1988): the control plane stages, refuses and
 // culls Sniper and Recon proposals. Idempotent, 401 / 403 / 400 / 503, and they touch only
 // proposal-bearing FRONTIER edges.
 const TOKEN = 't'.repeat(40)

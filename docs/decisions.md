@@ -7736,7 +7736,7 @@ On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started
 
 - An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
 
-## ADR-309: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
+## ADR-310: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
 
 ### Status
 
@@ -7787,7 +7787,7 @@ Pending: graduation to EXTRACTED on a real merge, refusal and cull on the contro
 - Sniper's and Recon's proposals are visible to every agent, labelled as staged, and never change a settled answer.
 - A proposal that never lands leaves nothing behind once its PR closes or 14 days pass.
 
-## ADR-310: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
+## ADR-311: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
 
 ### Status
 
@@ -7841,7 +7841,7 @@ Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (ax
 - A flaky check stays visible, and it never turns a run green by passing on a second try.
 - Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
 
-## ADR-311: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
+## ADR-312: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
 
 ### Status
 
