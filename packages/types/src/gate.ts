@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
 import { ScanCoverageSchema } from './coverage.js'
 import { EvidenceAbsentSchema, EvidenceLineSchema } from './evidence-line.js'
+import { ReconDirectiveSchema } from './recon-directive.js'
 
 // The four built-in conditions. A condition provider (core's gate-providers.ts) can add
 // conditions under other names, so a condition's `name` is any non-empty string.
@@ -191,6 +192,24 @@ export type GateInput = z.infer<typeof GateInputSchema>
 export const GateEvidenceSectionSchema = z.enum(['sandbox', 'proofs', 'sessions'])
 export type GateEvidenceSection = z.infer<typeof GateEvidenceSectionSchema>
 
+// A Recon run's scope (neat-infra recon-runs.md rule 3): `blast-radius` for a pull request,
+// `full` for what ships. A `full` pass answers a `blast-radius` question, never the reverse.
+export const ReconScopeSchema = z.enum(['blast-radius', 'full'])
+export type ReconScope = z.infer<typeof ReconScopeSchema>
+
+// The subject a Recon verdict speaks for (recon-runs.md rule 1): the repository, a full commit,
+// the digest of the files that differ from it (rest-api.md, GET /recon/subject), and the scope.
+export const ReconSubjectKeySchema = z
+  .object({
+    owner: z.string().min(1).nullable(),
+    name: z.string().min(1).nullable(),
+    commit: z.string().regex(/^[0-9a-f]{40}$/),
+    subjectDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    scope: ReconScopeSchema,
+  })
+  .strict()
+export type ReconSubjectKey = z.infer<typeof ReconSubjectKeySchema>
+
 // The latest stored gate run, as GET /gate/verdict serves it (404 when no gate has run).
 // The verdict is always there; the rest is present when the run knew it. Each evidence
 // section is keyed by the name of the provider that produced it.
@@ -207,5 +226,13 @@ export const GateRunRecordSchema = z.object({
   // provider ran the suite, 'attested' when the caller handed the outcome in
   // (`neat gate --tests`). Absent when neither did, and the condition is unknown.
   testsSource: z.enum(['attested', 'provider']).optional(),
+  // A local Recon run (rest-api.md, the Recon run routes): the id the daemon handed the run
+  // in NEAT_RECON_RUN_ID, absent on a gate nobody started through POST /recon/runs.
+  reconRunId: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+  // The checkout the gate ran on, as GET /recon/subject gives it, with the run's scope, so
+  // GET /recon/verdict can find this subject's verdict (neat-infra recon-runs.md rules 1-3).
+  subject: ReconSubjectKeySchema.optional(),
+  // What the run hands the user to fix on the repo's side (incident-card.md section 7, D9).
+  directives: z.array(ReconDirectiveSchema).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>

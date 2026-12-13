@@ -2,7 +2,7 @@ import fsSync, { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateInput, GateRunRecord, NoRegressionGateVerdict } from '@neat.is/types'
+import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
@@ -13,6 +13,7 @@ import { readReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-s
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
+import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -92,6 +93,10 @@ export interface GateCommandDeps {
   // nodes, in the ref form (ADR-291 ruling 3). Best-effort: findings only, never a
   // condition; absent or failing, the verdict is what it would be without them.
   observed?: (nodeIds: string[], cwd: string) => Promise<ObservedEdgeEvidence[]>
+  // The checkout's Recon subject (recon-subject.ts); injected so tests never shell out to git.
+  readSubject?: (dir: string) => Promise<ReconSubject>
+  // Where NEAT_RECON_RUN_ID is read from. Defaults to process.env.
+  env?: NodeJS.ProcessEnv
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
@@ -303,7 +308,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, gateInput, gate, providersFor, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err })
 }
 
 async function runRefForm(a: {
@@ -311,6 +316,7 @@ async function runRefForm(a: {
   base: string | undefined
   head: string | undefined
   json: boolean
+  sandbox: boolean
   gateInput: GateInput
   gate: typeof gateFromCheckouts
   providersFor: (baseDir: string, headDir: string, headConditions?: HeadConditions | null) => Promise<GateConditionProvider[]>
@@ -362,6 +368,18 @@ async function runRefForm(a: {
     }
   }
 
+  // A sandbox run on the working tree is a Recon run's local half: it records the subject it ran
+  // on, read before the run so a later edit can't move it, so GET /recon/verdict can find it
+  // (rest-api.md, the Recon run routes). Its scope is `full` until D4's selection reaches it. A
+  // run the daemon started (POST /recon/runs) carries the id the daemon handed it.
+  let subject: ReconSubjectKey | undefined
+  if (a.sandbox && !headSha) {
+    const s = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
+    if (s) subject = { owner: s.owner, name: s.name, commit: s.commit, subjectDigest: s.subjectDigest, scope: 'full' }
+  }
+  const envRunId = (a.deps.env ?? process.env).NEAT_RECON_RUN_ID
+  const reconRunId = envRunId && /^[0-9a-f]{16}$/.test(envRunId) ? envRunId : undefined
+
   // Both sides get the same leaf directory name, so a nameless package.json is the
   // same service on both (#1557). The working tree is read in place.
   const name = path.basename(path.resolve(cwd))
@@ -403,6 +421,16 @@ async function runRefForm(a: {
       ? ('attested' as const)
       : undefined
   verdict = withCoverage(verdict, err)
+  // The build and extraction read the tree during the run, so a tree that moved meanwhile was
+  // tested as something other than the subject read before it. Then the run records no subject,
+  // which fails closed: no verdict for that commit and digest.
+  if (subject) {
+    const after = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
+    if (!after || after.commit !== subject.commit || after.subjectDigest !== subject.subjectDigest) {
+      err('neat gate: the working tree changed during the run, so the run is not recorded against it\n')
+      subject = undefined
+    }
+  }
   const run: GateRun = {
     verdict,
     baseSha,
@@ -410,6 +438,8 @@ async function runRefForm(a: {
     computedAt: (a.deps.now ?? (() => new Date()))().toISOString(),
     ...gateEvidence(evaluated),
     ...(testsSource ? { testsSource } : {}),
+    ...(reconRunId ? { reconRunId } : {}),
+    ...(subject ? { subject } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
   if (a.deps.post) {

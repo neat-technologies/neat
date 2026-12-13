@@ -232,6 +232,51 @@ describe('runGateCommand, the ref form', () => {
     expect(await fs.readdir(tmpRoot)).toEqual([])
   })
 
+  it('records a sandbox run on the working tree with its Recon subject, as full, and the run id the daemon handed it', async () => {
+    const subject = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
+    const run = async (env: NodeJS.ProcessEnv, args: string[]) => {
+      const out: string[] = []
+      await runGateCommand(['--json', '--sandbox', ...args], {
+        cwd: repo,
+        tmpRoot,
+        out: (s) => out.push(s),
+        err: () => undefined,
+        env,
+        readSubject: async () => subject,
+        gate: async () => greenVerdict(),
+      })
+      return JSON.parse(out.join(''))
+    }
+    const started = await run({ NEAT_RECON_RUN_ID: '0123456789abcdef' }, [])
+    expect(started.reconRunId).toBe('0123456789abcdef')
+    expect(started.subject).toEqual({ owner: 'acme', name: 'shop', commit: 'a'.repeat(40), subjectDigest: 'd'.repeat(64), scope: 'full' })
+    // An id that isn't the daemon's shape is ignored; a ref head isn't the working tree, so it has no subject.
+    const odd = await run({ NEAT_RECON_RUN_ID: '../../etc' }, [])
+    expect(odd.reconRunId).toBeUndefined()
+    const ref = await run({}, ['--head', 'feature'])
+    expect(ref.subject).toBeUndefined()
+  })
+
+  it('records no subject when the working tree moved during the run', async () => {
+    const before = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
+    let reads = 0
+    const out: string[] = []
+    const errs: string[] = []
+    await runGateCommand(['--json', '--sandbox'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: (s) => errs.push(s),
+      env: { NEAT_RECON_RUN_ID: '0123456789abcdef' },
+      readSubject: async () => (reads++ === 0 ? before : { ...before, subjectDigest: 'e'.repeat(64) }),
+      gate: async () => greenVerdict(),
+    })
+    const run = JSON.parse(out.join(''))
+    expect(run.subject).toBeUndefined()
+    expect(run.reconRunId).toBe('0123456789abcdef')
+    expect(errs.join('')).toContain('working tree changed during the run')
+  })
+
   it('materializes an explicit --head ref and records its sha', async () => {
     const out: string[] = []
     const code = await runGateCommand(['--base', 'main', '--head', 'feature', '--tests', 'pass', '--json'], {
