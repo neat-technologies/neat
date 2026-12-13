@@ -55,10 +55,11 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
       timedOut = true
       killGroup(child)
     }, timeoutMs)
-    child.stdout.on('data', (chunk: Buffer) => {
+    // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
+    child.stdout!.on('data', (chunk: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
     })
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
     })
     child.on('error', () => finish(null))
