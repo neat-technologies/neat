@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
   UI_PLATFORMS,
+  type GateUnknownReason,
   type QaStep,
   type UiComparison,
   type UiEngine,
@@ -13,7 +15,7 @@ import {
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { withSandboxedApp, type BootedApp } from './app.js'
-import { DEFAULT_LIMITS, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
@@ -29,12 +31,37 @@ import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
 // driver runs the static driver asset in the pinned UI driver image.
 
 /**
- * The pinned UI driver image. null until the Docker go: then it's the
- * `mcr.microsoft.com/playwright` tag and digest the image build and the determinism
- * experiment use. While it's null, `ui` and `visual` don't apply, and the run's note says the
- * platforms found have no UI driver yet (no-regression-gate.md section 5).
+ * The UI driver's base: Playwright's own image, pinned by version and digest (recon-ui.md section 2),
+ * with the browsers it ships. The matching `playwright` npm package is installed in the driver
+ * image's build, the only step with network. No NEAT package depends on Playwright.
  */
-export const UI_DRIVER_IMAGE: string | null = null
+export const PLAYWRIGHT_VERSION = '1.66.0'
+export const UI_DRIVER_BASE_IMAGE = `mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe`
+
+/** The UI driver image's Dockerfile: the pinned base, the matching npm package, the static driver asset. */
+export function uiDriverDockerfile(): string {
+  return [
+    `FROM ${UI_DRIVER_BASE_IMAGE}`,
+    'WORKDIR /driver',
+    `RUN echo '{"type":"module","private":true}' > package.json && npm install --no-audit --no-fund --omit=dev playwright@${PLAYWRIGHT_VERSION}`,
+    'COPY driver.mjs /driver/driver.mjs',
+    'USER pwuser',
+    '',
+  ].join('\n')
+}
+
+/** Build the UI driver image for one run, tagged and labelled so teardown removes it. Null when it couldn't be built. */
+export async function buildUiDriverImage(exec: Exec, id: string, scratch: string, timeoutMs = 900_000): Promise<string | null> {
+  const asset = uiDriverPath()
+  if (!asset) return null
+  const ctx = path.join(scratch, 'ui-driver')
+  await fs.mkdir(ctx, { recursive: true })
+  await fs.copyFile(asset, path.join(ctx, 'driver.mjs'))
+  await fs.writeFile(path.join(ctx, 'Dockerfile'), uiDriverDockerfile())
+  const tag = `neat-ui-driver-${id}`
+  const r = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag, id, timeoutMs })
+  return r.code === 0 ? tag : null
+}
 
 /** Whether the determinism experiment has passed (recon-ui.md section 5). Until it has, `visual` is never required. */
 export const UI_DETERMINISM_PROVEN = false
@@ -227,7 +254,7 @@ export function uiPlatformsOf(ctx: Pick<GateContext, 'baseGraph' | 'headGraph'>,
 
 /** Whether the pinned UI driver can run here. */
 export function uiDriverAvailable(): boolean {
-  return UI_DRIVER_IMAGE !== null && uiDriverPath() !== null
+  return uiDriverPath() !== null
 }
 
 /**
@@ -249,7 +276,10 @@ export function uiApplies(plan: UiPlatformPlan, driverAvailable: boolean): boole
 /** One shared run per gate context, giving both conditions. */
 export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ ui: GateProviderResult; visual: GateProviderResult } | null> {
   const plan = uiPlatformsOf(ctx, options.suitePlatforms)
-  const unknownBoth = (detail: string) => ({ ui: { name: 'ui', status: 'unknown' as const, detail }, visual: { name: 'visual', status: 'unknown' as const, detail } })
+  const unknownBoth = (detail: string, reason?: GateUnknownReason) => ({
+    ui: { name: 'ui', status: 'unknown' as const, detail, ...(reason ? { reason } : {}) },
+    visual: { name: 'visual', status: 'unknown' as const, detail, ...(reason ? { reason } : {}) },
+  })
   if (options.suiteMalformed) return unknownBoth(options.suiteMalformed)
   // A platform name the run doesn't know makes its plan unknown, never a skip (recon-suite.md section 3).
   if (plan.unknownNames.length > 0) {
@@ -258,11 +288,25 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   if (plan.platforms.length === 0) return null
   const flowSteps = await uiFlowSteps(ctx, options.flows)
   if (!flowSteps.ok) return unknownBoth(flowSteps.reason)
-  const driver = options.driver ?? dockerUiDriver(options.exec ?? spawnExec, options.limits ?? DEFAULT_LIMITS)
-  const head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
+  // The driver image is built in the build phase, for this run, and removed with it.
+  const exec = options.exec ?? spawnExec
+  const runId = randomBytes(6).toString('hex')
+  const buildDir = options.driver ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-build-'))
+  let driverTag: string | null = null
+  if (!options.driver) {
+    driverTag = await buildUiDriverImage(exec, runId, buildDir!)
+    if (!driverTag) {
+      await fs.rm(buildDir!, { recursive: true, force: true })
+      await removeBuild(exec, `neat-ui-driver-${runId}`, runId)
+      return unknownBoth("the UI driver image didn't build", 'sandbox-unavailable')
+    }
+  }
+  const driver = options.driver ?? dockerUiDriver(exec, options.limits ?? DEFAULT_LIMITS, driverTag)
+  let head: SideRun | undefined
   let base: SideRun | undefined
   let comparisons: UiComparison[] | undefined
   try {
+    head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
       base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
@@ -270,7 +314,9 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
       }
     }
   } finally {
-    for (const dir of [head.shotsDir, base?.shotsDir]) if (dir) await fs.rm(dir, { recursive: true, force: true })
+    for (const dir of [head?.shotsDir, base?.shotsDir]) if (dir) await fs.rm(dir, { recursive: true, force: true })
+    if (driverTag) await removeBuild(exec, driverTag, runId)
+    if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
   }
   const out = uiConditions({
     platforms: plan.platforms,
@@ -327,7 +373,7 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
  * `docker cp`: nothing is mounted or published (sandbox-qa.md section 1). Pending the Docker
  * go: the image build and real engines.
  */
-export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null = UI_DRIVER_IMAGE): UiDriver {
+export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null): UiDriver {
   let runs = 0
   const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null): Promise<string | null> => {
     if (image === null || uiDriverPath() === null) return null
