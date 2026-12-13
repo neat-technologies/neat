@@ -73,6 +73,34 @@ describe('runGateProviders', () => {
     expect(r!.required).toBe(true)
   })
 
+  it("keeps a provider's reason and coverage note on the condition it files", async () => {
+    const [u, p] = await runGateProviders(
+      [
+        provider('routes', true, () => ({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })),
+        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
+      ],
+      ctx(),
+    )
+    expect(u!.condition).toEqual({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })
+    expect(p!.condition).toEqual({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })
+    // A coverage note never decides the verdict; a reason never turns an unknown into a pass.
+    const verdict = buildGateVerdict(greenInput([
+      { condition: p!.condition, required: true },
+      { condition: u!.condition, required: false },
+    ]))
+    expect(verdict.passed).toBe(true)
+    expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
+    expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
+  })
+
+  it('drops a reason on a condition that is not unknown', async () => {
+    const [r] = await runGateProviders(
+      [provider('steps', true, () => ({ name: 'steps', status: 'fail', detail: 'a step failed', reason: 'build-failed' }) as GateCondition)],
+      ctx(),
+    )
+    expect(r!.condition).toEqual({ name: 'steps', status: 'fail', detail: 'a step failed' })
+  })
+
   it('names the condition after the provider, whatever name the run returns', async () => {
     const [r] = await runGateProviders([provider('boots', false, () => ok('something-else'))], ctx())
     expect(r!.condition).toEqual({ name: 'boots', status: 'pass', detail: 'ok' })
