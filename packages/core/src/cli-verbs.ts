@@ -20,6 +20,7 @@ import {
   pushSnapshotToRemote,
   resolveAuthToken,
   resolveRemoteProjectName,
+  SnapshotTooLargeError,
   TransportError,
 } from './cli-client.js'
 
@@ -133,21 +134,52 @@ function snapshotForGraph(persisted: ExtractAndPersistResult): PersistedGraph {
   }
 }
 
+function mib(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+// A 413 names the size that was refused and the two ways forward (#1963). A
+// daemon built before #1963 takes at most 1 MiB of request body, gzipped or not
+// (Fastify's default); a current one takes 30 MiB on the wire and 64 MiB of JSON.
+// The two answer 413 alike, so the message names both limits. A hosted project
+// can skip the push altogether by binding the repo, so the daemon extracts it.
+export function snapshotTooLargeMessage(target: string, err: SnapshotTooLargeError): string {
+  const sent = err.gzipped
+    ? `${mib(err.jsonBytes)} of JSON, sent gzipped as ${mib(err.sentBytes)}`
+    : `${mib(err.jsonBytes)} of JSON, sent uncompressed because the daemon does not take gzip`
+  return (
+    `neat sync: the daemon at ${target} refused the snapshot as too large (${sent}). ` +
+    'A daemon that predates compressed pushes accepts at most 1 MiB; an up-to-date one accepts 30 MiB on the wire and 64 MiB of JSON. ' +
+    'Update the daemon (for a hosted project, ask NEAT support to redeploy it), ' +
+    'or connect the repository in the console so the hosted daemon extracts it itself instead of taking a push.'
+  )
+}
+
 function emitResult(result: SyncResult, json: boolean): void {
   if (json) {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n')
     return
   }
-  const verb =
-    result.mode === 'dry-run'
-      ? 'dry-run'
-      : result.mode === 'remote'
-        ? 'pushed'
-        : 'synced'
-  console.log(
-    `${verb}: ${result.project} — ${result.nodesAdded} node(s) and ${result.edgesAdded} edge(s) added` +
-      (result.snapshotPath ? `; snapshot at ${result.snapshotPath}` : ''),
-  )
+  if (result.mode === 'remote' && result.daemon !== 'remote-ok') {
+    // The daemon did not take the snapshot (#1963). Saying `pushed` here told a
+    // user their graph was live when the push had just been refused; the error
+    // above this line is the outcome, and this one says what is left behind.
+    console.log(
+      `not pushed: ${result.project} — ${result.nodesAdded} node(s) and ${result.edgesAdded} edge(s) extracted but not accepted by the daemon` +
+        (result.snapshotPath ? `; snapshot saved locally at ${result.snapshotPath}` : ''),
+    )
+  } else {
+    const verb =
+      result.mode === 'dry-run'
+        ? 'dry-run'
+        : result.mode === 'remote'
+          ? 'pushed'
+          : 'synced'
+    console.log(
+      `${verb}: ${result.project} — ${result.nodesAdded} node(s) and ${result.edgesAdded} edge(s) added` +
+        (result.snapshotPath ? `; snapshot at ${result.snapshotPath}` : ''),
+    )
+  }
   if (!result.apply.skipped) {
     const { instrumented, alreadyInstrumented, libOnly } = result.apply
     console.log(
@@ -236,7 +268,10 @@ export async function runSync(opts: SyncOptions): Promise<SyncResult> {
         })
         daemonState = 'remote-ok'
       } catch (err) {
-        if (err instanceof HttpError) {
+        if (err instanceof SnapshotTooLargeError) {
+          console.error(snapshotTooLargeMessage(opts.to, err))
+          exitCode = 1
+        } else if (err instanceof HttpError) {
           if (err.status === 404) {
             // Even after resolving, the push can 404 — a daemon serving nothing,
             // or a name that moved. Lead with the daemon's own hint so the

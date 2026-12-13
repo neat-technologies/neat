@@ -290,7 +290,9 @@ export async function expandNode(client: HttpClient, input: ExpandInput): Promis
         `${result.node.id} is ${result.node.classification}. ` +
         `${result.neighbours.length} ${dirWord}.`
       const blockLines = result.neighbours.map(
-        (n) => `  • ${n.node} — ${n.classification} via ${n.edgeType} (${n.provenance})`,
+        (n) =>
+          `  • ${n.node}: ${n.classification} via ${n.edgeType} (${n.provenance})` +
+          (n.via ? ` from ${n.via}` : ''),
       )
       return formatToolResponse({
         summary,
@@ -332,10 +334,15 @@ export async function relate(client: HttpClient, input: RelateInput): Promise<To
       : 'but the path carries no failure signal'
     const gap = result.grainGap ? ' (grain gap — only a coarser link is in evidence)' : ''
     const summary = `${arrow}: a path exists ${carries}${gap}.`
-    const blockLines = result.paths.map(
-      (p) =>
-        `  ${p.nodes.join(' → ')}  [${p.edgeTypes.join(', ')}]  carriesSignal=${p.carriesSignal}`,
-    )
+    // Each path is listed from a. The a->b path walks outbound, so it already reads
+    // upstream first; the b->a path walks inbound, so reverse it to read the way
+    // the header's arrow does (#1971). The first path is a->b whenever one exists.
+    const blockLines = result.paths.map((p, i) => {
+      const inbound = result.direction === 'b->a' || i > 0
+      const nodes = inbound ? [...p.nodes].reverse() : p.nodes
+      const edges = inbound ? [...p.edgeTypes].reverse() : p.edgeTypes
+      return `  ${nodes.join(' → ')}  [${edges.join(', ')}]  carriesSignal=${p.carriesSignal}`
+    })
     return formatToolResponse({ summary, block: blockLines.join('\n') })
   } catch (err) {
     if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)
@@ -748,7 +755,7 @@ export const navigationTools = [
   defineTool({
     name: 'get_blast_radius',
     description:
-      'What depends on this node — what breaks if I change it? Before changing or redeploying a node, see its downstream dependents and evidence-bearing paths. Returns the bounded blast radius so an edit plan includes the affected services, routes, data, and callers.',
+      'What depends on this node, and what breaks if I change it? Before changing or redeploying a node, see its downstream dependents and evidence-bearing paths. Returns the bounded blast radius so an edit plan includes the affected services, routes, data, and callers. Confidence here means the dependent exists: errors on an edge do not lower it, so read it as reach, not health.',
     schema: {
       nodeId: z.string().describe('Graph node id to compute blast radius from'),
       depth: z
@@ -765,7 +772,7 @@ export const navigationTools = [
   defineTool({
     name: 'get_dependencies',
     description:
-      "What does this node depend on? Map a node's outgoing dependencies across code, data, and infrastructure. Returns a bounded traversal (default depth 3, max 10) with distance, edge type, provenance, and confidence; depth=1 shows direct dependencies only.",
+      "What does this node depend on? Map a node's outgoing dependencies across code, data, and infrastructure. Returns a bounded traversal (default depth 3, max 10) with distance, edge type, provenance, and confidence; depth=1 shows direct dependencies only. Stepping from a service into a file it owns costs no depth.",
     schema: {
       nodeId: z.string().describe('Graph node id to inspect'),
       depth: z
@@ -792,7 +799,7 @@ export const navigationTools = [
   defineTool({
     name: 'expand',
     description:
-      'Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms.',
+      'Walk one evidence-bearing hop from a node after investigate or an incident card points to a locus. "up" finds callers/dependents and "down" finds callees/dependencies; each neighbor is classified primary-failure, symptom-only, or unrelated so you can separate cause from downstream symptoms. On a service it steps through the files the service owns, and a neighbor reached from one names that file ("from <file>").',
     schema: {
       nodeId: z.string().describe('Graph node id to step from'),
       direction: z
@@ -805,7 +812,7 @@ export const navigationTools = [
   defineTool({
     name: 'relate',
     description:
-      'Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end. No path within the bound is reported as such, not as proof the nodes are unrelated.',
+      'Are these two nodes cause and symptom? Test a suspected cause-and-symptom pair. Returns a bounded connecting path, direction, per-hop provenance, and whether error/latency signal carries end to end, judged on runtime hops only, so a service-to-file CONTAINS hop neither breaks nor makes it. It prefers a path whose runtime hops carry the failure. No path within the bound is reported as such, not as proof the nodes are unrelated.',
     schema: {
       a: z.string().describe('First node id (the hypothesised cause)'),
       b: z.string().describe('Second node id (the hypothesised symptom)'),
@@ -867,7 +874,7 @@ export const navigationTools = [
   defineTool({
     name: 'get_divergences',
     description:
-      "Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node.",
+      "Where do the code and what's actually running disagree? Return ranked divergences between declared code/config and observed behavior: missing edges, version or host mismatches, compatibility violations, symbol/field mismatches, and observed failures. Each carries confidence and severity; use it for a broad audit before choosing a specific failing node. A service as node covers the files it owns.",
     schema: {
       type: z
         .array(DivergenceTypeSchema)

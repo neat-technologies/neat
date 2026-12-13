@@ -42,6 +42,10 @@ export const NodeContextSchema = z.object({
   // Does the node front any outbound dependency (declared or observed)? A leaf
   // that times out on its own logic has nothing downstream to blame.
   hasOutboundDeps: z.boolean().optional(),
+  // The node is a kind NEAT never watches emit telemetry of its own (a database,
+  // an infrastructure resource): its callers' spans are all there is, so its
+  // silence is not evidence that it never served (ADR-306).
+  unobservedKind: z.boolean().optional(),
 })
 export type NodeContext = z.infer<typeof NodeContextSchema>
 
@@ -135,6 +139,10 @@ export const ExpandNeighbourSchema = z.object({
   provenance: ProvenanceSchema,
   classification: NodeClassificationSchema,
   context: NodeContextSchema,
+  // The file the edge actually leaves (down) or lands on (up) when the stepped
+  // node is a service reached through the files it owns (file-awareness §2): the
+  // edge is reported at its own grain, never rolled up onto the service.
+  via: z.string().optional(),
 })
 export type ExpandNeighbour = z.infer<typeof ExpandNeighbourSchema>
 

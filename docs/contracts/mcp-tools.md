@@ -85,6 +85,8 @@ Confidence and provenance derived per-result. Empty result → footer reads `con
 
 A helper `formatToolResponse({ summary, block, confidence?, provenance? })` lives in `packages/mcp/src/format.ts`. Every tool routes through it.
 
+**A local daemon off the default ports says so (#1975).** The binding line under the footer (`project-identity.md` §6) already carries the daemon's endpoint. When that daemon is a local one (`binding=local`) on a loopback address and its REST port isn't the first of the default pair (`NEAT_PORTS`, 8080/4318), because something else held those ports when it started, the line ends with `· daemon moved off 8080/4318 (port <n>)`. On the default pair, and for hosted or pinned endpoints, the line is unchanged. The server already knows the endpoint it resolved, so this needs no extra request.
+
 ## Empty results carry a readiness reason (#1101)
 
 An empty answer is ambiguous: "no such edges exist" reads identically to "the first extraction scan hasn't finished, so I haven't seen them yet." A dead daemon is already unambiguous: the transport raises an `isError`, never an empty `200`. But a reachable daemon mid-first-scan returns `200` with a partial graph. So when a tool is about to hand back an empty result on the graph-structure surface (the node-not-found path, blast-radius, dependencies, divergences), it reads the readiness signal the daemon already carries on the per-project `/health` (`coverage`, #883) and appends a one-clause reason to the summary: *index still building* when no full pass has recorded coverage, *index partial* when files failed to parse in the last pass, *graph is current* when the last pass was clean and the empty answer is real.

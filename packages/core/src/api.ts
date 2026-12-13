@@ -7,6 +7,8 @@ import Fastify, {
   type FastifyRequest,
 } from 'fastify'
 import { timingSafeEqual } from 'node:crypto'
+import zlib from 'node:zlib'
+import type { Readable, Transform } from 'node:stream'
 import cors from '@fastify/cors'
 import type {
   ChangesSinceHealthy,
@@ -19,6 +21,7 @@ import type {
 } from '@neat.is/types'
 import {
   DivergenceTypeSchema,
+  NodeType,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
@@ -34,7 +37,9 @@ import {
   dryRunExtension,
   listUninstrumented,
   lookupInstrumentation,
+  NoPackageManifestError,
   rollbackExtension,
+  type ExtendContext,
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
 import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
@@ -68,6 +73,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentConcernsNode,
   relate,
   TRANSITIVE_DEPENDENCIES_DEFAULT_DEPTH,
   TRANSITIVE_DEPENDENCIES_MAX_DEPTH,
@@ -121,6 +127,78 @@ const INCIDENT_LIST_MAX_LIMIT = 200
 // well-formed submission fits comfortably; this stops a malformed or hostile body
 // from being buffered whole.
 const SESSION_SUBMIT_MAX_BYTES = 8 * 1024 * 1024
+
+// Body caps for `POST /snapshot` (sync.md §3, #1963). Without its own limit the
+// route sat on Fastify's 1 MiB default, so a real repo's push (a 12,830-node,
+// 25,172-edge graph runs to roughly 20 MB of JSON) answered 413.
+//
+// Two numbers, because a push may arrive gzipped (`Content-Encoding: gzip`, what
+// `neat sync` sends now) or plain (what CLIs from before #1963 send):
+//
+// - SNAPSHOT_WIRE_LIMIT caps the bytes on the wire, compressed or not. It sits
+//   under Cloud Run's 32 MiB HTTP/1 request cap so a hosted tenant answers an
+//   oversized push with its own JSON 413 rather than the platform's page.
+// - SNAPSHOT_BODY_LIMIT caps the JSON the route parses, after decompression.
+//   Inflation is streamed and counted against it, so a zip bomb stops at 64 MiB
+//   rather than exhausting the daemon's memory. 64 MiB of JSON parses well
+//   inside a 2 GiB tenant and is about three times the largest push seen so far.
+export const SNAPSHOT_WIRE_LIMIT = 30 * 1024 * 1024
+export const SNAPSHOT_BODY_LIMIT = 64 * 1024 * 1024
+
+function snapshotBodyError(statusCode: number, code: string, message: string): Error {
+  return Object.assign(new Error(message), { statusCode, code })
+}
+
+// Route-level preParsing for `/snapshot`: enforce the wire cap and inflate a
+// gzip body before the JSON parser runs. A plain body passes through untouched,
+// so older CLIs push exactly as they always did. The bearer check (auth.ts) is a
+// preHandler, so like every write route this body is read before the caller is
+// checked; the two caps are what bound that.
+function snapshotPreParsing(
+  req: { headers: FastifyRequest['headers'] },
+  payload: Readable,
+  done: (err?: Error | null, stream?: Readable) => void,
+): void {
+  const tooLarge = () =>
+    snapshotBodyError(
+      413,
+      'NEAT_SNAPSHOT_TOO_LARGE',
+      `snapshot push exceeds ${SNAPSHOT_WIRE_LIMIT} bytes on the wire`,
+    )
+  const length = Number(req.headers['content-length'])
+  if (Number.isFinite(length) && length > SNAPSHOT_WIRE_LIMIT) {
+    done(tooLarge())
+    return
+  }
+  const encoding = (req.headers['content-encoding'] ?? '').toString().trim().toLowerCase()
+  if (encoding === '' || encoding === 'identity') {
+    done(null, payload)
+    return
+  }
+  if (encoding !== 'gzip' && encoding !== 'x-gzip') {
+    done(
+      snapshotBodyError(
+        415,
+        'NEAT_SNAPSHOT_UNSUPPORTED_ENCODING',
+        `snapshot push uses Content-Encoding "${encoding}"; send gzip or no encoding`,
+      ),
+    )
+    return
+  }
+  const gunzip = zlib.createGunzip() as Transform & { receivedEncodedLength?: number }
+  // Fastify compares what it reads against Content-Length; after inflation that
+  // count is the plaintext length, so report the wire bytes consumed instead
+  // (the same move otel.ts makes for OTLP). Counting them here also bounds a
+  // chunked body that carries no Content-Length.
+  gunzip.receivedEncodedLength = 0
+  payload.on('data', (chunk: Buffer) => {
+    gunzip.receivedEncodedLength = (gunzip.receivedEncodedLength ?? 0) + chunk.length
+    if (gunzip.receivedEncodedLength > SNAPSHOT_WIRE_LIMIT) gunzip.destroy(tooLarge())
+  })
+  payload.on('error', (err: Error) => gunzip.destroy(err))
+  payload.pipe(gunzip)
+  done(null, gunzip)
+}
 
 export interface BuildApiOptions {
   // Multi-project shape. Optional — when absent we synthesise a single-
@@ -1049,10 +1127,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // 500'd get_incident_history on a long-running daemon. Return the most-recent
     // page and mark how many older ones we held back.
     const events = await readErrorEvents(epath)
-    const filtered = events.filter(
-      (e) =>
-        e.affectedNode === nodeId || e.service === nodeId.replace(/^service:/, ''),
-    )
+    const filtered = events.filter((e) => incidentConcernsNode(e, nodeId))
     const total = filtered.length
     const limit = req.query.limit ? Number(req.query.limit) : INCIDENT_LIST_DEFAULT_LIMIT
     const safeLimit =
@@ -1222,14 +1297,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       }
     } else {
       // The node's most-recent incident (newest timestamp), matched the same way
-      // the incident-history handler matches: the affected node, or a service id.
+      // the incident-history handler matches (incidentConcernsNode, ADR-306).
       // A card composed for "now" skips a connector incident whose workload is
       // observed Ready again (#1488) — it is over, so it should not lead the card;
       // get_incident_history still carries it. An explicit errorId (the monitor's
       // push) above is exact and never filtered.
-      const svc = nodeId.replace(/^service:/, '')
       errorEvent = [...incidents]
-        .filter((e) => e.affectedNode === nodeId || e.service === svc)
+        .filter((e) => incidentConcernsNode(e, nodeId))
         .filter((e) => !isRecoveredK8sIncident(read.graph, e))
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
@@ -1451,11 +1525,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // INFERRED, STALE and FRONTIER edges are kept per the Rule 2 coexistence contract,
   // as is anything another source declares. Body
   // shape is the same JSON `persist.ts` writes to disk. Dual-mounted at
-  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes.
+  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes. The body may
+  // be gzipped and is capped by SNAPSHOT_WIRE_LIMIT / SNAPSHOT_BODY_LIMIT (#1963).
   scope.post<{
     Params: { project?: string }
     Body: { snapshot?: PersistedGraph }
-  }>('/snapshot', async (req, reply) => {
+  }>('/snapshot', {
+      bodyLimit: SNAPSHOT_BODY_LIMIT,
+      preParsing: (req, _reply, payload, done) => snapshotPreParsing(req, payload, done),
+    }, async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
     const body = req.body
@@ -1715,7 +1793,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .code(409)
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
-    const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    // Same ledger the per-project /health reads coverage beside (#883, #1973).
+    // Absent on a legacy mount with no ledger configured, which writes nothing.
+    const scanErrorsPath = errorsPathFor(proj)
+    const result = await extractFromDirectory(proj.graph, proj.scanPath, {
+      ...(scanErrorsPath ? { errorsPath: scanErrorsPath } : {}),
+    })
     if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
@@ -1873,6 +1956,18 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // the extend-skill contract: only instrumentation/otel-init files and
   // package.json. Dual-mounted via registerRoutes.
 
+  // The extend context for a project: its scan path plus the services the graph
+  // already knows, each at its own directory (ServiceNode.repoPath), so a monorepo
+  // with no root package.json is read service by service (#1972).
+  const extendContext = (proj: { name: string; scanPath: string; graph: NeatGraph }): ExtendContext => {
+    const services: Array<{ name: string; dir: string }> = []
+    proj.graph.forEachNode((_id, attrs) => {
+      const n = attrs as GraphNode
+      if (n.type === NodeType.ServiceNode && typeof n.repoPath === 'string') services.push({ name: n.name, dir: n.repoPath })
+    })
+    return { project: proj.name, scanPath: proj.scanPath, services }
+  }
+
   scope.get<{ Params: { project?: string } }>('/extend/list-uninstrumented', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1880,9 +1975,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const results = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const results = await listUninstrumented(extendContext({ ...proj, scanPath: proj.scanPath }))
       return { libraries: results }
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1911,9 +2007,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendContext({ ...proj, scanPath: proj.scanPath }))
       return state
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1942,8 +2039,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return { engaged: null }
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
-      const uninstrumented = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendCtx)
+      const uninstrumented = await listUninstrumented(extendCtx)
 
       // Not wired at all: NEAT never wrote an OTel init hook for this project.
       if (state.hookFiles.length === 0) {

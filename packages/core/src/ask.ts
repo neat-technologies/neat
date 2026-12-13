@@ -47,6 +47,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentConcernsNode,
 } from './traverse.js'
 
 export interface AskOptions {
@@ -341,8 +342,7 @@ async function resolveEntities(
 
 function incidentsForNode(nodeId: string, incidents: ErrorEvent[] | undefined): ErrorEvent[] {
   if (!incidents || incidents.length === 0) return []
-  const svc = nodeId.replace(/^service:/, '')
-  return incidents.filter((e) => e.affectedNode === nodeId || e.service === svc)
+  return incidents.filter((e) => incidentConcernsNode(e, nodeId))
 }
 
 function edgeSignalNote(e: GraphEdge): string {

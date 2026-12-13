@@ -38,7 +38,8 @@ The verb is **distinct from `neat <path>`**: its consent shape is "the project h
 - **Project registration** ([`project-registry.md`](./project-registry.md)). The project is already registered; re-registering would either no-op or surface as a confusing "already registered" warning. `neat sync` refuses to run against an unregistered path with exit code 1 and a message pointing the operator at `neat <path>` or `neat init`.
 - **Daemon spawn**. `neat sync` neither starts the daemon nor restarts it. The daemon is the operator's long-running surface; spawning it from a sync call would confuse the lifecycle.
 - **First-run summary block**. The orchestrator's one-screen summary (per ADR-073 §1) targets the cold-clone experience. `neat sync` emits a one-line delta summary instead, counts of services / edges added or removed, and exits.
-  On main, the line names the nodes and edges added and the snapshot path, then the instrumentation counts (packages/core/src/cli-verbs.ts:142).
+  On main, the line names the nodes and edges added and the snapshot path, then the instrumentation counts (`emitResult`, packages/core/src/cli-verbs.ts).
+  A `--to` push leads that line with `pushed:` only when the daemon accepted the snapshot. A push it refused, or could not be reached for, prints `not pushed:` with the local snapshot path instead, after the error that says why (#1963).
 
 ## 3. Behaviour branches on whether the daemon is running
 
@@ -51,6 +52,8 @@ On main, the daemon is resolved through `resolveClientTarget` (packages/core/src
 - Signals the daemon to reload via the existing project-reload path (the same path `neat watch` uses on snapshot rewrites).
   On main, see the `POST /snapshot` push under §1; a push the daemon rejects is a warning with exit `2` (packages/core/src/cli-verbs.ts:280).
 - Exit code `0` on clean reload.
+- The push is gzipped (`Content-Encoding: gzip`, #1963). A snapshot's JSON compresses about sixteenfold, so a large repo fits under the daemon's limit and Cloud Run's 32 MiB request cap. A daemon that predates compressed pushes answers the gzipped body with `415`, or `400` `FST_ERR_CTP_INVALID_CONTENT_LENGTH` / `FST_ERR_CTP_INVALID_JSON_BODY`; `pushSnapshotToRemote` then sends the same push again as plain JSON. Any other `400` is about the snapshot and is not retried.
+- The daemon's `POST /snapshot` takes at most 30 MiB on the wire (`SNAPSHOT_WIRE_LIMIT`, below Cloud Run's cap) and 64 MiB of JSON after inflation (`SNAPSHOT_BODY_LIMIT`), and inflation is streamed against that cap so a zip bomb stops there. A plain body is still accepted, so older CLIs push as before. A push answered `413` fails with a message naming the snapshot's size, both limits, and the ways forward: update the daemon, or bind the repository so the hosted daemon extracts it itself.
 - A push answered `503` is retried (ADR-302): a durable hosted tenant refuses a graph write it couldn't commit, and a fenced old instance refuses every one during a revision change. `pushSnapshotToRemote` makes up to five attempts. It waits the `Retry-After` it is given, or 1, 2, 4 and 8 seconds without one, with each wait capped at 15 seconds. Then it fails as any other HTTP error does.
 
 **Daemon down** (no response, or the response is non-200):

@@ -145,7 +145,7 @@ Two orchestrator-side refinements:
 1. **Auto-pause siblings on activation.** When the orchestrator activates a project (via `neat <path>` or `npx neat.is <path>`), every other `active` project in the registry transitions to `paused`. `broken` projects are not touched. Operators who want concurrent multi-project activation use the existing `neat resume <name>` verb explicitly.
 2. **Port-availability probe before daemon spawn.** The orchestrator probes `:8080`, `:4318`, and `:6328` for availability before spawning `neatd`. On collision, the orchestrator emits a clear message naming the held port plus the recovery commands (`neatd stop`, `lsof -i :<port>`), and exits non-zero. No silent process leak; no opaque exit-1.
 
-On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/orchestrator.ts:631`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
+On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/ports.ts`, re-exported by `orchestrator.ts` and `project-resolve.ts`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
 
 ### Consequences
 
@@ -7648,3 +7648,90 @@ n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two par
 - The blast radius of a HubSpot object type, a NEAT write to it included, reaches the n8n steps and workflows that read or write it, and through them anything that calls those workflows.
 - Step 4's replay can name the n8n workflows that read the changed object from the graph alone.
 - A HubSpot step in a project with more than one portal, or none, stays unjoined, and says why through its unresolved count.
+
+## ADR-306: A failing call carries the dependency it was reaching, and root cause takes that dependency as evidence
+
+### Status
+
+Accepted. Option C on #1969, ruled by Deniz on 2026-12-11: "c makes sense because a stopped service could be the fault of anything, even external to the service itself. neat should just enrich the story so the agent or the card provider can give all the evidence as to the culprit. test this a couple times, too. before u merge your pr. see if it works". Amends ADR-114 (the cross-service walk gains a final dependency hop) and ADR-223 (a node kind NEAT never watches emit telemetry is not classified `unreachable` from its silence). Numbered 306 because ADR-305 is held by open PR #1962.
+
+### Contracts
+
+`otel-ingest.md` (an incident gains `dependencyNode`; the message chain names a failed database call and, on a calling span, the peer that answered), `get-root-cause.md` (new section: the dependency a failure was reaching is the final hop), `rest-api.md` (`/incidents/:nodeId` membership), `incident-card.md` (the card's default incident uses the same membership). `ErrorEventSchema` gains an optional `dependencyNode` and `NodeContextSchema` an optional `unobservedKind`, plain optional growth under `schema.md`.
+
+### Context
+
+A two-service shop: service-a's `/data` calls service-b's `/query`, which queries Postgres. With Postgres stopped, pg's client span sets only an ERROR status, so every incident read "unknown error". Each incident is attributed to the caller (otel-ingest.md: a failing response is attributed to the source), so the three incidents landed on `file:service-b:index.js`, root cause from either service stopped at that file, `get_incident_history` on the database was empty, and service-a's client incident read "500 on GET /query", service-b's route, as if service-a served it. The graph already held the evidence: an OBSERVED `CONNECTS_TO` from `file:service-b:index.js` to `database:postgresql:localhost` with three errors in three calls. Nothing joined the incident to it.
+
+Moving `affectedNode` to the database would make NEAT say the database is broken, and a stopped dependency can be the fault of anything: the database, the network, the caller's configuration, something outside the system. The ruling keeps the caller as the place the failure was recorded and adds the dependency as evidence.
+
+### Decision
+
+1. An incident recorded from a calling span (CLIENT, PRODUCER or unkinded) carries `dependencyNode`, the id of the node that span's OBSERVED edge targets. It is resolved by the functions the edge is minted with: `databaseTarget` for a database span (one owner for the edge and the stamp), the datastore engine for an OpenTracing datastore span, the gRPC method id, the peer-host service lookup. A loopback or unplaceable host and a serving span leave it off. `affectedNode` is unchanged.
+2. A node's incident history, the card's default incident and `ask` list an incident when it was recorded at the node or when its `dependencyNode` is the node (`incidentConcernsNode`). A node's own error signal keeps reading only incidents recorded there (`incidentMatchesNode`), so a database never counts its callers' failures as errors it emitted.
+3. Root cause takes one more hop when the localizing incident carries a `dependencyNode` and the failing side holds an OBSERVED edge to it with errors. This applies at the end of the cross-service CALLS chain and in the in-process case. The dependency becomes `rootCauseNode` and the edge the last entry of `traversalPath`.
+4. The hop is worded as evidence: the failing calls, the edge's error count and last error, the file:line where it surfaced, and that NEAT has not observed the dependency itself. `fixRecommendation` asks whether the dependency is running and reachable, then points at the file:line.
+5. A database, infrastructure or config node is never classified `unreachable` for producing no telemetry of its own: that is how such a node always looks.
+6. A failed database call with no exception names its `db.system`, `db.name` and peer ("postgresql call failed (shop at localhost)"). A calling span's HTTP line names the peer that answered ("500 from service-b on GET /query"). A route node's incidents are its service's incidents served on that `http.route` and method.
+
+### Evidence
+
+`packages/core/test/incident-dependency-failure.test.ts` drives the shop through `parseOtlpRequest` and `handleSpan`. On main: messages "unknown error" and "500 on GET /query", root cause `file:service-b:index.js` for both services, nothing for the route, empty history on the database. On this change: the incidents stay on `file:service-b:index.js` and `file:service-a:index.js` and carry `database:postgresql:localhost` and `service:service-b`; root cause from either service ends at the database through the file with the evidence wording; the REST history on the database lists the three failing calls; the database's card leads with them; `ask` names the database. Three stop/start rounds stamp exactly the outage calls, and a healthy database records no incident and no root cause. A handler that throws with a clean database call names the file and stamps nothing.
+
+### Consequences
+
+- An agent reading a card for a stopped database sees which caller failed, where, how often, and that the database itself was not observed, and decides the culprit from evidence.
+- Incidents recorded before this change carry no `dependencyNode` and read as before.
+
+## ADR-307: Blast-radius confidence leaves out cleanliness
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12 on #1976 item 4, option A, as relayed by the orchestrator: "Blast radius drops the cleanliness factor, because errors on an edge are evidence that the dependent exists. Root cause and every other traversal keep the full formula." Amends the confidence cascade in `traversal.md` for `getBlastRadius` only.
+
+### Contracts
+
+`traversal.md` (Confidence cascading), `get-blast-radius.md` (the `confidence` field).
+
+### Context
+
+Per-edge confidence is provenance x volume x recency x cleanliness, and `cleanlinessWeight` floors an edge at 0.3 once half its calls fail. On the #1961 shop with Postgres stopped, every call on `file:service-b:index.js -> database:postgresql:localhost` failed, so `get_blast_radius` on the database reported its callers at about 0.3 and 0.09 over an all-OBSERVED chain (0.25 in the dogfood run). The question blast radius answers is whether a node depends on the origin. A failing call answers yes as firmly as a clean one.
+
+### Decision
+
+1. `getBlastRadius` computes each affected node's confidence with the cleanliness factor switched off: provenance x volume x recency per hop, multiplied along the path.
+2. It uses the shared `confidenceForEdge` / `confidenceFromMix` with an option, not a second formula.
+3. Root cause, relate, transitive dependencies, divergence and every other caller keep cleanliness.
+
+### Consequences
+
+- A failing dependency's blast radius reads at the confidence of the evidence that reaches it, so an agent sizing a fix around a down database sees its callers as certain dependents.
+- A root-cause chain over failing edges still reads lower than a clean one.
+
+## ADR-308: A root cause that has recovered still answers and says it recovered
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12, as relayed by the orchestrator: "say it recovered. Root cause still answers after a recovery, but says the cause has recovered, for example 'last failing 4 min ago; calls since are healthy'. Base that on the edge's existing lastObserved and error signal. Don't add a new tracker. The history stays visible." Amends ADR-306's dependency hop and ADR-114's cross-service result.
+
+### Contracts
+
+`get-root-cause.md` (the dependency-hop section).
+
+### Context
+
+On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started), root cause on service-a after Postgres came back still named the failure with no word that it had stopped, so an agent read a resolved outage as live.
+
+### Decision
+
+1. Root cause keeps answering from the recorded failures after a recovery.
+2. When the edge carrying the evidence (the dependency hop's edge, or the cross-service chain's last failing call) was observed after its last failure, the reason ends: "It has since recovered: the last failing call was N min ago, and the calls observed since are healthy."
+3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar, so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Deniz ruled this on 2026-12-12, as relayed by the orchestrator: "the incidents own the last-failure time." ADR-236 is unchanged: the exemplar still records only a failure that carries detail. Both times are on the span clock `lastObserved` uses. Nothing new is tracked.
+
+### Evidence
+
+`packages/core/test/otel-node-shop.test.ts` replays real `@neat.is/otel-node` spans captured from the shop, with Postgres down and then up, over three rounds. Each recovered phase, and each later healthy phase, names the database and ends with the recovery sentence; no failing phase does.
+
+### Consequences
+
+- An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.

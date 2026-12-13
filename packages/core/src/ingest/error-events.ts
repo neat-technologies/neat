@@ -28,12 +28,15 @@ import {
 } from './call-site.js'
 import { type BurstState, type IngestContext, type SpanIngest } from './context.js'
 import { resolveFusedServiceId } from './service.js'
+import { databaseTarget, transportTarget } from './database.js'
+import { datastoreTarget, grpcMethodTarget, loopbackServiceTarget, peerServiceTarget } from './peer.js'
 import {
   grpcStatusCodeFromAttrs,
   httpResponseStatus,
   incidentMessage,
   pickAddress,
   spanMintsObservedEdge,
+  WIRE_SPAN_KIND_INTERNAL,
 } from './span.js'
 import { stitchTrace } from './edges.js'
 
@@ -402,6 +405,7 @@ export function buildErrorEventForReceiver(
     ...(httpStatus !== undefined ? { httpStatusCode: httpStatus } : {}),
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode: locus.affectedNode,
+    ...incidentDependency(span, graph),
     ...incidentEnv(span),
   }
 }
@@ -434,6 +438,37 @@ function incidentEnv(span: ParsedSpan): { env?: string } {
   return span.env && span.env !== ENV_UNKNOWN ? { env: span.env } : {}
 }
 
+// The node a calling span's failure was reaching (ADR-306): the target its OBSERVED
+// edge lands on, named by the same read-only functions the edge mint calls
+// (databaseTarget, datastoreTarget, grpcMethodTarget, peerServiceTarget), so the
+// receiver's synchronous write can stamp it before the queue's graph effects run. A serving span, a loopback or unplaceable host, and a
+// call without a graph carry none: the field is evidence of what the caller was
+// calling, never a guess.
+export function incidentDependencyNode(span: ParsedSpan, graph?: NeatGraph): string | undefined {
+  if (!graph) return undefined
+  const env = span.env ?? ENV_UNKNOWN
+  const sourceId = resolveFusedServiceId(graph, span.service, env)
+  // A raw transport connect (instrumentation-net's tcp.connect) is an INTERNAL
+  // span, so it mints no edge; its peer host still names the database it was
+  // opening a connection to. A SERVER span is the receiving side: its peer is its
+  // caller, never a dependency.
+  if (!spanMintsObservedEdge(span.kind)) {
+    return span.kind === WIRE_SPAN_KIND_INTERNAL ? transportTarget(graph, span, sourceId) : undefined
+  }
+  if (span.dbSystem) return databaseTarget(graph, span, sourceId)?.id
+  return (
+    datastoreTarget(span)?.id ??
+    grpcMethodTarget(span)?.id ??
+    peerServiceTarget(graph, span, env, sourceId)?.id ??
+    loopbackServiceTarget(graph, span)
+  )
+}
+
+function incidentDependency(span: ParsedSpan, graph?: NeatGraph): { dependencyNode?: string } {
+  const dependencyNode = incidentDependencyNode(span, graph)
+  return dependencyNode ? { dependencyNode } : {}
+}
+
 // attribution (`code.*`) and the response code survive to the consumer.
 export async function recordFailingResponseIncident(
   ctx: IngestContext,
@@ -462,6 +497,7 @@ export async function recordFailingResponseIncident(
     errorMessage: message,
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode,
+    ...incidentDependency(span, ctx.graph),
     ...incidentEnv(span),
     httpStatusCode: statusCode,
     incidentCount: count,
@@ -501,6 +537,7 @@ export async function recordExceptionIncident(
       : {}),
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode: locus.affectedNode,
+    ...incidentDependency(span, ctx.graph),
     ...incidentEnv(span),
   }
   await appendErrorEvent(ctx, ev)
@@ -535,6 +572,7 @@ export async function recordGrpcFailureIncident(
     errorMessage: incidentMessage(span),
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode: incidentAffectedNode(span, ctx.graph, ctx.scanPath),
+    ...incidentDependency(span, ctx.graph),
     ...incidentEnv(span),
   }
   await appendErrorEvent(ctx, ev)

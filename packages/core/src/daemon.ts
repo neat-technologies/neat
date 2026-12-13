@@ -393,6 +393,17 @@ function teardownSlot(slot: ProjectSlot): void {
 // extractFromDirectory pass to finish.
 export type BootstrapPhase = 'bootstrapping' | 'active' | 'broken'
 
+/**
+ * neatd's start line. Projects bootstrap after the daemon is up, so at this point
+ * none has finished: count the registered ones and say they're starting, rather
+ * than the zero finished slots, which read as "no projects" right before each one
+ * logs itself active (#1975).
+ */
+export function daemonStartedLine(pid: number, bootstrap: Pick<BootstrapTracker, 'list'>): string {
+  const n = bootstrap.list().length
+  return `neatd: started, PID ${pid}, ${n} project${n === 1 ? '' : 's'} registered${n > 0 ? ', starting' : ''}`
+}
+
 export interface BootstrapTracker {
   status: (name: string) => BootstrapPhase | undefined
   list: () => Array<{ name: string; status: BootstrapPhase; elapsedMs: number }>
@@ -665,7 +676,14 @@ async function bootstrapProject(
     // re-sync *after* boot — so a pass with no source found nothing here and
     // retired the whole restored EXTRACTED layer (#1291). Naming one keeps the
     // sweep to files this pass owns, which on a tenant is none of them.
-    await extractFromDirectory(graph, entry.path, { source: entry.name })
+    // errorsPath is this slot's own ledger, so the pass writes the coverage
+    // sidecar under the name the per-project /health reads (#883). Without it a
+    // named project's /health carried no coverage and every MCP answer said the
+    // index was still building (#1973).
+    await extractFromDirectory(graph, entry.path, {
+      source: entry.name,
+      errorsPath: paths.errorsPath,
+    })
     // The daemon owns shutdown, so the persist loop must not exit the process
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time

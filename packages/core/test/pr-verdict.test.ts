@@ -11,6 +11,8 @@ import { buildApi } from '../src/api.js'
 import {
   changedPathsBetween,
   createPrVerdictRunner,
+  prVerdictTimeoutFromEnv,
+  DEFAULT_PR_VERDICT_TIMEOUT_MS,
   parsePrVerdictRequest,
   PrVerdictError,
   type PrVerdictRequest,
@@ -367,5 +369,33 @@ describe('POST /pr-verdict', () => {
     ).toBe(404)
     expect(calls).toBe(0)
     await a.close()
+  })
+})
+
+describe('prVerdictTimeoutFromEnv (#1995)', () => {
+  it('reads a positive whole number of milliseconds', () => {
+    expect(prVerdictTimeoutFromEnv({ NEAT_PR_VERDICT_TIMEOUT_MS: '840000' })).toBe(840_000)
+    expect(prVerdictTimeoutFromEnv({ NEAT_PR_VERDICT_TIMEOUT_MS: ' 600000 ' })).toBe(600_000)
+  })
+
+  it('falls back to the default for anything else', () => {
+    for (const v of [undefined, '', '0', '-5', '1.5', 'ten minutes', '6e5']) {
+      expect(prVerdictTimeoutFromEnv({ NEAT_PR_VERDICT_TIMEOUT_MS: v })).toBe(DEFAULT_PR_VERDICT_TIMEOUT_MS)
+    }
+  })
+
+  it('is the budget a runner uses when it is given none', async () => {
+    const before = process.env.NEAT_PR_VERDICT_TIMEOUT_MS
+    process.env.NEAT_PR_VERDICT_TIMEOUT_MS = '50'
+    try {
+      // A clone that never finishes: only the budget ends this verdict.
+      const run = createPrVerdictRunner({ cloneCommit: () => new Promise<void>(() => {}) })
+      const err = await run(request(), { liveGraph: await liveGraph() }).catch((e: PrVerdictError) => e)
+      expect((err as PrVerdictError).status).toBe(504)
+      expect((err as PrVerdictError).message).toContain('50ms')
+    } finally {
+      if (before === undefined) delete process.env.NEAT_PR_VERDICT_TIMEOUT_MS
+      else process.env.NEAT_PR_VERDICT_TIMEOUT_MS = before
+    }
   })
 })

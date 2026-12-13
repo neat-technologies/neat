@@ -10079,8 +10079,12 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
   // recovery commands and exits 3 (environmental).
   describe('#377 — orchestrator probes ports before spawning the daemon', () => {
     it('NEAT_PORTS covers 8080, 4318', () => {
-      const src = readFileSync(join(__dirname, '../../src/orchestrator.ts'), 'utf8')
+      // A leaf module since #1975, so the MCP server can read the pair through
+      // @neat.is/core/project-resolve; the orchestrator re-exports it.
+      const src = readFileSync(join(__dirname, '../../src/ports.ts'), 'utf8')
       expect(src).toMatch(/NEAT_PORTS\s*=\s*\[\s*8080\s*,\s*4318\s*\]/)
+      const orch = readFileSync(join(__dirname, '../../src/orchestrator.ts'), 'utf8')
+      expect(orch).toMatch(/export \{ NEAT_PORTS \} from '\.\/ports\.js'/)
     })
 
     it('ADR-096 — the orchestrator allocates ports (canonical first, stepping on collision) before spawning', () => {
@@ -11103,10 +11107,36 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     expect(after).toBe(first)
     // Also: a `neat-out` line without the trailing slash is recognised as
     // already-present, so users who chose either form don't get a duplicate.
+    // Each line is checked on its own (#1975): only the missing `neat.patch`
+    // is appended, and a file with both lines is left as it is.
     const bareDir = await fs2.mkdtemp(join(os2.tmpdir(), 'gi-bare-'))
     await fs2.writeFile(join(bareDir, '.gitignore'), 'neat-out\n', 'utf8')
     const bareResult = await ensureNeatOutIgnored(bareDir)
-    expect(bareResult.action).toBe('unchanged')
+    expect(bareResult.action).toBe('added')
+    const bareAfter = await fs2.readFile(join(bareDir, '.gitignore'), 'utf8')
+    expect(bareAfter).not.toMatch(/^neat-out\/$/m)
+    expect(bareAfter).toMatch(/^neat\.patch$/m)
+    const bothDir = await fs2.mkdtemp(join(os2.tmpdir(), 'gi-both-'))
+    await fs2.writeFile(join(bothDir, '.gitignore'), 'neat-out\n/neat.patch\n', 'utf8')
+    expect((await ensureNeatOutIgnored(bothDir)).action).toBe('unchanged')
+  })
+
+  it('ADR-073 §6: `neat.patch` is ignored next to `neat-out/`, so init never leaves it untracked (#1975)', async () => {
+    const fs2 = await import('node:fs/promises')
+    const os2 = await import('node:os')
+    const created = await fs2.mkdtemp(join(os2.tmpdir(), 'gi-patch-new-'))
+    const { ensureNeatOutIgnored } = await import('../../src/gitignore.js')
+    await ensureNeatOutIgnored(created)
+    const contents = await fs2.readFile(join(created, '.gitignore'), 'utf8')
+    expect(contents).toMatch(/^neat-out\/$/m)
+    expect(contents).toMatch(/^neat\.patch$/m)
+    // An existing file that already ignores neat-out/ gains only neat.patch.
+    const existing = await fs2.mkdtemp(join(os2.tmpdir(), 'gi-patch-old-'))
+    await fs2.writeFile(join(existing, '.gitignore'), 'node_modules\nneat-out/\n', 'utf8')
+    expect((await ensureNeatOutIgnored(existing)).action).toBe('added')
+    const after = await fs2.readFile(join(existing, '.gitignore'), 'utf8')
+    expect(after.match(/^neat-out\/$/gm)?.length).toBe(1)
+    expect(after).toMatch(/^neat\.patch$/m)
   })
 
   it('ADR-073 §6 — `neat init --dry-run` lists the planned `.gitignore` write in the summary', () => {

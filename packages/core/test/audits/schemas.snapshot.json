@@ -4265,6 +4265,9 @@
           }
         }
       },
+      "dependencyNode": {
+        "_optional": "_string"
+      },
       "env": {
         "_optional": "_string"
       },
@@ -6759,7 +6762,10 @@
                       ]
                     }
                   },
-                  "stale": "_boolean"
+                  "stale": "_boolean",
+                  "unobservedKind": {
+                    "_optional": "_boolean"
+                  }
                 }
               },
               "node": "_string",

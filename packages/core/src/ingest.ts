@@ -51,6 +51,7 @@ import { recordSpanErrors } from './ingest/error-events.js'
 import { recordSpanFlagEvaluations } from './ingest/flag-evaluations.js'
 import {
   httpFailureMessageFromAttrs,
+  peerAddressFromAttrs,
   spanMintsMessagingEdge,
   spanMintsObservedEdge,
   spanRecordsError,
@@ -182,6 +183,22 @@ function warnUnidentifiedSpan(project: string): void {
 // fresh warned-set.
 export function resetUnidentifiedSpanWarnings(): void {
   unidentifiedWarnedProjects.clear()
+}
+
+// One line per service per session, the first time its spans arrive, so the
+// daemon log says tracing attached (#1975): before it, querying was the only
+// check. The same once-per-key shape as the warning above, on the same path.
+const firstSpansLogged = new Set<string>()
+function logFirstSpans(project: string, service: string): void {
+  const key = `${project}\u0000${service}`
+  if (firstSpansLogged.has(key)) return
+  firstSpansLogged.add(key)
+  console.log(`neatd: first spans from ${service} (project ${project})`)
+}
+
+// Test seam, like resetUnidentifiedSpanWarnings.
+export function resetFirstSpansLog(): void {
+  firstSpansLogged.clear()
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -332,6 +349,7 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
   // fields when it later finds the same id (ADR-033). The node is env-tagged
   // when the span carries an env signal.
   const sourceId = ensureServiceNode(ctx.graph, span.service, env)
+  logFirstSpans(ctx.project ?? DEFAULT_PROJECT, span.service)
   // Fires on the span's own ERROR status AND on the attribute forms most gRPC/HTTP
   // SDKs actually use — a non-OK gRPC status or an HTTP 5xx left on an UNSET span
   // (spanRecordsError, issue #1065). This is the sole feed for the edge's
@@ -828,7 +846,10 @@ function isSynthesizedHttpIncident(ev: ErrorEvent): boolean {
   if (ev.errorType) return false
   if (!ev.attributes) return false
   const synth = httpFailureMessageFromAttrs(ev.attributes)
-  return synth !== undefined && synth === ev.errorMessage
+  if (synth !== undefined && synth === ev.errorMessage) return true
+  // A calling span's line names its peer (#1976); re-derive that form too.
+  const peer = peerAddressFromAttrs(ev.attributes)
+  return peer !== undefined && httpFailureMessageFromAttrs(ev.attributes, peer) === ev.errorMessage
 }
 
 // Make the incident surface idempotent per failure. Two passes:
