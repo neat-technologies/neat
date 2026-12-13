@@ -48,7 +48,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 ## 5. Not in this contract
 
 - How the line is drawn, its words and its placement: D1's shell (the infra seat) and K4's renderers.
-- What the PR comment's tier is when `staticOnly` is true: K4 (neat-infra#527, "never all clear without production evidence").
+- What the PR comment's tier is when `staticOnly` is true, or when the line is absent: [`action-hosted-seam.md`](./action-hosted-seam.md), "The comment's tier" (K4, neat-infra#527: never all clear without production evidence).
 - Coverage of a Recon run (`recon-coverage.md`), which reads the same production set.
 
 ## Evidence

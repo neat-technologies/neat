@@ -64,3 +64,34 @@ export async function fetchObservedBreaks(nodes) {
   }
   return breaks
 }
+
+// The project's evidence line (evidence-line.md §4, GET /graph/evidence): how many
+// production edges the host holds, and `staticOnly` when it holds none. The
+// renderer prints it; nothing here counts edges. Returns `{ evidence }` when the
+// host answers a well-formed line, `{ evidenceAbsent }` when it refuses because no
+// environment resolves (409), and `{}` on anything else. An empty answer is
+// "unknown", which the renderer never turns into an all clear or into static-only.
+export async function fetchEvidence() {
+  const url = apiUrl()
+  if (!url) return {}
+  try {
+    const res = await fetch(url.replace(/\/+$/, '') + '/graph/evidence', { headers: apiHeaders() })
+    if (res.status === 409) return { evidenceAbsent: 'environment-required' }
+    if (!res.ok) return {}
+    const evidence = readEvidenceLine(await res.json())
+    return evidence ? { evidence } : {}
+  } catch {
+    return {}
+  }
+}
+
+// `{ env?, productionEdges, staticOnly }` when the two agree (`staticOnly` exactly
+// when there are no production edges), else null.
+export function readEvidenceLine(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const { env, productionEdges, staticOnly } = raw
+  if (!Number.isInteger(productionEdges) || productionEdges < 0) return null
+  if (typeof staticOnly !== 'boolean' || staticOnly !== (productionEdges === 0)) return null
+  if (env !== undefined && typeof env !== 'string') return null
+  return { ...(env !== undefined ? { env } : {}), productionEdges, staticOnly }
+}

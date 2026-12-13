@@ -141,6 +141,59 @@ describe('createPrVerdictRunner', () => {
     expect(v.body).not.toContain('🔴')
   })
 
+  // neat-infra#527: the comment is green only when the evidence line counted production traffic in scope.
+  it('says static-only, never all clear, when no production traffic is in the PR’s scope', async () => {
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) =>
+        write(dest, sha === BASE ? BASE_TREE : { ...BASE_TREE, 'README.md': '# shop' }),
+    })
+    // The same project with no runtime layer at all.
+    const quiet = makeGraph()
+    const dir = await tmp('neat-pr-quiet-')
+    await write(dir, BASE_TREE)
+    await extractFromDirectory(quiet, dir)
+    const v = await run(request(), { liveGraph: quiet })
+    expect(v.gate?.evidence).toMatchObject({ productionEdges: 0, staticOnly: true })
+    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain('No production traffic reaches what this PR touches')
+    expect(v.body).not.toMatch(/all clear|✅/i)
+  })
+
+  it('prints the count the gate carries when production traffic is in scope, and names another environment', async () => {
+    const live = await liveGraph()
+    const shop = live.findNode((_id, a) => a.type === NodeType.ServiceNode && a.name === 'shop-api')!
+    const observed = (id: string, env?: string) =>
+      live.addEdgeWithKey(id, 'service:web', shop, {
+        id,
+        source: 'service:web',
+        target: shop,
+        type: EdgeType.CALLS,
+        provenance: Provenance.OBSERVED,
+        callCount: 40,
+        lastObserved: new Date().toISOString(),
+        ...(env ? { env } : {}),
+      })
+    observed('CALLS:observed:web->shop:staging', 'staging')
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) =>
+        write(dest, sha === BASE ? BASE_TREE : { ...BASE_TREE, 'src/index.js': BASE_TREE['src/index.js'] + '\n// tidy' }),
+    })
+    const v = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'staging' })
+    const n = v.gate!.evidence!.productionEdges
+    expect(n).toBeGreaterThan(0)
+    expect(v.body).toContain('NEAT — all clear')
+    expect(v.body).toContain(`Checked against ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in production.`)
+
+    // The same traffic on a project whose production environment isn't among them: no environment
+    // resolves, the gate says why its line is absent, and the comment says that instead of all clear.
+    const other = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: live, productionEnv: 'live' })
+    expect(other.gate?.evidence).toBeUndefined()
+    expect(other.gate?.evidenceAbsent).toBe('environment-required')
+    expect(other.body).toContain('NEAT — production evidence unknown')
+    expect(other.body).toContain('several environments and none is named production')
+    expect(other.body).not.toMatch(/all clear|✅|Static-only check\./i)
+  })
+
   it('falls back to comparing the two trees when no changed-files list is sent', async () => {
     const run = createPrVerdictRunner({ cloneCommit: fixtureClone() })
     const v = await run(request(), { liveGraph: await liveGraph() })
