@@ -165,7 +165,7 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
   - the timing;
   - for side-effect matches, the recipient hashes.
 
-  A fault with no method or path narrowing (section 9) still leaves a row naming the method and path it answered, so a later step that must match a served fault by host, method and path has them (Recon D9, neat#2038). The log stays inside the stub container and is read back before the container is removed. It is internal evidence for sections 9 and 2 and never goes into a verdict itself. Concrete paths stay in the run: a verdict names only the template when there is one, and the method and host otherwise (section 2).
+  A fault with no method or path narrowing (section 9) still leaves a row naming the method and path it answered, so a later step that must match a served fault by host, method and path has them (Recon D9, neat#2038). The log stays inside the stub container and is read back before the container is removed. It is internal evidence for sections 9 and 2 and never goes into a verdict itself. Concrete paths stay in the run, because one can carry a reset token or an email address. A verdict names only the template when there is one, and the method and host otherwise (section 2). A concrete path also never reaches the run's stored artifacts (neat-infra#501) or a log line.
 - **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
 
 ## 9. Cases
