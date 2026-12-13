@@ -11,7 +11,7 @@ enforcement: [review]
 
 # Sandbox QA contract
 
-`neat gate --sandbox` runs four checks against a change in Docker, plus `n8n-workflows` when the change holds n8n workflows (ADR-294), and files each as a condition on the gate verdict (ADR-286). They are condition providers ([`no-regression-gate.md`](./no-regression-gate.md) section 5), all required, all in the `sandbox` evidence section. The code is `packages/core/src/sandbox/`, in the tooling layer. The two repo files' schemas are in `@neat.is/types` (`sandbox.ts`).
+`neat gate --sandbox` runs four checks against a change in Docker, plus `n8n-workflows` when the change holds n8n workflows (ADR-294), and files each as a condition on the gate verdict (ADR-286). They are condition providers ([`no-regression-gate.md`](./no-regression-gate.md) section 5), all required unless the repo's `.neat/recon.yml` sets one other than `tests` to `warn` ([`recon-suite.md`](./recon-suite.md) section 3), all in the `sandbox` evidence section. The code is `packages/core/src/sandbox/`, in the tooling layer. The two repo files' schemas are in `@neat.is/types` (`sandbox.ts`).
 
 ## 1. The container rules
 
@@ -64,6 +64,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - A recorded request's `status` is for the reader. The replay never compares against it.
 - **A change cannot weaken its own QA.** Steps and recorded requests are read from the base checkout and the head checkout, base's first, and an entry head kept unchanged runs once. A base entry that head removed or loosened still runs. `routes.methods` is read from the base checkout only. On the change that first adds a file, base has none and head's entries are what run.
 - **Steps from the caller** (`--steps <file>`, a JSON array of steps) are added after the checkouts' own and never replace them.
+- **`.neat/recon.yml`** sets Recon's suite policy and refers to these steps by name (`step:<name>`). It never repeats them. Its own base-and-head rule extends this section's ([`recon-suite.md`](./recon-suite.md) section 5).
 
 ## 5. The four checks
 
