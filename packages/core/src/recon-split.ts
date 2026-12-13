@@ -7,6 +7,8 @@
 import {
   NodeType,
   Provenance,
+  parseFileId,
+  parseSymbolId,
   type ErrorEvent,
   type GateFinding,
   type GateUnknownReason,
@@ -61,10 +63,15 @@ export function failingCallOf(event: Pick<ErrorEvent, 'attributes'>): NonNullabl
 
 const sameHost = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-// A card's locus file and a node's file are the same file when one is the other, or ends with it
-// as a path (the card can hold the path a span carried; a node holds its service-relative one).
-const sameFile = (cardFile: string, nodeFile: string): boolean =>
-  cardFile === nodeFile || cardFile.endsWith(`/${nodeFile}`)
+// The card's locus names the node's file. A node's file is service-relative, and a card's can be
+// repo-relative or absolute, so a path that only ends with the node's file counts only when the
+// card names the node's own service: otherwise `service-a/index.js` would match
+// `file:service-b:index.js`. Without a service on the card, only an exact path counts.
+function sameFile(cardLocus: NonNullable<IncidentCard['locus']>, nodeId: string, nodeFile: string): boolean {
+  if (cardLocus.file === nodeFile) return true
+  const nodeService = (parseFileId(nodeId) ?? parseSymbolId(nodeId))?.service
+  return cardLocus.service !== undefined && cardLocus.service === nodeService && cardLocus.file.endsWith(`/${nodeFile}`)
+}
 
 function typeOf(graph: NeatGraph, id: string | undefined): string | undefined {
   return id && graph.hasNode(id) ? (graph.getNodeAttributes(id) as GraphNode).type : undefined
@@ -82,7 +89,7 @@ function fix(card: IncidentCard, graph: NeatGraph): FailureRoute {
   const base = at ? nodeLocus(at) : null
   // The card's line belongs to the card's file: attach it only when that is the finding's file.
   const line = card.locus?.lineStart
-  const locus = base && line !== undefined && card.locus && sameFile(card.locus.file, base.file) ? { ...base, line } : base
+  const locus = at && base && line !== undefined && card.locus && sameFile(card.locus, at, base.file) ? { ...base, line } : base
   return { kind: 'fix', finding: observedBreakFinding({ id: at ?? card.affectedNode }, locus) }
 }
 
@@ -110,9 +117,13 @@ export function classifyFailure(card: IncidentCard, graph: NeatGraph, run?: Reco
       reqPath !== undefined &&
       run.servedFaults.some(
         (f) =>
+          // A served-fault row records the request it answered. One missing its method or path
+          // template is incomplete, and excuses nothing.
+          f.method !== undefined &&
+          f.pathTemplate !== undefined &&
           sameHost(f.host, host) &&
-          (f.method === undefined || f.method.toUpperCase() === method) &&
-          (f.pathTemplate === undefined || templateMatchesPath(f.pathTemplate, reqPath)),
+          f.method.toUpperCase() === method &&
+          templateMatchesPath(f.pathTemplate, reqPath),
       )
     if (injected) return fix(card, graph)
     // 0b. A booted service that isn't up: the repo's, under that service's own reason.

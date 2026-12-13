@@ -201,6 +201,14 @@ describe('classifyFailure, step by step', () => {
     expect(classifyFailure(c, g, otherMethod)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
   })
 
+  it('0a: a served-fault row missing its method or template is incomplete and excuses nothing', () => {
+    const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
+    const noRowMethod = vendorRun({ servedFaults: [{ host: 'api.vendor.test', pathTemplate: '/v1/send', fault: '401' }] })
+    expect(classifyFailure(c, g, noRowMethod)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+    const noRowPath = vendorRun({ servedFaults: [{ host: 'api.vendor.test', method: 'POST', fault: '401' }] })
+    expect(classifyFailure(c, g, noRowPath)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+  })
+
   it('0a: a call whose method or path is unknown is never matched to an injected fault', () => {
     const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
     const noPath = vendorRun({ call: { host: 'api.vendor.test', method: 'POST' }, servedFaults: [served401] })
@@ -221,9 +229,36 @@ describe('classifyFailure, step by step', () => {
     const other = classifyFailure(card({ locus: { file: 'src/other.ts', lineStart: 30, provenance: 'OBSERVED' }, rootCause: cause(FILE) }), g)
     expect(other).toMatchObject({ kind: 'fix', finding: { locus: { file: 'src/pay.ts' } } })
     expect((other as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
-    // An absolute path that ends with the node's file is the same file.
-    const abs = classifyFailure(card({ locus: { file: '/srv/shop/src/pay.ts', lineStart: 7, provenance: 'OBSERVED' } }), g)
+    // An absolute path that ends with the node's file is the same file only when the card names
+    // the node's service; without a service only an exact path counts.
+    const abs = classifyFailure(card({ locus: { file: '/srv/shop/src/pay.ts', lineStart: 7, service: 'shop', provenance: 'OBSERVED' } }), g)
     expect(abs).toMatchObject({ kind: 'fix', finding: { locus: { file: 'src/pay.ts', line: 7 } } })
+    const absNoService = classifyFailure(card({ locus: { file: '/srv/shop/src/pay.ts', lineStart: 7, provenance: 'OBSERVED' } }), g)
+    expect((absNoService as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
+    // A suffix must end on a path boundary: src/notindex.ts is not src/index.ts.
+    const g2 = graphWith()
+    g2.addNode('file:shop:index.ts', { id: 'file:shop:index.ts', type: NodeType.FileNode, path: 'index.ts' } as never)
+    const boundary = classifyFailure(card({ affectedNode: 'file:shop:index.ts', locus: { file: 'src/notindex.ts', lineStart: 3, service: 'shop', provenance: 'OBSERVED' } }), g2)
+    expect(boundary).toMatchObject({ kind: 'fix', finding: { affectedNode: 'file:shop:index.ts' } })
+    expect((boundary as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
+  })
+
+  it("the shop's layout: service-a's line never lands on service-b's index.js", () => {
+    // Both services have an index.js. A card whose locus is service-a's file, with its root cause
+    // in service-b's file, must not carry service-a's line onto service-b's file.
+    const g3 = newGraph()
+    for (const svc of ['service-a', 'service-b']) {
+      g3.addNode(`service:${svc}`, { id: `service:${svc}`, type: NodeType.ServiceNode, name: svc, language: 'javascript' } as never)
+      g3.addNode(`file:${svc}:index.js`, { id: `file:${svc}:index.js`, type: NodeType.FileNode, path: 'index.js', service: svc } as never)
+    }
+    const c = card({
+      affectedNode: 'service:service-a',
+      locus: { file: 'service-a/index.js', lineStart: 9, service: 'service-a', provenance: 'OBSERVED' },
+      rootCause: cause('file:service-b:index.js'),
+    })
+    const route = classifyFailure(c, g3)
+    expect(route).toMatchObject({ kind: 'fix', finding: { affectedNode: 'file:service-b:index.js', locus: { file: 'index.js' } } })
+    expect((route as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
   })
 
   it('0c: an unresolved host the run neither stubs nor boots is stub-missed-host; outside a run it is dns', () => {
