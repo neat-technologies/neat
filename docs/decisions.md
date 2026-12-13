@@ -7747,6 +7747,7 @@ Accepted. Ruled by Deniz on 2026-12-13, every recommended option on the D7 scope
 - `provenance.md`: the FRONTIER section, proposals from Sniper and Recon.
 - `lifecycle.md`: the proposal exits table.
 - `candidate-assessment.md` §5: persisted staging.
+- `incident-card.md` §5, `get-blast-radius.md`, `divergence-query.md`, `no-regression-gate.md` §3 and `sandbox-qa.md` §2: the `staged` list, and the verdict's `stagedCount`.
 
 ### Context
 
@@ -7766,9 +7767,11 @@ Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic
    - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
 
    A passing Recon run alone graduates nothing.
-5. **Refusal.** A Recon run on the candidate that doesn't pass, or a policy `block`, drops the candidate's staged edges.
+5. **Refusal.** A Recon run on the candidate that fails, an `unknown` with a repo-side reason, or a policy `block`, drops the candidate's staged edges. An `unknown` with a NEAT-side reason (`allowance`, `sandbox-unavailable`, `superseded` and the rest) refuses nothing: NEAT's outage says nothing about the change, so the proposal stays staged until a later run decides it or it expires.
 6. **Cull.** The PR closing unmerged, or the expiry passing, drops the edge in the existing sweep.
-7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain a `staged` list next to the settled answer, and the gate verdict reports its candidate's staged count. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain an optional `staged` list next to the settled answer. The gate verdict reports only its candidate's `stagedCount`, never a run id or PR reference, because a verdict may be public. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+8. **Schema growth.** `proposal` on `GraphEdge`, `staged` on the three reads and `stagedCount` on the verdict are optional growth under ADR-031. `SCHEMA_VERSION` doesn't move and nothing is migrated, as with `lastError` (ADR-236).
+9. **Both graduations are ungated.** They follow settled facts: the merge's extraction, and production traffic. lifecycle.md's "does not graduate until the policy gate passes" governs FRONTIER without a proposal.
 
 ### Evidence
 

@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
   - "packages/types/src/sandbox.ts"
-adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297]
+adr: [ADR-286, ADR-282, ADR-277, ADR-294, ADR-297, ADR-309]
 enforcement: [review]
 ---
 
@@ -30,6 +30,8 @@ These hold for every container the sandbox starts. A change to any of them is a 
 ## 2. What may appear in a verdict
 
 A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value.
+
+A verdict may carry the number of edges a change's proposal has staged (`stagedCount`, ADR-309). It never carries a staged edge, a Sniper or Recon run id, or a PR reference.
 
 ## 3. The image and the start command
 

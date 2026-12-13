@@ -110,7 +110,9 @@ On top of the authority table above, the kernel routes a mutation by its incomin
 | Refused | `ingest/frontier.ts` | the candidate's Recon run doesn't pass, or the policy gate blocks |
 | Culled | `ingest/frontier.ts`, in the existing sweep | the PR closes unmerged, or `expiresAt` passes |
 
-Staging is only through `stageFrontierEdge`, and the staging writers are Sniper and Recon, through `ingest/`. The PR or Recon verdict before merge is the gate for a proposal. Graduation on merge follows from a settled fact (the merged commit's extraction) and is not itself blocked (ADR-226).
+Staging is only through `stageFrontierEdge`, and the staging writers are Sniper and Recon, through `ingest/`. The PR or Recon verdict before merge is the gate for a proposal.
+
+**Both of a proposal's graduations are ungated.** The EXTRACTED exit follows the merged commit's extraction, and the OBSERVED exit follows production traffic from deployed code. Both are settled facts, and a settled fact is not blockable (ADR-226). The paragraph above, "does not graduate until the policy gate evaluates the proposed state", governs FRONTIER edges that carry no `proposal`. A refusal is decided before merge (the Recon verdict, or a policy `block`), never at graduation. An `unknown` on NEAT's side refuses nothing ([`provenance.md`](./provenance.md)).
 
 This adds a gate *before* the `FRONTIER → OBSERVED` transition already in the edge table; it does not change any settled transition. Mutation authority stays locked to `ingest.ts` and `extract/*`: the proposal channel writes FRONTIER through `ingest.ts` (`upsertFrontierEdge`), and the gate is a read-only evaluation over the proposed graph before promotion.
 
