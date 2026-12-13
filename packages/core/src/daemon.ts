@@ -50,6 +50,7 @@ import { attachGraphToEventBus } from './events.js'
 import { handleSpan, makeErrorSpanWriter, startStalenessLoop } from './ingest.js'
 import { incidentRetry } from './incident-retry.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
+import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import type { ConnectorRegistration } from './connectors/index.js'
 import { maybeStartRepoSync, type RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
@@ -590,7 +591,10 @@ async function bootstrapProject(
   connectors: ConnectorRegistration[] = [],
   neatHome?: string,
 ): Promise<ProjectSlot> {
-  const paths = pathsForProject(entry.name, path.join(entry.path, 'neat-out'))
+  const paths = {
+    ...pathsForProject(entry.name, path.join(entry.path, 'neat-out')),
+    sessionSaltPath: sessionSaltPath(neatHome ?? neatHomeFromEnv(), entry.name),
+  }
 
   // Path missing on disk → mark broken and surface the reason. Daemon
   // continues with the rest of the registry.
@@ -700,7 +704,11 @@ async function bootstrapProject(
       // Graduate FRONTIER surfaces whose OBSERVED twin has arrived + stage surfaces
       // for current hangs (ADR-226), each post-ingest tick — the periodic point
       // where OBSERVED state has settled and the errors ledger is current.
-      onReconcile: (g) => reconcileFrontierSurfaces(g, paths.errorsPath),
+      onReconcile: async (g) => {
+        await reconcileFrontierSurfaces(g, paths.errorsPath)
+        // The sequence ledger's trim runs here, off the ingest path (recon-flows.md section 2).
+        if (paths.sessionsPath) await trimSessionLedger(paths.sessionsPath).catch((err: unknown) => console.warn(`neatd: session ledger trim: ${(err as Error).message}`))
+      },
     })
     // Two planes, each in its own module (#1373), started in the order the loops
     // had: the per-project plane (connectors + hosted connectors), which resolves
@@ -1416,6 +1424,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
               ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
+              ...(slot.paths.sessionSaltPath ? { sessionSaltPath: slot.paths.sessionSaltPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               // Receiver already wrote the error event synchronously below.
@@ -1450,6 +1459,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
               ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
+              ...(slot.paths.sessionSaltPath ? { sessionSaltPath: slot.paths.sessionSaltPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               writeErrorEventInline: false,

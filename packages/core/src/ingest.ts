@@ -463,7 +463,8 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
 
   const servedRoute = ingestServerRoute(s)
   // A served request with an OTel session.id adds a row to the sequence ledger (recon-flows.md).
-  await recordSessionStep(ctx, span, servedRoute, ts, env)
+  // Queued, not awaited: ingest never waits on the ledger, and the write never throws.
+  void recordSessionStep(ctx, span, servedRoute, ts, env)
   await recordSpanErrors(s)
 
   // Post-ingest policy trigger (ADR-043). The hook is awaited so failures

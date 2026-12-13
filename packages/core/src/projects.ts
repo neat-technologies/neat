@@ -29,6 +29,9 @@ export interface ProjectPaths {
   gateRunsPath?: string
   // The sequence ledger (recon-flows.md section 2). Optional so a hand-built ProjectPaths reads as none.
   sessionsPath?: string
+  // Its salt, in NEAT home rather than beside the ledger (recon-flows.md section 1). Set by the
+  // caller that knows NEAT home, never by pathsForProject.
+  sessionSaltPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users

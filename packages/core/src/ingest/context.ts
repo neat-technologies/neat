@@ -10,6 +10,9 @@ export interface IngestContext {
   // The project's sequence ledger (recon-flows.md section 2): one row per served request
   // carrying an OTel session.id. Absent (ad-hoc callers, most tests): nothing recorded.
   sessionsPath?: string
+  // The project's session salt, in NEAT home (sessionSaltPath). Without it nothing is recorded:
+  // the salt never falls back to a place beside the ledger.
+  sessionSaltPath?: string
   // Absolute scan root the daemon is watching for this project. When set, a
   // runtime `code.filepath` is made service-root-relative against it before the
   // FileNode is keyed (file-awareness.md §4) — the service's absolute root is

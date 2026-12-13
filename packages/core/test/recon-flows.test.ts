@@ -8,7 +8,17 @@ import { extractFromDirectory } from '../src/extract.js'
 import { handleSpan, type IngestContext } from '../src/ingest.js'
 import { parseOtlpRequest, type OtlpTracesRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
-import { MAX_NEW_SESSIONS_PER_MINUTE, droppedSessions, recordSessionStep, resetSessionLedgerState } from '../src/ingest/session-sequence.js'
+import {
+  MAX_NEW_SESSIONS_PER_MINUTE,
+  MAX_SESSIONS_PER_ENV,
+  flushSessionLedger,
+  readSessionLedger,
+  recordSessionStep,
+  refusedSessions,
+  resetSessionLedgerState,
+  sessionSaltPath,
+  trimSessionLedger,
+} from '../src/ingest/session-sequence.js'
 import { flowId, mineFlows, readSessionSteps } from '../src/recon-flows.js'
 
 // The sequence ledger and the miner (recon-flows.md sections 1 to 3, neat#1984). The ledger
@@ -33,10 +43,11 @@ describe('the sequence ledger on real spans', () => {
   it('records method, route, status class, time and env per served request, under a salted hash', async () => {
     const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
     await extractFromDirectory(graph, shop)
-    const ledger = path.join(dir, 'sessions.ndjson')
+    const ledger = path.join(dir, 'neat-out', 'sessions.ndjson')
+    const saltFile = sessionSaltPath(path.join(dir, 'home'), 'shop')
     // The capture's clock (the spans are from 2026-12-12), so the 7-day cap never ages them out.
     const captured = 1_797_040_917_986 + 60 * 60 * 1000
-    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 'e.ndjson'), sessionsPath: ledger, scanPath: shop, now: () => captured }
+    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 'e.ndjson'), sessionsPath: ledger, sessionSaltPath: saltFile, scanPath: shop, now: () => captured }
     const traces = new Map<string, number>()
     const lines = (await fs.readFile(path.join(FIXTURE, 'healthy.otlp.ndjson'), 'utf8')).trim().split('\n').sort()
     for (const line of lines) {
@@ -46,6 +57,7 @@ describe('the sequence ledger on real spans', () => {
         await handleSpan(ctx, span.kind === 2 ? { ...span, attributes: { ...span.attributes, 'session.id': session, 'enduser.id': 'alice' } } : span)
       }
     }
+    await flushSessionLedger(ledger)
     const text = await fs.readFile(ledger, 'utf8')
     const rows = text.trim().split('\n').map((l) => JSON.parse(l) as SessionStep)
     expect(rows.length).toBeGreaterThan(0)
@@ -57,54 +69,107 @@ describe('the sequence ledger on real spans', () => {
     }
     expect(text).not.toMatch(/user-session|alice|\/data\?|localhost/)
     expect(new Set(rows.map((r) => r.session)).size).toBe(3)
-    const salt = await fs.stat(`${ledger}.salt`)
-    expect(salt.mode & 0o777).toBe(0o600)
+    // The salt is in NEAT home, owner-only, and nothing sits beside the ledger.
+    expect(saltFile.startsWith(path.join(dir, 'home', 'salts'))).toBe(true)
+    expect((await fs.stat(saltFile)).mode & 0o777).toBe(0o600)
+    expect(await fs.readdir(path.dirname(ledger))).toEqual(['sessions.ndjson'])
 
     // Mined from the real ledger: every session walked /data then /query.
     const flows = mineFlows(await readSessionSteps(ledger, rows[0]!.env, captured))
     expect(flows[0]).toMatchObject({ steps: [{ method: 'GET', route: 'route:service-a:GET /data' }, { method: 'GET', route: 'route:service-b:GET /query' }], sessions: 3 })
   })
 
-  it('adds nothing without a session.id, a route, or a ledger', async () => {
+  it('adds nothing without a session.id, a route, a ledger, or a salt path', async () => {
     const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
     const span = { kind: 2, attributes: { 'session.id': 's' }, httpMethod: 'GET' } as never
-    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 'x.ndjson'), sessionsPath: path.join(dir, 'none.ndjson') }
-    expect(await recordSessionStep(ctx, { kind: 2, attributes: {}, httpMethod: 'GET' } as never, 'route:a:GET /x', '2026-12-13T00:00:00.000Z', 'production')).toBe(false)
-    expect(await recordSessionStep(ctx, span, undefined, '2026-12-13T00:00:00.000Z', 'production')).toBe(false)
-    expect(await recordSessionStep({ graph, errorsPath: '' }, span, 'route:a:GET /x', '2026-12-13T00:00:00.000Z', 'production')).toBe(false)
+    const ledger = path.join(dir, 'none.ndjson')
+    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 'x.ndjson'), sessionsPath: ledger, sessionSaltPath: path.join(dir, 'none.salt') }
+    expect(await recordSessionStep(ctx, { kind: 2, attributes: {}, httpMethod: 'GET' } as never, 'route:a:GET /x', T0, 'production')).toBe(false)
+    expect(await recordSessionStep(ctx, span, undefined, T0, 'production')).toBe(false)
+    expect(await recordSessionStep({ graph, errorsPath: '' }, span, 'route:a:GET /x', T0, 'production')).toBe(false)
+    expect(await recordSessionStep({ graph, errorsPath: '', sessionsPath: ledger }, span, 'route:a:GET /x', T0, 'production')).toBe(false)
+    await expect(fs.stat(ledger)).rejects.toThrow()
   })
+})
+
+const T0 = '2026-12-13T00:00:00.000Z'
+const req = (s: string) => ({ kind: 2, attributes: { 'session.id': s }, httpMethod: 'GET' }) as never
+const ledgerCtx = (name: string, now: number): IngestContext => ({
+  graph: new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph,
+  errorsPath: path.join(dir, `${name}.errors.ndjson`),
+  sessionsPath: path.join(dir, `${name}.ndjson`),
+  sessionSaltPath: path.join(dir, `${name}.salt`),
+  now: () => now,
 })
 
 describe('the ledger caps', () => {
   it('admits at most 60 new sessions a minute per environment, and keeps the ones it holds', async () => {
-    const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
-    const ledger = path.join(dir, 'flood.ndjson')
-    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 'f.ndjson'), sessionsPath: ledger, now: () => 1_000_000 }
-    const req = (s: string) => ({ kind: 2, attributes: { 'session.id': s }, httpMethod: 'GET' }) as never
-    for (let i = 0; i < MAX_NEW_SESSIONS_PER_MINUTE + 15; i++) await recordSessionStep(ctx, req(`flood-${i}`), 'route:a:GET /x', '2026-12-13T00:00:00.000Z', 'production')
-    expect(droppedSessions(ledger, 'production')).toBe(15)
+    const ctx = ledgerCtx('flood', 1_000_000)
+    for (let i = 0; i < MAX_NEW_SESSIONS_PER_MINUTE + 15; i++) await recordSessionStep(ctx, req(`flood-${i}`), 'route:a:GET /x', T0, 'production')
+    expect(await refusedSessions(ctx.sessionsPath!, 'production')).toEqual({ rate: 15, cap: 0 })
     // A session already held still records in the same minute.
     expect(await recordSessionStep(ctx, req('flood-0'), 'route:a:GET /y', '2026-12-13T00:00:01.000Z', 'production')).toBe(true)
     // The next minute admits new sessions again.
-    const later: IngestContext = { ...ctx, now: () => 1_000_000 + 60_000 }
-    expect(await recordSessionStep(later, req('fresh'), 'route:a:GET /x', '2026-12-13T00:01:00.000Z', 'production')).toBe(true)
+    expect(await recordSessionStep({ ...ctx, now: () => 1_000_000 + 60_000 }, req('fresh'), 'route:a:GET /x', '2026-12-13T00:01:00.000Z', 'production')).toBe(true)
+  })
+
+  it('at 10,000 held sessions refuses new ones, never evicting a held session, and counts the refusals', async () => {
+    const now = Date.parse('2026-12-13T12:00:00Z')
+    const ctx = ledgerCtx('cap', now)
+    // 10,000 sessions already held, as a restart finds them in the ledger.
+    const held = Array.from({ length: MAX_SESSIONS_PER_ENV }, (_, i) => JSON.stringify(step(`held-${i}`, 0, 'route:a:GET /x')))
+    await fs.writeFile(ctx.sessionsPath!, held.join('\n') + '\n')
+    // A burst of new sessions, minute after minute.
+    for (let m = 0; m < 3; m++) {
+      for (let i = 0; i < 30; i++) await recordSessionStep({ ...ctx, now: () => now + m * 60_000 }, req(`burst-${m}-${i}`), 'route:a:GET /y', T0, 'production')
+    }
+    expect(await refusedSessions(ctx.sessionsPath!, 'production')).toEqual({ rate: 0, cap: 90 })
+    // A held session still records, and every held session is still in the ledger after the trim.
+    const heldId = step('held-7', 0, 'route:a:GET /x').session
+    await fs.appendFile(ctx.sessionsPath!, JSON.stringify({ ...step(heldId, 5, 'route:a:GET /z') }) + '\n')
+    await trimSessionLedger(ctx.sessionsPath!, now)
+    const rows = await readSessionLedger(ctx.sessionsPath!)
+    expect(new Set(rows.map((r) => r.session)).size).toBe(MAX_SESSIONS_PER_ENV)
+    expect(rows.some((r) => r.session.startsWith('burst'))).toBe(false)
+  })
+
+  it('frees a place only by age: a session past seven days makes room for a new one', async () => {
+    const now = Date.parse('2026-12-13T12:00:00Z')
+    const ctx = ledgerCtx('aged', now)
+    const rows = Array.from({ length: MAX_SESSIONS_PER_ENV }, (_, i) => step(`s-${i}`, 0, 'route:a:GET /x'))
+    rows[0] = { ...rows[0]!, time: '2026-11-01T00:00:00.000Z' }
+    await fs.writeFile(ctx.sessionsPath!, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+    expect(await recordSessionStep(ctx, req('new-1'), 'route:a:GET /y', '2026-12-13T11:00:00.000Z', 'production')).toBe(true)
+    expect(await recordSessionStep(ctx, req('new-2'), 'route:a:GET /y', '2026-12-13T11:00:01.000Z', 'production')).toBe(false)
+    expect(await refusedSessions(ctx.sessionsPath!, 'production')).toEqual({ rate: 0, cap: 1 })
   })
 })
 
 describe('the ledger on disk', () => {
-  it('is rewritten within the caps on the first append: age, rows per session', async () => {
-    const graph: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
-    const ledger = path.join(dir, 'trim.ndjson')
+  it('the sweep rewrites it within the caps: age, rows per session; ingest never does', async () => {
     const now = Date.parse('2026-12-13T12:00:00Z')
+    const ctx = ledgerCtx('trim', now)
     const old = { ...step('gone', 1, 'route:a:GET /x'), time: '2026-11-01T00:00:00.000Z' }
     const long = Array.from({ length: 205 }, (_, i) => step('long', i, 'route:a:GET /x'))
-    await fs.writeFile(ledger, [old, ...long].map((r) => JSON.stringify(r)).join('\n') + '\n')
-    const ctx: IngestContext = { graph, errorsPath: path.join(dir, 't.ndjson'), sessionsPath: ledger, now: () => now }
-    expect(await recordSessionStep(ctx, { kind: 2, attributes: { 'session.id': 'new' }, httpMethod: 'GET' } as never, 'route:a:GET /y', '2026-12-13T11:00:00.000Z', 'production')).toBe(true)
-    const rows = (await fs.readFile(ledger, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as SessionStep)
+    await fs.writeFile(ctx.sessionsPath!, [old, ...long].map((r) => JSON.stringify(r)).join('\n') + '\n')
+    expect(await recordSessionStep(ctx, req('new'), 'route:a:GET /y', '2026-12-13T11:00:00.000Z', 'production')).toBe(true)
+    // An append leaves the file as it was, plus the row.
+    expect(await readSessionLedger(ctx.sessionsPath!)).toHaveLength(207)
+    await trimSessionLedger(ctx.sessionsPath!, now)
+    const rows = await readSessionLedger(ctx.sessionsPath!)
     expect(rows.filter((r) => r.session === 'gone')).toEqual([])
     expect(rows.filter((r) => r.session === 'long')).toHaveLength(200)
     expect(rows.filter((r) => r.route === 'route:a:GET /y')).toHaveLength(1)
+  })
+
+  it('a row queued while the trim runs is kept', async () => {
+    const now = Date.parse('2026-12-13T12:00:00Z')
+    const ctx = ledgerCtx('race', now)
+    await fs.writeFile(ctx.sessionsPath!, JSON.stringify({ ...step('gone', 1, 'route:a:GET /x'), time: '2026-11-01T00:00:00.000Z' }) + '\n')
+    const trim = trimSessionLedger(ctx.sessionsPath!, now)
+    const write = recordSessionStep(ctx, req('during'), 'route:a:GET /y', '2026-12-13T11:00:00.000Z', 'production')
+    await Promise.all([trim, write])
+    expect((await readSessionLedger(ctx.sessionsPath!)).map((r) => r.route)).toEqual(['route:a:GET /y'])
   })
 })
 
@@ -129,6 +194,42 @@ describe('the miner', () => {
     })
     expect(flows[0]!.id).toMatch(/^flow:[0-9a-f]{12}$/)
     expect(mineFlows([...rows].reverse())).toEqual(flows)
+  })
+
+  it('the pruned count finds exactly the flows a full count of every run does', () => {
+    // A brute-force count of every contiguous run, for comparison.
+    const brute = (rows: SessionStep[]) => {
+      const by = new Map<string, SessionStep[]>()
+      for (const r of rows) by.set(r.session, [...(by.get(r.session) ?? []), r])
+      const counts = new Map<string, Set<string>>()
+      for (const [sid, list] of by) {
+        const seq: string[] = []
+        for (const r of list.sort((a, b) => a.time.localeCompare(b.time))) if (seq.at(-1) !== `${r.method} ${r.route}`) seq.push(`${r.method} ${r.route}`)
+        for (let len = 2; len <= 8; len++) for (let i = 0; i + len <= seq.length; i++) {
+          const k = seq.slice(i, i + len).join('\n')
+          counts.set(k, (counts.get(k) ?? new Set()).add(sid))
+        }
+      }
+      // Ranked as section 3 ranks: sessions, then length, then the steps as text.
+      return [...counts]
+        .filter(([, v]) => v.size >= Math.max(3, Math.ceil(0.01 * by.size)))
+        .sort(([ka, a], [kb, b]) => b.size - a.size || kb.split('\n').length - ka.split('\n').length || ka.localeCompare(kb))
+        .map(([k, v]) => `${v.size} ${k}`)
+    }
+    // A deterministic spread of journeys over five routes, some looping.
+    const routes = ['/a', '/b', '/c', '/d', '/e']
+    const rows: SessionStep[] = []
+    let x = 7
+    for (let s = 0; s < 60; s++) {
+      for (let i = 0; i < 6 + (s % 5); i++) {
+        x = (x * 1103515245 + 12345) % 2147483648
+        rows.push(step(`s${s}`, i, `route:a:GET ${routes[(s % 3 === 0 ? i : x >> 16) % routes.length]}`))
+      }
+    }
+    const all = brute(rows)
+    expect(all.length).toBeGreaterThan(20)
+    const mined = mineFlows(rows).map((f) => `${f.sessions} ${f.steps.map((st) => `${st.method} ${st.route}`).join('\n')}`)
+    expect(mined).toEqual(all.slice(0, 20))
   })
 
   it('needs at least three sessions', () => {
