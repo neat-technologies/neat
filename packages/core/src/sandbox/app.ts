@@ -98,8 +98,10 @@ export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<A
 }
 
 // The container that makes the requests. Node is used for its built-in fetch; the app's own
-// image may have no HTTP client at all.
-export const DRIVER_IMAGE = 'node:20-slim'
+// image may have no HTTP client at all. Pinned by digest, so a run's images are reproducible
+// (sandbox-qa.md section 1): the multi-arch index of node:20-slim as of 2026-12-13 (Node 20.20.2).
+// The stub image builds FROM it too.
+export const DRIVER_IMAGE = 'node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0'
 
 // Calls each request in turn and prints one result per request: the status, the media type
 // (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.

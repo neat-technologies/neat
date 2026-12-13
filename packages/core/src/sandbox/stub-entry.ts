@@ -11,14 +11,29 @@ import type { StubPlan } from './stub-plan.js'
 // nothing on the run's network can start a case or read the log.
 
 export const CONTROL_PORT = 8099
+/** A control request's body: a case is at most 10 faults and 20 effects (QaCaseSchema), far under this. */
+export const CONTROL_BODY_LIMIT = 256 * 1024
 
 /** The control server: start a case, read the log, reset for a fresh attempt. */
 export function controlServer(stub: ReturnType<typeof createStub>): http.Server {
   return http.createServer((req, res) => {
     let body = ''
-    req.on('data', (c) => (body += c))
+    let over = false
+    req.on('data', (c) => {
+      // Read to the end either way, so the client isn't left writing; keep nothing past the cap.
+      if (over) return
+      body += c
+      if (body.length > CONTROL_BODY_LIMIT) {
+        over = true
+        body = ''
+      }
+    })
     req.on('end', () => {
       res.setHeader('content-type', 'application/json')
+      if (over) {
+        res.statusCode = 413
+        return res.end('{"ok":false}')
+      }
       try {
         if (req.method === 'POST' && req.url === '/case') {
           stub.activateCase(JSON.parse(body || '{}') as StubCase)
