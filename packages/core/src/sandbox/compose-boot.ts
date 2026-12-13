@@ -7,6 +7,7 @@ import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, trustLayerDockerfile } from './stub-container.js'
+import { planImage } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -25,6 +26,8 @@ export interface BootedService {
   state: ServiceState
   /** The port readiness probed: its `expose`, else its image's first `ExposedPorts`. */
   port?: number
+  /** The runtime of the image NEAT planned for it (a build context with no Dockerfile), absent for the repo's own image. */
+  planned?: 'node' | 'python'
 }
 
 export interface ComposeBootOptions {
@@ -53,6 +56,8 @@ export interface ComposeBoot {
 }
 
 const DEFAULT_READY_MS = 60_000
+/** The port a planned service listens on when compose names none (sandbox-qa.md section 3's default). */
+const PLANNED_PORT = 3000
 const PORTLESS_SETTLE_MS = 5_000
 
 /** The `docker run` for one planned service. */
@@ -160,6 +165,9 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   // every service's image and its trust layer.
   await exec('docker', ['pull', DRIVER_IMAGE], { timeoutMs: o.buildTimeoutMs ?? 600_000 }).catch(() => undefined)
   const built = new Map<string, string | null>()
+  // Services whose image NEAT planned (sandbox-qa.md section 3, applied per service by section 7's
+  // rule): their runtime and the start command the plan found.
+  const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
   let copied: string | null = null
   for (const s of o.services) {
     let image: string | null = null
@@ -180,7 +188,21 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
         // intermediate by this boot's label (the same path the tests provider takes). It sits
         // outside the context, like app.ts's.
         const source = await fs.readFile(dockerfile, 'utf8').catch(() => null)
-        if (source !== null) {
+        if (source === null && s.source.build.dockerfile === undefined) {
+          // No Dockerfile of its own: NEAT plans the image from the context, as for one app
+          // (sandbox-qa.md sections 3 and 7). The plan sits outside the context, like the repo's.
+          const plan = await planImage(ctx)
+          if (plan.ok) {
+            const written = path.join(scratch, `Dockerfile-${slug(s)}`)
+            await fs.writeFile(written, plan.plan.dockerfile)
+            images.push(tag)
+            const r = await buildImage(exec, { contextDir: ctx, dockerfile: written, tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
+            if (r.code === 0) {
+              image = tag
+              plannedFor.set(s.name, { runtime: plan.plan.runtime, startCommand: plan.plan.startCommand })
+            }
+          } else notes.push(`${s.name}: no Dockerfile, and no image could be planned for it`)
+        } else if (source !== null) {
           const labelled = labelStagesIfSafe(source, id)
           if (!labelled.labelled) notes.push(`${s.name}: stages not labelled`)
           const written = path.join(scratch, `Dockerfile-${slug(s)}`)
@@ -224,13 +246,28 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       out.push({ name: s.name, container: '', state: 'build-failed' })
       continue
     }
+    // A planned image has no command of its own: compose's, else the plan's start command, on
+    // the planned port (its `expose`, else 3000), as one app gets (sandbox-qa.md section 3).
+    const plan = plannedFor.get(s.name)
+    let run = s
+    if (plan) {
+      const command = s.command ?? (s.entrypoint ? undefined : plan.startCommand ?? undefined)
+      if (!command && !s.entrypoint) {
+        notes.push(`${s.name}: no start command was found for its planned image`)
+        states.set(s.name, 'build-failed')
+        out.push({ name: s.name, container: '', state: 'build-failed', planned: plan.runtime })
+        continue
+      }
+      const port = s.expose[0] ?? PLANNED_PORT
+      run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
+    }
     const asRoot = await imageRunsAsRoot(exec, image)
     const { volumes, ports } = await inspectImage(exec, image)
-    const args = serviceRunArgs({ service: s, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
+    const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
     containers.push(container)
     const started = await exec('docker', args, { timeoutMs: 60_000 })
     let state: ServiceState
-    const port = s.expose[0] ?? ports[0]
+    const port = run.expose[0] ?? ports[0]
     if (started.code !== 0) state = 'service-exited'
     else {
       if (port === undefined) {
@@ -253,7 +290,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     states.set(s.name, state)
-    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}) })
+    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}) })
   }
   return { network, services: out, notes, teardown }
 }

@@ -145,6 +145,49 @@ describe('bootCompose with a fake exec', () => {
     expect(calls.some((c) => c[0] === 'network' && c[1] === 'rm')).toBe(true)
   })
 
+  it('plans an image for a build context with no Dockerfile, runs its start command on PORT, and says it was planned', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'api'))
+    await fs.writeFile(path.join(checkout, 'api', 'package.json'), JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }))
+    const calls: string[][] = []
+    const exec: Exec = async (_cmd, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: 'node\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'null|null\n' })
+      if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+      return ok()
+    }
+    const plan = planComposeBoot({ services: svcs({ api: { build: './api' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
+    expect(boot.services).toEqual([expect.objectContaining({ name: 'api', state: 'ready', port: 3000, planned: 'node' })])
+    const build = calls.find((c) => c[0] === 'build')!
+    const written = await fs.readFile(build[build.indexOf('--file') + 1]!, 'utf8').catch(() => '')
+    expect(build[build.indexOf('--file') + 1]).toMatch(/Dockerfile-0-api$/)
+    expect(written === '' || written.startsWith('FROM node:')).toBe(true)
+    const run = calls.find((c) => c[0] === 'run' && c[1] === '--detach')!
+    expect(run).toEqual(expect.arrayContaining(['--env', 'PORT=3000']))
+    expect(run.slice(-2)).toEqual(['npm', 'start'])
+    await boot.teardown()
+  })
+
+  it('marks a planned service with no start command as build-failed, and a context with nothing to plan the same', async () => {
+    const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
+    dirs.push(checkout)
+    await fs.mkdir(path.join(checkout, 'lib'))
+    await fs.writeFile(path.join(checkout, 'lib', 'package.json'), JSON.stringify({ name: 'lib' }))
+    await fs.mkdir(path.join(checkout, 'docs'))
+    const exec: Exec = async (_cmd, args) => (args[0] === 'inspect' ? ok({ stdout: 'true\n' }) : ok({ stdout: 'null|null\n' }))
+    const plan = planComposeBoot({ services: svcs({ lib: { build: './lib' }, docs: { build: './docs' } }) })
+    if (!plan.ok) throw new Error('plan')
+    const boot = await bootCompose({ exec, checkout, services: plan.services, sleep: async () => {} })
+    expect(boot.services.map((s) => [s.name, s.state]).sort()).toEqual([['docs', 'build-failed'], ['lib', 'build-failed']])
+    expect(boot.notes.join(' ')).toMatch(/lib: no start command/)
+    expect(boot.notes.join(' ')).toMatch(/docs: no Dockerfile, and no image could be planned/)
+    await boot.teardown()
+  })
+
   it('marks a failed build, and a dependent that never started, without starting them', async () => {
     const checkout = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-co-'))
     dirs.push(checkout)
