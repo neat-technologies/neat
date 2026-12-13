@@ -421,6 +421,16 @@ async function runRefForm(a: {
       ? ('attested' as const)
       : undefined
   verdict = withCoverage(verdict, err)
+  // The build and extraction read the tree during the run, so a tree that moved meanwhile was
+  // tested as something other than the subject read before it. Then the run records no subject,
+  // which fails closed: no verdict for that commit and digest.
+  if (subject) {
+    const after = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
+    if (!after || after.commit !== subject.commit || after.subjectDigest !== subject.subjectDigest) {
+      err('neat gate: the working tree changed during the run, so the run is not recorded against it\n')
+      subject = undefined
+    }
+  }
   const run: GateRun = {
     verdict,
     baseSha,

@@ -31,6 +31,8 @@ import { readReconSuite } from './sandbox/recon-suite.js'
 /** The most a local run may take, in minutes: a pull request run's budget (neat#1932). */
 export const LOCAL_RUN_MAX_MINUTES = 30
 const LOST_KEPT = 50
+/** How long a process group gets after SIGTERM before SIGKILL, and after SIGKILL before the slot is freed. */
+export const KILL_GRACE_MS = 10_000
 
 export type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => Pick<ChildProcess, 'pid' | 'on' | 'unref'>
 
@@ -40,7 +42,7 @@ export interface LocalReconDeps {
   cliEntry?: string
   readSubject?: (dir: string) => Promise<ReconSubject>
   readRuns?: (ledgerPath: string) => Promise<GateRunRecord[]>
-  kill?: (pid: number) => void
+  kill?: (pid: number, signal: NodeJS.Signals) => void
   now?: () => Date
   newId?: () => string
 }
@@ -101,7 +103,7 @@ export class LocalReconRunner {
       spawn: deps.spawn ?? (nodeSpawn as unknown as SpawnFn),
       readSubject: deps.readSubject ?? readSubjectDefault,
       readRuns: deps.readRuns ?? readGateRuns,
-      kill: deps.kill ?? ((pid) => process.kill(-pid, 'SIGTERM')),
+      kill: deps.kill ?? ((pid, sig) => process.kill(-pid, sig)),
       now: deps.now ?? (() => new Date()),
       newId: deps.newId ?? (() => randomBytes(8).toString('hex')),
       ...(deps.cliEntry ? { cliEntry: deps.cliEntry } : {}),
@@ -148,13 +150,14 @@ export class LocalReconRunner {
     const cliEntry = this.deps.cliEntry ?? defaultCliEntry()
     if (!cliEntry) throw new ReconRunnerUnavailableError("this daemon can't find its own CLI to run `neat gate --sandbox`")
     const subject = keyOf(await this.deps.readSubject(scanPath))
-    // Another start may have won while the subject was read.
-    const raced = this.inFlight.get(project)
-    if (raced) return { started: false, view: this.runningView(raced) }
-
     const suite = await readReconSuite(scanPath)
     const asked = suite.ok ? suite.suite.budgets?.minutes : undefined
     const minutes = Math.min(LOCAL_RUN_MAX_MINUTES, asked && asked > 0 ? asked : LOCAL_RUN_MAX_MINUTES)
+
+    // Another start may have won while the reads above awaited. From this check to the slot being
+    // taken below there is no await, so two concurrent starts spawn one process.
+    const raced = this.inFlight.get(project)
+    if (raced) return { started: false, view: this.runningView(raced) }
 
     const runId = this.deps.newId()
     const startedAt = this.deps.now().toISOString()
@@ -173,13 +176,23 @@ export class LocalReconRunner {
       timedOut: false,
       timer: setTimeout(() => {
         run.timedOut = true
-        if (child.pid) {
+        const signal = (sig: NodeJS.Signals) => {
+          if (!child.pid) return
           try {
-            this.deps.kill(child.pid)
+            this.deps.kill(child.pid, sig)
           } catch {
             // already gone
           }
         }
+        signal('SIGTERM')
+        // A process group that ignores SIGTERM is killed, and a run whose exit never comes is
+        // settled anyway, so a wedged child can't hold the project's slot forever.
+        const kill = setTimeout(() => {
+          signal('SIGKILL')
+          const release = setTimeout(end, KILL_GRACE_MS)
+          release.unref?.()
+        }, KILL_GRACE_MS)
+        kill.unref?.()
       }, minutes * 60_000),
     }
     run.timer.unref?.()

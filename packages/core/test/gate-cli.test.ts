@@ -257,6 +257,26 @@ describe('runGateCommand, the ref form', () => {
     expect(ref.subject).toBeUndefined()
   })
 
+  it('records no subject when the working tree moved during the run', async () => {
+    const before = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
+    let reads = 0
+    const out: string[] = []
+    const errs: string[] = []
+    await runGateCommand(['--json', '--sandbox'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: (s) => errs.push(s),
+      env: { NEAT_RECON_RUN_ID: '0123456789abcdef' },
+      readSubject: async () => (reads++ === 0 ? before : { ...before, subjectDigest: 'e'.repeat(64) }),
+      gate: async () => greenVerdict(),
+    })
+    const run = JSON.parse(out.join(''))
+    expect(run.subject).toBeUndefined()
+    expect(run.reconRunId).toBe('0123456789abcdef')
+    expect(errs.join('')).toContain('working tree changed during the run')
+  })
+
   it('materializes an explicit --head ref and records its sha', async () => {
     const out: string[] = []
     const code = await runGateCommand(['--base', 'main', '--head', 'feature', '--tests', 'pass', '--json'], {

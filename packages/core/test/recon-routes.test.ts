@@ -32,7 +32,7 @@ class FakeChild extends EventEmitter {
 function harness(opts: { publicRead?: boolean; scanPath?: boolean; subject?: ReconSubject; recordOnExit?: boolean } = {}) {
   const spawned: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = []
   const children: FakeChild[] = []
-  const killed: number[] = []
+  const killed: string[] = []
   const spawn: SpawnFn = (command, args, options) => {
     spawned.push({ command, args, options })
     const child = new FakeChild()
@@ -43,7 +43,7 @@ function harness(opts: { publicRead?: boolean; scanPath?: boolean; subject?: Rec
     spawn,
     cliEntry: '/opt/neat/dist/cli.cjs',
     readSubject: async () => opts.subject ?? SUBJECT,
-    kill: (pid) => killed.push(pid),
+    kill: (pid, sig) => killed.push(`${pid} ${sig}`),
     newId: (() => {
       let n = 0
       return () => (n++).toString(16).padStart(16, '0')
@@ -115,10 +115,33 @@ describe('POST /recon/runs', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await h.call('POST', '/recon/runs', {})
     vi.advanceTimersByTime(30 * 60_000)
-    expect(h.killed).toEqual([4242])
+    expect(h.killed).toEqual(['4242 SIGTERM'])
     h.children[1]!.emit('exit', null)
     vi.useRealTimers()
     await vi.waitFor(async () => expect((await h.call('GET', '/recon/runs/current')).json()).toMatchObject({ runId: '0000000000000001', verdict: 'unknown', reason: 'budget' }))
+    await (await h.app).close()
+  })
+
+  it('spawns once for two concurrent starts, and answers the second with the run in flight', async () => {
+    const h = harness()
+    const [a, b] = await Promise.all([h.call('POST', '/recon/runs', {}), h.call('POST', '/recon/runs', {})])
+    expect([a.statusCode, b.statusCode].sort()).toEqual([202, 409])
+    expect(h.spawned).toHaveLength(1)
+    await (await h.app).close()
+  })
+
+  it('escalates to SIGKILL on a group that ignores SIGTERM, and frees the slot even if no exit ever comes', async () => {
+    const h = harness()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await h.call('POST', '/recon/runs', {})
+    vi.advanceTimersByTime(30 * 60_000)
+    vi.advanceTimersByTime(10_000)
+    expect(h.killed).toEqual(['4242 SIGTERM', '4242 SIGKILL'])
+    vi.advanceTimersByTime(10_000)
+    vi.useRealTimers()
+    await vi.waitFor(async () => expect((await h.call('GET', '/recon/runs/current')).json()).toMatchObject({ verdict: 'unknown', reason: 'budget' }))
+    // The slot is free: a new run starts.
+    expect((await h.call('POST', '/recon/runs', {})).statusCode).toBe(202)
     await (await h.app).close()
   })
 
