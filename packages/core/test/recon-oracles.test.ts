@@ -8,7 +8,7 @@ import { extractFromDirectory } from '../src/extract.js'
 import { handleSpan, type IngestContext } from '../src/ingest.js'
 import { parseOtlpRequest } from '../src/otel.js'
 import type { NeatGraph } from '../src/graph.js'
-import { buildScratchGraph, readSinkBodies, RECON_ENV, SINK_TRUNCATED_RECORD, type ScratchSide } from '../src/sandbox/recon-scratch.js'
+import { buildScratchGraph, readSinkBodies, RECON_ENV, type ScratchSide } from '../src/sandbox/recon-scratch.js'
 import { reconDivergences, reconErrors, reconObservedBreaks } from '../src/sandbox/recon-oracles.js'
 
 // Recon's graph oracles (recon-oracles.md, neat#1982) on real @neat.is/otel-node spans: the
@@ -43,9 +43,9 @@ async function sinkText(phase: 'healthy' | 'failing', root: string, rewrite: (li
 }
 
 let n = 0
-async function side(extracted: NeatGraph, text: string, root: string): Promise<ScratchSide> {
+async function side(extracted: NeatGraph, text: string, root: string, truncated = false): Promise<ScratchSide> {
   const read = readSinkBodies(text)
-  return buildScratchGraph({ extracted, bodies: read.bodies, truncated: read.truncated, scanPath: root, errorsPath: path.join(dir, `scratch-${n++}.ndjson`) })
+  return buildScratchGraph({ extracted, bodies: read.bodies, truncated, scanPath: root, errorsPath: path.join(dir, `scratch-${n++}.ndjson`) })
 }
 
 // Production: the extracted shop with its captured healthy traffic, in its own environment.
@@ -72,6 +72,8 @@ describe('the scratch graph (recon-oracles.md section 1)', () => {
 
   it('counts and skips a sink line that is not JSON', () => {
     expect(readSinkBodies('{"resourceSpans":[]}\nnot json\n\n').malformed).toBe(1)
+    // A body can't fake a truncation: the old in-band record is just another body now.
+    expect(readSinkBodies('{"neatSinkTruncated":true}\n')).toEqual({ bodies: [{ neatSinkTruncated: true }], malformed: 0 })
   })
 })
 
@@ -170,7 +172,8 @@ describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
   })
 
   it('a sink that hit its cap is unknown with sink-truncated, before any judgement', async () => {
-    const cut = await side(stat, (await sinkText('healthy', shop)) + SINK_TRUNCATED_RECORD + '\n', shop)
+    // The flag comes from the sink's own file, out of band (readSink), never from a span line.
+    const cut = await side(stat, await sinkText('healthy', shop), shop, true)
     expect(cut.truncated).toBe(true)
     expect(cut.spans).toBeGreaterThan(0)
     for (const c of [reconErrors(base, cut), reconDivergences(base, cut), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: cut })]) {

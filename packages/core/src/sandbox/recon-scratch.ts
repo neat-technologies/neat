@@ -24,32 +24,23 @@ export interface ScratchSide {
 }
 
 /**
- * The record the sink appends as its last line when it hits its cap and stops storing
- * (recon-oracles.md section 2). Never an OTLP body.
+ * The sink's span file: one OTLP/JSON export body per line (recon-oracles.md section 2). A line
+ * that is not JSON is counted and skipped; the bodies that parsed are still read. Truncation is
+ * never read from here: the sink records it out of band (`readSink`, sink.ts), so no body can
+ * fake or hide it.
  */
-export const SINK_TRUNCATED_RECORD = '{"neatSinkTruncated":true}'
-
-/**
- * The sink's file: one OTLP/JSON export body per line (recon-oracles.md section 2). A line
- * that is not JSON is counted and skipped; the bodies that parsed are still read.
- */
-export function readSinkBodies(text: string): { bodies: OtlpTracesRequest[]; malformed: number; truncated: boolean } {
+export function readSinkBodies(text: string): { bodies: OtlpTracesRequest[]; malformed: number } {
   const bodies: OtlpTracesRequest[] = []
   let malformed = 0
-  let truncated = false
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue
-    if (line.trim() === SINK_TRUNCATED_RECORD) {
-      truncated = true
-      continue
-    }
     try {
       bodies.push(JSON.parse(line) as OtlpTracesRequest)
     } catch {
       malformed++
     }
   }
-  return { bodies, malformed, truncated }
+  return { bodies, malformed }
 }
 
 /**
@@ -62,7 +53,7 @@ export async function buildScratchGraph(input: {
   bodies: readonly OtlpTracesRequest[]
   scanPath: string
   errorsPath: string
-  /** From `readSinkBodies`: the sink recorded that it hit its cap. */
+  /** From `readSink`: the sink's out-of-band flag says it hit its cap. */
   truncated?: boolean
 }): Promise<ScratchSide> {
   const graph = input.extracted.copy() as NeatGraph

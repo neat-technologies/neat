@@ -71,6 +71,8 @@ Recon reuses all of it; none of it is rebuilt.
 **The sink.**
 - **What it is.** A container NEAT builds, on the run's `--internal` network under the alias `neat-sink`. It answers `POST /v1/traces` and appends each OTLP/JSON body to a file inside the container. Anything else gets a 404.
 - **Budget and cap.** It gets the stub's budget (256 MB, half a CPU, [`sandbox-qa.md`](./sandbox-qa.md) §7). It caps what it stores at 64 MB; past that it stops storing and records that it truncated.
+- **The truncation flag is out of band** (ruled by the orchestrator, 2026-12-13, neat-infra#509 D1b). The sink records it in its own file beside the span file, never as a line of the span file. Only the sink writes that file, and nothing a body carries can set or clear it, so an app can't fake a truncation or hide one.
+- **Fresh per attempt.** Each side, and each attempt of a side, gets its own sink container and an empty span file ([`sandbox-qa.md`](./sandbox-qa.md) §9). Spans from one boot never reach another's scratch graph.
 - **Reading it back.** The file is read back with `docker cp` before the container is removed, the same way as the stub log. Nothing is published and nothing reaches the host network. It is the pattern used to capture the real spans in neat#2008, about 15 lines of Node, with no new dependency.
 - **After the boots end.** NEAT waits 2 seconds after the last request so the batch processors flush, then stops the services and reads the sink.
 
@@ -78,7 +80,7 @@ Recon reuses all of it; none of it is rebuilt.
 
 ## 3. The four conditions
 
-Each is a required condition provider ([`no-regression-gate.md`](./no-regression-gate.md) §5) in the `sandbox` evidence section. Each runs only after both sides have booted and the traffic has been sent.
+Each is a required condition provider ([`no-regression-gate.md`](./no-regression-gate.md) §5) in the `sandbox` evidence section. Each runs only after both sides have booted and the traffic has been sent. They join a `neat gate --sandbox` run when it has traffic to send (a route the `routes` check would call, or a QA step), and are left out otherwise. The traffic is the `routes` check's calls on head's graph and the QA steps `planQaSteps` runs, the same requests in the same order on both sides.
 
 - **Unknowns.** An `unknown` carries `GateCondition.reason` from the closed `GateUnknownReason` set (`packages/types/src/gate.ts`, neat#2018), each with a repo or NEAT side (neat#1932, ruling 7):
 
@@ -168,6 +170,8 @@ Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-div
 
 ## 7. Not built
 
-- **All of it.** The sink, the attach in planned images, the scratch graphs and the four providers.
+- **The compose path.** The sink and attach beside a compose topology ([`sandbox-qa.md`](./sandbox-qa.md) §7). The single-app path is built.
+- **Python attach.** A planned Python image runs unattached, and is named in the coverage note, until `neat-otel`'s attach is wired.
+- **`recon-connectors`**, until the run boots the stub.
 - **Attach for other runtimes.** Only Node and Python are planned, matching [`sandbox-qa.md`](./sandbox-qa.md) §3.
 - **Spans from a browser.** UI drivers (J4) and their browser spans are out of scope here.
