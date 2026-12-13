@@ -130,7 +130,7 @@ async function railwayGraphQL<T>(
   const styles = known ? [known] : RAILWAY_AUTH_STYLES
   let lastNotAuthorized: Error | undefined
   for (let i = 0; i < styles.length; i++) {
-    const style = styles[i]
+    const style = styles[i]!
     try {
       const data = await railwayGraphQLOnce<T>(apiUrl, style, token, query, variables, accountKey, fetchImpl)
       resolvedRailwayAuthStyle.set(token, style)

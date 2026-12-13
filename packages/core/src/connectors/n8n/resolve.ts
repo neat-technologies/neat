@@ -54,7 +54,9 @@ export function createN8nResolveTarget(graph: NeatGraph): ResolveConnectorTarget
     if (!parts || parts.length === 0) return null
     const workflow = findN8nWorkflow(graph, parts[0]!)
     if (!workflow) return null
-    const serviceName = workflow.service
+    // A platform-id workflow has no `service` (nodes.ts), and the resolved target's
+    // serviceName is typed string. Passed on as before; see the tsc cleanup PR's note.
+    const serviceName = workflow.service as string
 
     if (signal.targetKind === N8N_EXECUTION_ERROR && parts.length === 1) {
       return { targetNodeId: workflow.id, serviceName, edgeType: EdgeType.CONTAINS }
