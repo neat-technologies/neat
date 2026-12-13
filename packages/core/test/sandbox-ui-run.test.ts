@@ -18,6 +18,8 @@ import {
   uiRunNote,
   uiFlowSteps,
   openForReading,
+  privateShotsDir,
+  removeShotsDir,
   uiDriverDockerfile,
   uiDriverCacheTag,
   sweepSandboxCache,
@@ -363,6 +365,19 @@ describe('the UI driver image cache (sandbox-qa.md section 1)', () => {
 })
 
 describe('screenshot directories copied into the driver', () => {
+  it('sit under a private 0700 parent, which opening them for reading leaves private', async () => {
+    const shots = await privateShotsDir()
+    try {
+      await fs.writeFile(path.join(shots, 'web-chromium-000.png'), 'x', { mode: 0o600 })
+      await openForReading(shots)
+      expect((await fs.stat(path.dirname(shots))).mode & 0o777).toBe(0o700)
+      expect((await fs.stat(shots)).mode & 0o777).toBe(0o755)
+    } finally {
+      await removeShotsDir(shots)
+    }
+    await expect(fs.stat(path.dirname(shots))).rejects.toBeTruthy()
+  })
+
   it('are opened for reading, since mkdtemp makes them 0700 and docker cp keeps the mode', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
     try {
