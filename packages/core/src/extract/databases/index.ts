@@ -80,7 +80,7 @@ function compatibleDriversFor(engine: string): CompatibleDriver[] {
 
 // Keyed on (engine, host) (ADR-276), the engine canonicalized through the compat
 // matrix so the id equals the one OTel ingest computes for the same store.
-function toDatabaseNode(config: DbConfig): DatabaseNode {
+export function toDatabaseNode(config: DbConfig): DatabaseNode {
   const { id, engine } = databaseIdentity(config.engine, config.host)
   return {
     id,
