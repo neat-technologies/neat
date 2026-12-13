@@ -161,8 +161,6 @@ export interface UiDriver {
   compare(entries: UiCompareEntry[], baseShots: string, headShots: string): Promise<UiComparison[] | null>
 }
 
-const shotName = (platform: string, engine: string, index: number): string => `${platform}-${engine}-${String(index).padStart(3, '0')}.png`
-
 export interface UiRunOptions {
   exec?: Exec
   limits?: SandboxLimits
@@ -374,17 +372,15 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
  * (recon-ui.md section 3). A page base didn't capture gets a file that isn't there: a null ratio.
  */
 export function compareEntries(head: UiSideResult, base: UiSideResult): UiCompareEntry[] {
+  // Each side's file is the name its driver returned with the result, never derived from the
+  // result's position, so nothing about the list's order or length can pair the wrong files.
   const baseShot = new Map<string, string>()
-  for (const run of base.runs) {
-    run.pages.forEach((p, i) => {
-      if (p.captured) baseShot.set(`${run.platform} ${run.engine} ${pageKey(p.page)}`, shotName(run.platform, run.engine, i))
-    })
-  }
+  for (const run of base.runs) for (const p of run.pages) if (p.captured && p.shot) baseShot.set(`${run.platform} ${run.engine} ${pageKey(p.page)}`, p.shot)
   const entries: UiCompareEntry[] = []
   for (const run of head.runs) {
     run.pages.forEach((p, i) => {
       const key = `${run.platform} ${run.engine} ${pageKey(p.page)}`
-      if (p.captured) entries.push({ platform: run.platform, engine: run.engine, page: p.page, baseFile: baseShot.get(key) ?? `missing-${i}`, headFile: shotName(run.platform, run.engine, i) })
+      if (p.captured && p.shot) entries.push({ platform: run.platform, engine: run.engine, page: p.page, baseFile: baseShot.get(key) ?? `missing-${i}`, headFile: p.shot })
     })
   }
   return entries

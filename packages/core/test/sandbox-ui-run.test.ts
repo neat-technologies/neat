@@ -162,7 +162,7 @@ describe('the shared run with a fake driver', () => {
     const driver: UiDriver = {
       async visit(app: BootedApp, plan): Promise<UiSideResult> {
         visits.push({ url: app.url, plan })
-        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
       },
       async compare(entries) {
         return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 }))
@@ -315,7 +315,7 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     const driver: UiDriver = {
       async visit(_app, plan): Promise<UiSideResult> {
         visits.push({ side, paths: plan.pages.map((p) => p.path) })
-        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+        return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
       },
       async compare(entries) { return entries.map((e) => ({ platform: e.platform, engine: e.engine, page: e.page, ratio: 0 })) },
     }
@@ -447,7 +447,7 @@ describe('a comparison that cannot run never reads as no difference', () => {
   // The driver loads, visits, and then can't compare: what a missing comparator export looks like.
   const driver: UiDriver = {
     async visit(_app, plan): Promise<UiSideResult> {
-      return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+      return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p, i) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true, shot: `${plan.platform}-${e.engine}-${String(i).padStart(3, '0')}.png` })) })) }
     },
     async compare() { return null },
   }
@@ -516,19 +516,25 @@ describe('screenshot directories copied into the driver', () => {
 })
 
 describe('compare entries match pages, not positions (recon-ui.md section 3)', () => {
-  const loaded = (template: string) => ({ page: { kind: 'route' as const, template }, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })
+  const loaded = (template: string, i: number) => ({ page: { kind: 'route' as const, template }, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true, shot: `web-chromium-${String(i).padStart(3, '0')}.png` })
   it("pairs head's page with base's screenshot of the same page when base put a broke-on-head page first", () => {
-    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/'), loaded('/products')] }] }
-    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/about'), loaded('/'), loaded('/products')] }] }
+    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/', 0), loaded('/products', 1)] }] }
+    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/about', 0), loaded('/', 1), loaded('/products', 2)] }] }
     expect(compareEntries(head, base).map((e) => [pageKey(e.page), e.baseFile, e.headFile])).toEqual([
       ['route /', 'web-chromium-001.png', 'web-chromium-000.png'],
       ['route /products', 'web-chromium-002.png', 'web-chromium-001.png'],
     ])
   })
 
+  it('reads the file names the driver returned, never positions, and skips a result without one', () => {
+    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [{ ...loaded('/', 0), shot: undefined }, loaded('/products', 7)] }] }
+    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/products', 4)] }] }
+    expect(compareEntries(head, base).map((e) => [pageKey(e.page), e.baseFile, e.headFile])).toEqual([['route /products', 'web-chromium-004.png', 'web-chromium-007.png']])
+  })
+
   it("gives a page base didn't capture a missing file, so its ratio is null", () => {
-    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/new')] }] }
-    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/')] }] }
+    const head: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/new', 0)] }] }
+    const base: UiSideResult = { runs: [{ platform: 'web', engine: 'chromium', pages: [loaded('/', 0)] }] }
     expect(compareEntries(head, base)[0]!.baseFile).toMatch(/^missing-/)
   })
 })
