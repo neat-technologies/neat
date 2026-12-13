@@ -99,7 +99,7 @@ import {
 import { handleFindingTriggers, handleSse, loadIncidentReplay } from './streaming.js'
 import { loadFindingReplay } from './findings-ledger.js'
 import { BEARER_DELEGATED, mountBearerAuth, readAuthEnv } from './auth.js'
-import { CPU_HOLD_HELPER_PATH, CPU_HOLD_ID_HEADER, CPU_HOLD_KEY_HEADER, CPU_HOLD_PATH, cpuHold } from './cpu-hold.js'
+import { CPU_HOLD_ID_HEADER, CPU_HOLD_KEY_HEADER, cpuHold } from './cpu-hold.js'
 import type { RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
   createPrVerdictRunner,
@@ -2219,14 +2219,18 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
 // never the graph token: the first by a key only this process knows, the second
 // by the token the daemon shares with its sidecar. A caller without the secret
 // is told there is nothing here.
+//
+// The paths are written out, as every route in this file is, so the audit that
+// holds rest-api.md's table to the routes can read them. They are the two
+// cpu-hold.ts calls: CPU_HOLD_PATH and CPU_HOLD_HELPER_PATH.
 async function cpuHoldRoutes(scope: FastifyInstance): Promise<void> {
-  scope.post(CPU_HOLD_PATH, { config: BEARER_DELEGATED }, (req, reply) => {
+  scope.post('/cpu-hold', { config: BEARER_DELEGATED }, (req, reply) => {
     if (!cpuHold.owns(req.headers[CPU_HOLD_KEY_HEADER])) return reply.code(404).send({ error: 'not found' })
     reply.hijack()
     cpuHold.attach(req.headers[CPU_HOLD_ID_HEADER], reply.raw)
     return reply
   })
-  scope.post(CPU_HOLD_HELPER_PATH, { config: BEARER_DELEGATED }, (req, reply) => {
+  scope.post('/cpu-hold/helper', { config: BEARER_DELEGATED }, (req, reply) => {
     const token = process.env.NEAT_INCIDENT_DURABLE_TOKEN
     const header = req.headers.authorization
     const supplied = typeof header === 'string' && header.startsWith('Bearer ')
