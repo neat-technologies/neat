@@ -39,6 +39,12 @@ function graph(): NeatGraph {
   return g
 }
 
+function plan(g: NeatGraph, input: Parameters<typeof planStub>[1]) {
+  const r = planStub(g, input)
+  if (!r.ok) throw new Error(r.reason)
+  return r.plan
+}
+
 const fx = (path: string, status = 200, extra: Partial<StubFixture> = {}): StubFixture => ({ host: 'api.pay.test', method: 'GET', path, status, ...extra })
 
 describe('the template matchers', () => {
@@ -57,15 +63,16 @@ describe('the template matchers', () => {
 
 describe('planStub', () => {
   it("takes the booted services' frontier hosts, port stripped, booted aliases and IP literals left out", () => {
-    const plan = planStub(graph(), { services: ['service:web'], aliases: ['web', 'DB'], fixtures: [] })
-    expect(plan.hosts.map((h) => h.host)).toEqual(['api.mail.test', 'api.pay.test'])
-    expect(plan.unservable).toEqual(['10.0.0.7'])
+    const p = plan(graph(), { services: ['service:web'], aliases: ['web', 'DB'], fixtures: [] })
+    expect(p.hosts.map((h) => h.host)).toEqual(['api.mail.test', 'api.pay.test'])
+    expect(p.unservable).toEqual(['10.0.0.7'])
   })
 
-  it("offers the newest production error status as the observed fault, never another environment's", () => {
-    const plan = planStub(graph(), { services: ['service:web'], aliases: [], fixtures: [] })
-    expect(plan.hosts.find((h) => h.host === 'api.pay.test')?.observedErrorStatus).toBe(429)
-    expect(plan.hosts.find((h) => h.host === 'api.mail.test')?.observedErrorStatus).toBeUndefined()
+  it("offers the newest OBSERVED production error status as the observed fault, never STALE or another environment's", () => {
+    const p = plan(graph(), { services: ['service:web'], aliases: [], fixtures: [] })
+    // e2's newer 429 is STALE and e3's 503 is staging, so e1's 500 answers.
+    expect(p.hosts.find((h) => h.host === 'api.pay.test')?.observedErrorStatus).toBe(500)
+    expect(p.hosts.find((h) => h.host === 'api.mail.test')?.observedErrorStatus).toBeUndefined()
   })
 
   it('offers no observed status when several environments and no production one make it ambiguous', () => {
@@ -73,17 +80,24 @@ describe('planStub', () => {
     g.forEachEdge((id, a) => {
       if ((a as GraphEdge).env === 'production') g.setEdgeAttribute(id, 'env', 'qa')
     })
-    const plan = planStub(g, { services: ['service:web'], aliases: [], fixtures: [] })
-    expect(plan.hosts.every((h) => h.observedErrorStatus === undefined)).toBe(true)
+    const p = plan(g, { services: ['service:web'], aliases: [], fixtures: [] })
+    expect(p.hosts.every((h) => h.observedErrorStatus === undefined)).toBe(true)
   })
 
-  it('adds fixture hosts the graph has not seen, unless they are a booted service', () => {
-    const plan = planStub(graph(), {
+  it('adds fixture hosts the graph has not seen, and sends an IP-literal fixture to unservable', () => {
+    const p = plan(graph(), {
       services: ['service:web'],
       aliases: ['web', 'db'],
-      fixtures: [fx('/x', 200, { host: 'api.new.test' }), fx('/y', 200, { host: 'WEB' })],
+      fixtures: [fx('/x', 200, { host: 'api.new.test' }), fx('/y', 200, { host: '10.0.0.5' })],
     })
-    expect(plan.hosts.map((h) => h.host)).toEqual(['api.mail.test', 'api.new.test', 'api.pay.test'])
+    expect(p.hosts.map((h) => h.host)).toEqual(['api.mail.test', 'api.new.test', 'api.pay.test'])
+    expect(p.fixtures.map((f) => f.host)).toEqual(['api.new.test'])
+    expect(p.unservable).toEqual(['10.0.0.5', '10.0.0.7'])
+  })
+
+  it('refuses a fixture for a booted service, naming the host', () => {
+    const r = planStub(graph(), { services: ['service:web'], aliases: ['web'], fixtures: [fx('/y', 200, { host: 'WEB' })] })
+    expect(r).toEqual({ ok: false, reason: `${STUBS_PATH} has a fixture for web, which a booted service answers` })
   })
 })
 

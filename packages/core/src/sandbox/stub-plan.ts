@@ -9,6 +9,7 @@ import {
 import { nodeScope, type NeatGraph } from '../graph.js'
 import { edgeEnv, resolveEnvironment } from '../runtime-env.js'
 import { templateLiteralCount, templateMatchesPath, templatesOverlap } from '../ingest/route.js'
+import { STUBS_PATH } from './stubs.js'
 
 // The stub's plan for a run, read from the graph (sandbox-qa.md §8, neat#1987): which external
 // hosts it answers under a network alias, what each answers by default, and the status the
@@ -23,10 +24,13 @@ export interface StubHostPlan {
 
 export interface StubPlan {
   hosts: StubHostPlan[]
-  /** Hosts NEAT saw but can't alias (an IP literal, a name that isn't a hostname). Cases that need one are unknown. */
+  /** Hosts NEAT saw, or a fixture names, that it can't alias (an IP literal, a name that isn't a hostname). Cases that need one are unknown. */
   unservable: string[]
   fixtures: StubFixture[]
 }
+
+/** The plan, or why the fixtures can't make one: `cases` is then unknown, with the reason. */
+export type StubPlanResult = { ok: true; plan: StubPlan } | { ok: false; reason: string }
 
 export interface StubPlanInput {
   /** ServiceNode ids of the services the run boots. */
@@ -37,7 +41,6 @@ export interface StubPlanInput {
   fixtures: readonly StubFixture[]
 }
 
-const RUNTIME = new Set<string>([Provenance.OBSERVED, Provenance.STALE])
 
 // `frontier:<host>` carries host:port from the OTel peer attribute. The alias is the host alone.
 function hostOfFrontier(frontierHost: string): string {
@@ -45,11 +48,12 @@ function hostOfFrontier(frontierHost: string): string {
   return colon > 0 && /^\d+$/.test(frontierHost.slice(colon + 1)) ? frontierHost.slice(0, colon) : frontierHost
 }
 
+// A hostname a network alias can carry. An IP literal can't be one, so the stub can't answer it.
 function isAliasable(host: string): boolean {
   return StubHostSchema.safeParse(host).success && !/^\d+(\.\d+){3}$/.test(host)
 }
 
-export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlan {
+export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlanResult {
   const booted = new Set([...input.aliases].map((a) => a.toLowerCase()))
   // The production environment, as Recon reads it everywhere (recon-flows, recon-coverage). With
   // several environments and none of them production, no observed status is offered.
@@ -64,7 +68,7 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlan {
       for (const id of graph.outboundEdges(node)) {
         const e = graph.getEdgeAttributes(id) as GraphEdge
         const frontier = parseFrontierId(e.target)
-        if (frontier === null || !RUNTIME.has(e.provenance)) continue
+        if (frontier === null || e.provenance !== Provenance.OBSERVED) continue
         const host = hostOfFrontier(frontier).toLowerCase()
         if (booted.has(host)) continue
         if (!isAliasable(host)) {
@@ -85,14 +89,23 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlan {
       }
     }
   }
+  const fixtures: StubFixture[] = []
   for (const f of input.fixtures) {
     const host = f.host.toLowerCase()
-    if (!booted.has(host) && !seen.has(host)) seen.set(host, {})
+    // The booted service answers that host, so the fixture could never apply. A host may appear
+    // in a verdict (sandbox-qa.md §2); nothing else from the file does.
+    if (booted.has(host)) return { ok: false, reason: `${STUBS_PATH} has a fixture for ${host}, which a booted service answers` }
+    if (!isAliasable(host)) {
+      unservable.add(host)
+      continue
+    }
+    fixtures.push(f)
+    if (!seen.has(host)) seen.set(host, {})
   }
   const hosts = [...seen.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([host, v]) => (v.status !== undefined ? { host, observedErrorStatus: v.status } : { host }))
-  return { hosts, unservable: [...unservable].sort(), fixtures: [...input.fixtures] }
+  return { ok: true, plan: { hosts, unservable: [...unservable].sort(), fixtures } }
 }
 
 export interface StubRequest {
