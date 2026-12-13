@@ -8,7 +8,7 @@ import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
 import { DRIVER_IMAGE, DRIVER_SCRIPT, parseDriverAnswers, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
-import { planComposeBoot } from './compose-plan.js'
+import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { caseFlow } from './case-flow.js'
 import { gradeCase, type CaseResult } from './cases-grade.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, spawnExec, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
@@ -184,8 +184,8 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected })
 }
 
-/** Send one request from a driver container on the network. */
-function driverSend(exec: Exec, network: string, baseUrl: string, id: string): (r: AppRequest) => Promise<AppResponse | null> {
+/** Send one request from a driver container on the network. Shared with the oracle run's compose path. */
+export function driverSend(exec: Exec, network: string, baseUrl: string, id: string): (r: AppRequest) => Promise<AppResponse | null> {
   let n = 0
   return async (request) => {
     const name = `neat-cases-driver-${id}-${n++}`
@@ -264,7 +264,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             if (!stub) return { name: 'cases', status: 'unknown', reason: 'sandbox-unavailable', detail: 'the stub could not be started', evidence: none('boot-failed') }
             boot = await bootCompose({ exec, checkout: ctx.headDir, services: plan.services, network, caPath: stub.caPath })
             const byName = new Map(boot.services.map((s) => [s.name, s]))
-            const root = plan.services.find((s) => 'build' in s.source && s.source.build.context.replace(/^\.\/?$/, '') === '')?.name ?? plan.services.at(-1)!.name
+            const root = composeRootService(plan.services).name
             const composeServices = plan.services.map((s) => ({ name: s.name, aliases: s.aliases }))
             const results: CaseResult[] = []
             for (const c of cases) {
