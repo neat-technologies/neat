@@ -49,8 +49,9 @@ budgets:
 personas: [idiot, expert]     # persona names (Recon S2, neat-infra#503)
 platforms: [web]              # platform names (Recon J4, neat-infra#508)
 flows:
-  add:  ["flow:checkout"]     # a mined flow accepted into the suite (Recon D3)
+  add:  ["flow:3f9a1c0b7d2e"] # a mined flow accepted into the suite (Recon D3)
   skip: ["step:legacy probe"] # a flow or a qa.json step left out
+  deny: [archive, export]     # more destructive-GET words, added to core's list
 checks:
   routes: block               # a sandbox or Recon condition: block or warn
   replay: warn
@@ -63,7 +64,8 @@ autoMerge:
 ```
 
 - **A name** (a persona, a platform, a test-data entry) is lowercase letters, digits and dashes, up to 63 characters. A persona or platform name the run doesn't know makes the run's plan `unknown`. It is never skipped quietly.
-- **A flow reference** is `flow:<id>` for a flow Recon mined and the repo accepted (D3 decision 3: mined, then proposed into this file for acceptance), or `step:<name>` for a step in `qa.json`. The prefix is required, so a flow and a step can never be confused.
+- **A flow reference** is `flow:<id>` for a flow Recon mined and the repo accepted (D3 decision 3: mined, then proposed into this file for acceptance), or `step:<name>` for a step in `qa.json`. The prefix is required, so a flow and a step can never be confused. A flow id is `flow:` plus the first 12 hex characters of the sha256 of the flow's ordered `(method, route)` steps, the same on every mining run ([`recon-flows.md`](./recon-flows.md), neat#2021). A person never writes one by hand: it is copied from a mined proposal.
+- **`flows.deny`** extends core's destructive-GET list, Recon v0's list brought into core ([`recon-flows.md`](./recon-flows.md), neat#2021). A step is safe only when its method is `GET` or `HEAD` and its route template matches no word on the list. Each entry is one more whole word, lowercase letters, digits and dashes, matched the way core's list is. The file can add words and never remove one of core's.
 - **`checks`** maps a gate condition's name to `block` or `warn`. Every condition blocks unless this file says `warn` (the gate's fail-closed rule, [`no-regression-gate.md`](./no-regression-gate.md) section 5). `warn` makes the condition non-required: it is listed, and it never affects `passed`. This is how an owner moves a quarantined check to warn, in a reviewed change (D5 decision 3).
 
   `warn` reaches only the conditions the sandbox and Recon add (`routes`, `steps`, `replay`, `n8n-workflows`, `openapi` and Recon's own). It never reaches a condition another contract holds required:
@@ -94,13 +96,15 @@ The suite a pull request runs under is resolved from the preset, the base checko
 | Key | Head can | Head can't (takes effect once merged) |
 |---|---|---|
 | `budgets.minutes`, `budgets.fixAttempts` | lower | raise |
-| `personas`, `platforms`, `flows.add` | add | remove |
+| `personas`, `platforms`, `flows.add`, `flows.deny` | add | remove |
 | `flows.skip` | (nothing) | add a skip |
 | `checks` | turn `warn` into `block` | turn `block` into `warn` |
 | `autoMerge.classes` | remove | add (turning auto-merge on is a reviewed change) |
 | `testData` | (nothing) | anything: read from base only, as `routes.methods` is |
 
 On the change that first adds the file, base has none, so base is the preset and the head's tightenings apply. A file whose head copy is malformed doesn't loosen anything: base and the preset still govern, and the run reports the head file as malformed (section 7).
+
+**The resolved suite has one hash.** `resolveReconSuite` returns the resolved suite with its `hash`: the sha256 of the resolved suite as canonical JSON (keys sorted, lists in their resolved order), as Recon v0's `policyHash` was. A run records it, and runs are compared only under one hash ([`recon-oracles.md`](./recon-oracles.md), neat#2019). The resolver is the hash's one owner, and no other module hashes the suite.
 
 **Budgets are capped from outside the repository.** The file can only lower a budget below the control-plane maxima, never raise it (D8 decision 5; neat-infra `recon-runs.md` rule 9). The resolved budgets are what the run pins before dispatch (`recon-runs.md` rule 1).
 
@@ -115,7 +119,7 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 
 ## 8. Not decided here
 
-- The flow id format (Recon D3), and the persona and platform name sets (S2, J4).
+- The persona and platform name sets (S2, J4). The flow id is [`recon-flows.md`](./recon-flows.md)'s (neat#2021).
 - Per-service boot for a repo with several services: still a `qa.json` concern ([`sandbox-qa.md`](./sandbox-qa.md) section 6), Recon D6.
 - How a quarantine is recorded (Recon D5).
 
