@@ -105,7 +105,7 @@ Still to run on GCP staging (`neat-is-stg`), on a tenant holding real OTel spans
 
 ## Authority
 
-- `packages/core/src/recon-coverage.ts`: the production set, the edge measure and, after D3, the flow measure.
+- `packages/core/src/recon-coverage.ts`: the edge measure and, after D3, the flow measure. The production set it measures against is `productionSet` in `packages/core/src/production-edges.ts`, the one owner ([`evidence-line.md`](./evidence-line.md) §2).
 - `packages/types/src/recon-coverage.ts`: the result schema.
 - `packages/core/src/runtime-env.ts`, `traffic-source.ts` and `packages/types/src/identity.ts`: reused, never re-implemented.
 

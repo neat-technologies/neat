@@ -1,6 +1,4 @@
 import {
-  EdgeType,
-  NodeType,
   Provenance,
   UNCOVERED_LIST_CAP,
   parseEdgeId,
@@ -12,7 +10,8 @@ import {
 } from '@neat.is/types'
 import { nodeScope, type NeatGraph } from './graph.js'
 import { envField, isRuntimeEdgeIn, resolveEnvironment } from './runtime-env.js'
-import { isTrafficEdge, nodeType, owningService } from './traffic-source.js'
+import { owningService } from './traffic-source.js'
+import { productionSet } from './production-edges.js'
 
 // Recon coverage (recon-coverage.md, neat#1983): the share of production's live
 // OBSERVED behaviour a Recon run exercised. A pure read of two graphs' worth of
@@ -20,44 +19,6 @@ import { isTrafficEdge, nodeType, owningService } from './traffic-source.js'
 
 /** The environment a Recon run's spans carry (recon-oracles.md section 1). */
 export const RECON_ENV = 'recon'
-
-// A request a service served is an OBSERVED CONTAINS edge from the service to one of
-// these (ingest/route.ts, ingest/serving.ts). Section 1 counts it as behaviour.
-function isServedOperationType(t: string | undefined): boolean {
-  return (
-    t === NodeType.RouteNode ||
-    t === NodeType.GraphQLOperationNode ||
-    t === NodeType.GrpcMethodNode ||
-    t === NodeType.WebSocketChannelNode
-  )
-}
-
-
-/**
- * Production behaviour (section 1): a live OBSERVED edge that is traffic, or a CONTAINS
- * edge to a served operation. Call-site CONTAINS edges to files and symbols attribute a
- * call already counted, and STALE, INFERRED, FRONTIER and EXTRACTED edges never count.
- */
-export function isBehaviourEdge(graph: NeatGraph, e: GraphEdge): boolean {
-  if (e.provenance !== Provenance.OBSERVED) return false
-  if (isTrafficEdge(e)) return true
-  return e.type === EdgeType.CONTAINS && isServedOperationType(nodeType(graph, e.target))
-}
-
-/**
- * The production set (section 1), the one definition recon-oracles.md's production-edge
- * oracle reads too: the behaviour edges of `env`, restricted to a PR's slice when given.
- */
-export function productionSet(graph: NeatGraph, env: string, scope?: ReadonlySet<string>): GraphEdge[] {
-  const out: GraphEdge[] = []
-  graph.forEachEdge((_id, attrs) => {
-    const e = attrs as GraphEdge
-    if (!isRuntimeEdgeIn(e, env) || !isBehaviourEdge(graph, e)) return
-    if (scope && !scope.has(e.source) && !scope.has(e.target)) return
-    out.push(e)
-  })
-  return out
-}
 
 /** Whether a run exercised one production edge, and the errors on the run edges that did. */
 export interface Exercised {
