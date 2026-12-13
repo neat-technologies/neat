@@ -7888,7 +7888,7 @@ Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (ax
 
 **Pending, not claimed.**
 
-- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. The run is held: the laptop's swap is nearly full, so it waits on neat-infra#499 giving the hosted runner Docker. It would show how often one re-run hides a real failure.
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. Pending the hosted runner (K3, neat-infra#499): it isn't run on a laptop (ruled by the orchestrator for Deniz, 2026-12-13). It would show how often one re-run hides a real failure.
 - **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
 
 ### Consequences
