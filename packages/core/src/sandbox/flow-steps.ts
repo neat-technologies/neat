@@ -78,6 +78,8 @@ export interface SourcedStep<From extends string = string> {
 export interface DeniedStep {
   ref: string
   reason: 'destructive-get'
+  /** How many steps it covers: a flow's `k`, or 1 for a plain step. */
+  steps: number
 }
 
 export type QaStepPlan<From extends string> =
@@ -158,14 +160,14 @@ export function planQaSteps<From extends string>(
   for (const s of sourced) {
     const named = parseFlowStepName(s.step.name)
     if (!named) {
-      if (isDeniedStep(s.step, denyWords)) denied.push({ ref: `step:${s.step.name}`, reason: 'destructive-get' })
+      if (isDeniedStep(s.step, denyWords)) denied.push({ ref: `step:${s.step.name}`, reason: 'destructive-get', steps: 1 })
       else run.push(s)
       continue
     }
     if (placed.has(named.ref) || !selected(named.ref)) continue
     placed.add(named.ref)
     if (deniedFlow(named.ref)) {
-      denied.push({ ref: named.ref, reason: 'destructive-get' })
+      denied.push({ ref: named.ref, reason: 'destructive-get', steps: byFlow.get(named.ref)!.length })
       continue
     }
     run.push(...byFlow.get(named.ref)!.sort((a, b) => a.n - b.n).map((x) => x.s))
