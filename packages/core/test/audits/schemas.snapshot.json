@@ -66,6 +66,39 @@
           }
         }
       },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
+            }
+          }
+        }
+      },
       "totalAffected": {
         "_number": [
           "int",
@@ -310,6 +343,60 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -622,6 +709,60 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -970,6 +1111,60 @@
                               "int",
                               "min"
                             ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -1343,6 +1538,60 @@
                             "int",
                             "min"
                           ]
+                        }
+                      },
+                      "proposal": {
+                        "_optional": {
+                          "_object": {
+                            "candidateId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "commit": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "expiresAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            },
+                            "pr": {
+                              "_optional": {
+                                "_object": {
+                                  "number": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  },
+                                  "repo": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            "proposer": {
+                              "_enum": [
+                                "recon",
+                                "sniper"
+                              ]
+                            },
+                            "runId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "stagedAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            }
+                          }
                         }
                       },
                       "provenance": {
@@ -1825,6 +2074,60 @@
                             ]
                           }
                         },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
+                          }
+                        },
                         "provenance": {
                           "_enum": [
                             "EXTRACTED",
@@ -2124,6 +2427,39 @@
           }
         }
       },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
+            }
+          }
+        }
+      },
       "totalAffected": {
         "_number": [
           "int",
@@ -2360,6 +2696,60 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -2672,6 +3062,60 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -3020,6 +3464,60 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -3393,6 +3891,60 @@
                       "int",
                       "min"
                     ]
+                  }
+                },
+                "proposal": {
+                  "_optional": {
+                    "_object": {
+                      "candidateId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "commit": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "expiresAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      },
+                      "pr": {
+                        "_optional": {
+                          "_object": {
+                            "number": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            },
+                            "repo": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "proposer": {
+                        "_enum": [
+                          "recon",
+                          "sniper"
+                        ]
+                      },
+                      "runId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "stagedAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      }
+                    }
                   }
                 },
                 "provenance": {
@@ -3873,6 +4425,60 @@
                         "int",
                         "min"
                       ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -4424,6 +5030,60 @@
             "int",
             "min"
           ]
+        }
+      },
+      "proposal": {
+        "_optional": {
+          "_object": {
+            "candidateId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "commit": {
+              "_string": [
+                "min"
+              ]
+            },
+            "expiresAt": {
+              "_string": [
+                "datetime"
+              ]
+            },
+            "pr": {
+              "_optional": {
+                "_object": {
+                  "number": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "repo": {
+                    "_string": [
+                      "min"
+                    ]
+                  }
+                }
+              }
+            },
+            "proposer": {
+              "_enum": [
+                "recon",
+                "sniper"
+              ]
+            },
+            "runId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "stagedAt": {
+              "_string": [
+                "datetime"
+              ]
+            }
+          }
         }
       },
       "provenance": {
@@ -6185,6 +6845,39 @@
       },
       "spanId": {
         "_optional": "_string"
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
+            }
+          }
+        }
       },
       "traceId": {
         "_optional": "_string"

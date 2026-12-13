@@ -15,7 +15,7 @@
 //   * Rule 14 — ConfigNodes record file existence only; never the contents.
 import type { NeatGraph } from '../graph.js'
 import { DEFAULT_PROJECT } from '../graph.js'
-import { promoteFrontierNodes } from '../ingest.js'
+import { graduateProposalsToExtracted, promoteFrontierNodes } from '../ingest.js'
 import { ensureCompatLoaded } from '../compat.js'
 import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
@@ -340,6 +340,9 @@ async function runCountedExtractionPass(
           opts.source,
         )
   const frontiersPromoted = promoteFrontierNodes(liveGraph)
+  // A Sniper or Recon proposal whose EXTRACTED twin this pass wrote has graduated:
+  // the change it proposed is in the code now (ADR-309).
+  graduateProposalsToExtracted(liveGraph)
 
   // Post-extract policy trigger (ADR-043). Fires after frontier promotion so
   // policies see the post-pass graph (including any FRONTIER → OBSERVED edge

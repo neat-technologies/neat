@@ -44,6 +44,7 @@ import {
   serviceId,
 } from '@neat.is/types'
 import { nodeScope, type NeatGraph } from './graph.js'
+import { stagedTouching } from './staged.js'
 import { trafficSourceOf } from './traffic-source.js'
 import { dependencyNamedInLog, firstErrorLine, type DependencyCandidate, type LogErrorLine, type NamedDependency } from './process-log.js'
 import {
@@ -1276,10 +1277,13 @@ export function getBlastRadius(
   const affectedNodes = [...seen.values()]
     .filter((n) => n.distance === 1 || !servedViaContains(graph, n) || onPath.has(n.nodeId))
     .sort((a, b) => a.distance - b.distance || a.nodeId.localeCompare(b.nodeId))
+  // Proposals touching the radius, beside it and never in it (ADR-309).
+  const staged = stagedTouching(graph, [nodeId, ...affectedNodes.map((n) => n.nodeId)])
   return BlastRadiusResultSchema.parse({
     origin: nodeId,
     affectedNodes,
     totalAffected: affectedNodes.length,
+    ...(staged.length > 0 ? { staged } : {}),
   })
 }
 
