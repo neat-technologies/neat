@@ -419,6 +419,29 @@ The locked query allowlist is unchanged: `security` grows the config-command fam
   - Incomplete coverage also prints one `coverage incomplete: …` line on stderr, and a line in the human output.
   - It is a note: it never changes a scan's or diff's exit code (ADR-282 decision 3). A gate the budget cut short decides its conditions from what it read (Deniz, 2026-11-30), with one exception, `security`: whenever the budget ran out, a passing `security` is reported `unknown` instead, which fails the gate. A `security` fail stands, because what was read found it (Deniz, 2026-12-01).
 
+## `neat recon`: run Recon for this change, and wait for its verdict in CI (#1992)
+
+`neat recon [--wait [--timeout <minutes>]] [--local] [--scope blast-radius|full] [--trigger <kind>] [--json]` runs Recon for the commit in front of it and exits with its verdict, so a CI job can block on it. It's a config-style command like `gate` and `security`: it parses its own argv, stays off the locked allowlist, and owns its exit codes. Scoped on #1992 and ruled by the orchestrator, 2026-12-13 (decisions 1b, 2a, 3a, 4a, 5a).
+
+- **Hosted or local.** One owner decides it: the shared "run Recon here" module J1 defines for `recon_run` (`packages/core/src/recon-run.ts`, [`mcp-tools.md`](./mcp-tools.md), the Recon tools). `neat recon` never decides it itself. A project counts as connected when the environment carries the control-plane credentials (`NEAT_CP_URL` and `NEAT_API_KEY`, the project from `NEAT_CP_PROJECT_ID` or the only one on `GET /me`), or when its ADR-273 binding is `hosted` ([`neat project`](#neat-project--this-machines-binding-to-a-project-adr-273)). CI usually has the credentials and no project registry, which is why the environment counts. `--local` forces the local path whatever the project is bound to.
+- **Hosted.**
+  - The subject is the clean, pushed `HEAD`: the repository from `git remote get-url origin` (`detectGitHubRepo`) and the full commit SHA. The CLI reads these from its own checkout. It needs no daemon, because CI has none.
+  - **A dirty working tree is refused** with exit `2`: "commit and push first, or run with `--local`". A hosted run checks out a commit, and a verdict for a commit that isn't what's on disk would mislead. The same goes for a `HEAD` the remote doesn't have.
+  - It starts the run with the run API's start body and nothing else (neat-infra `docs/hosting/recon-api.md`): `{ owner, name, commit, scope, trigger: { kind } }`. No source, diff, path or file hash leaves the machine. `--scope` defaults to `blast-radius`. `--trigger` passes `trigger.kind` through, defaults to `agent`, and is never checked here: which kinds a project key may name is neat-infra #498's, and a refusal comes back as the control plane's error.
+  - **Without `--wait`** it prints the run id and exits `0`. Starting the run is all it was asked to do.
+  - **With `--wait`** it polls the run until it is `completed` or `cancelled`. It honours `Retry-After` on a `429` and keeps polling through a `503`. It stops at the timeout: the run's own budget, 30 minutes (#1932 ruling 3), plus 5, or `--timeout <minutes>`. Past it, the verdict is `unknown` with "no verdict in time", and the run is left alone.
+- **Local.** `neat gate --sandbox` in this checkout, in the user's Docker (ADR-286, [`sandbox-qa.md`](./sandbox-qa.md)), run in-process the way `neat gate` runs, with no daemon. It's synchronous, so it always waits, with or without `--wait`. The run is stored the way `neat gate`'s ref form stores it, best-effort. Without Docker every sandboxed condition is `unknown`, so the verdict is `unknown` (fail-closed, as `neat gate` is).
+- **One verdict shape for both paths** (#1991 ruling): `ReconRunView` ([`mcp-tools.md`](./mcp-tools.md), the Recon tools), with the verdict per neat-infra recon-runs.md rule 7. Without `--json`: one line with where it ran, the run id, the verdict and its reason, then one line per condition that didn't pass. With `--json`: the `ReconRunView` alone on stdout. Diagnostics go to stderr.
+
+**Exit codes are its own.** Every code except `0` fails a CI job, so a job never passes on a verdict it didn't get:
+
+| Code | Meaning |
+|---|---|
+| `0` | Recon passed; or, hosted without `--wait`, the run started |
+| `1` | Recon failed, or is `unknown` (hosted Recon unavailable included), or the run was cancelled, or no verdict came in time; also a control-plane `4xx` other than `401`, with its message on stderr |
+| `2` | misuse: an unknown or repeated flag, a malformed value, no git repository, a dirty working tree or an unpushed `HEAD` on the hosted path, `--timeout` without `--wait` |
+| `3` | the control plane can't be reached or refuses the credentials (connection refused, a timeout, a `401`), so CI can tell "NEAT was down" from "the change didn't pass" |
+
 ## `neat attach go`: attach to a running Go service with no source edit (ADR-290)
 
 `neat attach go (--exe <path> | --pid <n>) [--service <dir>]` runs OpenTelemetry Go automatic instrumentation (eBPF) against a Go service's built binary, so its HTTP and `database/sql` traffic reaches the daemon with no change to the source. Like `security` and `gate`, it is a config-style command: it parses its own argv and stays off the locked allowlist.
