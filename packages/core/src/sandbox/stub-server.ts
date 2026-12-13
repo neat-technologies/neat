@@ -24,8 +24,13 @@ export type StubFaultServed = CaseFault['fault']
 export interface StubEffectMatch {
   /** Index of the matching effect in the active case. */
   effect: number
-  /** Salted hashes of the recipients its named fields held, when it names any. */
+  /** Salted hashes of the recipients its named fields held, when it names any and the body was read. */
   recipients?: string[]
+  /**
+   * The effect names recipient fields but the body couldn't be read: empty, over the limit, or
+   * neither JSON nor form-encoded. Never read as zero recipients.
+   */
+  recipientsUnread?: true
 }
 
 export interface StubLogRow {
@@ -103,29 +108,49 @@ function matchesRequest(
   return true
 }
 
-// The values at a dotted path in a parsed body: a string, or every string in a list.
-function valuesAt(body: unknown, field: string): string[] {
-  let v: unknown = body
+type ParsedBody = { kind: 'json'; value: unknown } | { kind: 'form'; value: URLSearchParams }
+
+const clean = (values: string[]): string[] => values.map((s) => s.trim()).filter((s) => s.length > 0)
+
+// The values at a dotted path in a parsed body: a string, or every string in a list. A form
+// body reads the key as written (`to`, `message.to`), else its bracket form (`message[to]`), and
+// every repeat of it.
+function valuesAt(body: ParsedBody, field: string): string[] {
+  if (body.kind === 'form') {
+    const parts = field.split('.')
+    const bracket = parts[0]! + parts.slice(1).map((p) => `[${p}]`).join('')
+    const direct = body.value.getAll(field)
+    return clean(direct.length > 0 ? direct : body.value.getAll(bracket))
+  }
+  let v: unknown = body.value
   for (const key of field.split('.')) {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) return []
     v = (v as Record<string, unknown>)[key]
   }
-  if (typeof v === 'string') return [v.trim()].filter((s) => s.length > 0)
-  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter((s) => s.length > 0)
+  if (typeof v === 'string') return clean([v])
+  if (Array.isArray(v)) return clean(v.filter((x): x is string => typeof x === 'string'))
   return []
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+// The body, parsed: form-encoded when it says so, else JSON. Undefined when it can't be read:
+// empty, over the limit, or neither. The rest of an oversized body is drained, never kept.
+async function readBody(req: IncomingMessage): Promise<ParsedBody | undefined> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     size += (chunk as Buffer).length
-    if (size > STUB_BODY_LIMIT) return undefined
+    if (size > STUB_BODY_LIMIT) {
+      req.resume()
+      return undefined
+    }
     chunks.push(chunk as Buffer)
   }
   if (size === 0) return undefined
+  const text = Buffer.concat(chunks).toString('utf8')
+  const type = (req.headers['content-type'] ?? '').toLowerCase()
+  if (type.startsWith('application/x-www-form-urlencoded')) return { kind: 'form', value: new URLSearchParams(text) }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return { kind: 'json', value: JSON.parse(text) }
   } catch {
     return undefined
   }
@@ -177,6 +202,7 @@ export function createStub(opts: StubOptions): Stub {
     const body = effects.some(({ e }) => e.recipients) ? await readBody(req) : (req.resume(), undefined)
     const effectMatches: StubEffectMatch[] = effects.map(({ e, i }) => {
       if (!e.recipients) return { effect: i }
+      if (body === undefined) return { effect: i, recipientsUnread: true as const }
       const values = new Set(e.recipients.fields.flatMap((f) => valuesAt(body, f)))
       return { effect: i, recipients: [...values].map(hashRecipient).sort() }
     })

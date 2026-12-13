@@ -26,11 +26,12 @@ let server: http.Server
 let port: number
 let stub: Stub
 
-function call(host: string, method: string, path: string, body?: unknown, timeoutMs = 2000): Promise<Reply> {
+function call(host: string, method: string, path: string, body?: unknown, timeoutMs = 2000, contentType?: string): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const payload = body === undefined ? undefined : JSON.stringify(body)
+    const payload = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
+    const type = contentType ?? 'application/json'
     const req = http.request(
-      { host: '127.0.0.1', port, method, path, headers: { host: `${host}:443`, ...(payload ? { 'content-type': 'application/json' } : {}) } },
+      { host: '127.0.0.1', port, method, path, headers: { host: `${host}:443`, ...(payload ? { 'content-type': type } : {}) } },
       (res) => {
         let text = ''
         res.on('data', (c) => (text += c))
@@ -135,6 +136,33 @@ describe('side effects', () => {
     expect(hashes).toEqual([stub.hashRecipient('buyer@example.test'), stub.hashRecipient('ops@example.test')].sort())
     expect(JSON.stringify(stub.log())).not.toContain('example.test')
     expect(row!.effects![1]!.recipients).toBeUndefined()
+  })
+})
+
+describe('recipient bodies the stub must read or mark unread', () => {
+  const effect: CaseEffect = { host: 'api.sms.test', method: 'POST', path: '/2010-04-01/Messages.json', exactly: 1, recipients: { fields: ['To', 'message.to'], distinct: 1 } }
+
+  it('reads a form-encoded body, the key as written or its bracket form, every repeat', async () => {
+    stub.activateCase({ effects: [effect] })
+    await call('api.sms.test', 'POST', '/2010-04-01/Messages.json', 'To=%2B15550001&To=%2B15550002&message%5Bto%5D=%2B15550003&Body=hi', 2000, 'application/x-www-form-urlencoded; charset=utf-8')
+    const match = stub.log()[0]!.effects![0]!
+    expect(match.recipientsUnread).toBeUndefined()
+    expect(match.recipients).toEqual(['+15550001', '+15550002', '+15550003'].map((v) => stub.hashRecipient(v)).sort())
+  })
+
+  it('marks an oversized, a non-JSON and an empty body unread, never zero recipients', async () => {
+    stub.activateCase({ effects: [effect] })
+    await call('api.sms.test', 'POST', '/2010-04-01/Messages.json', JSON.stringify({ To: 'x', pad: 'y'.repeat(1024 * 1024) }))
+    await call('api.sms.test', 'POST', '/2010-04-01/Messages.json', '<xml>To</xml>', 2000, 'application/xml')
+    await call('api.sms.test', 'POST', '/2010-04-01/Messages.json')
+    const matches = stub.log().map((r) => r.effects![0]!)
+    expect(matches).toEqual([
+      { effect: 0, recipientsUnread: true },
+      { effect: 0, recipientsUnread: true },
+      { effect: 0, recipientsUnread: true },
+    ])
+    // The stub still answered each one.
+    expect(stub.log().map((r) => r.status)).toEqual([200, 200, 200])
   })
 })
 
