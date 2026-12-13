@@ -71,6 +71,20 @@ describe('visitPage', () => {
   })
 })
 
+describe('collecting Electron windows', () => {
+  it('keeps every window in open order, a late one included, each once', async () => {
+    const handlers: Array<(w: unknown) => void> = []
+    const first = { id: 1 }
+    const late = { id: 2 }
+    const app = { on: (_ev: string, h: (w: unknown) => void) => handlers.push(h), windows: () => [first] }
+    const got = await driver.collectWindows(app, 10, async () => {
+      for (const h of handlers) h(first) // the first window's event, after windows() already had it
+      for (const h of handlers) h(late)
+    })
+    expect(got.windows()).toEqual([first, late])
+  })
+})
+
 describe('visitAll and visitWindows', () => {
   it('opens one fresh context per engine with the repeatable options, and names shots by index', async () => {
     const pages = [fakePage({ status: 200 }), fakePage({ status: 200 })]

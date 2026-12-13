@@ -114,6 +114,22 @@ export async function visitAll(browser, plan, run, outDir, join) {
 }
 
 /**
+ * An Electron app's windows in the order they opened, from Playwright's `window` event over the
+ * whole load bound (recon-ui.md section 3): a window that opens late still counts, which reading
+ * `windows()` once would miss. `app` is Playwright's ElectronApplication or a fake with on/windows.
+ */
+export async function collectWindows(app, boundMs, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const seen = []
+  const add = (w) => {
+    if (!seen.includes(w)) seen.push(w)
+  }
+  app.on('window', add)
+  for (const w of app.windows()) add(w)
+  await wait(boundMs)
+  return { windows: () => [...seen] }
+}
+
+/**
  * Report an Electron app's windows by open order (recon-ui.md section 3). `app` is Playwright's
  * ElectronApplication or a fake with windows().
  */
@@ -226,12 +242,18 @@ async function main() {
     out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
   } else if (plan.platform === 'electron') {
     const { _electron } = await import('playwright')
-    const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
+    // The app's own Electron, from its install (recon-ui.md section 3). The container is the
+    // sandbox, so Electron's Chromium sandbox is off, as Playwright's Chromium has it in a container.
+    const appDir = plan.electron?.appDir ?? '/app'
+    const rel = (await fs.readFile(`${appDir}/node_modules/electron/path.txt`, 'utf8').catch(() => '')).trim()
+    const app = await _electron.launch({
+      ...(rel ? { executablePath: `${appDir}/node_modules/electron/dist/${rel}` } : {}),
+      args: ['--no-sandbox', appDir],
+      cwd: appDir,
+      timeout: plan.loadTimeoutMs,
+    })
     try {
-      await app.firstWindow({ timeout: plan.loadTimeoutMs }).catch(() => {})
-      // Windows opened within the settle bound after the first count too (recon-ui.md section 3).
-      await new Promise((resolve) => setTimeout(resolve, plan.windowSettleMs ?? 2000))
-      out = { runs: [await visitWindows(app, plan, outDir, path.join)] }
+      out = { runs: [await visitWindows(await collectWindows(app, plan.loadTimeoutMs), plan, outDir, path.join)] }
     } finally {
       await app.close()
     }
