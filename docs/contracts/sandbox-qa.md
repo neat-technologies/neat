@@ -1,6 +1,6 @@
 ---
 name: sandbox-qa
-description: The sandboxed checks `neat gate --sandbox` runs in Docker (ADR-286): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, a replay of `.neat/traffic.json`, and a run of the checkout's n8n workflows against a stub (ADR-294). Each is a gate condition provider. Governs the container rules (network only during the image build, nothing mounted, nothing published, everything removed afterwards), the two repo files, what each check passes, fails and reports unknown on, and what may appear in a verdict.
+description: The sandboxed checks `neat gate --sandbox` runs in Docker (ADR-286): the repo's own tests, a call to every extracted route, the QA steps in `.neat/qa.json`, a replay of `.neat/traffic.json`, and a run of the checkout's n8n workflows against a stub (ADR-294). Each is a gate condition provider. Recon (neat#1987) adds booting a compose topology, one stub for every external host, and a `cases` condition with injected faults and side-effect counts. Governs the container rules (network only during the image build, nothing mounted, nothing published, everything removed afterwards), the two repo files, what each check passes, fails and reports unknown on, and what may appear in a verdict.
 governs:
   - "packages/core/src/sandbox/**"
   - "packages/core/test/sandbox-*.test.ts"
@@ -17,8 +17,8 @@ enforcement: [review]
 
 These hold for every container the sandbox starts. A change to any of them is a change to this contract.
 
-- **Network only while the image builds.** The image build may reach the network, because installing dependencies needs it. Install scripts run by default, in that build only. Everything that runs afterwards has no route out: the test run uses `--network none`, and a booted app sits on a Docker network created `--internal`. An n8n run (section 5) sits on its own `--internal` network whose only other peer is a stub container NEAT builds, serving fixed responses under aliases for the workflows' outbound hosts. The stub is capped, unprivileged and removed like any other sandbox container, and has no route out either.
-- **Nothing from the host.** No volume, bind mount or env file. The host's environment is never passed in. The only variables an app container gets are `PORT` and the literal `app.env` values from `.neat/qa.json`. An n8n container gets only variables NEAT sets: the stub CA path (`NODE_EXTRA_CA_CERTS`), the encryption-key setting that lets credentials import offline, and its timeouts. Its credentials are fakes NEAT writes from the workflows' `{ type, id }` references, with placeholder values; a real secret or a credentials export never enters.
+- **Network only while the image builds.** The image build may reach the network, because installing dependencies needs it. Install scripts run by default, in that build only. Everything that runs afterwards has no route out: the test run uses `--network none`, and a booted app sits on a Docker network created `--internal`. Any run that reaches an external host, an n8n run (section 5) or a booted topology (section 7), has one stub container NEAT builds on the run's `--internal` network, under one alias per outbound host (section 8). There is one stub for both: n8n and apps use the same image and the same answer rules. The stub is capped, unprivileged and removed like any other sandbox container, and has no route out either.
+- **Nothing from the host.** No volume, bind mount or env file. The host's environment is never passed in. The only variables an app container gets are `PORT` and the literal `app.env` values from `.neat/qa.json`. A service booted from a compose file (section 7) also gets the literal values of its `environment` key, and never `env_file`, a value with `${...}` interpolation, or a bare key that would read the host's environment. A container that reaches the stub also gets the variables that make its runtime trust the stub's CA (section 8). An n8n container gets only variables NEAT sets: the stub CA path (`NODE_EXTRA_CA_CERTS`), the encryption-key setting that lets credentials import offline, and its timeouts. Its credentials are fakes NEAT writes from the workflows' `{ type, id }` references, with placeholder values; a real secret or a credentials export never enters.
 - **Nothing published.** No port is published to the host. Requests to a booted app come from a second container on the same internal network.
 - **Capped.** Every container runs with a memory limit (and the same swap limit), a CPU limit, a process limit, all capabilities dropped and `no-new-privileges`. The image build and the run each have a time limit that NEAT enforces itself by killing the client and removing the container. The defaults are 2048 MB, 2 CPUs, 512 processes and 10 minutes each.
 - **Not root.** Planned images run as an unprivileged user. A repo's own Dockerfile keeps its user only when the image declares a numeric, non-zero uid. Otherwise (no user, uid 0, or a user by name, which the image could map to uid 0) its container is started as `65534:65534`. The container that sends requests runs unprivileged too.
@@ -29,7 +29,7 @@ These hold for every container the sandbox starts. A change to any of them is a 
 
 ## 2. What may appear in a verdict
 
-A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value.
+A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value. For `cases` (section 9) they carry case names, the fault and whether the stub served it, and per host, method and path template a call count and a count of distinct recipients. They never carry a recipient, a recipient hash, a query string or a stub fixture body.
 
 ## 3. The image and the start command
 
@@ -37,7 +37,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - **Tests.** The package's `test` script for Node. For Python, pytest when the project names it, otherwise `unittest` discovery.
 - **Starting the app.** In order: `app.start` in `.neat/qa.json`, the package's `start` script, the repo's own `Dockerfile` (its command, and its `EXPOSE` port). With none of those there is nothing to boot.
 - **Port and readiness.** The port is `app.port`, else the Dockerfile's `EXPOSE`, else 3000, and is passed as `PORT`. The app is ready when `app.ready.path` (default `/`) answers with any HTTP status within `app.ready.timeoutSeconds` (default 60). An app container that exits first has failed to start.
-- **One app.** The checkout's root is the app. A repo with several services is not booted service by service.
+- **One app, or the compose topology.** Without a compose file the checkout's root is the app, as above. With one, the run boots the compose services as section 7 says, and this section's image and start rules apply to each service that has no `image` and no Dockerfile of its own.
 
 ## 4. The repo files
 
@@ -73,6 +73,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 | `routes` | no route errors on head that did not on base | a route errors on head and answered on base | head or base could not be booted, or the calls could not be made |
 | `steps` | every step passes | a step fails | the app could not be booted, the steps could not be sent, or a file is malformed |
 | `n8n-workflows` | no covered workflow or node regressed between base and head | a workflow that completed on base errors on head, or a covered node stops running or changes its item count | no Docker, the image did not build, the instance did not start, or the run timed out |
+| `cases` | every case passes: its expectation holds, each fault it names was served, and each side-effect count matches | a case's expectation or a side-effect count does not hold, with every fault it names served | a fault the stub log doesn't show as served, a service on the case's flow did not become ready, the stub log could not be read, or a file is malformed |
 | `replay` | head answers every recorded request with the status base does | head answers one with a different status | either side could not be booted, the requests could not be sent, or a file is malformed |
 
 - **`tests`** replaces the built-in tests condition, so `--tests` cannot be given with `--sandbox`. A run made this way is `testsSource: 'provider'`.
@@ -80,12 +81,85 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - **`routes` with no route to call** passes with the detail `none extracted, not applicable` and boots nothing. This is the coverage-note case of [`no-regression-gate.md`](./no-regression-gate.md) section 5, and becomes a note when that field exists.
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
 - **`n8n-workflows`** (ADR-294) imports the checkout's workflows with `n8n import:workflow --separate` into an image planned from `n8nio/n8n` (the repo's exact version when it pins one, else NEAT's default pinned by digest), and runs each with `n8n execute --id` from base and from head, each side from an empty instance. It reads each workflow's completed or errored status and each node's ran-or-not and output item count, and never compares output bodies. It fails when a workflow that completed on base errors on head, or a covered node ran on base and doesn't on head or changes its item count. A node the index says the stub can't serve (no alias for its host, a non-HTTP protocol, a Python Code node) and a workflow `n8n execute` can't start are unknown, counted in the detail, and never a fail; the check passes when nothing covered regressed. It is unknown as a whole when it couldn't run (no Docker, no image, no instance, a timeout). Pinned data plays no part: `n8n execute` ignores it. It is added to a run only when the base or head graph holds an n8n `WorkflowNode`.
+- **`cases`** (section 9) is added to a run only when a checkout declares cases or a malformed case file. Cases are read from base and head the way steps are, so a change cannot drop or loosen a base case.
 - **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
 - **`openapi`** (ADR-297, lands with the #1920 code PRs) is added to a run when the head's `policy.json` has an `openapi` rule whose checks include `violated`. For each operation of a spec the rule names it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does, for GET and HEAD unless `routes.methods` in the base checkout names more, and validates the response's status and body against the operation's declared response. It passes when no operation violates its spec on head that didn't on base, fails when one does, and is `unknown` under the same conditions as `routes`. Its evidence names the operation, the status and the schema path that failed, never body content (section 2). It is the only place body shapes are checked: runtime judges method, path and status code only ([`divergence-query.md`](./divergence-query.md) §5k). Bodies are validated with a proven JSON Schema dependency that reads OpenAPI 3.0 and 3.1 (Ajv or equivalent), named with its reason in the code PR (Deniz, ADR-297, 2026-12-07). The sandbox that runs it is Recon (neat#1932), and a hosted pull request gets a Recon run.
 
 ## 6. Not built
 
 - QA steps submitted over MCP. `--steps <file>` is the path for an agent today.
-- A traffic recorder. Recording real requests means handling credentials and personal data, and needs its own ruling on scrubbing and consent before it is built.
+- A traffic recorder. Recording real requests means handling credentials and personal data, and needs its own ruling on scrubbing and consent before it is built. A response-shape recorder in otel-node for the stub is tracked on neat#2013, with its consent ruling open (Deniz, 2026-12-13).
 - Fixture responses for the n8n stub supplied by the repo, pinned data used as stub responses, and the n8n QA pass against a hosted server (ADR-294, open for Deniz).
-- Per-service boot for a repo with several services, and a start command for Python outside `.neat/qa.json`.
+- A start command for Python outside `.neat/qa.json`.
+- Booting a topology from Dockerfiles or Kubernetes manifests alone, without a compose file.
+- Stateful simulators for write-then-read flows (neat-infra#487).
+- Stub protocols other than HTTP and HTTPS: a database, mail or queue host that isn't a booted service is unknown.
+
+## 7. Booting a compose topology
+
+Sections 7 to 9 are ruled (Deniz, 2026-12-13, [neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159)) and not built yet. The code lands under neat#1987, with the stub shared with neat#1911.
+
+- **Which file.** The first of `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml` at the checkout's root, the Compose spec's own lookup order. With none, the run boots one app as section 3 says.
+- **NEAT never runs `docker compose` on the repo's file.** It reads the file and starts each service itself, with one `docker run` under section 1's rules, so a mount, a published port or the host's environment can't come in through the file.
+- **Which services.** Every service without `profiles`. A profiled service runs only when a case names its profile.
+- **Keys honoured:** `image`, `build` (`context`, `dockerfile`, `target`), `command`, `entrypoint`, `environment` (literal values only, section 1), `expose`, and `depends_on` for start order. Every `depends_on` condition is read as "ready" (below).
+- **Keys dropped:** `volumes`, `ports`, `env_file`, `networks`, `network_mode`, `privileged`, `cap_add`, `devices`, `extra_hosts`, `secrets`, `configs` and `healthcheck`. Any other key is ignored. The verdict's detail counts the dropped and ignored keys, never their values.
+- **Images.** A service's `image` is pulled, and its `build` is built from the filtered copy (section 1), both in the build phase, the only phase with network. The stub's CA (section 8) is added in a thin layer built `FROM` each service's image, so nothing is mounted at run time.
+- **Network and names.** Every service and the stub sit on one `--internal` network. Each service gets a network alias for its compose name and for the names `extract/aliases.ts` records for it. A service's container runs as section 1's user rule says.
+- **Readiness.** A compose `healthcheck` is dropped because it can depend on a mounted script. A service is ready when its port accepts a TCP connection from the driver container. The port is the service's `expose`, else its Dockerfile's `EXPOSE`, else the default port of a known database or cache image. A service with no port is ready once it has run for 5 seconds without exiting. Each service has section 3's readiness timeout.
+- **Budget.** All containers of a run share one budget: on Recon the 8 vCPU and 8 GB machine (neat#1932, ruling 4). The stub and the driver get 256 MB and half a CPU each. The rest is split evenly among the booted services, capped at section 1's per-container defaults. A topology that would leave a service under 256 MB is `unknown` with the reason `budget`. These numbers are proposed until experiment 1 (section 10) measures them.
+- **A service that doesn't start.** Only services on a case's flow matter. A service on the flow that doesn't become ready makes that case `unknown`. A service off every case's flow is noted in the detail. When NEAT can't map a failing service to any flow, the run is `unknown`.
+
+## 8. The stub
+
+One NEAT-built image serves every external host of a run, for apps and for n8n (ADR-294 decision 3 is this section's first case).
+
+- **Which hosts.** Hosts with an OBSERVED edge from a booted service to a `frontier:<host>` node, hosts EXTRACTED as outbound calls of a booted service, the n8n workflow index's hosts (ADR-294), and hosts the fixture file names. A host that is a booted service's alias is never stubbed.
+- **HTTP and HTTPS.** HTTPS uses a CA made for the run, with `openssl` in the stub's image build, and no npm dependency. A booted container trusts it through `NODE_EXTRA_CA_CERTS` for Node and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` for Python. A runtime NEAT can't point at the CA, a cert-pinned client and a host reached by IP literal are `unknown` for any case that needs that host. They are never a pass and never a fail.
+- **No proxy.** The stub answers under network aliases. Nothing sets `HTTP_PROXY`, and no traffic is intercepted.
+- **What it answers.**
+  - A request matching a fixture gets the fixture's status and body.
+  - Any other request gets status 200 and the empty JSON object `{}` (ADR-294 decision 3).
+  - The graph's observed status mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
+- **Fixtures.** A repo may commit stub fixtures under `.neat/`. The working name `.neat/stubs.json` is a placeholder until D8 (neat#1989) names the file. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
+- **The stub log.** The stub appends one row per answer: host, method, the path template of the fixture or case that matched (otherwise none), status, the fault served if any, timing, and for side-effect matches the recipient hashes. The log stays inside the stub container and is read back before the container is removed. It is the only evidence for sections 9 and 2.
+- **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
+
+## 9. Cases
+
+A case is one unit: what is sent, which faults the stub injects, and what must hold afterwards (neat-infra#485's case register). Cases are declared in the suite file D8 (neat#1989) defines. The field names below are placeholders until D8's names land.
+
+- **Faults.** A case may give a host, optionally narrowed to a method and path template, one of these:
+  - `429`, with `Retry-After: 1`;
+  - `500`;
+  - `401`;
+  - `timeout`, where the stub accepts the connection and answers nothing until the case's time limit;
+  - `slow-once`, where the first matching request waits 5 seconds and then gets the normal answer;
+  - `observed`, the host's last OBSERVED error status (section 8).
+- **A fault must be proven served.** It counts as served only when the stub log shows it answered with that fault. A case whose fault was never served is `unknown`, never a pass.
+- **Side effects.** A case may expect, per host, method and path template:
+  - a call count: `exactly` N or `at-most` N;
+  - a number of distinct recipients, read from named request-body fields (for example `to`).
+
+  Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
+- **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
+
+## 10. Evidence and pending experiments
+
+**Done, extraction only, on 132bea36.** I extracted a public multi-service sample: the dockersamples voting app at 63e9150, which has five compose services across Python, Node and C#, plus Redis and Postgres.
+- The graph holds the topology section 7 needs:
+  - three ServiceNodes matched to compose services;
+  - `redis` and `db` as InfraNodes;
+  - DEPENDS_ON edges from `depends_on`, the long form with `condition` included;
+  - k8s DNS aliases from the repo's manifests.
+- It does not hold `build.target`, `entrypoint`, `environment`, `healthcheck` or `profiles`, so the boot reads the compose file itself and uses the graph for hosts and aliases.
+- The sample's Redis and Postgres healthchecks run scripts from a bind mount, which is why section 7 drops `healthcheck`.
+- Its profiled `seed` service was extracted as a plain container InfraNode, which is why section 7 reads `profiles` from the file.
+- Postgres is in the graph twice, as `database:postgresql:db` and `infra:postgres:db`. The boot keys services by compose name, not by node id.
+- The extractors read only `docker-compose.yml` and `docker-compose.yaml` (`extract/infra/docker-compose.ts:51`, `extract/aliases.ts:91`), so a repo with `compose.yaml` gets no compose topology. That's a separate extraction fix.
+
+**Pending before the code PRs:**
+1. **Boot on the Recon runner.** The voting sample booted under section 7 on the hosted runner, with boot time and memory per service measured against section 7's budget. It waits on neat-infra#499 (K3) and runs on neat-is-stg.
+2. **Real outbound spans.** Capture otel-node OTLP from a real app calling two or three vendor APIs on test accounts, on neat-is-stg, to confirm the attributes section 8's host list reads.
+3. **CA trust per client** (local, one container). Node `fetch`, axios, `pg`, Python `requests` and `httpx` against the stub's CA through section 8's variables.
+4. **Fault proof** (local, one Docker job). Each section 9 fault served to a two-service app, shown in the stub log and on the caller's OBSERVED edge. An unaliased host must read differently from an injected fault.
