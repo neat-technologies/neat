@@ -17,7 +17,7 @@ import {
   trustLayerDockerfile,
   writeStubContext,
 } from '../src/sandbox/stub-container.js'
-import { controlServer } from '../src/sandbox/stub-entry.js'
+import { CONTROL_BODY_LIMIT, controlServer } from '../src/sandbox/stub-entry.js'
 import { createStub } from '../src/sandbox/stub-server.js'
 import type { StubPlan } from '../src/sandbox/stub-plan.js'
 
@@ -59,7 +59,8 @@ describe('the run CA', () => {
 describe('the image and its run', () => {
   it('installs openssl in the build, runs unprivileged, and serves from the bundled entry', () => {
     const d = stubDockerfile()
-    expect(d).toMatch(/^FROM node:20-slim/)
+    // Pinned by digest (sandbox-qa.md section 1).
+    expect(d).toMatch(/^FROM node:20-slim@sha256:[0-9a-f]{64}\n/)
     expect(d).toContain('apt-get install -y --no-install-recommends openssl')
     expect(d).toContain('USER 65534:65534')
     expect(d).toContain('CMD ["node", "/stub/stub-entry.cjs", "serve"]')
@@ -122,6 +123,8 @@ describe('the control server', () => {
       expect(((await (await fetch(`${c}/log`)).json()) as { rows: unknown[] }).rows).toEqual([])
       expect((await fetch(`${c}/nope`)).status).toBe(404)
       expect((await fetch(`${c}/case`, { method: 'POST', body: 'not json' })).status).toBe(400)
+      // The body is capped; an oversized one is refused and the case isn't changed.
+      expect((await fetch(`${c}/case`, { method: 'POST', body: 'x'.repeat(CONTROL_BODY_LIMIT + 1) })).status).toBe(413)
     } finally {
       front.close()
       ctl.close()
