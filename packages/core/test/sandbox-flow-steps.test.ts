@@ -65,6 +65,44 @@ describe('planQaSteps', () => {
     expect(names(planQaSteps(set, { accepted: [A, B], selected: [] }))).toEqual(['login', 'health'])
   })
 
+  it('skips a flow whole when a step now matches base deny words, and reports it (recon-flows.md section 5)', () => {
+    const p = (name: string, path: string, method?: string) => ({ step: { name, request: { path, ...(method ? { method } : {}) } }, from: 'head' as const })
+    const steps = [
+      p('login', '/login'),
+      p(`${A} 1/2 GET /orders`, '/orders'),
+      p(`${A} 2/2 GET /orders/:id/archive`, '/orders/1/archive'),
+      p(`${B} 1/2 GET /c`, '/c'),
+      p(`${B} 2/2 GET /d`, '/d'),
+    ]
+    // Accepted before `archive` joined the list: it ran then.
+    expect(planQaSteps(steps, { accepted: [A, B] })).toMatchObject({ ranFlows: [A, B], denied: [] })
+    const plan = planQaSteps(steps, { accepted: [A, B] }, ['archive'])
+    expect(names(plan)).toEqual(['login', `${B} 1/2 GET /c`, `${B} 2/2 GET /d`])
+    expect(plan).toMatchObject({ ok: true, ranFlows: [B], skippedFlows: [], denied: [{ ref: A, reason: 'destructive-get' }] })
+  })
+
+  it("applies core's words, matches the path never the cut name, and skips a lone step alone", () => {
+    const p = (name: string, path: string, method?: string) => ({ step: { name, request: { path, ...(method ? { method } : {}) } }, from: 'head' as const })
+    const longName = `${A} 1/2 GET /${'x'.repeat(120)}`.slice(0, 100)
+    const steps = [
+      p('sign out', '/logout'),
+      p('search', '/search?q=reset'),
+      p('delete by post', '/items/1/delete', 'POST'),
+      p(longName, `/${'x'.repeat(120)}/purge`),
+      p(`${A} 2/2 GET /b`, '/b'),
+    ]
+    const plan = planQaSteps(steps, { accepted: [A] })
+    // A query string isn't the path; a POST is never a destructive GET; the cut name lost `purge`, the path didn't.
+    expect(names(plan)).toEqual(['search', 'delete by post'])
+    expect(plan).toMatchObject({ denied: [{ ref: 'step:sign out', reason: 'destructive-get' }, { ref: A, reason: 'destructive-get' }] })
+  })
+
+  it('never judges a flow selection left out', () => {
+    const p = (name: string, path: string) => ({ step: { name, request: { path } }, from: 'head' as const })
+    const plan = planQaSteps([p(`${A} 1/2 GET /a`, '/a'), p(`${A} 2/2 GET /logout`, '/logout')], { accepted: [A], selected: [] })
+    expect(plan).toMatchObject({ ranFlows: [], skippedFlows: [A], denied: [] })
+  })
+
   it('a step using the reserved prefix for a flow flows.add does not accept is malformed', () => {
     expect(planQaSteps(set, { accepted: [A] })).toEqual({ ok: false, reason: `a QA step is named after ${B}, which flows.add does not accept` })
     expect(planQaSteps([s(`${A} 1/1 GET /a`)], { accepted: [] }).ok).toBe(false)

@@ -2,7 +2,7 @@ import type { GateConditionProvider, GateProviderResult } from '../gate-provider
 import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
-import { planQaSteps } from './flow-steps.js'
+import { planQaSteps, type DeniedStep } from './flow-steps.js'
 
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
@@ -27,6 +27,9 @@ export interface SandboxStepsOptions {
   // selected; with no selection every accepted flow runs. Absent: no flow is accepted, so a
   // step using the reserved prefix makes the QA file malformed.
   flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  // Base's deny words (`suiteDenyWords`), added to core's list. Every GET or HEAD step is judged
+  // against the list at run time, committed flow steps included (recon-flows.md section 5).
+  denyWords?: readonly string[]
 }
 
 export type StepSource = 'base' | 'head' | 'caller'
@@ -43,11 +46,13 @@ export interface StepResult {
 }
 
 export interface SandboxStepsEvidence {
-  outcome: 'passed' | 'failed' | 'no-steps' | 'no-selected-flows' | 'bad-steps' | 'calls-failed' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-steps' | 'no-selected-flows' | 'all-denied' | 'bad-steps' | 'calls-failed' | BootFailure
   steps: StepResult[]
   bootMs: number | null
   // The accepted flows this run walked, and those selection left out. Absent with none accepted.
   flows?: { ran: string[]; skipped: string[] }
+  // Flows and steps base's deny list skipped at run time (recon-flows.md section 5). Absent with none.
+  denied?: DeniedStep[]
 }
 
 function toRequest(step: QaStep): AppRequest {
@@ -130,10 +135,22 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           }
           add(parsed.data, 'caller')
         }
-        const plan = planQaSteps(sourced, options.flows ?? { accepted: [] })
+        const plan = planQaSteps(sourced, options.flows ?? { accepted: [] }, options.denyWords)
         if (!plan.ok) return result('unknown', `.neat/qa.json: ${plan.reason}`, { ...none, outcome: 'bad-qa-config' })
-        const flowsRun = (options.flows?.accepted.length ?? 0) > 0 ? { flows: { ran: plan.ranFlows, skipped: plan.skippedFlows } } : {}
+        const flowsRun = {
+          ...((options.flows?.accepted.length ?? 0) > 0 ? { flows: { ran: plan.ranFlows, skipped: plan.skippedFlows } } : {}),
+          ...(plan.denied.length > 0 ? { denied: plan.denied } : {}),
+        }
         const toRun = plan.run
+        if (toRun.length === 0 && plan.denied.length > 0 && plan.skippedFlows.length === 0) {
+          // Every step that would run is a destructive GET under base's deny list. Nothing to walk
+          // is not a failure (sandbox-qa.md section 5), so it passes and says so.
+          const note = 'every step to run is a destructive GET under the deny list'
+          return {
+            ...result('pass', note, { ...none, outcome: 'all-denied', ...flowsRun }),
+            coverage: { note, covered: 0, total: plan.denied.length },
+          }
+        }
         if (toRun.length === 0 && plan.skippedFlows.length > 0) {
           // Steps were declared, but every one belongs to a flow this change's selection left out.
           // Nothing to walk is not a failure (sandbox-qa.md section 5), so it passes and says so.

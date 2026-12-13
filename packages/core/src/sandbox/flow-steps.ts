@@ -74,9 +74,26 @@ export interface SourcedStep<From extends string = string> {
   from: From
 }
 
+/** A flow or step the deny list skipped at run time: `flow:<id>`, or `step:<name>` for a step not named after a flow. */
+export interface DeniedStep {
+  ref: string
+  reason: 'destructive-get'
+}
+
 export type QaStepPlan<From extends string> =
-  | { ok: true; run: SourcedStep<From>[]; ranFlows: string[]; skippedFlows: string[] }
+  | { ok: true; run: SourcedStep<From>[]; ranFlows: string[]; skippedFlows: string[]; denied: DeniedStep[] }
   | { ok: false; reason: string }
+
+/**
+ * Whether a step is a destructive GET under base's deny list (recon-flows.md section 5, ruled
+ * 2026-12-13). Only GET and HEAD steps are judged. The match is on the request's path without
+ * its query or fragment, never on the step's name, which is cut at 100 characters.
+ */
+export function isDeniedStep(step: QaStep, denyWords: readonly string[] = []): boolean {
+  const method = (step.request.method ?? 'GET').toUpperCase()
+  if (method !== 'GET' && method !== 'HEAD') return false
+  return isDestructiveGet(step.request.path.split(/[?#]/)[0]!, denyWords)
+}
 
 /**
  * The QA file's flow-step rule (recon-flows.md section 5). Under sandbox-qa.md section 4 a
@@ -118,29 +135,48 @@ export function checkFlowSteps<From extends string>(
  * (`selected` undefined) every accepted flow runs. Each flow runs as one block, in its `n/k`
  * order, where its first step stands.
  *
+ * The deny list applies at run time to every step (recon-flows.md section 5): a selected flow
+ * with any step that `isDeniedStep` matches is skipped whole, never cut, and a step not named
+ * after a flow is skipped alone. Each is listed in `denied`; neither is malformed.
+ *
  * A malformed file (checkFlowSteps) comes back as `ok: false` with its reason.
  */
 export function planQaSteps<From extends string>(
   sourced: readonly SourcedStep<From>[],
   flows: { accepted: readonly string[]; selected?: readonly string[] },
+  denyWords: readonly string[] = [],
 ): QaStepPlan<From> {
   const checked = checkFlowSteps(sourced, flows.accepted)
   if (!checked.ok) return checked
   const byFlow = checked.byFlow
   const accepted = new Set(flows.accepted)
-  const runs = (ref: string) => flows.selected === undefined || flows.selected.includes(ref)
+  const selected = (ref: string) => flows.selected === undefined || flows.selected.includes(ref)
+  const deniedFlow = (ref: string) => byFlow.get(ref)!.some((x) => isDeniedStep(x.s.step, denyWords))
   const run: SourcedStep<From>[] = []
+  const denied: DeniedStep[] = []
   const placed = new Set<string>()
   for (const s of sourced) {
     const named = parseFlowStepName(s.step.name)
     if (!named) {
-      run.push(s)
+      if (isDeniedStep(s.step, denyWords)) denied.push({ ref: `step:${s.step.name}`, reason: 'destructive-get' })
+      else run.push(s)
       continue
     }
-    if (placed.has(named.ref) || !runs(named.ref)) continue
+    if (placed.has(named.ref) || !selected(named.ref)) continue
     placed.add(named.ref)
+    if (deniedFlow(named.ref)) {
+      denied.push({ ref: named.ref, reason: 'destructive-get' })
+      continue
+    }
     run.push(...byFlow.get(named.ref)!.sort((a, b) => a.n - b.n).map((x) => x.s))
   }
   const ordered = [...accepted]
-  return { ok: true, run, ranFlows: ordered.filter(runs), skippedFlows: ordered.filter((r) => !runs(r)) }
+  const wasDenied = new Set(denied.map((d) => d.ref))
+  return {
+    ok: true,
+    run,
+    ranFlows: ordered.filter((r) => selected(r) && !wasDenied.has(r)),
+    skippedFlows: ordered.filter((r) => !selected(r)),
+    denied,
+  }
 }

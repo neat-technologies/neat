@@ -135,7 +135,7 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const providers = [sandboxTestsProvider()]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
-  // The suite's deny words join core's destructive-GET list for the routes check. Base's only:
+  // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5).
   const baseSuite = await readReconSuite(baseDir)
   const headSuite = await readReconSuite(headDir)
@@ -147,7 +147,7 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {
-    providers.push(sandboxStepsProvider({ flows, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
+    providers.push(sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
   }
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
