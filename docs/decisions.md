@@ -7736,6 +7736,57 @@ On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started
 
 - An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
 
+## ADR-309: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, every recommended option on the D7 scope accepted ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159); scope: [neat#1988](https://github.com/NEAT-Technologies/neat/issues/1988#issuecomment-7663053342)). Amends ADR-094 and ADR-226 for the future face of FRONTIER, and candidate-assessment.md §5 for persistence.
+
+### Contracts
+
+- `provenance.md`: the FRONTIER section, proposals from Sniper and Recon.
+- `lifecycle.md`: the proposal exits table.
+- `candidate-assessment.md` §5: persisted staging.
+- `incident-card.md` §5, `get-blast-radius.md`, `divergence-query.md`, `no-regression-gate.md` §3 and `sandbox-qa.md` §2: the `staged` list, and the verdict's `stagedCount`.
+
+### Context
+
+FRONTIER (ADR-094, ADR-226) has a future face, "a PR's would-be edges", and three exits: graduate, refused and culled. On main:
+- **On copies only.** That face is staged only on in-memory copies inside `neat assess` (`extract/candidate-stage.ts`).
+- **No proposal context, no cull.** A staged edge carries no proposal context, and nothing culls one (provenance.md, "On main").
+
+Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic, neat-infra#509). Agents and the gate need to see those proposals next to what is settled, without either one being mistaken for the other.
+
+### Decision
+
+1. **Persisted.** A Sniper fix's added edges, and the edges a Recon run observed on that fix that production lacks, are staged as FRONTIER in the project graph through `stageFrontierEdge`.
+2. **Proposal context.** Each carries a `proposal` object, set only on FRONTIER: proposer (`sniper` or `recon`), run id, candidate id, commit, the PR when there is one, staged time, and an expiry of 14 days after staging. A hang-sensor FRONTIER edge carries none and keeps its own lifecycle.
+3. **No plain nodes.** An edge to a node the project graph doesn't hold isn't staged; the run's evidence lists it.
+4. **Graduation.** A proposal graduates:
+   - to EXTRACTED when extraction of a default-branch commit writes its twin;
+   - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
+
+   A passing Recon run alone graduates nothing.
+5. **Refusal.** A Recon run on the candidate that fails, an `unknown` with a repo-side reason, or a policy `block`, drops the candidate's staged edges. An `unknown` with a NEAT-side reason (`allowance`, `sandbox-unavailable`, `superseded` and the rest) refuses nothing: NEAT's outage says nothing about the change, so the proposal stays staged until a later run decides it or it expires.
+6. **Cull.** The PR closing unmerged, or the expiry passing, drops the edge in the existing sweep.
+7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain an optional `staged` list next to the settled answer. The gate verdict reports only its candidate's `stagedCount`, never a run id or PR reference, because a verdict may be public. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+8. **Schema growth.** `proposal` on `GraphEdge`, `staged` on the three reads and `stagedCount` on the verdict are optional growth under ADR-031. `SCHEMA_VERSION` doesn't move and nothing is migrated, as with `lastError` (ADR-236).
+9. **Both graduations are ungated.** They follow settled facts: the merge's extraction, and production traffic. lifecycle.md's "does not graduate until the policy gate passes" governs FRONTIER without a proposal.
+
+### Evidence
+
+Light and local, on real `@neat.is/otel-node` spans (the #1961 shop's captured OTLP, neat#2008):
+- **Settled answers unchanged.** With two proposal edges staged through `stageFrontierEdge` on the live graph, root cause, blast radius, transitive dependencies and divergences answered exactly as without them. The only differing field was `lastObservedAgeMs`, which is read from the wall clock between the two calls.
+- **Graduation on production traffic.** A run-observed edge (`file:service-b:index.js` CONNECTS_TO the database) staged on a static graph graduated when the captured production spans arrived: `promoteFrontierEdges` returned 1, and no FRONTIER edge was left.
+- **The EXTRACTED mapping exists.** `promoteCandidate` already maps a staged edge to its EXTRACTED twin.
+
+Pending: graduation to EXTRACTED on a real merge, refusal and cull on the control plane's run and PR events (neat-infra K1, K2), and the same flow on `neat-is-stg`.
+
+### Consequences
+
+- Sniper's and Recon's proposals are visible to every agent, labelled as staged, and never change a settled answer.
+- A proposal that never lands leaves nothing behind once its PR closes or 14 days pass.
+
 ## ADR-310: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
 
 ### Status
