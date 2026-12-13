@@ -7756,7 +7756,7 @@ Recon finds failures, and Sniper fixes code. A failure whose cause is the user's
 2. **A user-owned root cause is a directive first.** A database, infra, config or frontier node is checked before the locus, so a caller's file never pulls a user-owned cause into Sniper. A failing call to an unobserved dependency is the directive `dependency-unreachable` (ADR-306), unless a `version-mismatch`, `compat-violation` or `observed-symbol-mismatch` divergence implicates the caller's code (D9 decision 2).
 3. **No new node kinds.** Directive codes fire on signals the graph already holds: a deploy fault, a connector incident, `ENOTFOUND`, a 401, 402 or 403 from a dependency the repo doesn't own, a `config-mismatch` divergence (D9 decision 3). A code joins the closed set with its signal, never before it.
 4. **Core owns the codes** in `@neat.is/types`, and the control plane renders a template per code (D9 decision 4).
-5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a host the stub doesn't serve (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
+5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a booted service that isn't up is the repo's, under that service's own reason (`service-exited`, `build-failed` or `capacity`). A failing call to a host that is neither stubbed nor booted (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive, reported as `unknown` with `stub-missed-host`. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
 
 ### Evidence
 
@@ -7770,7 +7770,7 @@ Checked locally on 2026-12-13 with a draft of the rule in a throwaway test. It c
 Eight of eight went the way the true cause says.
 
 **Not exercised:**
-- steps 0a and 0b (injected faults, hosts the stub doesn't serve), which need the stub's log (neat#2015);
+- step 0 (injected faults, booted services that aren't up, hosts neither stubbed nor booted), which needs the stub and the compose boot (neat#2015);
 - steps 3 and 4 (`dns`, `auth`, `billing`), for want of a fixture with those failures;
 - the SREGym pass-0 set, whose cards aren't stored anywhere I found. Re-running it needs a k8s cluster, which waits for neat-is-stg.
 
