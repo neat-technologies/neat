@@ -22,6 +22,7 @@ import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
 import { parseUiDriverOutput, uiDriverPath } from './ui-driver.js'
 import { planUiPages } from './ui-pages.js'
+import { isDestructiveGet } from './destructive-get.js'
 import { servesPage } from './page-answer.js'
 import { planUiPlatforms } from './ui-platforms.js'
 import { pageKey, uiConditions, type UiUnavailable } from './ui-verdict.js'
@@ -184,13 +185,14 @@ export const REDIRECT_HOPS = 10
 /**
  * Follow a head redirect within the app's origin only (recon-ui.md section 3). `broke`: a URL
  * visited twice, the hop bound reached, or a final 4xx, 5xx or no answer. `page`: a final 2xx
- * HTML. `stands`: a Location on another origin, never followed, or anything else.
+ * HTML. `stands`: a Location on another origin or a destructive GET, never sent, or anything else.
  */
 export async function walkRedirect(
   send: (path: string) => Promise<AppResponse | null>,
   origin: string,
   start: string,
   location: string,
+  denyWords: readonly string[] = [],
 ): Promise<{ outcome: 'broke' | 'page' | 'stands'; status: number | null }> {
   const seen = new Set<string>([start])
   let loc: string | null = location
@@ -205,6 +207,8 @@ export async function walkRedirect(
     if (next.origin !== new URL(origin).origin) return { outcome: 'stands', status: null }
     const p = next.pathname + next.search
     if (seen.has(p)) return { outcome: 'broke', status: null }
+    // Never send a destructive GET, as the routes check never does (recon-flows.md section 5).
+    if (isDestructiveGet(next.pathname, denyWords)) return { outcome: 'stands', status: null }
     seen.add(p)
     const r = await send(p)
     if (!r || r.status === null) return { outcome: 'broke', status: null }
@@ -235,7 +239,7 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions,
   const broken = routes.filter((r) => r.status === null || r.status >= 500).map((r) => ({ template: r.template, status: r.status }))
   for (const r of routes) {
     if (r.status === null || r.status < 300 || r.status >= 400 || !r.location) continue
-    const walked = await walkRedirect(async (p) => (await app.send([{ method: 'GET', path: p }]))?.[0] ?? null, app.url, r.path, r.location)
+    const walked = await walkRedirect(async (p) => (await app.send([{ method: 'GET', path: p }]))?.[0] ?? null, app.url, r.path, r.location, options.denyWords ?? [])
     if (walked.outcome === 'broke') broken.push({ template: r.template, status: walked.status })
     else if (walked.outcome === 'page' && !pages.some((x) => x.page.kind === 'route' && x.page.template === r.template) && pages.length < UI_PAGE_CAP) {
       pages.push({ page: { kind: 'route', template: r.template }, path: fillPathTemplate(r.template) })

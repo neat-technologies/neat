@@ -340,6 +340,15 @@ describe('following a head redirect within its origin (recon-ui.md section 3)', 
     expect((await walkRedirect(answers(m), origin, '/start', '/h0')).outcome).toBe('broke')
   })
 
+  it('never sends a destructive GET, core words or the suite deny words', async () => {
+    const asked: string[] = []
+    const send = async (p: string) => { asked.push(p); return null }
+    expect((await walkRedirect(send, origin, '/account', '/logout')).outcome).toBe('stands')
+    expect((await walkRedirect(send, origin, '/account', '/session/delete?x=1')).outcome).toBe('stands')
+    expect((await walkRedirect(send, origin, '/account', '/archive', ['archive'])).outcome).toBe('stands')
+    expect(asked).toEqual([])
+  })
+
   it('never follows another origin: the page stands', async () => {
     let asked = 0
     const r = await walkRedirect(async () => { asked++; return null }, origin, '/start', 'https://accounts.example.com/login')
