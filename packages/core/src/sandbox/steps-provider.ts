@@ -55,7 +55,8 @@ export interface SandboxStepsEvidence {
   denied?: DeniedStep[]
 }
 
-function toRequest(step: QaStep): AppRequest {
+/** A QA step's (or a case's) request as the driver sends it: JSON for a non-string body. Shared with `cases`. */
+export function toRequest(step: Pick<QaStep, 'request'>): AppRequest {
   const { method = 'GET', path, headers, body } = step.request
   const request: AppRequest = { method: method.toUpperCase(), path }
   if (body !== undefined) {

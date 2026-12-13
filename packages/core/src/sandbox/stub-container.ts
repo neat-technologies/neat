@@ -114,8 +114,8 @@ export function trustLayerDockerfile(serviceImage: string): string {
 }
 
 /** `docker exec` into the stub's control port: start a case, read the log, or reset. */
-export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset', payload?: unknown): string[] {
-  return ['exec', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', action, ...(action === 'case' ? [JSON.stringify(payload ?? {})] : [])]
+export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset' | 'hash', payload?: unknown): string[] {
+  return ['exec', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', action, ...(action === 'case' || action === 'hash' ? [JSON.stringify(payload ?? {})] : [])]
 }
 
 /** Copy the run's CA out of the built stub image, for the services' trust layers. */

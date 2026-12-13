@@ -78,9 +78,22 @@ export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
   | { ok: false; failure: BootFailure; detail: string; notes: string[] }
 
+/**
+ * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
+ * image and its network, it may start containers beside it (the stub) and hand back an image to
+ * run instead (a trust layer FROM the built one) and more environment. Its teardown runs with the
+ * app's. Null means it couldn't, and the boot fails. Callers that don't pass it are unchanged.
+ */
+export type BeforeStart = (ctx: { exec: Exec; network: string; image: string; id: string; scratch: string }) => Promise<{
+  image?: string
+  env?: Record<string, string>
+  teardown?: () => Promise<void>
+} | null>
+
 export interface AppOptions extends PlanOptions {
   exec: Exec
   limits: SandboxLimits
+  beforeStart?: BeforeStart
 }
 
 // Requests go to the request container a few at a time, so one call's arguments stay small.
@@ -218,6 +231,7 @@ export async function withSandboxedApp<T>(
   const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], labels: [id], dirs: [scratch] }
   const release = holdResources(resources)
   let driverRuns = 0
+  let beforeTeardown: (() => Promise<void>) | undefined
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
@@ -285,11 +299,20 @@ export async function withSandboxedApp<T>(
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
     if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
-    const env = { PORT: String(port), ...(appConfig.env ?? {}) }
+    let runImage = image
+    let extraEnv: Record<string, string> = {}
+    if (options.beforeStart) {
+      const before = await options.beforeStart({ exec, network, image, id, scratch }).catch(() => null)
+      if (!before) return fail('start-failed', 'the containers beside the app could not be started')
+      if (before.teardown) beforeTeardown = before.teardown
+      if (before.image) runImage = before.image
+      extraEnv = before.env ?? {}
+    }
+    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
     const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits, user }), {
+    const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
     if (start.code !== 0) return fail('start-failed', 'the app container did not start')
@@ -320,6 +343,7 @@ export async function withSandboxedApp<T>(
     return { ok: true, value: await use(app), notes }
   } finally {
     await removeContainer(exec, appName)
+    if (beforeTeardown) await beforeTeardown().catch(() => undefined)
     await removeNetwork(exec, network)
     await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })

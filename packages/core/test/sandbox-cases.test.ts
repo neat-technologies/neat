@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { QaCase } from '@neat.is/types'
+import { makeGraph } from '../src/graph.js'
+import type { GateContext } from '../src/gate-providers.js'
+import { gradeCase } from '../src/sandbox/cases-grade.js'
+import { readCases, sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
+import type { StubLogRow } from '../src/sandbox/stub-server.js'
+
+// The `cases` condition (sandbox-qa.md section 9). The grader is pure; the provider's paths
+// that need no boot run here, and the booted run is the Docker e2e.
+
+const base = (over: Partial<QaCase> = {}): QaCase => ({ name: 'charge', request: { method: 'POST', path: '/checkout' }, ...over }) as QaCase
+const ok = { status: 200, contains: null } as const
+const row = (over: Partial<StubLogRow>): StubLogRow => ({ host: 'api.stripe.com', method: 'POST', path: '/v1/charges', status: 200, ms: 1, ...over })
+
+describe('gradeCase', () => {
+  it('passes when the expectation holds and every fault was served', () => {
+    const k = base({ faults: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/{x}', fault: '429' }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [row({ status: 429, fault: '429' })] })).toMatchObject({ status: 'pass' })
+  })
+
+  it('is unknown, fault-unproven, when the log never shows the fault served: never a pass', () => {
+    const k = base({ faults: [{ host: 'api.stripe.com', fault: '500' }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [] })).toMatchObject({ status: 'unknown', reason: 'fault-unproven' })
+    // Served on another host, or another method than narrowed, doesn't count.
+    expect(gradeCase({ kase: k, response: ok, rows: [row({ host: 'hooks.slack.com', fault: '500' })] }).status).toBe('unknown')
+    const narrowed = base({ faults: [{ host: 'api.stripe.com', method: 'GET', fault: '500' }] })
+    expect(gradeCase({ kase: narrowed, response: ok, rows: [row({ fault: '500', status: 500 })] }).status).toBe('unknown')
+  })
+
+  it('fails on the expectation once the faults were served', () => {
+    const k = base({ expect: { status: 503 }, faults: [{ host: 'api.stripe.com', fault: '500' }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [row({ status: 500, fault: '500' })] })).toMatchObject({ status: 'fail' })
+  })
+
+  it('counts each effect on its own, exactly and atMost', () => {
+    const k = base({ effects: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/charges', exactly: 1 }, { host: 'api.stripe.com', method: 'POST', path: '/v1/{x}', atMost: 1 }] })
+    const both = row({ effects: [{ effect: 0 }, { effect: 1 }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [both] }).status).toBe('pass')
+    const twice = gradeCase({ kase: k, response: ok, rows: [both, both] })
+    expect(twice).toMatchObject({ status: 'fail' })
+    expect(twice.detail).toContain('POST api.stripe.com /v1/charges was called 2 times, expected exactly 1')
+    expect(twice.detail).not.toContain('/v1/charges/')
+  })
+
+  it('compares recipients as hashes, distinct and exact values, and never echoes one', () => {
+    const k = base({ effects: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/charges', recipients: { fields: ['to'], distinct: 2, values: ['a@x.io', 'b@x.io'] } }] })
+    const rows = [row({ effects: [{ effect: 0, recipients: ['h1'] }] }), row({ effects: [{ effect: 0, recipients: ['h2', 'h1'] }] })]
+    expect(gradeCase({ kase: k, response: ok, rows, expected: new Map([[0, ['h1', 'h2']]]) }).status).toBe('pass')
+    const wrong = gradeCase({ kase: k, response: ok, rows, expected: new Map([[0, ['h1', 'h3']]]) })
+    expect(wrong).toMatchObject({ status: 'fail' })
+    expect(wrong.detail).not.toMatch(/@|h1|h2|h3/)
+    expect(gradeCase({ kase: k, response: ok, rows, expected: new Map() }).status).toBe('unknown')
+  })
+
+  it('is unknown, stub-unread-body, when a body could not be read, but its call still counts', () => {
+    const k = base({ effects: [{ host: 'api.stripe.com', method: 'POST', path: '/v1/charges', exactly: 1, recipients: { fields: ['to'], distinct: 1 } }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [row({ effects: [{ effect: 0, recipientsUnread: true }] })] })).toMatchObject({ status: 'unknown', reason: 'stub-unread-body' })
+    // The count is still judged: two calls against exactly 1 fails.
+    const two = row({ effects: [{ effect: 0, recipientsUnread: true }] })
+    expect(gradeCase({ kase: k, response: ok, rows: [two, two] }).status).toBe('fail')
+  })
+})
+
+describe('sandboxCasesProvider without a boot', () => {
+  const dirs: string[] = []
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })))
+  })
+  async function checkouts(baseQa: unknown, headQa: unknown): Promise<GateContext> {
+    const mk = async (qa: unknown) => {
+      const d = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-cases-'))
+      dirs.push(d)
+      if (qa !== undefined) {
+        await fs.mkdir(path.join(d, '.neat'))
+        await fs.writeFile(path.join(d, '.neat', 'qa.json'), typeof qa === 'string' ? qa : JSON.stringify(qa))
+      }
+      return d
+    }
+    return { baseDir: await mk(baseQa), headDir: await mk(headQa), baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] }
+  }
+  const neverDocker = async () => { throw new Error('no Docker in this test') }
+
+  it('reads base cases then head ones, so a change can only add', async () => {
+    const ctx = await checkouts({ cases: [base({ name: 'a' })] }, { cases: [base({ name: 'a' }), base({ name: 'b' })] })
+    const r = await readCases(ctx.baseDir, ctx.headDir)
+    expect(r.ok && r.cases.map((c) => c.name)).toEqual(['a', 'b'])
+  })
+
+  it('passes with a note when no case is declared, and is unknown on a malformed QA file', async () => {
+    const p = sandboxCasesProvider({ exec: neverDocker })
+    expect(await p.run(await checkouts(undefined, { steps: [] }))).toMatchObject({ status: 'pass', coverage: { note: 'none declared, not applicable' } })
+    expect((await p.run(await checkouts(undefined, '{ not json'))).status).toBe('unknown')
+  })
+
+  it('is unknown, naming the case, when its faults overlap', async () => {
+    const k = base({ name: 'double', faults: [{ host: 'api.stripe.com', fault: '500' }, { host: 'API.stripe.com', method: 'POST', fault: '429' }] })
+    const r = await sandboxCasesProvider({ exec: neverDocker }).run(await checkouts(undefined, { cases: [k] }))
+    expect(r).toMatchObject({ status: 'unknown' })
+    expect(r.detail).toContain('double')
+  })
+})

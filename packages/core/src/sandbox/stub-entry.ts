@@ -44,6 +44,13 @@ export function controlServer(stub: ReturnType<typeof createStub>): http.Server 
           return res.end('{"ok":true}')
         }
         if (req.method === 'GET' && req.url === '/log') return res.end(JSON.stringify({ rows: stub.log(), truncated: stub.truncated() }))
+        // A case's expected recipients, hashed with this run's key and trimmed as the stub trims a
+        // body's (sandbox-qa.md section 9). The values never leave the container; the hashes do.
+        if (req.method === 'POST' && req.url === '/hash') {
+          const values = (JSON.parse(body || '{}') as { values?: unknown }).values
+          if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) throw new Error('bad')
+          return res.end(JSON.stringify({ hashes: values.map((v) => stub.hashRecipient(v.trim())) }))
+        }
       } catch {
         res.statusCode = 400
         return res.end('{"ok":false}')
@@ -54,11 +61,11 @@ export function controlServer(stub: ReturnType<typeof createStub>): http.Server 
   })
 }
 
-/** `ctl <case|reset|log> [json]`: one call to the local control port; prints its answer. */
+/** `ctl <case|reset|log|hash> [json]`: one call to the local control port; prints its answer. */
 async function ctl(action: string, payload: string | undefined): Promise<number> {
-  const path = action === 'log' ? '/log' : action === 'case' ? '/case' : action === 'reset' ? '/reset' : null
+  const path = action === 'log' ? '/log' : action === 'case' ? '/case' : action === 'reset' ? '/reset' : action === 'hash' ? '/hash' : null
   if (!path) return 2
-  const r = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method: action === 'log' ? 'GET' : 'POST', ...(action === 'case' ? { body: payload ?? '{}' } : {}) })
+  const r = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method: action === 'log' ? 'GET' : 'POST', ...(action === 'case' || action === 'hash' ? { body: payload ?? '{}' } : {}) })
   process.stdout.write((await r.text()) + '\n')
   return r.ok ? 0 : 1
 }
