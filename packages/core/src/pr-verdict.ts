@@ -414,6 +414,11 @@ const MAX_OBSERVED_EDGE_FINDINGS = 50
 // config mismatch, a compat violation, a host mismatch, ...) are real regressions.
 const UNCOUNTED_DIVERGENCE_TYPES: ReadonlySet<string> = new Set(['missing-observed', 'missing-extracted'])
 
+/** Whether a divergence counts for "no new divergence". Recon's `recon-divergences` reads the same rule (recon-oracles.md §3). */
+export function isCountedDivergence(d: Divergence): boolean {
+  return !UNCOUNTED_DIVERGENCE_TYPES.has(d.type)
+}
+
 function sha256Hex(canonical: string): string {
   return createHash('sha256').update(canonical).digest('hex')
 }
@@ -631,7 +636,7 @@ export interface GateVerdictInput {
  */
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
-  const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
+  const counted = input.introducedDivergences.filter(isCountedDivergence)
   // A card whose every call site fails the fix's option precondition (security-card.md
   // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
   // (§2e), is shown, never a gate fail.

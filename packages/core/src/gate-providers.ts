@@ -19,6 +19,10 @@ export interface GateContext {
   headGraph: NeatGraph
   // Repo-relative paths that differ between the two checkouts, forward slashes.
   changedPaths: string[]
+  // The project's own graph, where the run has one (the hosted POST /pr-verdict holds
+  // it). A provider that needs production evidence reads it, and says so in
+  // `coverage.note` when it is absent (no-regression-gate.md section 5).
+  liveGraph?: NeatGraph
 }
 
 export interface GateConditionProvider {

@@ -1,0 +1,121 @@
+import { incidentKindOf } from '@neat.is/types'
+import { computeDivergences, newDivergences } from '../divergences.js'
+import type { NeatGraph } from '../graph.js'
+import type { GateProviderResult } from '../gate-providers.js'
+import { isCountedDivergence } from '../pr-verdict.js'
+import { exercised, productionSet } from '../recon-coverage.js'
+import { environmentFor } from '../runtime-env.js'
+import { owningService } from '../traffic-source.js'
+import type { ScratchSide } from './recon-scratch.js'
+
+// Recon's graph oracles (recon-oracles.md section 3, neat#1982), pure over the two scratch
+// graphs, the two extracted graphs and the production graph. Each returns a gate condition
+// for a required provider. Details and evidence carry node ids, kinds, types and counts,
+// never a message, an attribute value or a body (section 4). recon-connectors waits for
+// the stub (neat#1987) and is not here.
+
+/** The four condition names, in the order they are reported. */
+export const RECON_ORACLES = ['recon-errors', 'recon-divergences', 'recon-observed-breaks', 'recon-connectors'] as const
+
+function noSpans(name: string, base: ScratchSide, head: ScratchSide): GateProviderResult | null {
+  if (base.spans > 0 && head.spans > 0) return null
+  const side = base.spans === 0 ? (head.spans === 0 ? 'base and head' : 'base') : 'head'
+  return { name, status: 'unknown', reason: 'no-run-spans', detail: `no spans from the ${side} run` }
+}
+
+const errorKey = (e: ScratchSide['incidents'][number]): string =>
+  `${e.affectedNode}\u0000${incidentKindOf(e)}\u0000${e.dependencyNode ?? ''}`
+
+/**
+ * recon-errors: errors the head run raised that the base run didn't, keyed by
+ * (affectedNode, incident kind, dependencyNode). The message is never part of the key.
+ */
+export function reconErrors(base: ScratchSide, head: ScratchSide): GateProviderResult {
+  const name = 'recon-errors'
+  const unknown = noSpans(name, base, head)
+  if (unknown) return unknown
+  const seen = new Set(base.incidents.map(errorKey))
+  const fresh = new Map<string, { affectedNode: string; kind: string; dependencyNode?: string }>()
+  for (const e of head.incidents) {
+    const key = errorKey(e)
+    if (seen.has(key) || fresh.has(key)) continue
+    fresh.set(key, { affectedNode: e.affectedNode, kind: incidentKindOf(e), ...(e.dependencyNode ? { dependencyNode: e.dependencyNode } : {}) })
+  }
+  const newErrors = [...fresh.values()].sort((a, b) => errorKey(a as never).localeCompare(errorKey(b as never)))
+  if (newErrors.length === 0) return { name, status: 'pass', detail: 'no error the base run did not raise' }
+  const nodes = [...new Set(newErrors.map((e) => e.affectedNode))]
+  return {
+    name,
+    status: 'fail',
+    detail: `${newErrors.length} new error${newErrors.length === 1 ? '' : 's'} on ${nodes.join(', ')}`,
+    evidence: { newErrors },
+  }
+}
+
+/** recon-divergences: divergences the head run introduces, counted as the built-in condition counts them. */
+export function reconDivergences(base: ScratchSide, head: ScratchSide): GateProviderResult {
+  const name = 'recon-divergences'
+  const unknown = noSpans(name, base, head)
+  if (unknown) return unknown
+  const introduced = newDivergences(
+    computeDivergences(base.graph, { incidents: base.incidents }).divergences,
+    computeDivergences(head.graph, { incidents: head.incidents }).divergences,
+  )
+  const counted = introduced.filter(isCountedDivergence)
+  const shape = (d: (typeof introduced)[number]) => ({ type: d.type, source: d.source, target: d.target })
+  const evidence = { counted: counted.map(shape), listed: introduced.filter((d) => !isCountedDivergence(d)).map(shape) }
+  if (counted.length === 0) {
+    return { name, status: 'pass', detail: `no counted divergence introduced (${evidence.listed.length} listed)`, evidence }
+  }
+  return { name, status: 'fail', detail: `${counted.length} divergence${counted.length === 1 ? '' : 's'} introduced`, evidence }
+}
+
+const NO_PRODUCTION = 'no production graph: production edges not checked'
+
+/**
+ * recon-observed-breaks: production edges the run exercised and broke on head, judged at
+ * service grain on the source side. Excused only when base's extracted graph declared the
+ * target and head's doesn't, or the whole source service is gone from head's.
+ */
+export function reconObservedBreaks(input: {
+  production?: NeatGraph
+  baseExtracted: NeatGraph
+  headExtracted: NeatGraph
+  base: ScratchSide
+  head: ScratchSide
+  /** Targets the run's stub answered for (recon-coverage.md's set): only the unexercised half applies to them. */
+  stubbedPeers?: ReadonlySet<string>
+}): GateProviderResult {
+  const name = 'recon-observed-breaks'
+  const unknown = noSpans(name, input.base, input.head)
+  if (unknown) return unknown
+  if (!input.production) return { name, status: 'pass', detail: NO_PRODUCTION, coverage: { note: NO_PRODUCTION } }
+  let env: string
+  try {
+    env = environmentFor(input.production)
+  } catch {
+    const note = 'several environments and none is production: production edges not checked'
+    return { name, status: 'pass', detail: note, coverage: { note } }
+  }
+  const prod = input.production
+  const breaks = new Map<string, { type: string; service: string; target: string }>()
+  for (const e of productionSet(prod, env)) {
+    // The same owning-service call recon-coverage.md section 2 reads, on the project graph.
+    // A source no service owns is matched as itself.
+    const service = owningService(prod, e.source)
+    const removedTarget = input.baseExtracted.hasNode(e.target) && !input.headExtracted.hasNode(e.target)
+    const removedService = input.baseExtracted.hasNode(service) && !input.headExtracted.hasNode(service)
+    if (removedTarget || removedService) continue
+    // One walk for Recon (recon-coverage.ts): service grain on the source, exact target.
+    const b = exercised(input.base.graph, prod, e.id)
+    const h = exercised(input.head.graph, prod, e.id)
+    // A stubbed peer's errors are the stub's answers, a case's injected fault included: judged
+    // by the case, never here. Only "base exercised it, head didn't" counts for it.
+    const stubbed = input.stubbedPeers?.has(e.target) ?? false
+    const broke = (!stubbed && h.hit && h.errors > 0 && b.errors === 0) || (b.hit && !h.hit)
+    if (broke) breaks.set(`${e.type}\u0000${service}\u0000${e.target}`, { type: e.type, service, target: e.target })
+  }
+  const list = [...breaks.values()].sort((a, b) => `${a.type}${a.service}${a.target}`.localeCompare(`${b.type}${b.service}${b.target}`))
+  if (list.length === 0) return { name, status: 'pass', detail: 'no production edge the run exercised broke' }
+  return { name, status: 'fail', detail: `${list.length} production edge${list.length === 1 ? '' : 's'} broke`, evidence: { breaks: list } }
+}

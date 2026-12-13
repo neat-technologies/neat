@@ -1,0 +1,189 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import path from 'node:path'
+import os from 'node:os'
+import { promises as fs } from 'node:fs'
+import { MultiDirectedGraph } from 'graphology'
+import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { extractFromDirectory } from '../src/extract.js'
+import { handleSpan, type IngestContext } from '../src/ingest.js'
+import { parseOtlpRequest } from '../src/otel.js'
+import type { NeatGraph } from '../src/graph.js'
+import { buildScratchGraph, readSinkBodies, RECON_ENV, type ScratchSide } from '../src/sandbox/recon-scratch.js'
+import { reconDivergences, reconErrors, reconObservedBreaks } from '../src/sandbox/recon-oracles.js'
+
+// Recon's graph oracles (recon-oracles.md, neat#1982) on real @neat.is/otel-node spans: the
+// #1961 shop's captured OTLP (fixtures/otel-node-shop, neat#2008), Postgres up and down, and
+// head variants of the shop's source. Each scratch side is built the way a run builds it,
+// from the sink's NDJSON file.
+const FIXTURE = path.join(__dirname, 'fixtures', 'otel-node-shop')
+const DB = 'database:postgresql:localhost'
+let dir: string
+let shop: string
+
+beforeAll(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-oracles-'))
+  shop = path.join(dir, 'shop')
+  await fs.cp(path.join(FIXTURE, 'shop'), shop, { recursive: true })
+})
+afterAll(async () => {
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
+async function extract(root: string): Promise<NeatGraph> {
+  const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+  await extractFromDirectory(g, root)
+  return g
+}
+
+// The sink file a run would read back: the captured bodies, the caller's batch first (the
+// order steady traffic settles into, ADR-033), with the checkout's real paths.
+async function sinkText(phase: 'healthy' | 'failing', root: string, rewrite: (line: string) => string = (l) => l): Promise<string> {
+  const lines = (await fs.readFile(path.join(FIXTURE, `${phase}.otlp.ndjson`), 'utf8')).trim().split('\n').sort()
+  return lines.map((l) => rewrite(l.replaceAll('__SHOP__', root))).join('\n') + '\n'
+}
+
+let n = 0
+async function side(extracted: NeatGraph, text: string, root: string): Promise<ScratchSide> {
+  return buildScratchGraph({ extracted, bodies: readSinkBodies(text).bodies, scanPath: root, errorsPath: path.join(dir, `scratch-${n++}.ndjson`) })
+}
+
+// Production: the extracted shop with its captured healthy traffic, in its own environment.
+async function production(extracted: NeatGraph): Promise<NeatGraph> {
+  const ctx: IngestContext = { graph: extracted.copy() as NeatGraph, errorsPath: path.join(dir, `prod-${n++}.ndjson`), scanPath: shop }
+  for (const body of readSinkBodies(await sinkText('healthy', shop)).bodies) {
+    for (const span of parseOtlpRequest(body)) await handleSpan(ctx, { ...span, env: 'production' })
+  }
+  return ctx.graph
+}
+
+describe('the scratch graph (recon-oracles.md section 1)', () => {
+  // Runtime evidence carries its environment (ADR-280). The service-to-file CONTAINS a
+  // span's call site mints is ownership, written without one, and is never behaviour.
+  it('keys every run behaviour edge in the run environment, apart from production', async () => {
+    const s = await side(await extract(shop), await sinkText('healthy', shop), shop)
+    expect(s.spans).toBeGreaterThan(0)
+    const behaviour = s.graph.filterEdges(
+      (_k, e) => e.provenance === 'OBSERVED' && !(e.type === 'CONTAINS' && s.graph.getNodeAttributes(e.target).type === 'FileNode'),
+    )
+    expect(behaviour.length).toBeGreaterThan(0)
+    expect(behaviour.every((id) => id.includes(`OBSERVED@${RECON_ENV}:`))).toBe(true)
+  })
+
+  it('counts and skips a sink line that is not JSON', () => {
+    expect(readSinkBodies('{"resourceSpans":[]}\nnot json\n\n').malformed).toBe(1)
+  })
+})
+
+describe('the oracles on the real shop (recon-oracles.md section 3)', () => {
+  let stat: NeatGraph
+  let prod: NeatGraph
+  let base: ScratchSide
+  beforeAll(async () => {
+    stat = await extract(shop)
+    prod = await production(stat)
+    base = await side(stat, await sinkText('healthy', shop), shop)
+  })
+
+  it('Postgres stopped on head: errors and production breaks fail, no counted divergence', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const errors = reconErrors(base, head)
+    expect(errors.status).toBe('fail')
+    expect((errors.evidence as { newErrors: unknown[] }).newErrors).toHaveLength(4)
+    expect(reconDivergences(base, head).status).toBe('pass')
+    const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head })
+    expect(breaks.status).toBe('fail')
+    const list = (breaks.evidence as { breaks: { type: string; service: string; target: string }[] }).breaks
+    expect(list).toContainEqual({ type: 'CONNECTS_TO', service: 'service:service-b', target: DB })
+    expect(list).toHaveLength(4)
+  })
+
+  it('a healthy head passes all three', async () => {
+    const head = await side(stat, await sinkText('healthy', shop), shop)
+    expect(reconErrors(base, head).status).toBe('pass')
+    expect(reconDivergences(base, head).status).toBe('pass')
+    expect(reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head }).status).toBe('pass')
+  })
+
+  it('gives the same outcomes on the same inputs', async () => {
+    const a = await side(stat, await sinkText('failing', shop), shop)
+    const b = await side(stat, await sinkText('failing', shop), shop)
+    const run = (h: ScratchSide) => JSON.stringify([reconErrors(base, h), reconDivergences(base, h), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: h })])
+    expect(run(a)).toBe(run(b))
+  })
+
+  it('a renamed caller file still covers the edge; one that drops the query breaks it', async () => {
+    const renamed = path.join(dir, 'shop-renamed')
+    await fs.cp(shop, renamed, { recursive: true })
+    await fs.rename(path.join(renamed, 'service-b', 'index.js'), path.join(renamed, 'service-b', 'db.js'))
+    const pkg = path.join(renamed, 'service-b', 'package.json')
+    await fs.writeFile(pkg, (await fs.readFile(pkg, 'utf8')).replace('"index.js"', '"db.js"'))
+    const headStat = await extract(renamed)
+    const toDb = (l: string) => l.replaceAll(`${renamed}/service-b/index.js`, `${renamed}/service-b/db.js`)
+    const still = await side(headStat, await sinkText('healthy', renamed, toDb), renamed)
+    expect(reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: headStat, base, head: still }).status).toBe('pass')
+
+    // The same rename, but the query is silently dropped: its pg and raw-connect spans are gone.
+    const dropDb = (l: string) => {
+      const body = JSON.parse(toDb(l)) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }
+      for (const rs of body.resourceSpans) for (const ss of rs.scopeSpans) ss.spans = ss.spans.filter((sp) => !/^pg|tcp\.connect/.test(sp.name))
+      return JSON.stringify(body)
+    }
+    const dropped = await side(headStat, await sinkText('healthy', renamed, dropDb), renamed)
+    const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: headStat, base, head: dropped })
+    expect(breaks.status).toBe('fail')
+    expect((breaks.evidence as { breaks: unknown[] }).breaks).toEqual([{ type: 'CONNECTS_TO', service: 'service:service-b', target: DB }])
+  })
+
+  it('a stubbed peer reads only the unexercised half', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const stubbed = new Set([DB])
+    const breaks = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head, stubbedPeers: stubbed })
+    const list = (breaks.evidence as { breaks: { target: string }[] }).breaks
+    // Its errors are the stub's answers: no break on the stubbed target, the others stay.
+    expect(list.map((b) => b.target)).not.toContain(DB)
+    expect(list).toHaveLength(3)
+    // A head that stops calling the stubbed peer at all still breaks it.
+    const dropDb = (l: string) => {
+      const body = JSON.parse(l) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }
+      for (const rs of body.resourceSpans) for (const ss of rs.scopeSpans) ss.spans = ss.spans.filter((sp) => !/^pg|tcp\.connect/.test(sp.name))
+      return JSON.stringify(body)
+    }
+    const silent = await side(stat, await sinkText('healthy', shop, dropDb), shop)
+    const dropped = reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: silent, stubbedPeers: stubbed })
+    expect((dropped.evidence as { breaks: { target: string }[] }).breaks.map((b) => b.target)).toEqual([DB])
+  })
+
+  it('a declared call the run sees failing is a counted divergence', async () => {
+    const literal = path.join(dir, 'shop-literal')
+    await fs.cp(shop, literal, { recursive: true })
+    const a = path.join(literal, 'service-a', 'index.js')
+    await fs.writeFile(a, (await fs.readFile(a, 'utf8')).replace('axios.get(`${B}/query`)', "axios.get('http://service-b:3102/query')"))
+    const headStat = await extract(literal)
+    const litBase = await side(headStat, await sinkText('healthy', literal), literal)
+    const litHead = await side(headStat, await sinkText('failing', literal), literal)
+    const d = reconDivergences(litBase, litHead)
+    expect(d.status).toBe('fail')
+    expect((d.evidence as { counted: { type: string }[] }).counted.map((c) => c.type)).toEqual(['observed-failing', 'observed-failing'])
+  })
+
+  it('no spans from a side is unknown with no-run-spans', async () => {
+    const empty = await side(stat, '', shop)
+    for (const c of [reconErrors(base, empty), reconDivergences(empty, base), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head: empty })]) {
+      expect(c).toMatchObject({ status: 'unknown', reason: 'no-run-spans' })
+    }
+  })
+
+  it('with no production graph the break oracle passes with a coverage note', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    expect(reconObservedBreaks({ baseExtracted: stat, headExtracted: stat, base, head })).toMatchObject({
+      status: 'pass',
+      coverage: { note: 'no production graph: production edges not checked' },
+    })
+  })
+
+  it('names nodes and kinds in its detail, never a message', async () => {
+    const head = await side(stat, await sinkText('failing', shop), shop)
+    const all = JSON.stringify([reconErrors(base, head), reconDivergences(base, head), reconObservedBreaks({ production: prod, baseExtracted: stat, headExtracted: stat, base, head })])
+    expect(all).not.toMatch(/postgresql call failed|connection to localhost|500 on GET|500 from/)
+  })
+})
