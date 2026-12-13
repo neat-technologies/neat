@@ -77,6 +77,7 @@ export function serviceCoverage(graph: NeatGraph, env: string, health: Extractio
         id,
         name: node.name,
         ...(language ? { language } : {}),
+        ...(node.platform ? { platform: node.platform } : {}),
         observed: t?.observed ?? false,
         callerSideOnly: t ? !t.ownEvidence : false,
         ...(t?.lastObserved ? { lastObserved: t.lastObserved } : {}),

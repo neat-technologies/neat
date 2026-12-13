@@ -19,6 +19,8 @@ export const ServiceCoverageEntrySchema = z
     id: z.string(),
     name: z.string(),
     language: z.string().optional(),
+    // The hosting platform a static extractor recognized (`ServiceNode.platform`), when it did.
+    platform: z.string().optional(),
     // A production edge in the answered environment touches the service or a node it owns.
     observed: z.boolean(),
     // Observed, and every crediting edge ends at it: something called it, nothing it did was seen.

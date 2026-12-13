@@ -65,7 +65,7 @@ function project(): NeatGraph {
     g.addNode(id, { id, type: NodeType.ServiceNode, name, language: 'typescript', ...extra } as unknown as GraphNode)
   svc(WEB, 'web')
   svc(ORDERS, 'orders', { language: 'unknown' })
-  svc(BILLING, 'billing')
+  svc(BILLING, 'billing', { platform: 'cloudflare' })
   svc(AUDIT, 'audit')
   svc(LEDGER, 'ledger')
   svc(STAGING_ONLY, 'canary', { env: 'staging', discoveredVia: 'otel' })
@@ -114,7 +114,7 @@ describe('serviceCoverage (service-coverage.md §2)', () => {
 
   it('marks a callee seen only from its caller as observed and caller-side only', () => {
     const s = byName(serviceCoverage(project(), 'production', undefined))
-    expect(s.billing).toMatchObject({ observed: true, callerSideOnly: true, lastObserved: T2 })
+    expect(s.billing).toMatchObject({ observed: true, callerSideOnly: true, lastObserved: T2, platform: 'cloudflare' })
     // orders is also a callee (of web's file), but it reports for itself, so it isn't caller-side.
     expect(s.orders?.callerSideOnly).toBe(false)
   })
