@@ -1,15 +1,5 @@
-import { findComposeFile, readYaml } from '../shared.js'
+import { findComposeFile, readComposeServices, type ComposeService } from '../shared.js'
 import { engineFromImage, type DbConfig } from './shared.js'
-
-export interface ComposeService {
-  image?: string
-  ports?: (string | number)[]
-  environment?: Record<string, string> | string[]
-}
-
-interface ComposeFile {
-  services?: Record<string, ComposeService>
-}
 
 function portFromService(svc: ComposeService): number | undefined {
   for (const raw of svc.ports ?? []) {
@@ -42,14 +32,14 @@ function databaseFromEnv(svc: ComposeService): string {
 // becomes a candidate DB. The compose service name doubles as the host since
 // that's how peer services on the same compose network reach it.
 export async function parse(serviceDir: string): Promise<DbConfig[]> {
-  const abs = await findComposeFile(serviceDir)
-  if (!abs) return []
-  const raw = await readYaml<ComposeFile>(abs)
-  if (!raw?.services) return []
+  const file = await findComposeFile(serviceDir)
+  if (!file) return []
+  const services = await readComposeServices(file)
+  if (!services) return []
 
   const out: DbConfig[] = []
-  for (const [serviceName, svc] of Object.entries(raw.services)) {
-    const config = composeServiceDbConfig(serviceName, svc, abs)
+  for (const [serviceName, svc] of Object.entries(services)) {
+    const config = composeServiceDbConfig(serviceName, svc, file)
     if (config) out.push(config)
   }
   return out
