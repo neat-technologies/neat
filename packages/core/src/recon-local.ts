@@ -78,8 +78,8 @@ const keyOf = (s: ReconSubject): ReconSubjectKey => ({
 export function answersSubject(run: ReconSubjectKey | undefined, query: ReconVerdictQuery): boolean {
   if (!run) return false
   return (
-    run.owner === query.owner &&
-    run.name === query.name &&
+    run.owner === (query.owner ?? null) &&
+    run.name === (query.name ?? null) &&
     run.commit === query.commit &&
     run.subjectDigest === query.subjectDigest &&
     (run.scope === query.scope || run.scope === 'full')

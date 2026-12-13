@@ -70,6 +70,7 @@ import { runUpCommand } from './up-cli.js'
 import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
 import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
+import { runReconHookCommand } from './recon-hook-cli.js'
 import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
@@ -1302,6 +1303,14 @@ export async function main(): Promise<void> {
   // ~/.codex/config.toml plus the graph-first block in ./AGENTS.md. Like
   // `neat hooks`, a config command family, not a locked query verb, so it
   // parses its own argv.
+  // `neat recon-hook <push|merge> --command <cmd>`: the ship-gate hook's Recon mode asks
+  // through this (cli-surface.md, the ship gate; neat#1991). One JSON line; the hook decides.
+  if (cmd0 === 'recon-hook') {
+    const code = await runReconHookCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
   if (cmd0 === 'codex') {
     const code = await runCodexCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
