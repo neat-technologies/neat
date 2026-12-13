@@ -28,6 +28,9 @@ const WEBHOOK = 'n8n-nodes-base.webhook'
 /** The log line n8n 3.x writes once a published workflow's triggers are registered (neat#1911). */
 export const PUBLISHED_LINE = 'Finished processing workflow publication outbox record'
 const READY_TIMEOUT_MS = 120_000
+/** The exit code and file the server script uses when a workflow won't publish: the repo's workflow, not NEAT's instance. */
+export const PUBLISH_EXIT = 4
+export const PUBLISH_FAILED = '/home/node/neat-publish-failed'
 /** Where a server instance writes its log, inside the instance. */
 export const SERVER_LOG = '/home/node/n8n.log'
 
@@ -46,7 +49,7 @@ export function serverScript(publish: readonly string[], withCredentials: boolea
     'set -u',
     ...(withCredentials ? ['n8n import:credentials --input=/tmp/neat/credentials.json > /dev/null 2>&1 || exit 3'] : []),
     'n8n import:workflow --separate --input=/tmp/neat/workflows > /dev/null 2>&1 || exit 3',
-    ...publish.map((id) => `n8n publish:workflow --id=${id} > /dev/null 2>&1 || exit 4`),
+    ...publish.map((id) => `n8n publish:workflow --id=${id} > /dev/null 2>&1 || { echo ${id} > ${PUBLISH_FAILED}; exit ${PUBLISH_EXIT}; }`),
     'exec n8n start',
     '',
   ].join('\n')
@@ -76,6 +79,11 @@ export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered
   const at = run.erroredAt
   if (at === undefined) return { name, status: 'unknown', detail: 'the workflow errored, and n8n named no node' }
   if (!covered.has(at)) return { name, status: 'unknown', detail: `the workflow errored at ${at}, which the stub can't serve` }
+  // Any call in the case that got the stub's default answer may have fed the error, even at a
+  // local node downstream of it (a Code node reading a field `{}` lacks), so it decides nothing.
+  if (rows.some((r) => r.template === undefined && r.fault === undefined)) {
+    return { name, status: 'unknown', detail: `the workflow errored at ${at}, after the stub's default answer to a call in the case; a fixture for it would decide` }
+  }
   const hosts = nodeHosts.get(at) ?? []
   if (hosts.length === 0) return { name, status: 'fail', detail: `the workflow errored at ${at}` }
   const calls = rows.filter((r) => hosts.includes(r.host))
@@ -194,6 +202,11 @@ export async function runN8nCases(input: {
       }
       if ((await exec('docker', ['start', instance], { timeoutMs: 60_000 })).code !== 0) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance did not start' }
       const ready = await waitPublished(exec, instance, publish.length)
+      if (ready === 'publish-failed') {
+        const failed = await readPublishFailed(exec, instance, scratch)
+        const w = publish.find((e) => e.id === failed)
+        return { name: c.name, status: 'unknown', reason: 'repo-timeout', detail: `the webhook workflow ${w ? `${w.w.name} (${w.w.key})` : 'it targets'} could not be published` }
+      }
       if (ready === 'exited') return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance exited before its webhooks were registered' }
       if (ready === 'timeout') return { name: c.name, status: 'unknown', reason: 'repo-timeout', detail: `the webhook workflows weren't registered within ${READY_TIMEOUT_MS / 1000} s` }
       return input.runCase(stubName!, c, driverSend(exec, network, `http://${N8N_SERVICE}:${N8N_PORT}`, id))
@@ -206,15 +219,23 @@ export async function runN8nCases(input: {
   }
 }
 
+/** The import id of the workflow the server script couldn't publish, read from the stopped instance. */
+async function readPublishFailed(exec: Exec, instance: string, scratch: string): Promise<string | null> {
+  const dest = path.join(scratch, `publish-failed-${instance}`)
+  if ((await exec('docker', ['cp', `${instance}:${PUBLISH_FAILED}`, dest], { timeoutMs: 30_000 })).code !== 0) return null
+  return (await fs.readFile(dest, 'utf8').catch(() => '')).trim() || null
+}
+
 /** Wait for every published workflow's publication line, or the instance to exit, or the bound. */
-async function waitPublished(exec: Exec, instance: string, count: number): Promise<'ready' | 'exited' | 'timeout'> {
+async function waitPublished(exec: Exec, instance: string, count: number): Promise<'ready' | 'exited' | 'publish-failed' | 'timeout'> {
   const until = Date.now() + READY_TIMEOUT_MS
   while (Date.now() < until) {
     const counted = await exec('docker', ['exec', instance, 'grep', '-c', PUBLISHED_LINE, SERVER_LOG], { timeoutMs: 30_000 })
     const seen = Number(counted.stdout.trim())
     if (Number.isFinite(seen) && seen >= count) return 'ready'
-    const state = await exec('docker', ['inspect', '--format', '{{.State.Running}}', instance], { timeoutMs: 30_000 })
-    if (state.stdout.trim() !== 'true') return 'exited'
+    const state = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', instance], { timeoutMs: 30_000 })
+    const [running, code] = state.stdout.trim().split(' ')
+    if (running !== 'true') return Number(code) === PUBLISH_EXIT ? 'publish-failed' : 'exited'
     await new Promise((r) => setTimeout(r, 1000))
   }
   return 'timeout'

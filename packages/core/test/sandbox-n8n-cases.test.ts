@@ -30,6 +30,7 @@ describe('the instance scripts', () => {
     expect(s).toMatch(/n8n publish:workflow --id=wfB/)
     expect(s.trim().endsWith('exec n8n start')).toBe(true)
     expect(s).not.toMatch(/update:workflow/)
+    expect(s).toMatch(/publish:workflow --id=wfA > \/dev\/null 2>&1 \|\| \{ echo wfA > \/home\/node\/neat-publish-failed; exit 4; \}/)
   })
 
   it('runs a workflow case once, to its own output file', () => {
@@ -69,6 +70,12 @@ describe("a workflow case's run against its stub log", () => {
     expect(judgeWorkflowCase('c', err('Pick'), covered, hosts, [])).toMatchObject({ status: 'fail' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { template: '/api/chat.postMessage' })])).toMatchObject({ status: 'fail' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { fault: { kind: 'status', status: 500 } as never })])).toMatchObject({ status: 'fail' })
+  })
+
+  it('is unknown for a local error when any call in the case got the default answer upstream', () => {
+    // Slack accepts {}, then a Code node reads a field {} lacks and throws (neat-5a on #2161).
+    expect(judgeWorkflowCase('c', err('Pick'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', err('Pick'), covered, hosts, [row('slack.com', { template: '/api/chat.postMessage' })])).toMatchObject({ status: 'fail' })
   })
 
   it("is unknown after the stub's default answer, at an uncovered node, or with no call to attribute", () => {
