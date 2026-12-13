@@ -1,6 +1,5 @@
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
 import { QaConfigSchema, type QaConfig } from '@neat.is/types'
+import { readRepoJson } from './repo-json.js'
 
 // The repo's own QA file, `.neat/qa.json` (#1777). It is how a repo tells the sandbox what
 // NEAT cannot read from the code: how the app starts, where it listens, when it is ready,
@@ -15,19 +14,7 @@ export type QaConfigResult = { ok: true; config: QaConfig } | { ok: false; reaso
 
 /** Read the QA file from a checkout. A missing file is an empty config; a malformed one is an error. */
 export async function readQaConfig(dir: string): Promise<QaConfigResult> {
-  let raw: string
-  try {
-    raw = await fs.readFile(path.join(dir, QA_CONFIG_PATH), 'utf8')
-  } catch {
-    return { ok: true, config: {} }
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return { ok: false, reason: `${QA_CONFIG_PATH} is not valid JSON` }
-  }
-  const result = QaConfigSchema.safeParse(parsed)
-  if (!result.success) return { ok: false, reason: `${QA_CONFIG_PATH} does not match the expected shape` }
-  return { ok: true, config: result.data }
+  const read = await readRepoJson(dir, QA_CONFIG_PATH, QaConfigSchema)
+  if (!read.found) return { ok: true, config: {} }
+  return read.ok ? { ok: true, config: read.value } : { ok: false, reason: read.reason }
 }
