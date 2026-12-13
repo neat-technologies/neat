@@ -5,6 +5,7 @@ import { ErrorEventSchema, LogEntrySchema, StaleEventSchema } from './events.js'
 import { PolicyViolationSchema } from './policy.js'
 import { RegistryEntrySchema } from './registry.js'
 import { RefBlockSchema } from './ref-view.js'
+import { EnvFieldsSchema } from './evidence-line.js'
 
 // ADR-061 envelope rule: every GET response is a JSON object. List endpoints
 // wrap in plural-noun fields plus a count; single-item endpoints wrap the
@@ -45,6 +46,8 @@ export const GraphNodeResponseSchema = z.object({
   node: GraphNodeSchema,
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type GraphNodeResponse = z.infer<typeof GraphNodeResponseSchema>
 
@@ -219,6 +222,8 @@ export const SerializedGraphSchema = z.object({
   sourceBaselines: z.array(SourceBaselineSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type SerializedGraph = z.infer<typeof SerializedGraphSchema>
 

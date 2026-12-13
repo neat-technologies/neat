@@ -12,6 +12,7 @@
 import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
 import { ScanCoverageSchema } from './coverage.js'
+import { EvidenceAbsentSchema, EvidenceLineSchema } from './evidence-line.js'
 import { ReconDirectiveSchema } from './recon-directive.js'
 
 // The four built-in conditions. A condition provider (core's gate-providers.ts) can add
@@ -164,6 +165,14 @@ export const NoRegressionGateVerdictSchema = z.object({
   // How many FRONTIER edges the change's proposal has staged in the project graph
   // (ADR-309). Only the count: a verdict may be posted on a public PR. Never affects `passed`.
   stagedCount: z.number().int().nonnegative().optional(),
+  // The PR scope's evidence line (evidence-line.md §3, §4), present only when the verdict was
+  // built with a live graph and a production environment resolved. Shown, never read by `passed`.
+  evidence: EvidenceLineSchema.optional(),
+  // Why `evidence` is absent. Absence is never read as static-only.
+  evidenceAbsent: EvidenceAbsentSchema.optional(),
+}).refine((v) => v.evidence === undefined || v.evidenceAbsent === undefined, {
+  message: 'a verdict carries evidence or evidenceAbsent, never both',
+  path: ['evidenceAbsent'],
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 

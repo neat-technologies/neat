@@ -238,10 +238,11 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     const docker = fakeDocker()
     const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] }, denyWords: ['a'] }).run(ctx())
     expect(r.status).toBe('pass')
-    expect(r.coverage).toEqual({ note: 'every step to run is a destructive GET under the deny list', covered: 0, total: 2 })
+    // One plain step plus a flow of two: three steps, in the unit `covered` counts.
+    expect(r.coverage).toEqual({ note: '3 steps skipped as destructive GETs under the deny list, none left to run', covered: 0, total: 3 })
     expect((r.evidence as SandboxStepsEvidence)).toMatchObject({
       outcome: 'all-denied',
-      denied: [{ ref: 'step:sign out', reason: 'destructive-get' }, { ref: A, reason: 'destructive-get' }],
+      denied: [{ ref: 'step:sign out', reason: 'destructive-get', steps: 1 }, { ref: A, reason: 'destructive-get', steps: 2 }],
     })
     expect(docker.calls).toEqual([])
   })

@@ -1,5 +1,6 @@
 export * from './constants.js'
 export * from './ref-view.js'
+export * from './evidence-line.js'
 export * from './nodes.js'
 export * from './edges.js'
 export * from './events.js'

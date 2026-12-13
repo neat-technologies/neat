@@ -32,7 +32,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {
@@ -2386,7 +2397,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "observedEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
+      "otherEnvEdges": {
         "_optional": {
           "_number": [
             "int",
@@ -6373,6 +6395,9 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "exceptionType": {
         "_optional": "_string"
       },
@@ -6712,6 +6737,14 @@
           "_object": {
             "reason": "_string"
           }
+        }
+      },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
         }
       },
       "policies": {
@@ -7396,8 +7429,19 @@
           ]
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "fixRecommendation": {
         "_optional": "_string"
+      },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
       },
       "ref": {
         "_optional": {
@@ -7486,7 +7530,18 @@
           "min"
         ]
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {
