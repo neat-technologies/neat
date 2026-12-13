@@ -7763,7 +7763,7 @@ Recon blocks a change until it passes, and Sniper writes fixes. Neither could me
    - its change class is in core's set and in the repo's `recon.yml`.
 
    One function (`mergeEligibility`) decides it, for the action and the control plane alike. A repo owner's `merge-on-pass` is not changed.
-2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. `recon.yml` can only narrow it.
+2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. A repo turns a class on by listing it in `recon.yml`, a reviewed change, and can list only classes in core's set. Auto-merge is off until it does (Deniz, 2026-12-13, ruled on #2023, recorded on neat#1989).
 3. **A failing required check is re-run once,** against the same subject and image. Failing twice is `fail`. Failing and then passing is `unknown` with reason `quarantined`. It blocks, it is recorded and shown, and an owner can move it to `warn` in a reviewed `recon.yml` change, for any check but `tests`.
 
 ### Evidence
@@ -7781,11 +7781,11 @@ Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (ax
 
 **Pending, not claimed.**
 
-- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker, and wait on a go for a heavy run here or on neat-is-stg once neat-infra#499 gives the runner Docker. It would show how often one re-run hides a real failure.
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. The run is held: the laptop's swap is nearly full, so it waits on neat-infra#499 giving the hosted runner Docker. It would show how often one re-run hides a real failure.
 - **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
 
 ### Consequences
 
-- NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set.
+- Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
 - A flaky check stays visible, and it never turns a run green by passing on a second try.
 - Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
