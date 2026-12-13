@@ -257,7 +257,7 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - **A daemon restart** forgets the run in flight; its record still lands in the ledger when the process finishes.
   - It answers `202` with the run as a `ReconRunView` (`where: 'local'`, `status: 'running'`).
 - **A `GET` to `/recon/runs/current`** answers the run in flight, else the newest stored gate run, as a `ReconRunView`, with the verdict computed as neat-infra recon-runs.md rule 7 computes it. `404` when neither exists.
-- **A `GET` to `/recon/verdict`**, with `owner`, `name`, `commit`, `digest` and `scope` in the query, answers this subject's verdict, the local twin of the control plane's verdict read (neat-infra `recon-api.md`):
+- **A `GET` to `/recon/verdict`**, with `owner`, `name`, `commit`, `digest` and `scope` in the query (`owner` and `name` left out for a checkout without a GitHub origin, matching a run that has none), answers this subject's verdict, the local twin of the control plane's verdict read (neat-infra `recon-api.md`):
   - it answers `{ verdict, blocks, runId?, scope?, completedAt? }`, where `verdict` is `passed`, `failed`, `unknown`, `in-flight`, `cancelled` or `none`, and `blocks` is false only for `passed` (recon-runs.md rule 8: a cancelled run blocks, and the subject keeps no verdict from it);
   - the lookup is exact on repository, commit, digest and scope, against the run in flight and the stored runs whose `subject` carries them. The newest finished run on that subject decides. A `full` run answers a `blast-radius` question, and never the reverse (recon-runs.md rules 2, 3 and 5);
   - a run on any other subject is never the answer;
