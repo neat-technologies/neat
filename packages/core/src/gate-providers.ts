@@ -84,7 +84,15 @@ export async function runGateProviders(
   for (const p of providers) {
     try {
       const result = await p.run(ctx)
-      const condition: GateCondition = { name: p.name, status: result.status, detail: result.detail }
+      // The provider's name wins over whatever `run` returned. Its reason (only on an
+      // unknown, as the schema holds) and its coverage note ride along unchanged.
+      const condition: GateCondition = {
+        name: p.name,
+        status: result.status,
+        detail: result.detail,
+        ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
+        ...(result.coverage ? { coverage: result.coverage } : {}),
+      }
       out.push({
         condition,
         required: p.required,
