@@ -9,6 +9,7 @@ import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
+import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
@@ -168,6 +169,10 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   if (agentPass !== undefined) {
     providers.push(reconAgentProvider({ pass: agentPass }), reconReproProvider({ pass: agentPass, denyWords }))
   }
+  // Recon's graph oracles (recon-oracles.md): both sides booted beside their own neat-sink, the
+  // same traffic sent, and the run's spans read into a scratch graph per side. In the run only
+  // when there is traffic to send.
+  providers.push(...reconOracleProviders({ denyWords, flows, methods: base.ok ? base.config.routes?.methods : undefined }))
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })

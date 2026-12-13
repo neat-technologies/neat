@@ -109,7 +109,15 @@ export type AppRunResult<T> =
  * run instead (a trust layer FROM the built one) and more environment. Its teardown runs with the
  * app's. Null means it couldn't, and the boot fails. Callers that don't pass it are unchanged.
  */
-export type BeforeStart = (ctx: { exec: Exec; network: string; image: string; id: string; scratch: string }) => Promise<{
+export type BeforeStart = (ctx: {
+  exec: Exec
+  network: string
+  image: string
+  id: string
+  scratch: string
+  /** The runtime of the image NEAT planned, or null when the image is the repo's own Dockerfile (never edited, sandbox-qa.md section 1). */
+  planned: 'node' | 'python' | null
+}) => Promise<{
   image?: string
   env?: Record<string, string>
   teardown?: () => Promise<void>
@@ -329,7 +337,8 @@ export async function withSandboxedApp<T>(
     let runImage = image
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
-      const before = await options.beforeStart({ exec, network, image, id, scratch }).catch(() => null)
+      const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
+      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
       if (!before) return fail('start-failed', 'the containers beside the app could not be started')
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
