@@ -135,9 +135,9 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const providers = [sandboxTestsProvider()]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
-  // The suite's deny words (base's and head's) join core's destructive-GET list for the routes
-  // check (recon-suite.md section 5).
-  const denyWords = suiteDenyWords(await readReconSuite(baseDir), await readReconSuite(headDir))
+  // The suite's deny words join core's destructive-GET list for the routes check. Base's only:
+  // a change can't skip routes for itself (recon-suite.md section 5).
+  const denyWords = suiteDenyWords(await readReconSuite(baseDir))
   providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)

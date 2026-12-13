@@ -79,12 +79,13 @@ const union = (a: readonly string[], b: readonly string[] = []): string[] => [..
 
 /**
  * The destructive-GET words a run adds to core's list (recon-suite.md section 5, `flows.deny`):
- * base's and head's together, since a change can add deny words and never remove one. A
- * malformed side adds none. The one owner of the rule: the resolver and the gate's routes check
- * both read it.
+ * base's only. A deny word makes the routes check and the flow emitter skip a route, which
+ * loosens the run, so a change can't add one for itself: its words apply once it merges (D8
+ * ruling 3, "head adds, can't loosen"). A malformed base adds none. The one owner of the rule:
+ * the resolver and the gate's routes check both read it.
  */
-export function suiteDenyWords(base: ReconSuiteRead, head: ReconSuiteRead): string[] {
-  return union(base.ok ? (base.suite.flows?.deny ?? []) : [], head.ok ? head.suite.flows?.deny : [])
+export function suiteDenyWords(base: ReconSuiteRead): string[] {
+  return base.ok ? [...(base.suite.flows?.deny ?? [])] : []
 }
 
 /**
@@ -119,7 +120,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
     flows: {
       add: union(b.flows?.add ?? [], h.flows?.add),
       skip: [...(b.flows?.skip ?? [])],
-      deny: suiteDenyWords(base, head),
+      deny: suiteDenyWords(base),
     },
     checks,
     testData: {
