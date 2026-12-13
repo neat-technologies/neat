@@ -1,8 +1,10 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
+import { composeFileOf, withComposeTopology } from './compose-run.js'
 
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
@@ -53,10 +55,13 @@ export interface SandboxStepsEvidence {
   flows?: { ran: string[]; skipped: string[] }
   // Flows and steps base's deny list skipped at run time (recon-flows.md section 5). Absent with none.
   denied?: DeniedStep[]
+  // On a compose topology: steps whose target couldn't be judged (a service that isn't in the
+  // topology, runs only under a profile, or isn't ready). Absent with none.
+  unjudged?: Array<{ name: string; service: string }>
 }
 
 /** A QA step's (or a case's, or a Recon finding's) request as the driver sends it: JSON for a non-string body. One owner, shared with `cases` and `recon-repro`, so a case and a finding are sent exactly as a step is. */
-export function toRequest(step: Pick<QaStep, 'request'>): AppRequest {
+export function toRequest(step: Pick<QaStep, 'request' | 'expect'>): AppRequest {
   const { method = 'GET', path, headers, body } = step.request
   const request: AppRequest = { method: method.toUpperCase(), path }
   if (body !== undefined) {
@@ -166,6 +171,44 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         const steps = toRun.map((s) => s.step)
         if (steps.length === 0) {
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
+        }
+
+        // A compose topology (sandbox-qa.md section 5): each step goes to its service, else the root.
+        const compose = await composeFileOf(ctx.headDir)
+        if (compose) {
+          const ran = await withComposeTopology(exec, ctx.headDir, compose, async (topology) => {
+            const graded: StepResult[] = []
+            const unjudged: Array<{ name: string; service: string; reason?: GateUnknownReason; detail: string }> = []
+            for (const { step, from } of toRun) {
+              const target = topology.target(step.service)
+              if (!target.ok) {
+                unjudged.push({ name: step.name, service: target.service, ...(target.reason ? { reason: target.reason } : {}), detail: target.detail })
+                continue
+              }
+              graded.push(gradeStep(step, (await target.send(toRequest(step))) ?? { status: null, contains: null }, from))
+            }
+            return { graded, unjudged }
+          })
+          for (const n of ran.notes) notes.add(n)
+          if (!ran.ok) {
+            return { ...result('unknown', `the compose topology could not be booted: ${ran.detail}`, { ...none, outcome: 'not-ready' }), ...(ran.reason ? { reason: ran.reason } : {}) }
+          }
+          const { graded, unjudged } = ran.value
+          const evidence = { steps: graded, bootMs: null, ...flowsRun, ...(unjudged.length > 0 ? { unjudged: unjudged.map(({ name, service }) => ({ name, service })) } : {}) }
+          const failed = graded.filter((s) => s.status === 'fail')
+          const noun = steps.length === 1 ? 'step' : 'steps'
+          // A fail anywhere still fails; a step that can't be judged never passes (section 5).
+          if (failed.length > 0) {
+            return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, { ...evidence, outcome: 'failed' })
+          }
+          if (unjudged.length > 0) {
+            const first = unjudged[0]!
+            return {
+              ...result('unknown', `${unjudged.length} QA ${unjudged.length === 1 ? 'step' : 'steps'} couldn't be judged: ${first.name}: ${first.detail}`, { ...evidence, outcome: 'not-ready' }),
+              ...(first.reason ? { reason: first.reason } : {}),
+            }
+          }
+          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
         }
 
         const requests = steps.map(toRequest)
