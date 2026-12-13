@@ -12,6 +12,7 @@
 import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
 import { ScanCoverageSchema } from './coverage.js'
+import { EvidenceAbsentSchema, EvidenceLineSchema } from './evidence-line.js'
 
 // The four built-in conditions. A condition provider (core's gate-providers.ts) can add
 // conditions under other names, so a condition's `name` is any non-empty string.
@@ -72,6 +73,11 @@ export const NoRegressionGateVerdictSchema = z.object({
   // How much of the base and head the verdict covered (coverage.ts). Incomplete
   // coverage is a note and never changes `passed` (ADR-282 decision 3).
   coverage: ScanCoverageSchema.optional(),
+  // The PR scope's evidence line (evidence-line.md §3, §4), present only when the verdict was
+  // built with a live graph and a production environment resolved. Shown, never read by `passed`.
+  evidence: EvidenceLineSchema.optional(),
+  // Why `evidence` is absent. Absence is never read as static-only.
+  evidenceAbsent: EvidenceAbsentSchema.optional(),
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 

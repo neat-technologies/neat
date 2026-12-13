@@ -1,0 +1,63 @@
+import type { GraphEdge } from '@neat.is/types'
+import type { NeatGraph } from './graph.js'
+import { mutationCount } from './ref-registry.js'
+import { edgeEnv, isRuntimeEdge } from './runtime-env.js'
+
+// `?env=` on the graph reads (env-dimension.md §7, neat-infra#529). A read narrowed
+// to one environment answers from a graph that keeps only that environment's runtime
+// edges (OBSERVED, INFERRED, STALE). Every static, EXTRACTED and FRONTIER edge and
+// every node stay. It is a view: the graph it is built from is never written.
+
+export interface EnvView {
+  graph: NeatGraph
+  /** Runtime edges of other environments the view left out. Narrowing is never silent. */
+  otherEnvEdges: number
+}
+
+/** Runtime edges of an environment other than `env`, optionally only those touching `scope`. */
+export function countOtherEnvEdges(graph: NeatGraph, env: string, scope?: ReadonlySet<string>): number {
+  let n = 0
+  graph.forEachEdge((_id, attrs) => {
+    const e = attrs as GraphEdge
+    if (!isRuntimeEdge(e) || edgeEnv(e) === env) return
+    if (scope && !scope.has(e.source) && !scope.has(e.target)) return
+    n++
+  })
+  return n
+}
+
+/** The graph narrowed to `env`. Pure: `graph` is read, never written. */
+export function narrowToEnv(graph: NeatGraph, env: string): EnvView {
+  const otherEnvEdges = countOtherEnvEdges(graph, env)
+  if (otherEnvEdges === 0) return { graph, otherEnvEdges }
+  const view = graph.copy() as NeatGraph
+  graph.forEachEdge((key, attrs) => {
+    const e = attrs as GraphEdge
+    if (isRuntimeEdge(e) && edgeEnv(e) !== env) view.dropEdge(key)
+  })
+  return { graph: view, otherEnvEdges }
+}
+
+// The last view per source graph and environment, reused while the graph hasn't
+// changed, the way a ref view is (ref-view.ts resolveView). A request holds the view
+// it was given for its whole life, so a later mutation never reaches its answer.
+// The environment comes from a query string, so at most a few are held per graph.
+const MAX_CACHED_ENVS = 4
+const cache = new WeakMap<NeatGraph, Map<string, { mutation: number; view: EnvView }>>()
+
+/** `narrowToEnv`, cached on the source graph's mutation count. */
+export function envView(graph: NeatGraph, env: string): EnvView {
+  const mutation = mutationCount(graph)
+  let byEnv = cache.get(graph)
+  if (!byEnv) {
+    byEnv = new Map()
+    cache.set(graph, byEnv)
+  }
+  const hit = byEnv.get(env)
+  if (hit && hit.mutation === mutation) return hit.view
+  const view = narrowToEnv(graph, env)
+  byEnv.delete(env)
+  if (byEnv.size >= MAX_CACHED_ENVS) byEnv.delete(byEnv.keys().next().value as string)
+  byEnv.set(env, { mutation, view })
+  return view
+}

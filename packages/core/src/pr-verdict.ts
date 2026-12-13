@@ -24,6 +24,7 @@
 // wall-clock limit, and temp dirs removed whatever happens.
 
 import { resolveEnvironment } from './runtime-env.js'
+import { prEvidence } from './evidence-line.js'
 import { createHash } from 'node:crypto'
 import { promises as fs, readdirSync } from 'node:fs'
 import os from 'node:os'
@@ -171,6 +172,8 @@ export interface PrVerdictContext {
   /** No-regression gate inputs the gate cannot compute itself (ADR-277): the repo's test outcome
    *  (absent makes the tests condition unknown) and the blast-radius ceiling. */
   gate?: GateInput
+  /** The project's production environment (`.neat/environments.json`), for the evidence line and observed breaks. */
+  productionEnv?: string
 }
 
 export type PrVerdictRunner = (req: PrVerdictRequest, ctx: PrVerdictContext) => Promise<PrVerdictResult>
@@ -290,7 +293,7 @@ async function computePrVerdict(
     // Production calling what the change removes (ADR-280: the production
     // environment, else the only one present). A project with several and none
     // of them production is asked once per environment, one break per node.
-    const resolved = resolveEnvironment(ctx.liveGraph)
+    const resolved = resolveEnvironment(ctx.liveGraph, ctx.productionEnv !== undefined ? { productionEnv: ctx.productionEnv } : {})
     const envs = 'refused' in resolved ? resolved.environments : [resolved.env]
     for (const node of changedNodesForObservedScan(base, head)) {
       if (!ctx.liveGraph.hasNode(node.id)) continue
@@ -314,6 +317,7 @@ async function computePrVerdict(
       securityDiff = null
     }
     const reach = blastReach(headGraph, changedFiles)
+    const touched = [...changedFiles, ...reach.services.map((x) => serviceId(x))]
     const unlinkedNote = unlinkedImportsNote(unlinkedWorkspaceImports(headGraph, changedFiles))
     const built = buildGateVerdict({
       introducedDivergences,
@@ -324,11 +328,14 @@ async function computePrVerdict(
       affectedServices: reach.services.length,
       // The daemon is right here: its OBSERVED edges into the changed files and their
       // services ride the findings (ADR-291 ruling 3).
-      observedEdges: observedEdgesAt(ctx.liveGraph, [...changedFiles, ...reach.services.map((x) => serviceId(x))]),
+      observedEdges: observedEdgesAt(ctx.liveGraph, touched),
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
-    const gate = unlinkedNote ? { ...built, coverage: { complete: true, notes: [unlinkedNote] } } : built
+    // The PR scope's evidence line (evidence-line.md §3): the same touched set, counted on the
+    // live graph in the production environment. Shown, never read by `passed`.
+    const withEvidence = { ...built, ...prEvidence(ctx.liveGraph, touched, ctx.productionEnv) }
+    const gate = unlinkedNote ? { ...withEvidence, coverage: { complete: true, notes: [unlinkedNote] } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
@@ -819,8 +826,11 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
     gate: input.gate,
     extra,
   })
+  // A CI run holds no live graph, so there is no evidence line to count, and the
+  // verdict says why rather than reading as static-only (evidence-line.md §4).
+  const withReason = { ...verdict, evidenceAbsent: 'no-live-graph' as const }
   const note = unlinkedImportsNote(unlinked)
-  return note ? { ...verdict, coverage: { complete: true, notes: [note] } } : verdict
+  return note ? { ...withReason, coverage: { complete: true, notes: [note] } } : withReason
 }
 
 // Files that mark a directory as an app or service in some language: a manifest, a
