@@ -7789,3 +7789,47 @@ Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (ax
 - Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
 - A flaky check stays visible, and it never turns a run green by passing on a second try.
 - Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
+
+## ADR-311: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D9, every recommended option (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1990.
+
+### Contracts
+
+`incident-card.md` section 7 (new).
+
+### Context
+
+Recon finds failures, and Sniper fixes code. A failure whose cause is the user's own (a stopped database, a workload that can't pull its image, a host that doesn't resolve) is not code Sniper can fix: sending it there burns attempts and still leaves the user without the one thing they must do. The card already says where a failure surfaced (`locus`, null when unknown), what caused it (`rootCause`), and since ADR-306, which dependency a failing call was reaching. neat-infra's `recon-runs.md` rule 11 already fixes what a directive looks like: `{ code, graph ids, locus }` from a closed set of codes.
+
+### Decision
+
+1. **A fix needs a locus in the repo and a code root cause** (D9 decision 1). Everything else is a directive.
+2. **A user-owned root cause is a directive first.** A database, infra, config or frontier node is checked before the locus, so a caller's file never pulls a user-owned cause into Sniper. A failing call to an unobserved dependency is the directive `dependency-unreachable` (ADR-306), unless a `version-mismatch`, `compat-violation` or `observed-symbol-mismatch` divergence implicates the caller's code (D9 decision 2).
+3. **No new node kinds.** Directive codes fire on signals the graph already holds: a deploy fault, a connector incident, `ENOTFOUND`, a 401, 402 or 403 from a dependency the repo doesn't own, a `config-mismatch` divergence (D9 decision 3). A code joins the closed set with its signal, never before it.
+4. **Core owns the codes** in `@neat.is/types`, and the control plane renders a template per code (D9 decision 4).
+5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a booted service that isn't up is the repo's, under that service's own reason (`service-exited`, `build-failed` or `capacity`). A failing call to a host that is neither stubbed nor booted (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive, reported as `unknown` with `stub-missed-host`. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
+
+### Evidence
+
+Checked locally on 2026-12-13 with a draft of the rule in a throwaway test. It composed incident cards with `buildIncidentCard` and classified each against a known cause:
+
+- **The stopped-database shop** (the #1961 two-service shop), on the real `@neat.is/otel-node` spans in `fixtures/otel-node-shop`, healthy then failing. All four distinct incidents were directives: `dependency-unreachable` on `database:postgresql:localhost`. They were service-a's two 500s, service-b's `connection to localhost:5433 failed`, and `postgresql call failed`. The true cause was the stopped database. Every card's root cause was the database, through the chain ADR-306 built.
+  - A first draft treated any divergence as implicating the caller. It sent three of the four to `no-locus`, because the cards carried `missing-extracted` divergences, which say what static analysis missed and nothing about the failure. That's why decision 2 names the three implicating types.
+- **A code fault.** The shop's real healthy spans, with one service-a SERVER span turned into a `TypeError` by hand (semi-synthetic). It came out as a fix in `service-a/index.js`, with the locus INFERRED at file grain.
+- **Three k8s deploy faults** (`image-pull`, `scaled-to-zero`, `crash-loop`), from the connector's fixtures. These are mock list shapes that mirror the bench's faults, not a capture. All three were `deploy-fault` directives on the workload's service.
+
+Eight of eight went the way the true cause says.
+
+**Not exercised:**
+- step 0 (injected faults, booted services that aren't up, hosts neither stubbed nor booted), which needs the stub and the compose boot (neat#2015);
+- steps 3 and 4 (`dns`, `auth`, `billing`), for want of a fixture with those failures;
+- the SREGym pass-0 set, whose cards aren't stored anywhere I found. Re-running it needs a k8s cluster, which waits for neat-is-stg.
+
+### Consequences
+
+- Sniper gets only failures it can act on, and the user gets each one NEAT can't fix as a code, the graph ids and a locus.
+- A code bug that surfaces at a dependency (a query the database rejects) goes to the user, until the driver's error class reaches the span.
+- `secret-missing` waits on the k8s connector classifying a container blocked by a missing secret.
