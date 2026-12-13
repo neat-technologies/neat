@@ -25,7 +25,7 @@ Scoped on neat-infra#508 and ruled by the orchestrator on 2026-12-13 (decisions 
   - **`mobile-web`** when `expo`, `react-native`, `@capacitor/core` or a package under `@ionic/` is present, plus **`web`** when `react-native-web` is present too.
   - **`web`** otherwise, when the framework label is a web meta-framework (`next`, `remix`, `sveltekit`, `nuxt`, `astro`) or the manifest has `react-dom`, `vue`, `svelte`, `@angular/core` or `vite`.
   - A service with none of these picks nothing.
-  - The project's platforms are the union over its services, plus the suite's `platforms`. The suite can add a platform and never removes one (recon-suite.md §5).
+  - The project's platforms are the union over its services in base and head together, plus the suite's `platforms`, so a change can't drop a platform base had by removing its marker ([`no-regression-gate.md`](./no-regression-gate.md) §5, `applies`). The suite can add a platform and never removes one (recon-suite.md §5).
   - Each pick records the marker that chose it (`next`, `electron`), for the run's evidence.
 - **When nothing is picked** and the suite names no platform, `ui` and `visual` aren't added to the run, the way `n8n-workflows` isn't added without a workflow ([`sandbox-qa.md`](./sandbox-qa.md) §5).
 
