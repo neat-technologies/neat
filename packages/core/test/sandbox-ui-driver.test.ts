@@ -214,4 +214,8 @@ describe('loading the comparator across Playwright versions', () => {
     })
     expect(loaded).toBe(fromUtils)
   })
+
+  it('throws when neither path loads, so the driver fails loudly instead of comparing nothing', async () => {
+    await expect(driver.loadComparator(async () => { throw Object.assign(new Error('x'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }) })).rejects.toBeTruthy()
+  })
 })

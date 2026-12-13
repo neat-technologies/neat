@@ -305,12 +305,17 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   let head: SideRun | undefined
   let base: SideRun | undefined
   let comparisons: UiComparison[] | undefined
+  // The comparison itself couldn't run (the comparator didn't load, the driver failed): visual is
+  // NEAT's gap, never zero comparisons read as no difference.
+  let compareFailed = false
   try {
     head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
       base = await runSide(ctx.baseDir, ctx, options, plan, driver, flowSteps.steps, head)
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
-        comparisons = (await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)) ?? undefined
+        const compared = await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)
+        if (compared === null) compareFailed = true
+        else comparisons = compared
       }
     }
   } finally {
@@ -328,7 +333,11 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     checks: options.checks,
     determinismProven: options.determinismProven ?? UI_DETERMINISM_PROVEN,
   })
-  return out && { ui: out.ui.result, visual: out.visual.result }
+  if (!out) return null
+  if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
+    return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}) } }
+  }
+  return { ui: out.ui.result, visual: out.visual.result }
 }
 
 /**
