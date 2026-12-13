@@ -103,6 +103,8 @@ async function ctl<T>(exec: Exec, stub: string, action: 'case' | 'log' | 'hash',
 /** How long the stub log must stay unchanged before it's read, and the most a case waits (sandbox-qa.md section 9). */
 export const LOG_QUIET_MS = 500
 export const LOG_CAP_MS = 5000
+/** A case with side effects waits at least this long after the answer before the log is read. */
+export const LOG_EFFECTS_FLOOR_MS = 2000
 const LOG_POLL_MS = 100
 
 export interface CaseClock {
@@ -116,8 +118,11 @@ const realClock: CaseClock = { now: () => Date.now(), sleep: (ms) => new Promise
  * app's answer, so a call the app makes after responding still counts. `settled: false` means rows
  * were still arriving at the cap.
  */
-export async function quietLog(read: () => Promise<StubLogRow[] | null>, clock: CaseClock = realClock): Promise<{ rows: StubLogRow[]; settled: boolean } | null> {
+export async function quietLog(read: () => Promise<StubLogRow[] | null>, clock: CaseClock = realClock, floorMs = 0): Promise<{ rows: StubLogRow[]; settled: boolean } | null> {
   const start = clock.now()
+  // The floor (sandbox-qa.md section 9): a case with side effects gives a call the app makes after
+  // answering time to start before quiet is judged.
+  if (floorMs > 0) await clock.sleep(floorMs)
   let rows = await read()
   if (!rows) return null
   let changedAt = clock.now()
@@ -150,11 +155,17 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   if (!started) return { name: kase.name, status: 'unknown', detail: "the stub couldn't start the case" }
   const response = await send(toRequest(kase))
   let truncated = false
-  const log = await quietLog(async () => {
+  const readLog = async () => {
     const got = await ctl<{ rows: StubLogRow[]; truncated?: boolean }>(exec, stub, 'log')
     if (got?.truncated) truncated = true
     return got?.rows ?? null
-  }, clock)
+  }
+  // With side effects: at least 2 s, then 500 ms of quiet, at most 5 s. Faults only: at once, since
+  // a fault is served before the answer (sandbox-qa.md section 9).
+  const hasEffects = (kase.effects?.length ?? 0) > 0
+  const log = hasEffects
+    ? await quietLog(readLog, clock, LOG_EFFECTS_FLOOR_MS)
+    : await readLog().then((rows) => (rows ? { rows, settled: true } : null))
   if (!log) return { name: kase.name, status: 'unknown', detail: "the stub log couldn't be read" }
   // Rows the stub dropped past its cap could hold the fault or the call that decides the case:
   // never a pass or a fail on missing evidence (sandbox-qa.md section 9).
