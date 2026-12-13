@@ -37,8 +37,8 @@ export { DEFAULT_RENDER_API_URL } from './client.js'
 //                        carries that RouteNode's own graph id.
 // - 'unmatched-route' — no RouteNode resolved. createRenderResolveTarget drops
 //                        it honestly rather than fabricating a target (a
-//                        RouteNode's `path` is a required real source location,
-//                        packages/types/src/nodes.ts).
+//                        RouteNode's `path` names a real source location when
+//                        a static extractor found one, packages/types/src/nodes.ts).
 const ROUTE_TARGET_KIND = 'route'
 const UNMATCHED_ROUTE_TARGET_KIND = 'unmatched-route'
 
@@ -55,7 +55,8 @@ interface RenderRouteIndexEntry {
   method: string
   normalizedPath: string
   routeNodeId: string
-  path: string
+  // The RouteNode's source file, when it has one (RouteNode.path is optional).
+  path?: string
   line?: number
 }
 
@@ -171,7 +172,8 @@ export function mapRenderRequestLogsToSignals(
         // nodes.ts) even though routes.ts always sets it today — skip the
         // callSite rather than fabricate a line when it's ever absent
         // (file-awareness.md §6).
-        ...(match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
+        // A call site needs both a file and a line: a route with no path gives none (neat#2158).
+        ...(match.path !== undefined && match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
       }))
     } else {
       // No RouteNode resolves — the app's framework/router isn't one routes.ts
@@ -218,8 +220,8 @@ export function createRenderResolveTarget(config: RenderConnectorConfig): Resolv
 
     // UNMATCHED_ROUTE_TARGET_KIND (and anything unrecognised): no RouteNode
     // resolved. The shared pipeline (connectors/index.ts) has no primitive to
-    // auto-vivify a RouteNode — and RouteNode.path is a required field naming a
-    // real source location (packages/types/src/nodes.ts), so minting one here
+    // auto-vivify a RouteNode — and RouteNode.path names a real source location
+    // when a static extractor found one (packages/types/src/nodes.ts), so minting one here
     // would fabricate provenance (file-awareness.md §6). Returning null routes
     // this through the scaffold's honest-miss path
     // (ConnectorPollResult.unresolved). The gap it leaves — a route Render

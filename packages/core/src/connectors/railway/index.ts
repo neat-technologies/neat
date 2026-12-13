@@ -62,7 +62,8 @@ interface RailwayRouteIndexEntry {
   method: string
   normalizedPath: string
   routeNodeId: string
-  path: string
+  // The RouteNode's source file, when it has one (RouteNode.path is optional).
+  path?: string
   line?: number
 }
 
@@ -170,7 +171,8 @@ export function mapRailwayHttpLogsToSignals(
         // nodes.ts) even though routes.ts always sets it today — skip the
         // callSite rather than fabricate a line when it's ever absent
         // (file-awareness.md §6).
-        ...(match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
+        // A call site needs both a file and a line: a route with no path gives none (neat#2158).
+        ...(match.path !== undefined && match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
       }))
     } else {
       // No RouteNode resolves — the app's framework/router isn't one
@@ -278,8 +280,8 @@ export function createRailwayResolveTarget(config: RailwayConnectorConfig): Reso
     // (ingest.ts) — those exist on the OTLP-ingest path, not on
     // ResolveConnectorTarget's (signal, ctx) => ResolvedConnectorTarget
     // shape, which only names an id, never creates one. Even if it could:
-    // RouteNode.path is a required field (packages/types/src/nodes.ts)
-    // naming the real source location a static extractor found — a
+    // RouteNode.path names the real source location a static extractor found
+    // (packages/types/src/nodes.ts), when it found one — a
     // Railway-observed route with no static match has no honest value to
     // put there, so minting one here would fabricate provenance
     // (file-awareness.md §6). Returning null routes this through the
