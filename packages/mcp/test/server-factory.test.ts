@@ -3,6 +3,7 @@
 // the entry point does, that importing it starts nothing, and that two servers in one process each stamp their
 // own binding line, even with their calls in flight together.
 import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -131,6 +132,21 @@ describe('@neat.is/mcp/server', () => {
 
     const slow = await connect(dist.createNeatMcpServer({ client: throwing(new dist.RequestTimeoutError('Timed out after 30000ms')) }))
     expect(textOf(await slow.callTool({ name: 'gate_verdict', arguments: {} }))).toContain('Timed out after 30000ms')
+  })
+
+  it('carries no engine: the built entries load no @neat.is/core module, and the package does not depend on it', () => {
+    // A host installs @neat.is/mcp to build servers; it should not install the engine (tree-sitter, grammars,
+    // grpc, pg) to do it. The few core helpers the tools use are bundled into dist at build time.
+    const dist = join(here, '..', 'dist')
+    for (const file of ['server.cjs', 'server.js', 'index.cjs', 'index.js']) {
+      const code = readFileSync(join(dist, file), 'utf8')
+      expect(code, file).not.toMatch(/(require\(|from\s*)["']@neat\.is\/core/)
+    }
+    for (const chunk of readdirSync(dist).filter((f) => /^chunk-.*\.js$/.test(f))) {
+      expect(readFileSync(join(dist, chunk), 'utf8'), chunk).not.toMatch(/from\s*["']@neat\.is\/core/)
+    }
+    const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')) as { dependencies?: Record<string, string> }
+    expect(Object.keys(pkg.dependencies ?? {})).not.toContain('@neat.is/core')
   })
 
   it('starts nothing when imported: no target resolution, no stdio server, no output', () => {
