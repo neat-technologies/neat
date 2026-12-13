@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/goodybag.ts"
   - "packages/types/src/incident-card.ts"
   - "packages/core/src/recon-split.ts"
-adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270, ADR-306, ADR-311]
+adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270, ADR-306, ADR-309, ADR-311]
 enforcement: [lint, review]
 ---
 
@@ -192,6 +192,8 @@ IncidentCard.policies[].onViolation?: 'log' | 'alert' | 'block'
 ```
 
 Every factor names the card fields it read. A factor the card can't support is `null` with a `reason` and drops out of `C`; it is never estimated. The grade rides on the card's REST read, the MCP tool and the monitor line, never on the lean `incident` SSE payload. It informs; Sniper's gates and Jev decide (SNIPER-ADR-003).
+
+**Staged proposals (ADR-309).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 

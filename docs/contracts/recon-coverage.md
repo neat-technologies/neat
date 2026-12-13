@@ -25,14 +25,16 @@ The code is `packages/core/src/recon-coverage.ts` in the queries layer, a pure f
     - a **traffic edge**: `isTrafficEdge` (`traffic-source.ts`), which leaves out CONTAINS, RUNS_ON and CONFIGURED_BY;
     - a **served operation**: a `CONTAINS` edge whose target is a `RouteNode`, `GraphQLOperationNode`, `GrpcMethodNode` or `WebSocketChannelNode`. This is how ingest records a request a service served (`ingest/route.ts`, `ingest/serving.ts`). Without it, coverage would leave out every endpoint the run hit.
   - A `CONTAINS` edge to a `FileNode` or `SymbolNode` is call-site attribution of a call already counted, and is not counted again. Any other `CONTAINS` edge is placement, and is not counted either.
-- **The run set.** The edge keys of the runtime edges the run's own spans produced, as D1 (neat#1982) hands them over: on the same node ids production uses (fused service ids, [env-dimension.md](./env-dimension.md) §1), in an environment that is not the production one. How D1 holds the run's graph is D1's contract; this one reads only the keys.
+- **The run set.** The head scratch graph ([recon-oracles.md](./recon-oracles.md) §1) and its runtime edges in the run environment (`recon`). Its node ids are production's (fused service ids, [env-dimension.md](./env-dimension.md) §1). Only its OBSERVED edges can cover: an INFERRED edge is the stitcher bridging a hop, not something the run exercised. Any OBSERVED or INFERRED edge still shows the run produced spans (§5).
 
 ## 2. The edge measure
 
-- **Covered.** A production edge is covered when the run set holds its key.
+- **Covered.** A production edge `(type, source, target)` is covered when any node in `nodeScope(scratch, owningService(graph, source))` has an OBSERVED edge of that `type` to that `target` in the run set. `owningService` (`traffic-source.ts`) resolves the source on the project graph, and `nodeScope` (`graph.ts`: the service and the files it owns) is read on the head scratch graph. This is the same judgement [recon-oracles.md](./recon-oracles.md) §3 makes for `recon-observed-breaks`, through the same two calls, so a production edge is exercised or not in one sense across Recon:
+  - **Service grain on the source.** A caller file that was moved or renamed within its service still covers the edge. A source with no owning service in the project graph is matched as itself.
+  - **The target stays exact** (ruling 4). A run edge to any other peer covers nothing.
 - **One edge, one count** (ruling 2). `covered` and `total` count edges. The figure is `covered / total`, shown as a whole percent, with both counts beside it.
 - **Live at run start** (ruling 3). The production set is read once, when the run starts. An edge that goes STALE during the run still counts. An edge first observed during the run does not.
-- **Exact match only** (ruling 4). A run edge to a stub, a FrontierNode or any other peer that isn't production's peer covers nothing. A production edge whose target the run reached only through a stub is listed with `reason: 'stubbed'`; every other uncovered edge has `reason: 'not-exercised'`. Once D6 (neat#1987) records which production peer each stub stands in for, the stub case is still listed, never counted.
+- **Exact match on the peer** (ruling 4). A run edge to a stub, a FrontierNode or any other peer that isn't production's peer covers nothing. A production edge whose target the run reached only through a stub is listed with `reason: 'stubbed'`; every other uncovered edge has `reason: 'not-exercised'`. Once D6 (neat#1987) records which production peer each stub stands in for, the stub case is still listed, never counted.
 - **The uncovered list.** It is ranked by the production edge's `callCount` (highest first; ties by edge id), so the heaviest gaps come first. It is capped at 50 entries, with the full count always given.
 
 ## 3. The flow measure
@@ -61,6 +63,7 @@ Coverage is `null` with an `unknownBecause` reason when it can't be measured:
 | `no-production-evidence` | the graph holds no OBSERVED edge in the production environment, or several environments and none is production, or the PR slice holds no production edge |
 | `no-run-spans` | the run produced no runtime edge at all |
 | `run-incomplete` | the run did not finish (timed out, cancelled or failed to boot) |
+| `sink-truncated` | the run finished, but the sink recorded that it stopped storing spans at its cap ([recon-oracles.md](./recon-oracles.md) §2), so the run set is missing spans and coverage would read low. It is the same word as the gate's `sink-truncated` reason (`GateUnknownReasonSchema`) |
 
 A run that produced edges and matched none of production's is a measured 0, not unknown.
 

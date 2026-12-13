@@ -1,0 +1,222 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { promises as fs } from 'node:fs'
+import nodeFs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import git from 'isomorphic-git'
+import type { ReconSuitePreset } from '@neat.is/types'
+import {
+  parseReconSuite,
+  readReconSuite,
+  resolveReconSuite,
+  RECON_SUITE_PATH,
+  type ReconSuiteRead,
+} from '../src/sandbox/recon-suite.js'
+import { DESTRUCTIVE_GET_WORDS, isDestructiveGet } from '../src/sandbox/destructive-get.js'
+
+// docs/contracts/recon-suite.md (Recon D8): `.neat/recon.yml` read quietly and strictly, and the
+// suite resolved from the preset, base and head, where base governs and head only tightens.
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..', '..')
+const PRESET: ReconSuitePreset = { budgets: { minutes: 30, fixAttempts: 3 }, personas: ['idiot', 'expert'], platforms: ['web'] }
+const ok = (text: string): ReconSuiteRead => {
+  const r = parseReconSuite(text)
+  if (!r.ok) throw new Error(r.reason)
+  return r
+}
+const none: ReconSuiteRead = { ok: true, suite: {}, present: false }
+
+// The suite written for the demo two-service shop (demo/: service-a calls service-b, which reads
+// Postgres) when the contract's experiment ran, with the D8 keys the contract gained since.
+const SHOP_SUITE = `
+version: 1
+budgets:
+  minutes: 20
+  fixAttempts: 2
+personas: [idiot, expert]
+platforms: [web]
+flows:
+  add: ["flow:3f9a1c0b7d2e"]
+  skip: ["step:legacy health probe"]
+  deny: [archive]
+checks:
+  routes: block
+  steps: block
+  replay: warn
+testData:
+  seeds: [shop-items]
+  database: seeded
+autoMerge:
+  classes: [advisory-bump]
+`
+
+describe('readReconSuite on a real checkout', () => {
+  let dir: string
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-'))
+    await fs.cp(path.join(REPO_ROOT, 'demo', 'service-a'), path.join(dir, 'service-a'), { recursive: true })
+    await fs.cp(path.join(REPO_ROOT, 'demo', 'service-b'), path.join(dir, 'service-b'), { recursive: true })
+    await git.init({ fs: nodeFs, dir, defaultBranch: 'main' })
+    await fs.mkdir(path.join(dir, '.neat'))
+    await fs.writeFile(path.join(dir, RECON_SUITE_PATH), SHOP_SUITE)
+  })
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('finds the file at the root of the working tree from a service directory', async () => {
+    const r = await readReconSuite(path.join(dir, 'service-b'))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.present).toBe(true)
+    expect(r.suite.testData?.database).toBe('seeded')
+    expect(r.suite.flows?.deny).toEqual(['archive'])
+  })
+
+  it('reads a checkout with no file as an empty suite, not present', async () => {
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-suite-none-'))
+    try {
+      expect(await readReconSuite(empty)).toEqual({ ok: true, suite: {}, present: false })
+    } finally {
+      await fs.rm(empty, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('parseReconSuite: strict, quiet, never quoting a value', () => {
+  const SECRETISH = 'sk_live_51Hxyz'
+  const malformed: [string, string, string][] = [
+    ['an unknown top-level key', 'retries: 3', '.neat/recon.yml: (top level): unrecognized_keys'],
+    ['an unknown nested key', 'budgets:\n  minutes: 20\n  hours: 1', '.neat/recon.yml: budgets: unrecognized_keys'],
+    ['a bad enum with a secret-shaped value', `checks:\n  routes: ${SECRETISH}`, '.neat/recon.yml: checks.routes: invalid_enum_value'],
+    ['a secret-shaped test-data name', `testData:\n  accounts: ["${SECRETISH}"]`, '.neat/recon.yml: testData.accounts.0: invalid_string'],
+    ['an auto-merge class core lacks', 'autoMerge:\n  classes: [docs-only]', '.neat/recon.yml: autoMerge.classes.0: invalid_enum_value'],
+    ['a flow reference with no prefix', 'flows:\n  skip: [checkout]', '.neat/recon.yml: flows.skip.0: invalid_string'],
+    ['a flow id that is not 12 hex', 'flows:\n  add: ["flow:checkout"]', '.neat/recon.yml: flows.add.0: invalid_string'],
+    ['warn on a built-in', 'checks:\n  tests: warn', '.neat/recon.yml: checks.tests: cannot be set to warn'],
+    ['warn on a proof condition', 'checks:\n  proven-policies: warn', '.neat/recon.yml: checks.proven-policies: cannot be set to warn'],
+    ['text that is not YAML', 'budgets: [unclosed', '.neat/recon.yml: not valid YAML'],
+    ['a duplicate key', 'personas: [idiot]\npersonas: [expert]', '.neat/recon.yml: not valid YAML'],
+    ['an explicit js tag', 'personas: !!js/function "f"', '.neat/recon.yml: not valid YAML'],
+    ['an explicit python tag', 'personas: !!python/object:os.system ls', '.neat/recon.yml: not valid YAML'],
+    ['a list at the top', '- idiot', '.neat/recon.yml: (top level): invalid_type'],
+  ]
+  for (const [label, text, reason] of malformed) {
+    it(`rejects ${label}`, () => {
+      const r = parseReconSuite(text)
+      expect(r).toEqual({ ok: false, reason })
+      expect(JSON.stringify(r)).not.toContain(SECRETISH)
+    })
+  }
+
+  it('rejects an alias bomb without expanding it', () => {
+    let bomb = 'a: &a [x,x,x,x,x,x,x,x,x]\n'
+    let prev = 'a'
+    for (let i = 0; i < 9; i++) {
+      bomb += `l${i}: &l${i} [${Array(9).fill(`*${prev}`).join(',')}]\n`
+      prev = `l${i}`
+    }
+    expect(parseReconSuite(bomb)).toEqual({ ok: false, reason: '.neat/recon.yml: not valid YAML' })
+  })
+
+  it('prints nothing while parsing a file with a tag', () => {
+    const warn = console.warn
+    const writes: string[] = []
+    const errWrite = process.stderr.write.bind(process.stderr)
+    console.warn = (...a: unknown[]) => void writes.push(a.join(' '))
+    process.stderr.write = ((chunk: string) => (writes.push(String(chunk)), true)) as typeof process.stderr.write
+    try {
+      parseReconSuite('personas: !!js/function "secret line"')
+    } finally {
+      console.warn = warn
+      process.stderr.write = errWrite
+    }
+    expect(writes.join('')).not.toContain('secret line')
+  })
+
+  it('reads an empty file as an empty suite', () => {
+    expect(parseReconSuite('')).toEqual({ ok: true, suite: {}, present: true })
+  })
+
+  it('takes block on a built-in, which changes nothing', () => {
+    expect(parseReconSuite('checks:\n  tests: block').ok).toBe(true)
+  })
+})
+
+describe('resolveReconSuite: base governs, head only tightens (section 5)', () => {
+  const base = ok(SHOP_SUITE)
+
+  it('with no file anywhere, is the preset: every check blocks, no auto-merge, no test data', () => {
+    const { suite, malformed } = resolveReconSuite({ preset: PRESET, base: none, head: none })
+    expect(malformed).toEqual([])
+    expect(suite).toEqual({
+      budgets: { minutes: 30, fixAttempts: 3 },
+      personas: ['idiot', 'expert'],
+      platforms: ['web'],
+      flows: { add: [], skip: [], deny: [] },
+      checks: {},
+      testData: { accounts: [], seeds: [] },
+      autoMerge: { classes: [] },
+    })
+  })
+
+  const cases: [string, ReconSuiteRead, ReconSuiteRead, (s: ReturnType<typeof resolveReconSuite>['suite']) => unknown, unknown][] = [
+    ['head lowers minutes', base, ok('budgets:\n  minutes: 10'), (s) => s.budgets.minutes, 10],
+    ['head raises minutes', base, ok('budgets:\n  minutes: 25'), (s) => s.budgets.minutes, 20],
+    ['a file can never raise past the preset maximum', ok('budgets:\n  minutes: 90'), none, (s) => s.budgets.minutes, 30],
+    ['head adds a persona', base, ok('personas: [admin]'), (s) => s.personas, ['idiot', 'expert', 'admin']],
+    ['head removes a persona', base, ok('personas: [expert]'), (s) => s.personas, ['idiot', 'expert']],
+    ['head adds a flow', base, ok('flows:\n  add: ["flow:0123456789ab"]'), (s) => s.flows.add, ['flow:3f9a1c0b7d2e', 'flow:0123456789ab']],
+    ['head adds a skip', base, ok('flows:\n  skip: ["flow:3f9a1c0b7d2e"]'), (s) => s.flows.skip, ['step:legacy health probe']],
+    ['head adds a deny word', base, ok('flows:\n  deny: [export]'), (s) => s.flows.deny, ['archive', 'export']],
+    ['head turns warn into block', base, ok('checks:\n  replay: block'), (s) => s.checks.replay, 'block'],
+    ['head turns block into warn', base, ok('checks:\n  routes: warn'), (s) => s.checks.routes, 'block'],
+    ['head removes an auto-merge class', base, ok('autoMerge:\n  classes: []'), (s) => s.autoMerge.classes, []],
+    ['head adds an auto-merge class', none, ok('autoMerge:\n  classes: [advisory-bump]'), (s) => s.autoMerge.classes, []],
+    ['head changes test data', base, ok('testData:\n  database: staging'), (s) => s.testData.database, 'seeded'],
+  ]
+  for (const [label, b, h, read, want] of cases) {
+    it(label, () => {
+      expect(read(resolveReconSuite({ preset: PRESET, base: b, head: h }).suite)).toEqual(want)
+    })
+  }
+
+  it("a malformed head loosens nothing and is reported; base and the preset govern", () => {
+    const head = parseReconSuite('checks:\n  routes: warn\n  extra: [')
+    const r = resolveReconSuite({ preset: PRESET, base, head })
+    expect(r.malformed).toEqual([{ side: 'head', reason: '.neat/recon.yml: not valid YAML' }])
+    expect(r.suite).toEqual(resolveReconSuite({ preset: PRESET, base, head: none }).suite)
+  })
+
+  it('hashes the resolved suite: stable across runs, and changed by any change to the suite', () => {
+    const a = resolveReconSuite({ preset: PRESET, base, head: none })
+    const b = resolveReconSuite({ preset: PRESET, base: ok(SHOP_SUITE), head: none })
+    expect(a.hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(b.hash).toBe(a.hash)
+    expect(resolveReconSuite({ preset: PRESET, base, head: ok('budgets:\n  minutes: 10') }).hash).not.toBe(a.hash)
+  })
+})
+
+describe('isDestructiveGet (Recon v0 matchesDeny, ported)', () => {
+  it("holds v0's ten words", () => {
+    expect(DESTRUCTIVE_GET_WORDS).toEqual(['logout', 'delete', 'remove', 'destroy', 'reset', 'restart', 'shutdown', 'purge', 'revoke', 'unsubscribe'])
+  })
+  const cases: [string, string[] | undefined, boolean][] = [
+    ['/logout', undefined, true],
+    ['/users/:id/delete', undefined, true],
+    ['/CACHE/PURGE', undefined, true],
+    ['/api/v1/sessions/revoke-all', undefined, true],
+    ['/deleted-items', undefined, false],
+    ['/resetting', undefined, false],
+    ['/users/{id}', undefined, false],
+    ['/reports/archive', ['archive'], true],
+    ['/reports/archived', ['archive'], false],
+    ['/a.b', ['a.b'], true],
+    ['/axb', ['a.b'], false],
+  ]
+  for (const [template, extra, want] of cases) {
+    it(`${template}${extra ? ` with ${extra.join(',')}` : ''} is ${want ? '' : 'not '}destructive`, () => {
+      expect(isDestructiveGet(template, extra)).toBe(want)
+    })
+  }
+})
