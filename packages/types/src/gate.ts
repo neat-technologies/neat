@@ -32,8 +32,8 @@ export type GateStatus = z.infer<typeof GateStatusSchema>
 // `teardown-failed` from neat-infra recon-runs.md rule 8; `no-run-spans`, `sink-truncated`,
 // `fault-unproven`, `capacity` and `service-exited` for Recon's run checks, decided by the
 // orchestrator on 2026-12-13; `stub-missed-host` for Recon D9 and `stub-unread-body` for D6's
-// side effects, decided the same day; `platform-not-built` and `visual-unproven` for Recon J4's UI
-// drivers, decided the same day). This is the one list: the
+// side effects, decided the same day; `visual-unproven` for Recon J4's UI drivers, decided the
+// same day). This is the one list: the
 // control plane's run reasons are these strings. The side says whose cause it is, which
 // decides the check run's conclusion: `failure` for the repo's, `action_required` with a
 // re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
@@ -58,7 +58,6 @@ export const GateUnknownReasonSchema = z.enum([
   'fault-unproven',
   'stub-missed-host',
   'stub-unread-body',
-  'platform-not-built',
   'visual-unproven',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
@@ -82,7 +81,6 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'fault-unproven': 'neat',
   'stub-missed-host': 'neat',
   'stub-unread-body': 'neat',
-  'platform-not-built': 'neat',
   'visual-unproven': 'neat',
 }
 
