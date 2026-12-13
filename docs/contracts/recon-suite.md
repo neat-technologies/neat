@@ -15,7 +15,7 @@ Recon is NEAT's one sandbox system (Deniz, 2026-12-07, neat#1932): it plans an e
 
 The schema is `ReconSuiteSchema` in `@neat.is/types` (`recon.ts`). The reader and resolver are `packages/core/src/sandbox/recon-suite.ts`, in the tooling layer beside `qa-config.ts`.
 
-On recon-wip, neither file exists yet. They land in the code PR after this contract.
+The destructive-GET list that `flows.deny` extends is `DESTRUCTIVE_GET_WORDS` and `isDestructiveGet` in `packages/core/src/sandbox/destructive-get.ts`, ported from Recon v0. Nothing reads the resolved suite yet: the planner, the oracles and the control plane's budget pin take it in their own code PRs.
 
 ## 1. The file
 
