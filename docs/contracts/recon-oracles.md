@@ -33,6 +33,13 @@ Recon reuses all of it; none of it is rebuilt.
 - **The divergence delta.** `newDivergences(base, head)` over `computeDivergences` (`divergences.ts`, ADR-277).
 - **The production set.** `environmentFor` (`runtime-env.ts`) and `isTrafficEdge` (`traffic-source.ts`), as [`recon-coverage.md`](./recon-coverage.md) §1 uses them.
 - **Verdict plumbing.** The condition-provider seam (`gate-providers.ts`, [`no-regression-gate.md`](./no-regression-gate.md) §5): fail closed, and `unknown` never passes.
+- **Recon v0** (`NEAT-Technologies/recon`, private, last pushed 2026-11-15 at `d8792f6`). It drove a live app's routes, read fresh OBSERVED evidence back from a daemon, and compared two run records.
+  - **Not reused:** running against a live app, which the sandbox model replaced (neat#1932); its fixed passes and settle wait (the sink read-back replaces them); and its daemon reads over HTTP (the scratch graph is in process).
+  - **Reused as design:**
+    - **Went dark.** A route observed at baseline with no fresh OBSERVED evidence after, judged only when other routes in the same run were observed. This is `recon-observed-breaks`' "base exercised it and head didn't", with the same guard (§3): a side whose sink received nothing calls no edge dark and is `unknown` with `no-run-spans`.
+    - **New divergence.** A divergence present after and absent before is `recon-divergences`.
+    - **The record hash.** v0 hashed its config canonically (`policyHash`, `src/policy.ts`) and refused to compare two records taken under different hashes. Here both sides run in one run, under one resolved suite, and the run records that suite's hash (§5).
+  - **Left to other checks:** v0's status-class-change and became-unstable checks. A 5xx a route didn't give on base is the sandbox `routes` check's ([`sandbox-qa.md`](./sandbox-qa.md) §5), and the status a recorded request gets is `replay`'s.
 
 ## 1. The scratch graph
 
@@ -84,7 +91,10 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | the runner was lost mid-run | `worker-lost` (NEAT) |
 | the condition is quarantined as flaky (D5) | `quarantined` (repo) |
 
-  **Two causes have no code yet:** a side whose sink received no spans although its services were attached, and a sink that hit its cap. Until the set gains codes for them, both are `unknown` with no `reason`, and the detail names the cause. Open with neat#2018's owners.
+| a side's sink received no spans although its services were attached | `no-run-spans` (NEAT) |
+| the sink hit its 64 MB cap | `sink-truncated` (NEAT) |
+
+  The last two codes are being added to the set in a small types PR (decided by the orchestrator, 2026-12-13).
 - **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
 
 | Condition | Passes | Fails | Unknown |
@@ -113,7 +123,10 @@ The same rule as [`sandbox-qa.md`](./sandbox-qa.md) §2, because the verdict is 
 
 ## 5. Determinism
 
-The same commit, checkouts, traffic and stub fixtures give the same four outcomes. Flakes and quarantine are D5's (neat#1986), with the `quarantined` reason on the condition. An oracle never weighs an agent's judgement (the epic's principle: deterministic oracles gate).
+The same commit, checkouts, traffic and stub fixtures give the same four outcomes.
+- **Bound to its suite.** The run records the hash of the resolved `.neat/recon.yml` suite it ran under (canonical JSON, sha256, as Recon v0's `policyHash`). Two runs are compared only when the hashes match.
+- **Flakes.** Flakes and quarantine are D5's (neat#1986), with the `quarantined` reason on the condition.
+- **No judgement.** An oracle never weighs an agent's judgement (the epic's principle: deterministic oracles gate).
 
 ## 6. Evidence
 
