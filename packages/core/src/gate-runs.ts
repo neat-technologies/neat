@@ -115,3 +115,29 @@ export function readLatestGateRun(ledgerPath: string): GateRunRecord | null {
   if (last === undefined) return null
   return GateRunRecordSchema.parse(JSON.parse(last))
 }
+
+/**
+ * Every run in the ledger, oldest first, for a lookup by subject (GET /recon/verdict). A row this
+ * schema rejects is skipped, so one bad row never hides the others; the ledger is capped
+ * (GATE_RUNS_MAX_ROWS, GATE_RUNS_MAX_BYTES), so a whole read is bounded.
+ */
+export async function readGateRuns(ledgerPath: string): Promise<GateRunRecord[]> {
+  let text: string
+  try {
+    text = await fs.readFile(ledgerPath, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw err
+  }
+  const out: GateRunRecord[] = []
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    try {
+      const parsed = GateRunRecordSchema.safeParse(JSON.parse(line))
+      if (parsed.success) out.push(parsed.data)
+    } catch {
+      // a torn or foreign line: skipped
+    }
+  }
+  return out
+}

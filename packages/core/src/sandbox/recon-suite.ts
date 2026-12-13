@@ -23,7 +23,8 @@ const LABEL = '.neat/recon.yml'
 export type ReconSuiteRead =
   // `text`: the file as read ('' when absent), for a reader that hashes it (a flow proposal's basis).
   | { ok: true; suite: ReconSuite; present: boolean; text?: string }
-  | { ok: false; reason: string }
+  // `text` on a malformed file that was read, so its hash is still the file's.
+  | { ok: false; reason: string; text?: string }
 
 
 /** Parse the file's text. Any parser error or warning, including an explicit tag, is malformed. */
@@ -53,7 +54,7 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
     return { ok: false, reason: `${LABEL}: could not be read` }
   }
   const parsed = parseReconSuite(text)
-  return parsed.ok ? { ...parsed, text } : parsed
+  return { ...parsed, text }
 }
 
 export interface ResolveReconSuiteInput {

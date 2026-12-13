@@ -32,9 +32,11 @@ import {
   Provenance,
   RefBuildBodySchema,
 } from '@neat.is/types'
-import type { RefBlock, RefErrorCode, RefListEntry, ReconSuitePreset } from '@neat.is/types'
+import { ReconRunStartBodySchema, ReconVerdictQuerySchema, type RefBlock, type RefErrorCode, type RefListEntry, type ReconSuitePreset } from '@neat.is/types'
 import { readReconSuite, resolveReconSuite } from './sandbox/recon-suite.js'
 import { readQaConfig } from './sandbox/qa-config.js'
+import { LocalReconRunner, ReconRunnerUnavailableError } from './recon-local.js'
+import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
 import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
 import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
@@ -278,6 +280,9 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
+  // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
+  reconRunner?: LocalReconRunner
   // ADR-302: commits a graph write before it is acknowledged, on a durable hosted
   // tenant. Absent, it comes from the environment (NEAT_GRAPH_DURABLE=1); `null`
   // turns it off. A local daemon has none and acknowledges as before.
@@ -598,6 +603,7 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  reconRunner: LocalReconRunner
   // ADR-302: set on a durable hosted tenant only.
   graphCommit?: GraphCommitter
   // #871 — the poll executor the manual trigger runs; defaults to
@@ -1939,6 +1945,84 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     proposalWrite(req, reply, CullProposalsRequestSchema, (proj, { pr }) => ({ dropped: cullProposals(proj.graph, { pr }) }), 200),
   )
 
+  // The Recon run, verdict, subject and suite routes (rest-api.md, neat#1991): the daemon's half of
+  // the Recon MCP tools and the ship-gate hook's Recon mode. Recon is the project owner's, so a
+  // public-read daemon serves none of them.
+  const reconRefusal = (proj: { scanPath?: string; name: string }, reply: FastifyReply): FastifyReply | null => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    return null
+  }
+
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/recon/runs', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const body = ReconRunStartBodySchema.safeParse(req.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: 'the body is { scope?: "blast-radius" | "full" } and nothing else' })
+    try {
+      const { started, view } = await ctx.reconRunner.start(proj.name, proj.scanPath!, proj.paths.gateRunsPath)
+      return started ? reply.code(202).send(view) : reply.code(409).send({ error: 'a Recon run is already in flight for this project', run: view })
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      if (err instanceof ReconRunnerUnavailableError) return reply.code(503).send({ error: err.message })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/runs/current', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const run = await ctx.reconRunner.current(proj.name, proj.paths.gateRunsPath)
+    if (!run) return reply.code(404).send({ error: 'no Recon run yet', project: proj.name })
+    return reply.send(run)
+  })
+
+  scope.get<{ Params: { project?: string }; Querystring: Record<string, string | undefined> }>('/recon/verdict', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const q = req.query
+    const query = ReconVerdictQuerySchema.safeParse({ owner: q.owner, name: q.name, commit: q.commit, subjectDigest: q.digest, scope: q.scope })
+    if (!query.success) {
+      return reply.code(400).send({ error: 'the query is owner, name, a full lowercase commit, a 64-hex digest and scope blast-radius or full' })
+    }
+    return reply.send(await ctx.reconRunner.verdict(proj.name, proj.paths.gateRunsPath, query.data))
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/subject', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    try {
+      return reply.send(await readSubject(proj.scanPath!))
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/suite', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const read = await readReconSuite(proj.scanPath!)
+    const reconFileHash = createHash('sha256').update(read.text ?? '').digest('hex')
+    if (!read.ok) return reply.send({ present: true, malformed: read.reason, reconFileHash })
+    return reply.send({ present: read.present, ...(read.present ? { suite: read.suite } : {}), reconFileHash })
+  })
+
   // The flow proposal read (rest-api.md, recon-flows.md section 5, neat#1984): the daemon's half
   // of J1's recon_suite_propose. It proposes and never writes recon.yml or qa.json. Mined
   // journeys come from user sessions, so a public-read daemon withholds them.
@@ -2504,6 +2588,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    reconRunner: opts.reconRunner ?? new LocalReconRunner(),
     ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
   }
