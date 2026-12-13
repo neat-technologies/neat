@@ -291,6 +291,9 @@ Issue #142 adds `framework?: string` to `ServiceNodeSchema`. This is **schema gr
 | `hono`                 | `hono`           |
 | `koa`                  | `koa`            |
 | `next`                 | `next`           |
+| `expo`                 | `expo`           |
+| `react-native`         | `react-native`   |
+| `electron`             | `electron`       |
 | `fastapi` (Python)     | `fastapi`        |
 | `flask` (Python)       | `flask`          |
 | `django` (Python)      | `django`         |
