@@ -2,30 +2,14 @@ import path from 'node:path'
 import type { GraphEdge } from '@neat.is/types'
 import { EdgeType, Provenance, confidenceForExtracted } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { findComposeFile, makeEdgeId, readYaml, type DiscoveredService } from '../shared.js'
+import { composeDependsOn, findComposeFile, makeEdgeId, readComposeServices, type ComposeService, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
 import { classifyImage, makeInfraNode } from './shared.js'
 import { declared, liveGraphOf } from '../declare.js'
-import { composeServiceDbConfig, type ComposeService as DbComposeService } from '../databases/docker-compose.js'
+import { composeServiceDbConfig } from '../databases/docker-compose.js'
 import { toDatabaseNode } from '../databases/index.js'
 import { retireSupersededNode } from '../retire.js'
 import { extractionSource } from '../calls/shared.js'
-
-interface ComposeService {
-  image?: string
-  build?: string | { context?: string }
-  depends_on?: string[] | Record<string, unknown>
-}
-
-interface ComposeFile {
-  services?: Record<string, ComposeService>
-}
-
-function dependsOnList(value: ComposeService['depends_on']): string[] {
-  if (!value) return []
-  if (Array.isArray(value)) return value
-  return Object.keys(value)
-}
 
 function serviceNameToServiceNode(
   name: string,
@@ -54,9 +38,9 @@ export async function addComposeInfra(
   const composePath = await findComposeFile(scanPath)
   if (!composePath) return { nodesAdded, edgesAdded }
 
-  let compose: ComposeFile
+  let composeServices: Record<string, ComposeService> | null
   try {
-    compose = await readYaml<ComposeFile>(composePath)
+    composeServices = await readComposeServices(composePath)
   } catch (err) {
     recordExtractionError(
       'infra docker-compose',
@@ -65,11 +49,11 @@ export async function addComposeInfra(
     )
     return { nodesAdded, edgesAdded }
   }
-  if (!compose?.services) return { nodesAdded, edgesAdded }
+  if (!composeServices) return { nodesAdded, edgesAdded }
   const evidenceFile = path.relative(scanPath, composePath).split(path.sep).join('/')
 
   const composeNameToNodeId = new Map<string, string>()
-  for (const [composeName, svc] of Object.entries(compose.services)) {
+  for (const [composeName, svc] of Object.entries(composeServices)) {
     const matchedServiceId = serviceNameToServiceNode(composeName, services)
     if (matchedServiceId) {
       composeNameToNodeId.set(composeName, matchedServiceId)
@@ -78,7 +62,7 @@ export async function addComposeInfra(
     // A compose service whose image is a database engine NEAT recognises is that
     // database's one DatabaseNode, the node the database extractors and OTel
     // ingest key on, never a second InfraNode for the same store (#2017).
-    const db = composeServiceDbConfig(composeName, svc as DbComposeService, composePath)
+    const db = composeServiceDbConfig(composeName, svc, composePath)
     if (db) {
       // A graph saved before #2017 holds this store as `infra:<kind>:<name>`.
       // Retire that id for this pass's source, so an upgraded install keeps one node.
@@ -104,10 +88,10 @@ export async function addComposeInfra(
     composeNameToNodeId.set(composeName, node.id)
   }
 
-  for (const [composeName, svc] of Object.entries(compose.services)) {
+  for (const [composeName, svc] of Object.entries(composeServices)) {
     const sourceId = composeNameToNodeId.get(composeName)
     if (!sourceId) continue
-    for (const dep of dependsOnList(svc.depends_on)) {
+    for (const dep of composeDependsOn(svc)) {
       const targetId = composeNameToNodeId.get(dep)
       if (!targetId) continue
       const edgeId = makeEdgeId(sourceId, targetId, EdgeType.DEPENDS_ON)

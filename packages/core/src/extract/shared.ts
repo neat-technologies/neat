@@ -343,6 +343,37 @@ export async function findComposeFile(dir: string): Promise<string | null> {
   return null
 }
 
+// One compose service, as every compose reader sees it: extraction's topology,
+// alias and database passes, and Recon's boot after them (#2016). One type and
+// one parse, so the readers can't drift apart. Only the keys some reader uses.
+export interface ComposeService {
+  image?: string
+  build?: string | { context?: string; dockerfile?: string; target?: string }
+  depends_on?: string[] | Record<string, unknown>
+  ports?: (string | number)[]
+  environment?: Record<string, string> | string[]
+  container_name?: string
+  hostname?: string
+  networks?: string[] | Record<string, unknown>
+}
+
+/**
+ * A compose file's services, parsed. Pair it with `findComposeFile`. Null when the
+ * file declares no services. Throws when it isn't valid YAML, so each caller records
+ * the error with the file's path under its own producer name.
+ */
+export async function readComposeServices(file: string): Promise<Record<string, ComposeService> | null> {
+  const raw = await readYaml<{ services?: Record<string, ComposeService> } | null>(file)
+  return raw?.services ?? null
+}
+
+/** A service's `depends_on` as names, for both the list and the long (map) form. */
+export function composeDependsOn(svc: ComposeService): string[] {
+  const value = svc.depends_on
+  if (!value) return []
+  return Array.isArray(value) ? value : Object.keys(value)
+}
+
 // A compose file or an override of one, by lowercased base name: `compose.yaml`,
 // `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`.
 export function isComposeFileName(base: string): boolean {

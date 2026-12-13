@@ -6,7 +6,7 @@ import { MultiDirectedGraph } from 'graphology'
 import type { GraphEdge, GraphNode, ServiceNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
-import { findComposeFile, isComposeFileName } from '../src/extract/shared.js'
+import { composeDependsOn, findComposeFile, isComposeFileName, readComposeServices } from '../src/extract/shared.js'
 import { parse as parseComposeDatabases } from '../src/extract/databases/docker-compose.js'
 import { classifyChange } from '../src/watch.js'
 
@@ -77,5 +77,19 @@ describe('compose file lookup (#2016)', () => {
 
   it('re-runs infra and aliases when compose.yaml changes', () => {
     expect([...classifyChange('compose.yaml')].sort()).toEqual(['aliases', 'infra'])
+  })
+
+  it('parses services once for every reader, and normalises depends_on', async () => {
+    await writeFile(tmp, 'compose.yaml', COMPOSE)
+    const services = await readComposeServices(path.join(tmp, 'compose.yaml'))
+    expect(Object.keys(services ?? {})).toEqual(['web', 'db'])
+    expect(composeDependsOn(services!.web!)).toEqual(['db'])
+    expect(composeDependsOn({ depends_on: ['a', 'b'] })).toEqual(['a', 'b'])
+    expect(composeDependsOn({})).toEqual([])
+
+    await writeFile(tmp, 'empty.yaml', 'version: "3"\n')
+    expect(await readComposeServices(path.join(tmp, 'empty.yaml'))).toBeNull()
+    await writeFile(tmp, 'broken.yaml', 'services: [\n')
+    await expect(readComposeServices(path.join(tmp, 'broken.yaml'))).rejects.toThrow()
   })
 })
