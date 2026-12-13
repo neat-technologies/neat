@@ -97,14 +97,15 @@ export async function visitAll(browser, plan, run, outDir, join) {
   try {
     const page = await context.newPage()
     for (let i = 0; i < plan.pages.length; i++) {
-      results.push(
-        await visitPage(page, plan.pages[i], {
-          baseUrl: plan.baseUrl,
-          loadTimeoutMs: plan.loadTimeoutMs,
-          idleTimeoutMs: plan.idleTimeoutMs,
-          shotPath: join(outDir, shotName(plan.platform, run.engine, i)),
-        }),
-      )
+      const shot = shotName(plan.platform, run.engine, i)
+      const result = await visitPage(page, plan.pages[i], {
+        baseUrl: plan.baseUrl,
+        loadTimeoutMs: plan.loadTimeoutMs,
+        idleTimeoutMs: plan.idleTimeoutMs,
+        shotPath: join(outDir, shot),
+      })
+      // Each captured result names its own screenshot, so pairing never depends on position.
+      results.push(result.captured ? { ...result, shot } : result)
     }
   } finally {
     await context.close()
@@ -146,7 +147,7 @@ export async function visitWindows(app, plan, outDir, join) {
     win.off?.('pageerror', onPageError)
     win.off?.('console', onConsole)
     const broke = !loaded || threw
-    results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured })
+    results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured, ...(captured ? { shot: shotName('electron', 'electron', i) } : {}) })
   }
   return { platform: 'electron', engine: 'electron', pages: results }
 }

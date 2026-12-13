@@ -82,6 +82,8 @@ export const UiPageResultSchema = z.object({
   statusClass: z.enum(['2xx', '3xx', '4xx', '5xx']).nullable(),
   consoleErrors: z.number().int().nonnegative(),
   captured: z.boolean(),
+  /** The screenshot's file name, when captured: a bare name, never a path. Pairing reads it, never the result's position. */
+  shot: z.string().regex(/^[a-z]+(?:-[a-z]+)*-\d{3}\.png$/).optional(),
 })
 export type UiPageResult = z.infer<typeof UiPageResultSchema>
 

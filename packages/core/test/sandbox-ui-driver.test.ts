@@ -5,6 +5,7 @@ import path from 'node:path'
 // @ts-expect-error: a plain .mjs file with no types, by design (recon-ui.md section 2)
 import * as driver from '../ui-driver/driver.mjs'
 import { parseUiDriverOutput, uiDriverPath } from '../src/sandbox/ui-driver.js'
+import { UiPageResultSchema } from '@neat.is/types'
 
 // Recon's UI driver (recon-ui.md sections 2 to 5, neat-infra#508), against fake page objects.
 // A real browser run is pending the Docker go.
@@ -122,6 +123,8 @@ describe('visitAll and visitWindows', () => {
       [{ kind: 'window', n: 2 }, 'broke', 0, false],
       [{ kind: 'window', n: 3 }, 'broke', 0, false],
     ])
+    // Only a captured window names its screenshot.
+    expect(run.pages.map((p: { shot?: string }) => p.shot)).toEqual(['electron-electron-000.png', undefined, undefined])
     expect(JSON.stringify(run)).not.toMatch(/Secret|file:/)
   })
 })
@@ -134,6 +137,15 @@ describe('compareAll and the comparator ratio', () => {
       { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/x' }, baseFile: 'web-chromium-001.png', headFile: 'web-chromium-001.png' },
     ],
   }
+
+  it('accepts a bare screenshot name on a result, and rejects a path', () => {
+    const base = { page: { kind: 'route', template: '/' }, outcome: 'loaded', statusClass: '2xx', consoleErrors: 0, captured: true }
+    expect(UiPageResultSchema.safeParse({ ...base, shot: 'web-chromium-000.png' }).success).toBe(true)
+    expect(UiPageResultSchema.safeParse({ ...base, shot: 'mobile-web-chromium-012.png' }).success).toBe(true)
+    for (const shot of ['../x-000.png', '/tmp/web-chromium-000.png', 'web-chromium-000.png/..', 'web chromium-000.png']) {
+      expect(UiPageResultSchema.safeParse({ ...base, shot }).success).toBe(false)
+    }
+  })
 
   it("reads each side's own file", async () => {
     const read = async (f: string) => Buffer.from(f)
