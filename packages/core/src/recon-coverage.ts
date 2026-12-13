@@ -32,9 +32,6 @@ function isServedOperationType(t: string | undefined): boolean {
   )
 }
 
-function keyOf(type: string, source: string, target: string): string {
-  return `${type}\u0000${source}\u0000${target}`
-}
 
 /**
  * Production behaviour (section 1): a live OBSERVED edge that is traffic, or a CONTAINS
@@ -60,6 +57,36 @@ export function productionSet(graph: NeatGraph, env: string, scope?: ReadonlySet
     out.push(e)
   })
   return out
+}
+
+/** Whether a run exercised one production edge, and the errors on the run edges that did. */
+export interface Exercised {
+  hit: boolean
+  errors: number
+}
+
+/**
+ * Did the run exercise this production edge? Service grain on the source, the target and
+ * type exact (recon-coverage.md section 2, recon-oracles.md section 3): any node in
+ * `nodeScope(run, owningService(project, source))` with an OBSERVED edge of that type to
+ * that target in the run environment. `errors` sums those run edges' `signal.errorCount`.
+ * The one walk coverage and `recon-observed-breaks` both read.
+ */
+export function exercised(run: NeatGraph, project: NeatGraph, edgeId: string): Exercised {
+  const p = parseEdgeId(edgeId)
+  if (!p) return { hit: false, errors: 0 }
+  let hit = false
+  let errors = 0
+  for (const n of nodeScope(run, owningService(project, p.source))) {
+    if (!run.hasNode(n) || !run.hasNode(p.target)) continue
+    for (const id of run.outEdges(n, p.target)) {
+      const e = run.getEdgeAttributes(id) as GraphEdge
+      if (e.type !== p.type || e.provenance !== Provenance.OBSERVED || !isRuntimeEdgeIn(e, RECON_ENV)) continue
+      hit = true
+      errors += e.signal?.errorCount ?? 0
+    }
+  }
+  return { hit, errors }
 }
 
 export interface RunCoverageInput {
@@ -111,32 +138,21 @@ export function computeRunCoverage(input: RunCoverageInput): RunCoverage {
 
   // The run set: any runtime edge says the run produced spans; only OBSERVED covers.
   const stubbed = input.stubbedPeers ?? new Set<string>()
-  const runKeys = new Set<string>()
   let runtimeEdges = 0
-  input.runGraph.forEachEdge((id, attrs) => {
+  input.runGraph.forEachEdge((_id, attrs) => {
     const e = attrs as GraphEdge
     if (!isRuntimeEdgeIn(e, RECON_ENV) || e.provenance === Provenance.STALE) return
     runtimeEdges++
-    const p = parseEdgeId(id)
-    if (!p || p.provenance !== Provenance.OBSERVED || stubbed.has(p.target)) return
-    runKeys.add(keyOf(p.type, p.source, p.target))
   })
   if (runtimeEdges === 0) return unknown(scope, env, 'no-run-spans')
 
-  // Section 2: service grain on the source, the target exact. The same judgement
-  // recon-oracles.md section 3 makes for recon-observed-breaks, through the same calls.
-  const exercised = (id: string): boolean => {
-    const p = parseEdgeId(id)
-    if (!p) return false
-    const owner = owningService(input.graph, p.source)
-    return nodeScope(input.runGraph, owner).some((n) => runKeys.has(keyOf(p.type, n, p.target)))
-  }
 
   // Section 2: one edge, one count; the uncovered ranked by production callCount.
   let covered = 0
   const missed: UncoveredEdge[] = []
   for (const e of production) {
-    if (exercised(e.id)) {
+    // A run edge to a stubbed peer covers nothing (section 2, ruling 4).
+    if (!stubbed.has(e.target) && exercised(input.runGraph, input.graph, e.id).hit) {
       covered++
       continue
     }

@@ -13,7 +13,7 @@ import {
   type GraphNode,
 } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
-import { RECON_ENV, computeRunCoverage, runCoverageNote } from '../src/recon-coverage.js'
+import { RECON_ENV, computeRunCoverage, exercised, runCoverageNote } from '../src/recon-coverage.js'
 
 // recon-coverage.md: each rule on a hand-built graph. The real-span run is in
 // recon-coverage-e2e.test.ts.
@@ -170,6 +170,38 @@ describe('recon coverage (recon-coverage.md)', () => {
     const c = computeRunCoverage({ graph: production(), runGraph: run(observedEdgeId(A, B, EdgeType.CALLS, RECON_ENV)), runComplete: true, sinkTruncated: true })
     expect(c).toMatchObject({ value: null, unknownBecause: 'sink-truncated' })
     expect(RunCoverageSchema.safeParse(c).success).toBe(true)
+  })
+
+  it('exercised() is the one walk: hit and the run edges\' errors summed across the service scope', () => {
+    const g = graph()
+    add(g, extractedEdgeId(A, F, EdgeType.CONTAINS), A, F, EdgeType.CONTAINS, Provenance.EXTRACTED)
+    const prodId = observedEdgeId(F, B, EdgeType.CALLS, 'production')
+    add(g, prodId, F, B, EdgeType.CALLS, Provenance.OBSERVED, { env: 'production', callCount: 4 })
+    const head = run()
+    const moved = 'file:orders:src/billing/pay.ts'
+    head.addNode(moved, { id: moved, type: NodeType.FileNode, service: 'orders', path: 'src/billing/pay.ts' } as GraphNode)
+    add(head, extractedEdgeId(A, moved, EdgeType.CONTAINS), A, moved, EdgeType.CONTAINS, Provenance.EXTRACTED)
+    const sig = (errorCount: number) => ({ spanCount: 3, errorCount, lastObservedAgeMs: 0 }) as GraphEdge['signal']
+    add(head, observedEdgeId(moved, B, EdgeType.CALLS, RECON_ENV), moved, B, EdgeType.CALLS, Provenance.OBSERVED, { env: RECON_ENV, signal: sig(2) })
+    add(head, observedEdgeId(A, B, EdgeType.CALLS, RECON_ENV), A, B, EdgeType.CALLS, Provenance.OBSERVED, { env: RECON_ENV, signal: sig(1) })
+    // Production's own environment and INFERRED edges in the run never count.
+    add(head, inferredEdgeId(F, B, EdgeType.CALLS, RECON_ENV), F, B, EdgeType.CALLS, Provenance.INFERRED, { env: RECON_ENV, signal: sig(9) })
+    expect(exercised(head, g, prodId)).toEqual({ hit: true, errors: 3 })
+    expect(exercised(run(), g, prodId)).toEqual({ hit: false, errors: 0 })
+  })
+
+  it('matches a symbol-grain source as itself, since owningService resolves only files and services', () => {
+    const S = 'symbol:orders:src/pay.ts#charge'
+    const g = graph()
+    g.addNode(S, { id: S, type: NodeType.SymbolNode, service: 'orders' } as unknown as GraphNode)
+    add(g, extractedEdgeId(A, F, EdgeType.CONTAINS), A, F, EdgeType.CONTAINS, Provenance.EXTRACTED)
+    add(g, extractedEdgeId(F, S, EdgeType.CONTAINS), F, S, EdgeType.CONTAINS, Provenance.EXTRACTED)
+    const prodId = observedEdgeId(S, B, EdgeType.CALLS, 'production')
+    add(g, prodId, S, B, EdgeType.CALLS, Provenance.OBSERVED, { env: 'production', callCount: 1 })
+    const viaFile = run(observedEdgeId(F, B, EdgeType.CALLS, RECON_ENV))
+    expect(exercised(viaFile, g, prodId).hit).toBe(false)
+    const viaSymbol = run(observedEdgeId(S, B, EdgeType.CALLS, RECON_ENV))
+    expect(exercised(viaSymbol, g, prodId).hit).toBe(true)
   })
 
   it('reaches a gate condition as a coverage note only (section 6)', () => {
