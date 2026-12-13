@@ -231,7 +231,7 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - the current `.neat/qa.json` step count;
   - the ledger's refused-session counts.
 
-  It mines with `mineFlows` and builds the answer with `proposeFlows`. The same ledger and files give the same answer.
+  It mines with `mineFlows` and builds the answer with `proposeFlows`. The same ledger and files give the same answer. The answer's `basis` (`{ qaSteps, suiteHash }`) and `sessions` are recon-flows.md §5's: a consumer applies nothing when the basis no longer matches the files.
 - **Status codes:**
   - `401` without the REST bearer, like every route;
   - `403` on a public-read daemon. Mined journeys come from real sessions, so they're withheld from anonymous readers, as the session layer is;
