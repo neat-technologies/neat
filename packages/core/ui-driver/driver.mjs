@@ -1,0 +1,210 @@
+// Recon's UI driver (recon-ui.md sections 2 to 5, neat-infra#508).
+//
+// A static asset: core copies this file, as text, into the UI driver image's build context and
+// runs it there with `node driver.mjs <plan.json> <out-dir>`. It is never compiled, bundled or
+// type-checked against Playwright, so no NEAT package depends on Playwright (the confinement
+// audit, packages/core/test/audits/playwright-confinement.test.ts). Playwright is imported only
+// inside `main`, from the pinned image.
+//
+// Input: a plan (below) with concrete paths. They stay in the container. Output: one JSON line
+// on stdout, `{ runs: UiEngineRun[] }` or `{ comparisons: UiComparison[] }` (@neat.is/types
+// recon-ui.ts), naming pages by route template, flow step name or `window:N` only. Screenshots
+// are written to <out-dir> by index, never by path or title.
+//
+// Plan, visit mode:
+//   { mode: 'visit', baseUrl, platform, engines: [{ engine, device? }],
+//     pages: [{ page: UiPage, path }], loadTimeoutMs, idleTimeoutMs,
+//     electron?: { args: string[] } }
+// Plan, compare mode:
+//   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, file }] }
+
+import { fileURLToPath } from 'node:url'
+
+export const VIEWPORT = { width: 1280, height: 720 }
+
+/** The browser context options that make a screenshot repeatable (recon-ui.md section 5). */
+export function contextOptions(device) {
+  return {
+    ...(device ?? { viewport: VIEWPORT }),
+    reducedMotion: 'reduce',
+    timezoneId: 'UTC',
+    locale: 'en-US',
+  }
+}
+
+/** The screenshot options (recon-ui.md section 5). */
+export const SCREENSHOT_OPTIONS = { fullPage: true, animations: 'disabled', caret: 'hide' }
+
+/** A status class, or null for no answer. */
+export function statusClass(status) {
+  if (typeof status !== 'number' || status < 200 || status > 599) return null
+  return `${Math.floor(status / 100)}xx`
+}
+
+/** The screenshot file for one page: by platform, engine and index, never by path or title. */
+export function shotName(platform, engine, index) {
+  return `${platform}-${engine}-${String(index).padStart(3, '0')}.png`
+}
+
+/**
+ * Visit one page on an open browser page object and report what happened, with no concrete
+ * path, text or title in the result. `page` is Playwright's Page, or a fake with the same
+ * methods in tests: on, off, goto, waitForLoadState, screenshot.
+ */
+export async function visitPage(page, entry, opts) {
+  let consoleErrors = 0
+  let threw = false
+  const onConsole = (msg) => {
+    if (msg.type() === 'error') consoleErrors++
+  }
+  const onPageError = () => {
+    threw = true
+  }
+  page.on('console', onConsole)
+  page.on('pageerror', onPageError)
+  let status = null
+  let navigated = false
+  try {
+    const response = await page.goto(opts.baseUrl + entry.path, { waitUntil: 'load', timeout: opts.loadTimeoutMs })
+    status = response ? response.status() : null
+    navigated = true
+    await page.waitForLoadState('networkidle', { timeout: opts.idleTimeoutMs }).catch(() => {})
+  } catch {
+    navigated = false
+  }
+  const broke = !navigated || status === null || status >= 500 || threw
+  let captured = false
+  if (!broke) {
+    try {
+      await page.screenshot({ ...SCREENSHOT_OPTIONS, path: opts.shotPath })
+      captured = true
+    } catch {
+      captured = false
+    }
+  }
+  page.off('console', onConsole)
+  page.off('pageerror', onPageError)
+  return { page: entry.page, outcome: broke ? 'broke' : 'loaded', statusClass: statusClass(status), consoleErrors, captured }
+}
+
+/**
+ * Visit every planned page on one engine, in plan order, on one fresh browser context.
+ * `browser` is Playwright's Browser or a fake with newContext().
+ */
+export async function visitAll(browser, plan, run, outDir, join) {
+  const context = await browser.newContext(contextOptions(run.deviceDescriptor))
+  const results = []
+  try {
+    const page = await context.newPage()
+    for (let i = 0; i < plan.pages.length; i++) {
+      results.push(
+        await visitPage(page, plan.pages[i], {
+          baseUrl: plan.baseUrl,
+          loadTimeoutMs: plan.loadTimeoutMs,
+          idleTimeoutMs: plan.idleTimeoutMs,
+          shotPath: join(outDir, shotName(plan.platform, run.engine, i)),
+        }),
+      )
+    }
+  } finally {
+    await context.close()
+  }
+  return { platform: plan.platform, engine: run.engine, ...(run.device ? { device: run.device } : {}), pages: results }
+}
+
+/**
+ * Report an Electron app's windows by open order (recon-ui.md section 3). `app` is Playwright's
+ * ElectronApplication or a fake with windows().
+ */
+export async function visitWindows(app, plan, outDir, join) {
+  const results = []
+  const windows = app.windows()
+  for (let i = 0; i < windows.length; i++) {
+    const win = windows[i]
+    let captured = false
+    try {
+      await win.waitForLoadState('load', { timeout: plan.loadTimeoutMs })
+      await win.screenshot({ ...SCREENSHOT_OPTIONS, path: join(outDir, shotName('electron', 'electron', i)) })
+      captured = true
+    } catch {
+      captured = false
+    }
+    results.push({ page: { kind: 'window', n: i + 1 }, outcome: captured ? 'loaded' : 'broke', statusClass: null, consoleErrors: 0, captured })
+  }
+  return { platform: 'electron', engine: 'electron', pages: results }
+}
+
+/**
+ * Compare each entry's base and head screenshot. `compare(a, b)` gives the changed-pixel ratio,
+ * or throws; a missing file on either side is a null ratio.
+ */
+export async function compareAll(plan, readFile, compare) {
+  const comparisons = []
+  for (const e of plan.entries) {
+    let ratio = null
+    try {
+      const [a, b] = await Promise.all([readFile(`${plan.baseDir}/${e.file}`), readFile(`${plan.headDir}/${e.file}`)])
+      ratio = compare(a, b, plan.threshold)
+    } catch {
+      ratio = null
+    }
+    comparisons.push({ platform: e.platform, engine: e.engine, page: e.page, ratio: typeof ratio === 'number' && ratio >= 0 && ratio <= 1 ? ratio : null })
+  }
+  return { comparisons }
+}
+
+/**
+ * The changed-pixel ratio from Playwright's own comparator, in the pinned image. Its message
+ * carries "(ratio N of all image pixels)"; a null result is a match.
+ */
+export function ratioFromComparator(comparator) {
+  return (a, b, threshold) => {
+    const result = comparator(a, b, { threshold, maxDiffPixels: 0 })
+    if (result === null) return 0
+    const m = /ratio ([0-9.]+) of all image pixels/.exec(result.errorMessage ?? '')
+    if (!m) throw new Error('comparator gave no ratio')
+    return Number(m[1])
+  }
+}
+
+async function main() {
+  const [planPath, outDir] = process.argv.slice(2)
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const plan = JSON.parse(await fs.readFile(planPath, 'utf8'))
+  let out
+  if (plan.mode === 'compare') {
+    const { getComparator } = await import('playwright-core/lib/utils')
+    out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator(getComparator('image/png')))
+  } else if (plan.platform === 'electron') {
+    const { _electron } = await import('playwright')
+    const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
+    try {
+      await app.firstWindow({ timeout: plan.loadTimeoutMs }).catch(() => {})
+      out = { runs: [await visitWindows(app, plan, outDir, path.join)] }
+    } finally {
+      await app.close()
+    }
+  } else {
+    const pw = await import('playwright')
+    const runs = []
+    for (const e of plan.engines) {
+      const browser = await pw[e.engine].launch()
+      try {
+        const deviceDescriptor = e.device ? pw.devices[e.device] : undefined
+        runs.push(await visitAll(browser, plan, { ...e, deviceDescriptor }, outDir, path.join))
+      } finally {
+        await browser.close()
+      }
+    }
+    out = { runs }
+  }
+  process.stdout.write(JSON.stringify(out) + '\n')
+}
+
+// Run only as `node driver.mjs ...`, never on import (tests import the functions above).
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch(() => {
+    process.exitCode = 1
+  })
+}
