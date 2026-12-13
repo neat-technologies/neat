@@ -1,8 +1,7 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { z } from 'zod'
-import { UiComparisonSchema, UiSideResultSchema, type UiComparison, type UiSideResult } from '@neat.is/types'
+import { UiDriverCompareOutputSchema, UiDriverVisitOutputSchema, type UiComparison, type UiSideResult } from '@neat.is/types'
 
 // Where core keeps the UI driver, and how it reads the driver's answer (recon-ui.md section 2).
 // The driver is a static `.mjs` asset in `packages/core/ui-driver/`, shipped beside `proto/` and
@@ -18,9 +17,6 @@ export function uiDriverPath(): string | null {
   return null
 }
 
-const VisitOutputSchema = z.object({ runs: UiSideResultSchema.shape.runs }).strict()
-const CompareOutputSchema = z.object({ comparisons: z.array(UiComparisonSchema) }).strict()
-
 export type UiDriverOutput = { kind: 'visit'; side: UiSideResult } | { kind: 'compare'; comparisons: UiComparison[] }
 
 /**
@@ -35,9 +31,9 @@ export function parseUiDriverOutput(stdout: string): UiDriverOutput | null {
   } catch {
     return null
   }
-  const visit = VisitOutputSchema.safeParse(raw)
+  const visit = UiDriverVisitOutputSchema.safeParse(raw)
   if (visit.success) return { kind: 'visit', side: { runs: visit.data.runs } }
-  const compare = CompareOutputSchema.safeParse(raw)
+  const compare = UiDriverCompareOutputSchema.safeParse(raw)
   if (compare.success) return { kind: 'compare', comparisons: compare.data.comparisons }
   return null
 }
