@@ -155,7 +155,17 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
   - Any other request gets status 200 and the empty JSON object `{}` (ADR-294 decision 3).
   - The graph keeps, per external host, only span and error counts and the last error's status (`ingest/edges.ts`), not a distribution. That mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
 - **Fixtures.** A repo may commit stub fixtures in `.neat/stubs.json`, the sandbox's own file beside `qa.json` and `traffic.json` (`.neat/recon.yml` has no stub key, neat#1989). Its schema is in `@neat.is/types` (`sandbox.ts`), strict like the other two. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
-- **The stub log.** The stub appends one row per answer: host, method, the path template of the fixture or case that matched (otherwise none), status, the fault served if any, timing, and for side-effect matches the recipient hashes. The log stays inside the stub container and is read back before the container is removed. It is the only evidence for sections 9 and 2.
+- **The stub log.** The stub appends one row per answer, and it saw the request, so every row carries:
+  - the host;
+  - the request's method;
+  - its concrete path, with no query string or fragment;
+  - the path template of the fixture or case that matched, when one did;
+  - the status;
+  - the fault served, if any;
+  - the timing;
+  - for side-effect matches, the recipient hashes.
+
+  A fault with no method or path narrowing (section 9) still leaves a row naming the method and path it answered, so a later step that must match a served fault by host, method and path has them (Recon D9, neat#2038). The log stays inside the stub container and is read back before the container is removed. It is internal evidence for sections 9 and 2 and never goes into a verdict itself. Concrete paths stay in the run, because one can carry a reset token or an email address. A verdict names only the template when there is one, and the method and host otherwise (section 2). A concrete path also never reaches a run artifact (K5 storage, neat-infra#501), a log line or an error message. Only the in-memory classifier reads it.
 - **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
 
 ## 9. Cases
