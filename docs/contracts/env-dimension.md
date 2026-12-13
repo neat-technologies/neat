@@ -95,10 +95,14 @@ on the ServiceNode, aligned with the JS installer's detection ([framework-instal
 - **Policies per environment** (decision 7): see [`policy-evaluation.md`](./policy-evaluation.md).
 - **`?env=` on the graph reads** (ruling (d), neat-infra#529, ruled by the orchestrator 2026-12-13). Every read that takes `?ref=` ([`ref-views.md`](./ref-views.md) §6) also takes `?env=<environment>`, and the evidence read takes it too ([`evidence-line.md`](./evidence-line.md)). It's handled once, where a read resolves the graph it answers from, the way `?ref=` is, never route by route:
   - **What it selects.** The graph a read answers from keeps only the named environment's runtime edges (OBSERVED, INFERRED and STALE, through `isRuntimeEdgeIn`). Every static, EXTRACTED and FRONTIER edge is kept, and so is every node. It's a view, never a write.
+  - **Which reads default.** The derived reads (blast radius, dependencies, root cause, divergences, the incident card) and the evidence read answer for one environment, and use the default when no `env` is named. The raw reads (`/graph`, `/graph/node/:id` and `/source-baselines`) stay the full snapshot, every environment's runtime edges, and narrow only when `env` is named.
   - **The default.** With no `env`, `resolveEnvironment(graph, { productionEnv })`: the project's production environment, else the only one present. Several and none production is the refusal (`environment_required`, 409), with the environments listed.
+  - **Unlabelled evidence beside production.** When the graph holds production evidence, the default is production, so runtime edges in `unknown` (spans with no environment label) are left out of a defaulted answer, with no 409. A project where some services set `deployment.environment=production` and others set nothing loses the unlabelled ones from those answers until they are labelled or the caller names `env=unknown`.
+  - **Nothing is dropped silently.** Every answer narrowed to one environment, whether by default or by name, carries `otherEnvEdges`: how many runtime edges of other environments its graph left out. The evidence line carries it too ([`evidence-line.md`](./evidence-line.md) §1).
   - **The value.** Normalised by `normalizeEnv`, as at ingest (§2). A named environment the graph holds no evidence in answers with no runtime edges. That's a real selection, never a fallback to another environment.
   - **With `?ref=`.** The ref view is composed first (ref-views.md §5). The environment then narrows its runtime edges. `hiddenRuntimeEdges` stays the ref's count: an edge of another environment is not hidden by the ref.
   - **The answer says which.** Every answer carries `env` (`envField`, absent for `unknown`), as policy checks already do.
+  - **Not on `/graph/edges/:id`.** It takes neither `?ref=` nor `?env=`, and answers the edge by id whatever its environment. The edge's id names its environment (§3).
 
 ## 8. Not built yet
 

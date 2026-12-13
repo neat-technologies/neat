@@ -19,6 +19,7 @@ One pure function in core's queries layer, `evidenceLine` (`packages/core/src/ev
 
 - `env`: the environment counted;
 - `productionEdges`: how many production edges are in scope (section 2);
+- `otherEnvEdges`: the runtime edges of other environments the count left out (env-dimension.md §7), so narrowing to one environment is never silent;
 - `hiddenRuntimeEdges`: the runtime edges the ref view left out ([`ref-views.md`](./ref-views.md) §5, rule 3), and `0` off a view;
 - `building`: `{ extractionErrors, skippedFiles }` when the view's static layer is incomplete (ref-views.md §4, ADR-278 decision 4a), else `null`;
 - `staticOnly`: `true` when `productionEdges` is `0`. Nothing in scope was checked against production traffic.
@@ -36,12 +37,12 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 - **Project:** the project graph, with no node set.
 - **Branch:** the composed view at the ref (ref-views.md §5), counted on the view's graph. Its `hiddenRuntimeEdges` and `building` come from the view itself, never from a recount.
 - **Environment:** the environment the view names, by `?env=` on the read (env-dimension.md §7: the same parameter, handled once, on every view-capable read). With none, production through `environmentFor(graph, { productionEnv })`, with `productionEnv` from the project's `.neat/environments.json` (ADR-280). Several environments and none production is the refusal every environment-scoped read gives (`EnvironmentRequiredError`).
-- **PR:** the verdict's touched set, the changed files and the services they reach. That's the node set `pr-verdict` already gathers for its observed evidence, counted on the project's live graph. `pr-verdict`'s `observedEdgesAt` is not this count: it lists inbound OBSERVED edges at touched nodes for evidence findings, without an environment.
+- **PR:** the verdict's touched set, the changed files and the services they reach. That's the node set `pr-verdict` already gathers for its observed evidence, counted on the project's live graph in the project's production environment: `environmentFor(graph, { productionEnv })`, and the hosted project's production setting once K3 (neat-infra#526) lands. A verdict can't answer 409, so when no environment resolves, the verdict has no `evidence` and says why (§4). It never comes out as `productionEdges: 0, staticOnly: true`. `pr-verdict`'s `observedEdgesAt` is not this count: it lists inbound OBSERVED edges at touched nodes for evidence findings, without an environment.
 
 ## 4. Where it is served
 
 - **A read.** A `GET` to `/graph/evidence`, with an optional `env` and the `ref` every view-capable read takes. It answers an `EvidenceLine`, plus the usual `ref` block on a view. The status codes are the other reads' ([`rest-api.md`](./rest-api.md)): 401 without the bearer, and 409 with the environment refusal.
-- **The gate verdict.** `NoRegressionGateVerdict` gains an optional `evidence: EvidenceLine` for the PR scope ([`no-regression-gate.md`](./no-regression-gate.md)). It's optional, so a verdict without it still parses. A verdict built without a live graph has no `evidence`. A renderer that finds none says so, and never reads its absence as "no production traffic".
+- **The gate verdict.** `NoRegressionGateVerdict` gains an optional `evidence: EvidenceLine` for the PR scope ([`no-regression-gate.md`](./no-regression-gate.md)). It's optional, so a verdict without it still parses. When it's absent, `evidenceAbsent` says why: `no-live-graph` (the verdict was built without one, as in CI) or `environment-required` (several environments and none production). A renderer that finds no `evidence` says so, and never reads its absence as "no production traffic" or as static-only.
 - **One set of numbers.** The PR comment's renderers (the action's and the hosted one, K4) and the dashboard's evidence line (D1's shell) print these fields and never count edges themselves. "Static only" on either surface is `staticOnly`.
 
 ## 5. Not in this contract
@@ -52,4 +53,4 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 
 ## Evidence
 
-Pending, in the code PR: tests on the project graph, a branch view with a hidden runtime edge and an incomplete layer, an explicit environment, the refusal, a PR scope, and static-only.
+Pending, in the code PR: tests on the project graph, a branch view with a hidden runtime edge and an incomplete layer, an explicit environment, unlabelled edges beside production counted in `otherEnvEdges`, the refusal, a PR scope, a PR with no production environment (`evidenceAbsent`, never static-only), and static-only.
