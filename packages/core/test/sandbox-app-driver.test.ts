@@ -68,7 +68,7 @@ describe('the driver script against a local server', () => {
     expect(parseDriverAnswers(stdout, requests.length)).toEqual([
       { status: 200, contains: true, contentType: 'text/html' },
       { status: 200, contains: null, contentType: 'application/json' },
-      { status: 302, contains: null, contentType: null },
+      { status: 302, contains: null, contentType: null, location: 'http://example.invalid/' },
       { status: 500, contains: null, contentType: null },
     ])
   })
