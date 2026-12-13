@@ -8,6 +8,7 @@ import { buildApi } from './api.js'
 import { assertBindAuthority, readAuthEnv } from './auth.js'
 import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
+import { isComposeFileName } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
@@ -172,7 +173,7 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
 
   if (
     base === 'dockerfile' ||
-    /^docker-compose.*\.ya?ml$/.test(base) ||
+    isComposeFileName(base) ||
     base.endsWith('.tf') ||
     segments.includes('k8s') ||
     segments.includes('kustomize') ||
@@ -204,7 +205,7 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
   // manifests and tool configs never are.
   if (isFlagFileCandidate) phases.add('n8n')
 
-  if (/\.ya?ml$/.test(base) && !/^docker-compose.*\.ya?ml$/.test(base)) {
+  if (/\.ya?ml$/.test(base) && !isComposeFileName(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
     // Cheap to run databases + configs; if it was infra, the dir-name check
     // above already added that phase.
