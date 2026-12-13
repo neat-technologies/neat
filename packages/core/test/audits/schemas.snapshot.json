@@ -307,8 +307,15 @@
                         "observedVia": {
                           "_optional": {
                             "_array": {
-                              "_string": [
-                                "min"
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
                               ]
                             }
                           }
@@ -628,8 +635,15 @@
                         "observedVia": {
                           "_optional": {
                             "_array": {
-                              "_string": [
-                                "min"
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
                               ]
                             }
                           }
@@ -985,8 +999,15 @@
                         "observedVia": {
                           "_optional": {
                             "_array": {
-                              "_string": [
-                                "min"
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
                               ]
                             }
                           }
@@ -1367,8 +1388,15 @@
                       "observedVia": {
                         "_optional": {
                           "_array": {
-                            "_string": [
-                              "min"
+                            "_union": [
+                              {
+                                "_literal": "otel"
+                              },
+                              {
+                                "_string": [
+                                  "regex"
+                                ]
+                              }
                             ]
                           }
                         }
@@ -1856,8 +1884,15 @@
                         "observedVia": {
                           "_optional": {
                             "_array": {
-                              "_string": [
-                                "min"
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
                               ]
                             }
                           }
@@ -2402,8 +2437,15 @@
                   "observedVia": {
                     "_optional": {
                       "_array": {
-                        "_string": [
-                          "min"
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
                         ]
                       }
                     }
@@ -2723,8 +2765,15 @@
                   "observedVia": {
                     "_optional": {
                       "_array": {
-                        "_string": [
-                          "min"
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
                         ]
                       }
                     }
@@ -3080,8 +3129,15 @@
                   "observedVia": {
                     "_optional": {
                       "_array": {
-                        "_string": [
-                          "min"
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
                         ]
                       }
                     }
@@ -3462,8 +3518,15 @@
                 "observedVia": {
                   "_optional": {
                     "_array": {
-                      "_string": [
-                        "min"
+                      "_union": [
+                        {
+                          "_literal": "otel"
+                        },
+                        {
+                          "_string": [
+                            "regex"
+                          ]
+                        }
                       ]
                     }
                   }
@@ -3951,8 +4014,15 @@
                   "observedVia": {
                     "_optional": {
                       "_array": {
-                        "_string": [
-                          "min"
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
                         ]
                       }
                     }
@@ -4511,8 +4581,15 @@
       "observedVia": {
         "_optional": {
           "_array": {
-            "_string": [
-              "min"
+            "_union": [
+              {
+                "_literal": "otel"
+              },
+              {
+                "_string": [
+                  "regex"
+                ]
+              }
             ]
           }
         }

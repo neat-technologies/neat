@@ -1,6 +1,7 @@
 import { hasObservedIn } from '../runtime-env.js'
 import type {
   GraphEdge,
+  ObservedVia,
 } from '@neat.is/types'
 import {
   ENV_UNKNOWN,
@@ -139,11 +140,41 @@ export function edgeErrorDetailFromSpan(
  * (#1979). Over the cap, `otel` always stays, since losing it would misreport the
  * plane, and the connectors fill the rest in order.
  */
-export function mergeObservedVia(a: readonly string[] | undefined, b: readonly string[] | undefined): string[] {
+export function mergeObservedVia(
+  a: readonly ObservedVia[] | undefined,
+  b: readonly ObservedVia[] | undefined,
+): ObservedVia[] {
   const all = [...new Set([...(a ?? []), ...(b ?? [])])].filter((v) => v.length > 0).sort()
   if (all.length <= 16) return all
   if (!all.includes('otel')) return all.slice(0, 16)
-  return [...all.filter((v) => v !== 'otel').slice(0, 15), 'otel'].sort()
+  return [...all.filter((v) => v !== 'otel').slice(0, 15), 'otel' as const].sort()
+}
+
+/**
+ * What an observation carries beyond its endpoints (#1979 moved these out of
+ * positional arguments). Every field is optional; an OTel span passes what it
+ * has, a connector signal usually only `via`.
+ */
+export interface ObservedEdgeOptions {
+  // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).
+  evidence?: { file: string; line?: number }
+  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
+  // connector edge with no provider latency, which then carries no latency.
+  durationMs?: number
+  // The failing observation's exception detail (ADR-236). When `isError` and
+  // this is present, it is written/overwritten onto `signal.lastError` as a
+  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
+  // failed. A non-error call, or an error without detail, leaves any prior
+  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
+  // rule above. The caller trims `message` before passing it.
+  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number }
+  // The environment the observation came from (ADR-280 decision 2). The edge id
+  // includes it, so each environment's evidence is its own edge. Omitted (a
+  // connector signal, which names no environment) means `unknown`.
+  env?: string
+  // Which plane is observing (#1979): `otel` for span ingest, the default so the
+  // OTel callers pass nothing, or `connector:<provider>` from a connector poll.
+  via?: ObservedVia
 }
 
 export function upsertObservedEdge(
@@ -153,24 +184,7 @@ export function upsertObservedEdge(
   target: string,
   ts: string,
   isError = false,
-  evidence?: { file: string; line?: number },
-  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
-  // connector edge with no provider latency, which then carries no latency.
-  durationMs?: number,
-  // The failing observation's exception detail (ADR-236). When `isError` and
-  // this is present, it is written/overwritten onto `signal.lastError` as a
-  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
-  // failed. A non-error call, or an error without detail, leaves any prior
-  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
-  // rule above. The caller trims `message` before passing it.
-  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number },
-  // The environment the observation came from (ADR-280 decision 2). The edge id
-  // includes it, so each environment's evidence is its own edge. Omitted (a
-  // connector signal, which names no environment) means `unknown`.
-  env?: string,
-  // Which plane is observing (#1979): `otel` for span ingest, the default so the
-  // OTel callers pass nothing, or `connector:<name>` from a connector poll.
-  via: string = 'otel',
+  { evidence, durationMs, errorDetail, env, via = 'otel' }: ObservedEdgeOptions = {},
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 

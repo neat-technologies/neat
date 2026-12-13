@@ -19,7 +19,7 @@
 // belongs in ingest.ts too, for the same reason — this module only ever
 // calls into it, never mutates the graph itself.
 
-import { NodeType, parseFileId, Provenance, type EdgeTypeValue, type GraphEdge } from '@neat.is/types'
+import { NodeType, parseFileId, Provenance, type EdgeTypeValue, type GraphEdge, type ObservedVia } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import {
   appendConnectorIncident,
@@ -178,7 +178,7 @@ function upsertSignalEdges(
   edgeType: EdgeTypeValue,
   sourceId: string,
   targetId: string,
-  via: string,
+  via: ObservedVia,
 ): 'created' | 'updated' | 'missing' | 'skip' {
   const calls = Math.trunc(signal.callCount)
   if (!Number.isFinite(calls) || calls < 1) return 'skip'
@@ -186,7 +186,7 @@ function upsertSignalEdges(
   const errors = Number.isFinite(signal.errorCount) ? Math.min(Math.max(Math.trunc(signal.errorCount), 0), calls) : 0
   let created = false
   for (let i = 0; i < calls; i++) {
-    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, undefined, undefined, undefined, undefined, via)
+    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via })
     if (!result) return 'missing'
     if (i === 0) created = result.created
   }
@@ -393,11 +393,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        evidence,
-        undefined,
-        undefined,
-        undefined,
-        `connector:${connector.provider}`,
+        { evidence, via: `connector:${connector.provider}` },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md

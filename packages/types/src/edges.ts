@@ -209,6 +209,16 @@ export const CallOptionsSchema = z.object({
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 
+// The plane an OBSERVED edge was seen on (#1979): `otel` for span ingest, or
+// `connector:<provider>` for a connector poll, `<provider>` being the connector's
+// own id (`kubernetes`, `gcp-lb`). Typed, not a free string, so a caller cannot
+// invent its own spelling of a plane.
+export type ObservedVia = 'otel' | `connector:${string}`
+export const ObservedViaSchema = z.union([
+  z.literal('otel'),
+  z.string().regex(/^connector:[a-z0-9][a-z0-9._-]*$/),
+]) as z.ZodType<ObservedVia>
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -235,7 +245,7 @@ export const GraphEdgeSchema = z.object({
   // edge written since this field landed; absent on EXTRACTED edges and on an edge
   // last observed before it, which a reader treats as unknown, never as either plane.
   // Additive optional growth (schema.md §Growth).
-  observedVia: z.array(z.string().min(1)).max(16).optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.
