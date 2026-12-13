@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { MinedFlow, SessionStep } from '@neat.is/types'
+import { parseRouteId, type FlowProposal, type MinedFlow, type ResolvedReconSuite, type SessionStep } from '@neat.is/types'
+import type { RefusedSessions } from './ingest/session-sequence.js'
+import { flowToSteps } from './sandbox/flow-steps.js'
 import { boundSessionRows, readSessionLedger } from './ingest/session-sequence.js'
 
 // The flow miner (recon-flows.md section 3, neat#1984). A pure read of the sequence ledger:
@@ -108,4 +110,58 @@ export function mineFlows(rows: readonly SessionStep[]): MinedFlow[] {
     .sort((a, b) => b.sessions - a.sessions || b.steps.length - a.steps.length || a.key.localeCompare(b.key))
     .slice(0, MAX_FLOWS)
     .map((f) => ({ id: flowId(f.steps), steps: f.steps, sessions: f.sessions }))
+}
+
+export interface ProposeFlowsInput {
+  env: string
+  // mineFlows' output, in its rank order.
+  flows: readonly MinedFlow[]
+  // The resolved suite: flows already added or skipped, deny words, and testData.database.
+  suite: ResolvedReconSuite
+  refused: RefusedSessions
+}
+
+/**
+ * The proposal for `.neat/recon.yml` (recon-flows.md section 5). Pure: it reads its input and
+ * writes nothing. Each mined flow becomes section 4's steps, cut at its first unsafe step (a
+ * method other than GET or HEAD, or a destructive GET, core's words plus the suite's
+ * `flows.deny`). A safe prefix of two or more steps is proposed under the id of those steps.
+ * A flow the suite already adds or skips is listed, not proposed, so a declined flow never
+ * comes back. Two mined flows whose safe prefixes are the same flow are proposed once.
+ */
+export function proposeFlows({ env, flows, suite, refused }: ProposeFlowsInput): FlowProposal {
+  const listedAlready = new Set([...suite.flows.add, ...suite.flows.skip])
+  const seeded = suite.testData.database === 'seeded'
+  const add: FlowProposal['add'] = []
+  const listed: string[] = []
+  const cut: FlowProposal['cut'] = []
+  const cutCounts: FlowProposal['cutCounts'] = { method: 0, 'destructive-get': 0 }
+  const seen = new Set<string>()
+  for (const flow of flows) {
+    const parsed = flow.steps.map((s) => ({ s, route: parseRouteId(s.route) }))
+    // A ledger row's route is always a route node id; a flow with one that isn't is not proposed.
+    if (parsed.some((p) => p.route === null)) continue
+    const input = parsed.map(({ s, route }) => ({ method: s.method, pathTemplate: route!.pathTemplate, statusClass: s.statusClass }))
+    const r = flowToSteps(input, { seeded, denyWords: suite.flows.deny })
+    if (r.cut) {
+      cut.push({ ref: flow.id, at: r.cut.at, reason: r.cut.reason, kept: r.steps !== null })
+      cutCounts[r.cut.reason]++
+    }
+    if (r.steps === null) continue
+    const kept = flow.steps.slice(0, r.steps.length)
+    const ref = flowId(kept)
+    if (listedAlready.has(ref)) {
+      if (!listed.includes(ref)) listed.push(ref)
+      continue
+    }
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    add.push({
+      ref,
+      steps: kept.map((s, i) => ({ method: s.method.toUpperCase(), template: input[i]!.pathTemplate, statusClass: s.statusClass })),
+      sessions: flow.sessions,
+      qaSteps: r.steps,
+    })
+  }
+  return { env, add, patch: { flows: { add: add.map((a) => a.ref) } }, listed, cut, cutCounts, refusedSessions: { rate: refused.rate, cap: refused.cap } }
 }
