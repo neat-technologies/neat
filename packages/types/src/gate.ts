@@ -154,6 +154,9 @@ export const NoRegressionGateVerdictSchema = z.object({
   // How much of the base and head the verdict covered (coverage.ts). Incomplete
   // coverage is a note and never changes `passed` (ADR-282 decision 3).
   coverage: ScanCoverageSchema.optional(),
+  // How many FRONTIER edges the change's proposal has staged in the project graph
+  // (ADR-309). Only the count: a verdict may be posted on a public PR. Never affects `passed`.
+  stagedCount: z.number().int().nonnegative().optional(),
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 

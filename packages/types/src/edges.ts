@@ -209,8 +209,40 @@ export const CallOptionsSchema = z.object({
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 
+// A Sniper or Recon proposal staged as FRONTIER in the project graph (ADR-309,
+// provenance.md): what proposed it, the run and candidate, the commit it came from,
+// the PR when there is one, and when it expires. Only ever on a FRONTIER edge; a
+// hang-sensor FRONTIER edge carries none. Optional growth (ADR-031).
+export const FrontierProposalSchema = z
+  .object({
+    proposer: z.enum(['sniper', 'recon']),
+    runId: z.string().min(1),
+    candidateId: z.string().min(1),
+    commit: z.string().min(1),
+    pr: z.object({ repo: z.string().min(1), number: z.number().int().positive() }).strict().optional(),
+    stagedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict()
+export type FrontierProposal = z.infer<typeof FrontierProposalSchema>
+
+// One staged proposal as a read lists it beside a settled answer (ADR-309): never
+// part of the answer itself.
+export const StagedItemSchema = z.object({
+  edge: z.string(),
+  type: z.string(),
+  source: z.string(),
+  target: z.string(),
+  proposer: z.enum(['sniper', 'recon']),
+  runId: z.string(),
+  candidateId: z.string(),
+  pr: z.object({ repo: z.string(), number: z.number().int().positive() }).optional(),
+})
+export type StagedItem = z.infer<typeof StagedItemSchema>
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
+  proposal: FrontierProposalSchema.optional(),
   id: z.string(),
   source: z.string(),
   target: z.string(),

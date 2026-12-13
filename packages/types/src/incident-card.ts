@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ProvenanceSchema } from './edges.js'
+import { ProvenanceSchema, StagedItemSchema } from './edges.js'
 import { DeployContextSchema } from './nodes.js'
 import { ChangesSinceHealthySchema } from './results.js'
 import { RefBlockSchema } from './ref-view.js'
@@ -195,6 +195,9 @@ export const IncidentCardSchema = z.object({
   message: z.string().nullable(),
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
+  // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
+  // (ADR-309), listed apart from it. Absent when nothing is staged.
+  staged: z.array(StagedItemSchema).optional(),
   exceptionType: z.string().optional(),
   httpStatusCode: z.number().int().optional(),
   // Coalesced burst size (ErrorEvent.incidentCount).
