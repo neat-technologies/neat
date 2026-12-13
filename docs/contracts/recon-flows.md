@@ -50,14 +50,15 @@ Reused, not rebuilt:
 - **One row per served request with a session key.** Fields:
   - `session` (the hash);
   - `method`;
-  - `route`: the route node id, or the template when no route node exists yet;
+  - `route`: the route node id that `findRouteNodeByRequestPath` matched;
   - `statusClass`: `2xx`, `3xx`, `4xx` or `5xx`;
   - `time`;
   - `env`.
 - **Never kept:** the concrete path, the query string, a parameter value, a header, a body, a user id, or any other attribute.
 - **No route, no row.** A served request whose path matches no route template is dropped rather than stored as a path.
 - **Bounded.** At most 200 rows per session, 10,000 sessions per environment, and 7 days of age; past any cap the oldest goes first. The ledger lives next to the errors ledger and is written through the same writer, so the credential scrub runs on it.
-- **Per environment.** Rows carry `env`, and the miner reads the production environment (`environmentFor`).
+- **Not flushable from outside.** `session.id` can arrive in W3C baggage, which a client sets in a request header. So a burst of made-up session ids must not push real sessions out of the window. At most 60 **new** sessions are admitted per minute per environment. A request starting a session past that rate adds no row, and the dropped count is kept and shown with the mined flows. A flood can cost the ledger new sessions for a minute, never the sessions it already holds.
+- **Per environment.** Rows carry `env`. The miner reads only the production environment, `environmentFor(graph)` (`runtime-env.ts`): `productionEnv` from `.neat/environments.json`, else `production`, else the only environment present. With runtime evidence in several environments and none of them production, nothing is mined, the same rule [`recon-coverage.md`](./recon-coverage.md) §1 uses.
 
 ## 3. The miner
 
@@ -70,7 +71,10 @@ Reused, not rebuilt:
 ## 4. From flow to steps
 
 - **The step shape.** A flow becomes an ordered list of steps ([`sandbox-qa.md`](./sandbox-qa.md) §4). Each step is the route's method and its template with stand-in path values, the same stand-ins the `routes` check uses.
-- **What a step expects.** The status class the flow most often saw at that step.
+- **What a step expects.** Production's status class can't be the expectation on an empty sandbox. Path parameters get stand-in values, so `GET /users/{id}` answers 404 there however it answered in production, and every flow past its first parameterised step would fail on the stand-in, not on the change. So:
+  - **No seeded test data** (the default, until `testData` seeds exist, neat-infra#517): a mined step expects what the `routes` check accepts, an answer that isn't 5xx. Written as `expect: { class: ["2xx", "3xx", "4xx"] }`.
+  - **On seeded data** (`.neat/recon.yml` `testData.database: seeded`): the step expects the class production most often saw there, written as `expect: { class: ["2xx"] }`, for example.
+  - **The schema.** `expect.class` is the optional list of status classes this contract adds to the step shape ([`sandbox-qa.md`](./sandbox-qa.md) §4). It is used instead of, never alongside, `expect.status`.
 - **Safe steps only.** Until a body source is ruled (decision 4, recommended (a)), a step is safe when its method is `GET` or `HEAD` **and** its route template doesn't match the destructive-GET deny list. A GET can write too (`GET /logout`, `GET /cache/purge`).
   - **The list.** Recon v0's list, brought into core as one exported constant and matcher in the sandbox code, which the `routes` check and the flow emitter both read. The match is case-insensitive and whole-word on the template. `.neat/recon.yml` can extend the list (D8, neat#1989) but never shrink it.
   - **Cutting.** A mined sequence is cut at its first unsafe step, and the safe prefix is the flow if it still has two or more steps.
@@ -103,6 +107,6 @@ So a real app does tie its requests together this way. It also sends `enduser.id
 
 ## 8. Not built
 
-- **All of it.** The otel-node session processor, the ledger, the miner, the step emission and the proposal.
+- **All of it.** The otel-node session processor, the ledger and its new-session rate, the miner, the step emission, the proposal, and `expect.class` in the step schema (`packages/types/src/sandbox.ts`).
 - **Flows with writes.** Waiting for a body source (D3 decision 4: OpenAPI examples, or recorded bodies under their own consent ruling).
 - **Browser-driven flows.** UI drivers are J4's.

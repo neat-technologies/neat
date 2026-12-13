@@ -60,7 +60,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 ```
 
 - A missing file is an empty one. A file that is not valid JSON or does not match the shape makes the check that reads it `unknown`. Unknown fields inside `app`, `routes`, a step or a recorded request are rejected.
-- A step's `expect.status` is one status or a list. Without it, any status below 400 passes. A step body that is not a string is sent as JSON. A step body is limited to 8000 characters, and a GET or HEAD step carries none. At most 100 steps and 500 recorded requests.
+- A step's `expect.status` is one status or a list. Or `expect.class` is a list of status classes (`2xx`, `3xx`, `4xx`, `5xx`); a step gives one or the other, never both. It is what a mined Recon flow's steps use ([`recon-flows.md`](./recon-flows.md) §4). Without either, any status below 400 passes. A step body that is not a string is sent as JSON. A step body is limited to 8000 characters, and a GET or HEAD step carries none. At most 100 steps and 500 recorded requests.
 - A recorded request's `status` is for the reader. The replay never compares against it.
 - **A change cannot weaken its own QA.** Steps and recorded requests are read from the base checkout and the head checkout, base's first, and an entry head kept unchanged runs once. A base entry that head removed or loosened still runs. `routes.methods` is read from the base checkout only. On the change that first adds a file, base has none and head's entries are what run.
 - **Steps from the caller** (`--steps <file>`, a JSON array of steps) are added after the checkouts' own and never replace them.
