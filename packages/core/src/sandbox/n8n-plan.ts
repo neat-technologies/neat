@@ -122,6 +122,14 @@ const MANUAL_TRIGGER = 'n8n-nodes-base.manualTrigger'
 /** Triggers NEAT starts by swapping them for a Manual Trigger of the same name (sandbox-qa.md section 5). */
 export const N8N_CLOCK_TRIGGERS: ReadonlySet<string> = new Set(['scheduleTrigger', 'cron', 'interval'].map((t) => `n8n-nodes-base.${t}`))
 
+const CALLEE_TRIGGER = 'n8n-nodes-base.executeWorkflowTrigger'
+
+/** Who starts a workflow `n8n execute` can't: its caller (a sub-workflow), or a webhook or app trigger. */
+export function startedBy(json: Record<string, unknown>): 'caller' | 'trigger' {
+  const nodes = Array.isArray(json.nodes) ? (json.nodes as Array<Record<string, unknown>>) : []
+  return nodes.some((n) => n.type === CALLEE_TRIGGER && n.disabled !== true) ? 'caller' : 'trigger'
+}
+
 /**
  * The copy of an export NEAT imports: a clock trigger becomes a Manual Trigger of the same name,
  * id and position, so its connections and references by name still hold. Null when the workflow
@@ -142,6 +150,8 @@ export function startableCopy(json: Record<string, unknown>): Record<string, unk
 /** What one workflow's run answered: its status and, per node, whether it ran and its output item count. */
 export interface WorkflowRun {
   status: 'success' | 'error' | 'not-started' | 'not-startable'
+  /** Why a workflow isn't started on its own: another workflow calls it, or a webhook or app trigger starts it. */
+  startedBy?: 'caller' | 'trigger'
   /** The node it errored on, when it errored. */
   erroredAt?: string
   nodes: Record<string, { ran: boolean; items: number }>
@@ -197,7 +207,8 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     const label = `${w.name} (${w.key})`
     nodesTotal += w.nodeCount
     if (w.base?.status === 'not-startable' || w.head?.status === 'not-startable') {
-      unknowns.push(`${label}: started by a webhook or an app trigger, judged by a webhook case`)
+      const by = w.head?.startedBy ?? w.base?.startedBy
+      unknowns.push(by === 'caller' ? `${label}: started by another workflow, run through its caller` : `${label}: started by a webhook or an app trigger, judged by a webhook case`)
       continue
     }
     if (!w.base || !w.head || w.base.status === 'not-started' || w.head.status === 'not-started') {

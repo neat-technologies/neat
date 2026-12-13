@@ -145,9 +145,10 @@ describe('the verdict, base against head', () => {
     const r = judgeN8nWorkflows([
       { key: 'k', name: 'W', base: run('success', { A: ok }), head: run('success', { A: ok }), covered: new Set(['A']), nodeCount: 1 },
       { key: 'h', name: 'Hooked', base: run('not-startable', {}), head: run('not-startable', {}), covered: new Set(), nodeCount: 3 },
+      { key: 'c', name: 'Callee', base: { status: 'not-startable', startedBy: 'caller', nodes: {} }, head: { status: 'not-startable', startedBy: 'caller', nodes: {} }, covered: new Set(), nodeCount: 2 },
     ])
-    expect(r).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 4 } })
-    expect(r.detail).toMatch(/^1 of 2 workflows compared.*judged by a webhook case/)
+    expect(r).toMatchObject({ status: 'pass', coverage: { covered: 1, total: 6 } })
+    expect(r.detail).toMatch(/^1 of 3 workflows compared.*Hooked \(h\): started by a webhook or an app trigger.*Callee \(c\): started by another workflow, run through its caller/)
   })
 
   it("counts a workflow that couldn't start as not judged, never a pass of it", () => {

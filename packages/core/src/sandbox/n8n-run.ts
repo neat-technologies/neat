@@ -18,6 +18,7 @@ import {
   placeholderCredentials,
   reduceExecuteOutput,
   startableCopy,
+  startedBy,
   stepHostsInGraph,
   type ExportNode,
   type PlannedWorkflow,
@@ -161,7 +162,7 @@ async function runSide(graph: NeatGraph, exports: SideExport[], stubHosts: strin
     const runs = new Map<string, WorkflowRun>()
     for (const e of exports) {
       if (e.json === null) {
-        runs.set(e.w.key, { status: 'not-startable', nodes: {} })
+        runs.set(e.w.key, { status: 'not-startable', startedBy: startedBy(e.original), nodes: {} })
         continue
       }
       const code = Number((await fs.readFile(path.join(outDir, `${e.id}.code`), 'utf8').catch(() => '')).trim())
