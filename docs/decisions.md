@@ -7940,3 +7940,30 @@ Eight of eight went the way the true cause says.
 - Sniper gets only failures it can act on, and the user gets each one NEAT can't fix as a code, the graph ids and a locus.
 - A code bug that surfaces at a dependency (a query the database rejects) goes to the user, until the driver's error class reaches the span.
 - `secret-missing` waits on the k8s connector classifying a container blocked by a missing secret.
+
+## ADR-313: Recon QAs programmatic flows first: n8n fixtures, two triggers, vendor answer packs and a seeded Postgres
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-13, through the orchestrator, on the scope neat-15 posted for programmatic flows (neat-infra#509, neat#1911). It settles ADR-294's open point on repo-supplied fixtures.
+
+### Contracts
+
+`sandbox-qa.md` (§6 not built, §10 programmatic flows). Builds on ADR-294 (n8n in the sandbox against a stub), ADR-293 (n8n in the graph) and sandbox-qa §8 and §9 (the stub, and cases).
+
+### Context
+
+Many repos ship QA automations rather than pages: n8n workflows, webhooks and API-to-API jobs, often with many vendor nodes and a database. What exists: ADR-294's contract for `n8n-workflows` (not built), the shared stub with faults and recipient counts, and the `cases` check. The stub answers every request no fixture matches with `{}` (ADR-294 decision 3). A vendor node that reads fields from its reply is likely to error on that, on base and head alike, which is never a fail but gives no coverage either; this is expected, not yet measured, and the packs' first PR measures it. Postgres isn't HTTP, so the stub can't stand in for it.
+
+### Decision
+
+1. **R1, fixtures.** n8n runs read the repo's answers from the same `.neat/stubs.json` apps use, from base only, so a change can't rewrite the answers it is tested against.
+2. **R2, triggers.** Both are built together. A webhook trigger runs n8n as a server (`n8n start`) on the run's internal network, and a case sends its request to `/webhook/<path>` like any case. In server mode only webhook-triggered workflows are activated, so a schedule, cron or polling trigger never fires on its own during a run. A case may name a workflow instead of a request (`workflow: <key>`), run with `n8n execute`, for schedule, polling and manual triggers.
+3. **R3, vendor answer packs.** NEAT keeps small, versioned answer packs for common vendor hosts (for example Google with its OAuth token endpoint, Slack and Stripe). They stay honest: a pack answer is NEAT's stand-in shape, never production data; the coverage note names the hosts and nodes a pack answered; and a pass that rests on pack answers is never presented as tested against the real vendor. A repo fixture (R1) always wins over a pack.
+4. **R4, Postgres.** Postgres is a real container in the sandbox, seeded from the repo's test data (neat#1989), with cases like any other service. No production data enters.
+
+### Consequences
+
+- The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
+- Electron and the other UI work stay live and resume after this.
+- A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.

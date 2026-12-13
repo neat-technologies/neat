@@ -120,7 +120,7 @@ A case's `request` and `expect` have exactly a step's shape and rules, including
 
 - QA steps submitted over MCP. `--steps <file>` is the path for an agent today.
 - A traffic recorder. Recording real requests means handling credentials and personal data, and needs its own ruling on scrubbing and consent before it is built. A response-shape recorder in otel-node for the stub is tracked on neat#2013, with its consent ruling open (Deniz, 2026-12-13).
-- Fixture responses for the n8n stub supplied by the repo, pinned data used as stub responses, and the n8n QA pass against a hosted server (ADR-294, open for Deniz).
+- Pinned data used as stub responses, and the n8n QA pass against a hosted server (ADR-294). Repo-supplied fixtures for n8n are ruled (ADR-313, section 10) and not built yet.
 - A start command for Python outside `.neat/qa.json`.
 - Booting a topology from Dockerfiles or Kubernetes manifests alone, without a compose file.
 - Stateful simulators for write-then-read flows (neat-infra#487).
@@ -228,3 +228,13 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
 2. **Real outbound spans.** Capture otel-node OTLP from a real app calling two or three vendor APIs on test accounts, on neat-is-stg, to confirm the attributes section 8's host list reads.
 3. **CA trust per client: done** (local, 2026-12-13, [#1987](https://github.com/neat-technologies/neat/issues/1987#issuecomment-7672970524)). `NODE_EXTRA_CA_CERTS` alone makes Node `fetch`, axios and `pg` over TLS trust the run CA, and each fails without it. **Python needs both variables:** `requests` reads only `REQUESTS_CA_BUNDLE`, and `httpx` (0.28.1) reads only `SSL_CERT_FILE`, so neither can be dropped.
 4. **Fault proof and pulled images: done** (local, 2026-12-13, [#1987](https://github.com/neat-technologies/neat/issues/1987#issuecomment-7673042342)). Every section 9 fault, served by core's own stub to a two-service app traced with `@neat.is/otel-node`, shows in the stub log with its fault and on the caller's OBSERVED edge (8 calls, 5 errors, matching the log). An unaliased host reads differently: no stub-log row, its own `frontier:<host>` node, and a name-resolution error with no peer address. Official Postgres and Redis run as `65534:65534` with a `--tmpfs` owned by `65534:65534` on each declared volume. Without that ownership, Postgres's initdb fails, so it is load-bearing. The stub image's key must be readable by `65534`.
+
+## 10. Programmatic flows (ADR-313)
+
+Ruled by Deniz on 2026-12-13. Each rule is built in its own contract and code PRs; until then it is not built.
+
+- **Fixtures for n8n** come from `.neat/stubs.json`, as for apps (section 8), read from base only.
+- **Two triggers.** A webhook case runs n8n as a server (`n8n start`) on the run's internal network and sends its request to `/webhook/<path>`. Only webhook-triggered workflows are activated in server mode, so a schedule, cron or polling trigger never fires on its own and the stub log holds only what the case caused. A case may name `workflow: <key>` instead of a request, run with `n8n execute`, for schedule, polling and manual triggers. Faults, side effects and the quiet window are section 9's.
+- **Vendor answer packs.** NEAT keeps small, versioned answer packs for known vendor hosts. A pack answer is NEAT's stand-in shape, never production data. The coverage note names the hosts and nodes a pack answered, and a pass that rests on pack answers never reads as tested against the real vendor. A repo fixture wins over a pack. **The seam:** a pack is fixtures in section 8's shape (host, method, path template, answer) plus its name and version, so the stub takes it the way it takes `.neat/stubs.json`, ranked below the repo's fixtures. Section 8's matching, the stub log and section 2's verdict limits are unchanged. Packs are built on their own (neat-infra#559).
+- **Postgres** is a real container in the run, seeded from the repo's test data (neat#1989), with cases like any other service. No production data enters. **The seam:** it boots as a service of the run (section 7) and is reached by its alias, so a case's flow, readiness and outcomes are section 7's and 9's unchanged. It is never a stub host. Built on its own (neat-infra#559).
+
