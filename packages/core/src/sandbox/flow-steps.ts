@@ -1,4 +1,4 @@
-import type { QaStep, StatusClass } from '@neat.is/types'
+import type { FlowCutReason, QaStep, StatusClass } from '@neat.is/types'
 import { isDestructiveGet } from './destructive-get.js'
 import { SAFE_METHODS, fillPathTemplate } from './routes-provider.js'
 
@@ -12,8 +12,6 @@ export interface FlowStepInput {
   // The class production most often saw at this step.
   statusClass: StatusClass
 }
-
-export type FlowCutReason = 'method' | 'destructive-get'
 
 export type FlowSteps =
   | { steps: QaStep[]; cut?: { at: number; reason: FlowCutReason } }

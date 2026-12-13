@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { MinedFlow, SessionStep } from '@neat.is/types'
+import { STEPS_LIMIT, parseRouteId, type FlowProposal, type MinedFlow, type ResolvedReconSuite, type SessionStep } from '@neat.is/types'
+import type { RefusedSessions } from './ingest/session-sequence.js'
+import { flowToSteps } from './sandbox/flow-steps.js'
 import { boundSessionRows, readSessionLedger } from './ingest/session-sequence.js'
 
 // The flow miner (recon-flows.md section 3, neat#1984). A pure read of the sequence ledger:
@@ -108,4 +110,88 @@ export function mineFlows(rows: readonly SessionStep[]): MinedFlow[] {
     .sort((a, b) => b.sessions - a.sessions || b.steps.length - a.steps.length || a.key.localeCompare(b.key))
     .slice(0, MAX_FLOWS)
     .map((f) => ({ id: flowId(f.steps), steps: f.steps, sessions: f.sessions }))
+}
+
+export interface ProposeFlowsInput {
+  env: string
+  // mineFlows' output, in its rank order.
+  flows: readonly MinedFlow[]
+  // The resolved suite: flows already added or skipped, deny words, and testData.database.
+  suite: ResolvedReconSuite
+  refused: RefusedSessions
+  // How many steps `.neat/qa.json` already holds; the proposal fits in what's left of STEPS_LIMIT.
+  qaStepCount: number
+}
+
+/**
+ * The proposal for `.neat/recon.yml` (recon-flows.md section 5). Pure: it reads its input and
+ * writes nothing. Each mined flow becomes section 4's steps, cut at its first unsafe step (a
+ * method other than GET or HEAD, or a destructive GET, core's words plus the suite's
+ * `flows.deny`). A safe prefix of two or more steps is proposed under the id of those steps.
+ * A flow the suite already adds or skips is listed, not proposed, so a declined flow never
+ * comes back. Two mined flows whose safe prefixes are the same flow are proposed once.
+ * The flows fill what's left of qa.json's STEPS_LIMIT in rank order, never split: one that
+ * doesn't fit is deferred (`qa-steps-cap`), and a later, shorter one that fits still goes in.
+ */
+export function proposeFlows({ env, flows, suite, refused, qaStepCount }: ProposeFlowsInput): FlowProposal {
+  let room = Math.max(0, STEPS_LIMIT - qaStepCount)
+  const deferred: FlowProposal['deferred'] = []
+  const listedAlready = new Set([...suite.flows.add, ...suite.flows.skip])
+  const seeded = suite.testData.database === 'seeded'
+  const add: FlowProposal['add'] = []
+  const listed: string[] = []
+  const cut: FlowProposal['cut'] = []
+  const cutCounts: FlowProposal['cutCounts'] = { method: 0, 'destructive-get': 0 }
+  const seen = new Set<string>()
+  for (const flow of flows) {
+    const parsed = flow.steps.map((s) => ({ s, route: parseRouteId(s.route) }))
+    // A ledger row's route is always a route node id; a flow with one that isn't is not proposed.
+    if (parsed.some((p) => p.route === null)) continue
+    const input = parsed.map(({ s, route }) => ({ method: s.method, pathTemplate: route!.pathTemplate, statusClass: s.statusClass }))
+    const r = flowToSteps(input, { seeded, denyWords: suite.flows.deny })
+    if (r.cut) {
+      cut.push({ ref: flow.id, at: r.cut.at, reason: r.cut.reason, kept: r.steps !== null })
+      cutCounts[r.cut.reason]++
+    }
+    if (r.steps === null) continue
+    const kept = flow.steps.slice(0, r.steps.length)
+    const ref = flowId(kept)
+    if (listedAlready.has(ref)) {
+      if (!listed.includes(ref)) listed.push(ref)
+      continue
+    }
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    if (r.steps.length > room) {
+      deferred.push({ ref, reason: 'qa-steps-cap' })
+      continue
+    }
+    room -= r.steps.length
+    add.push({
+      ref,
+      steps: kept.map((s, i) => ({ method: s.method.toUpperCase(), template: input[i]!.pathTemplate, statusClass: s.statusClass })),
+      sessions: flow.sessions,
+      qaSteps: r.steps.map((step, i) => ({ ...step, name: flowStepName(ref, i, r.steps!.length, step.name) })),
+    })
+  }
+  return {
+    env,
+    add,
+    patch: { qa: { steps: add.flatMap((a) => a.qaSteps) }, recon: { flows: { add: add.map((a) => a.ref) } } },
+    listed,
+    deferred,
+    cut,
+    cutCounts,
+    refusedSessions: { rate: refused.rate, cap: refused.cap },
+  }
+}
+
+/**
+ * The committed name of step `i` (0-based) of a flow's `k` steps (recon-flows.md section 5):
+ * `flow:<id> n/k METHOD template`, cut to a step name's 100 characters. A run finds a flow's
+ * steps by the `flow:<id> ` prefix and orders them by `n/k`, so the cut only ever shortens the
+ * route text, never the id or the position.
+ */
+export function flowStepName(ref: string, i: number, k: number, label: string): string {
+  return `${ref} ${i + 1}/${k} ${label}`.slice(0, 100)
 }

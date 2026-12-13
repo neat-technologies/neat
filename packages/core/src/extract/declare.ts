@@ -11,6 +11,17 @@ import type { NeatGraph } from '../graph.js'
 // never stamped. A pass that names no source stamps nothing.
 
 const RECORDER = Symbol('neat.declaring')
+const TARGET = Symbol('neat.declaring.target')
+
+/**
+ * The live graph behind a pass's declaring handle, or `graph` itself when it isn't
+ * one. A write made here is neither intercepted nor recorded, so `finish()` never
+ * stamps it: the path for a retirement that lowers or clears `declaredBy`
+ * (`retireSupersededNode`), which the handle would otherwise restore.
+ */
+export function liveGraphOf(graph: NeatGraph): NeatGraph {
+  return ((graph as unknown as Record<symbol, unknown>)[TARGET] as NeatGraph | undefined) ?? graph
+}
 
 interface Recorder {
   nodes: Set<string>
@@ -61,6 +72,7 @@ export function declaringGraph(graph: NeatGraph, source: string | undefined): {
   const handle = new Proxy(graph, {
     get(target, prop, receiver) {
       if (prop === RECORDER) return recorder
+      if (prop === TARGET) return target
       const value = Reflect.get(target, prop, receiver)
       if (typeof value !== 'function') return value
       const name = String(prop)
