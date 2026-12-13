@@ -20,8 +20,11 @@ import type {
   ProjectListEntry,
 } from '@neat.is/types'
 import {
+  CullProposalsRequestSchema,
   DivergenceTypeSchema,
   NodeType,
+  RefuseProposalRequestSchema,
+  StageProposalRequestSchema,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
@@ -84,7 +87,7 @@ import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
-import { replaceStaticLayer, SnapshotValidationError } from './ingest.js'
+import { cullProposals, refuseCandidate, replaceStaticLayer, SnapshotValidationError, stageProposal } from './ingest.js'
 import { linkN8nCrmSteps } from './extract/n8n/crm.js'
 import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
@@ -1809,6 +1812,36 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       edgeCount: proj.graph.size,
     }
   })
+
+  // The proposal routes (rest-api.md, ADR-309, neat#1988): the control plane stages, refuses
+  // and culls Sniper and Recon proposals as FRONTIER edges. They write only through
+  // ingest/frontier.ts and only proposal-bearing FRONTIER edges. Idempotent, so a retry after
+  // a 503 is safe. A public-read daemon refuses them.
+  const proposalWrite = async <T>(
+    req: FastifyRequest<{ Params: { project?: string }; Body: unknown }>,
+    reply: FastifyReply,
+    schema: { safeParse: (b: unknown) => { success: true; data: T } | { success: false; error: { issues: unknown[] } } },
+    write: (proj: ProjectContext, body: T) => object,
+    code: number,
+  ): Promise<unknown> => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not take proposals' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const parsed = schema.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid proposal request', issues: parsed.error.issues })
+    const out = write(proj, parsed.data)
+    if (!(await committed(ctx, proj, reply))) return reply
+    return reply.code(code).send(out)
+  }
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals', (req, reply) =>
+    proposalWrite(req, reply, StageProposalRequestSchema, (proj, { edges, ...origin }) => stageProposal(proj.graph, edges, origin), 201),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/refuse', (req, reply) =>
+    proposalWrite(req, reply, RefuseProposalRequestSchema, (proj, { candidateId }) => ({ dropped: refuseCandidate(proj.graph, candidateId) }), 200),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/cull', (req, reply) =>
+    proposalWrite(req, reply, CullProposalsRequestSchema, (proj, { pr }) => ({ dropped: cullProposals(proj.graph, { pr }) }), 200),
+  )
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
   // policy.json; /policies/violations is the persistent log; /policies/check

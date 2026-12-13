@@ -226,6 +226,24 @@ export const FrontierProposalSchema = z
   .strict()
 export type FrontierProposal = z.infer<typeof FrontierProposalSchema>
 
+/** At most this many edges in one staging request (rest-api.md, the proposal routes). */
+export const PROPOSAL_EDGES_LIMIT = 500
+
+// The proposal routes' bodies (rest-api.md, ADR-309): ids and the proposal context only.
+export const StageProposalRequestSchema = FrontierProposalSchema.omit({ stagedAt: true, expiresAt: true })
+  .extend({
+    edges: z
+      .array(z.object({ source: z.string().min(1), target: z.string().min(1), type: EdgeTypeSchema }).strict())
+      .min(1)
+      .max(PROPOSAL_EDGES_LIMIT),
+  })
+  .strict()
+export type StageProposalRequest = z.infer<typeof StageProposalRequestSchema>
+export const RefuseProposalRequestSchema = z.object({ candidateId: z.string().min(1) }).strict()
+export const CullProposalsRequestSchema = z
+  .object({ pr: z.object({ repo: z.string().min(1), number: z.number().int().positive() }).strict() })
+  .strict()
+
 // One staged proposal as a read lists it beside a settled answer (ADR-309): never
 // part of the answer itself.
 export const StagedItemSchema = z.object({
