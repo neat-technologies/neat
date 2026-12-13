@@ -128,6 +128,6 @@ export type ReconBootedDownReason = 'service-exited' | 'build-failed' | 'capacit
 export interface ReconRunFacts {
   stubHosts: readonly string[]
   booted: readonly { service: string; aliases: readonly string[]; down?: ReconBootedDownReason }[]
-  servedFaults: readonly { host: string; method?: string; pathTemplate?: string; fault: string }[]
+  servedFaults: readonly { host: string; method?: string; path?: string; pathTemplate?: string; fault: string }[]
   call?: { host?: string; method?: string; path?: string }
 }

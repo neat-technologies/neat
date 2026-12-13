@@ -209,6 +209,14 @@ describe('classifyFailure, step by step', () => {
     expect(classifyFailure(c, g, noRowPath)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
   })
 
+  it("0a: a row's concrete path matches a fault with no path narrowing (neat#2043)", () => {
+    const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
+    const hostWide = vendorRun({ servedFaults: [{ host: 'api.vendor.test', method: 'POST', path: '/v1/send', fault: '401' }] })
+    expect(classifyFailure(c, g, hostWide).kind).toBe('fix')
+    const otherCall = vendorRun({ call: { host: 'api.vendor.test', method: 'POST', path: '/v1/refund' }, servedFaults: [{ host: 'api.vendor.test', method: 'POST', path: '/v1/send', fault: '401' }] })
+    expect(classifyFailure(c, g, otherCall)).toMatchObject({ kind: 'directive', directive: { code: 'auth' } })
+  })
+
   it('0a: a call whose method or path is unknown is never matched to an injected fault', () => {
     const c = card({ httpStatusCode: 401, rootCause: cause(VENDOR) })
     const noPath = vendorRun({ call: { host: 'api.vendor.test', method: 'POST' }, servedFaults: [served401] })
@@ -259,6 +267,14 @@ describe('classifyFailure, step by step', () => {
     const route = classifyFailure(c, g3)
     expect(route).toMatchObject({ kind: 'fix', finding: { affectedNode: 'file:service-b:index.js', locus: { file: 'index.js' } } })
     expect((route as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
+
+    // The same with a service-relative locus, the shape locusOf and locusFromNode write: the path
+    // is exactly the node's, and the card's service still decides.
+    const rel = classifyFailure({ ...c, locus: { file: 'index.js', lineStart: 9, service: 'service-a', provenance: 'OBSERVED' } }, g3)
+    expect((rel as { finding: { locus: { line?: number } } }).finding.locus.line).toBeUndefined()
+    // When the card's service is the node's, the exact path keeps its line.
+    const own = classifyFailure({ ...c, locus: { file: 'index.js', lineStart: 9, service: 'service-b', provenance: 'OBSERVED' } }, g3)
+    expect(own).toMatchObject({ kind: 'fix', finding: { affectedNode: 'file:service-b:index.js', locus: { file: 'index.js', line: 9 } } })
   })
 
   it('0c: an unresolved host the run neither stubs nor boots is stub-missed-host; outside a run it is dns', () => {

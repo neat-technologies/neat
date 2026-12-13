@@ -68,9 +68,12 @@ const sameHost = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 // card names the node's own service: otherwise `service-a/index.js` would match
 // `file:service-b:index.js`. Without a service on the card, only an exact path counts.
 function sameFile(cardLocus: NonNullable<IncidentCard['locus']>, nodeId: string, nodeFile: string): boolean {
-  if (cardLocus.file === nodeFile) return true
   const nodeService = (parseFileId(nodeId) ?? parseSymbolId(nodeId))?.service
-  return cardLocus.service !== undefined && cardLocus.service === nodeService && cardLocus.file.endsWith(`/${nodeFile}`)
+  // A card that names another service never names this node's file, however the paths compare:
+  // two services can each hold an `index.js`.
+  if (cardLocus.service !== undefined && cardLocus.service !== nodeService) return false
+  if (cardLocus.file === nodeFile) return true
+  return cardLocus.service !== undefined && cardLocus.file.endsWith(`/${nodeFile}`)
 }
 
 function typeOf(graph: NeatGraph, id: string | undefined): string | undefined {
@@ -117,13 +120,15 @@ export function classifyFailure(card: IncidentCard, graph: NeatGraph, run?: Reco
       reqPath !== undefined &&
       run.servedFaults.some(
         (f) =>
-          // A served-fault row records the request it answered. One missing its method or path
-          // template is incomplete, and excuses nothing.
+          // A served-fault row records the request it answered: its concrete path (sandbox-qa.md
+          // section 8, neat#2043), else the template it matched. A row with no method, or with
+          // neither path nor template, is incomplete and excuses nothing.
           f.method !== undefined &&
-          f.pathTemplate !== undefined &&
           sameHost(f.host, host) &&
           f.method.toUpperCase() === method &&
-          templateMatchesPath(f.pathTemplate, reqPath),
+          (f.path !== undefined
+            ? templateMatchesPath(f.path, reqPath)
+            : f.pathTemplate !== undefined && templateMatchesPath(f.pathTemplate, reqPath)),
       )
     if (injected) return fix(card, graph)
     // 0b. A booted service that isn't up: the repo's, under that service's own reason.
