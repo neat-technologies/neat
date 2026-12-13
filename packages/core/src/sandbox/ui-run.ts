@@ -424,6 +424,12 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
  * `docker cp`: nothing is mounted or published (sandbox-qa.md section 1). Pending the Docker
  * go: the image build and real engines.
  */
+/** Make a shot directory and its files readable by any user, so a container's user can read a copy. */
+export async function openForReading(dir: string): Promise<void> {
+  await fs.chmod(dir, 0o755).catch(() => undefined)
+  for (const name of await fs.readdir(dir).catch(() => [] as string[])) await fs.chmod(path.join(dir, name), 0o644).catch(() => undefined)
+}
+
 export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null): UiDriver {
   let runs = 0
   const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null): Promise<string | null> => {
@@ -465,6 +471,10 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
       return parsed.side
     },
     async compare(entries, baseShots, headShots) {
+      // The shot directories are mkdtemp's 0700, and docker cp keeps the mode, so the driver's
+      // unprivileged user couldn't read them (found by the determinism experiment). Open them up
+      // for reading: they hold only this run's screenshots, removed with it.
+      for (const dir of [baseShots, headShots]) await openForReading(dir)
       const plan = { mode: 'compare', baseDir: '/tmp/base', headDir: '/tmp/head', threshold: 0.2, entries }
       const stdout = await runDriver(null, plan, [[`${baseShots}/.`, '/tmp/base'], [`${headShots}/.`, '/tmp/head']], null)
       const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
