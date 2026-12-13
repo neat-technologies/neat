@@ -60,6 +60,8 @@ export const FlowProposalSchema = z
       })
       .strict(),
     listed: z.array(FlowRefSchema),
+    // Flows left out so qa.json stays within STEPS_LIMIT, filled in rank order, never split.
+    deferred: z.array(z.object({ ref: FlowRefSchema, reason: z.literal('qa-steps-cap') }).strict()),
     cut: z.array(z.object({ ref: FlowRefSchema, at: z.number().int().nonnegative(), reason: FlowCutReasonSchema, kept: z.boolean() }).strict()),
     cutCounts: z.object({ method: z.number().int().nonnegative(), 'destructive-get': z.number().int().nonnegative() }).strict(),
     refusedSessions: z.object({ rate: z.number().int().nonnegative(), cap: z.number().int().nonnegative() }).strict(),

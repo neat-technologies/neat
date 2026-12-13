@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { parseRouteId, type FlowProposal, type MinedFlow, type ResolvedReconSuite, type SessionStep } from '@neat.is/types'
+import { STEPS_LIMIT, parseRouteId, type FlowProposal, type MinedFlow, type ResolvedReconSuite, type SessionStep } from '@neat.is/types'
 import type { RefusedSessions } from './ingest/session-sequence.js'
 import { flowToSteps } from './sandbox/flow-steps.js'
 import { boundSessionRows, readSessionLedger } from './ingest/session-sequence.js'
@@ -119,6 +119,8 @@ export interface ProposeFlowsInput {
   // The resolved suite: flows already added or skipped, deny words, and testData.database.
   suite: ResolvedReconSuite
   refused: RefusedSessions
+  // How many steps `.neat/qa.json` already holds; the proposal fits in what's left of STEPS_LIMIT.
+  qaStepCount: number
 }
 
 /**
@@ -128,8 +130,12 @@ export interface ProposeFlowsInput {
  * `flows.deny`). A safe prefix of two or more steps is proposed under the id of those steps.
  * A flow the suite already adds or skips is listed, not proposed, so a declined flow never
  * comes back. Two mined flows whose safe prefixes are the same flow are proposed once.
+ * The flows fill what's left of qa.json's STEPS_LIMIT in rank order, never split: one that
+ * doesn't fit is deferred (`qa-steps-cap`), and a later, shorter one that fits still goes in.
  */
-export function proposeFlows({ env, flows, suite, refused }: ProposeFlowsInput): FlowProposal {
+export function proposeFlows({ env, flows, suite, refused, qaStepCount }: ProposeFlowsInput): FlowProposal {
+  let room = Math.max(0, STEPS_LIMIT - qaStepCount)
+  const deferred: FlowProposal['deferred'] = []
   const listedAlready = new Set([...suite.flows.add, ...suite.flows.skip])
   const seeded = suite.testData.database === 'seeded'
   const add: FlowProposal['add'] = []
@@ -156,6 +162,11 @@ export function proposeFlows({ env, flows, suite, refused }: ProposeFlowsInput):
     }
     if (seen.has(ref)) continue
     seen.add(ref)
+    if (r.steps.length > room) {
+      deferred.push({ ref, reason: 'qa-steps-cap' })
+      continue
+    }
+    room -= r.steps.length
     add.push({
       ref,
       steps: kept.map((s, i) => ({ method: s.method.toUpperCase(), template: input[i]!.pathTemplate, statusClass: s.statusClass })),
@@ -168,6 +179,7 @@ export function proposeFlows({ env, flows, suite, refused }: ProposeFlowsInput):
     add,
     patch: { qa: { steps: add.flatMap((a) => a.qaSteps) }, recon: { flows: { add: add.map((a) => a.ref) } } },
     listed,
+    deferred,
     cut,
     cutCounts,
     refusedSessions: { rate: refused.rate, cap: refused.cap },
