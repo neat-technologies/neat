@@ -84,6 +84,16 @@ const union = (a: readonly string[], b: readonly string[] = []): string[] => [..
  * ruling 3, "head adds, can't loosen"). A malformed base adds none. The one owner of the rule:
  * the resolver and the gate's routes check both read it.
  */
+/**
+ * The accepted flow refs (recon-suite.md section 5, `flows.add`): base's and head's together,
+ * since a change can add a flow, which only adds steps to walk, and can't drop one until it
+ * merges. A malformed side adds none. The one owner of the rule: the resolver and the gate's
+ * steps check both read it.
+ */
+export function suiteFlowRefs(base: ReconSuiteRead, head: ReconSuiteRead): string[] {
+  return union(base.ok ? (base.suite.flows?.add ?? []) : [], head.ok ? head.suite.flows?.add : [])
+}
+
 export function suiteDenyWords(base: ReconSuiteRead): string[] {
   return base.ok ? [...(base.suite.flows?.deny ?? [])] : []
 }
@@ -118,7 +128,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
     personas: union(b.personas ?? preset.personas, h.personas),
     platforms: union(b.platforms ?? preset.platforms, h.platforms),
     flows: {
-      add: union(b.flows?.add ?? [], h.flows?.add),
+      add: suiteFlowRefs(base, head),
       skip: [...(b.flows?.skip ?? [])],
       deny: suiteDenyWords(base),
     },

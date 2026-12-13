@@ -9,7 +9,7 @@ import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
-import { readReconSuite, suiteDenyWords } from './sandbox/recon-suite.js'
+import { readReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
@@ -137,12 +137,17 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes check. Base's only:
   // a change can't skip routes for itself (recon-suite.md section 5).
-  const denyWords = suiteDenyWords(await readReconSuite(baseDir))
+  const baseSuite = await readReconSuite(baseDir)
+  const headSuite = await readReconSuite(headDir)
+  const denyWords = suiteDenyWords(baseSuite)
   providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
+  // selection, so every accepted flow runs (recon-flows.md section 5).
+  const flows = { accepted: suiteFlowRefs(baseSuite, headSuite) }
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {
-    providers.push(sandboxStepsProvider(callerSteps !== undefined ? { steps: callerSteps } : {}))
+    providers.push(sandboxStepsProvider({ flows, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
   }
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())

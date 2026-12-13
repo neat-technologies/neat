@@ -10,6 +10,7 @@ import {
   readReconSuite,
   resolveReconSuite,
   suiteDenyWords,
+  suiteFlowRefs,
   RECON_SUITE_PATH,
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
@@ -284,5 +285,24 @@ describe('suiteDenyWords', () => {
     // Once merged, base carries the word and the route is skipped, counted, and reported.
     const merged = routePlan(graph, undefined, suiteDenyWords(head))
     expect(merged.skipped).toEqual([{ method: 'GET', pathTemplate: '/reports/archive', reason: 'destructive-get' }])
+  })
+})
+
+describe('suiteFlowRefs', () => {
+  const read = (text: string): ReconSuiteRead => parseReconSuite(text)
+  const A = '"flow:aaaaaaaaaaaa"'
+  const B = '"flow:bbbbbbbbbbbb"'
+
+  it('is base\'s and head\'s accepted flows together, and a malformed side adds none', () => {
+    expect(suiteFlowRefs(read(`flows:\n  add: [${A}]`), read(`flows:\n  add: [${B}]`))).toEqual(['flow:aaaaaaaaaaaa', 'flow:bbbbbbbbbbbb'])
+    expect(suiteFlowRefs(read(`flows:\n  add: [${A}]`), read('flows:\n  add: []'))).toEqual(['flow:aaaaaaaaaaaa'])
+    expect(suiteFlowRefs(read('flows: [nope'), read(`flows:\n  add: [${B}]`))).toEqual(['flow:bbbbbbbbbbbb'])
+  })
+
+  it('is what the resolver puts in flows.add', () => {
+    const preset: ReconSuitePreset = { budgets: { minutes: 30, fixAttempts: 3 }, personas: [], platforms: [] }
+    const base = read(`flows:\n  add: [${A}]`)
+    const head = read(`flows:\n  add: [${B}, ${A}]`)
+    expect(resolveReconSuite({ preset, base, head }).suite.flows.add).toEqual(suiteFlowRefs(base, head))
   })
 })
