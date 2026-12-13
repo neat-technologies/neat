@@ -45,15 +45,17 @@ Recon reuses all of it; none of it is rebuilt.
 
 - **One per side.** Base and head each get their own: a `copy()` of that side's extracted graph (the `baseGraph` and `headGraph` the gate already extracts) with the side's run spans ingested into it through `parseOtlpRequest` and `handleSpan`. Each side has a scratch `IngestContext`: a temporary errors file, and `scanPath` set to that side's checkout.
 - **The run environment.** Every booted service is given `deployment.environment.name=recon` (§2), so ingest keys the run's runtime edges apart from production's ([`env-dimension.md`](./env-dimension.md)).
-- **What D2 gets.** The run set [`recon-coverage.md`](./recon-coverage.md) §1 reads is the head scratch graph's runtime edges (OBSERVED and INFERRED), each given as its `(type, source, target)` key from `parseEdgeId`, with the environment segment dropped. Its node ids are production's: services are fused by name as ingest always does (`resolveFusedServiceId`), and files are keyed by repo-relative path, so a run edge and its production twin share a key.
+- **What D2 gets.** The run set [`recon-coverage.md`](./recon-coverage.md) §1 reads is the head scratch graph's runtime edge **ids**, OBSERVED and INFERRED. D2 keys them with `parseEdgeId`, environment dropped, and **only OBSERVED ones cover**. An INFERRED edge is the stitcher bridging a hop, not something the run exercised. Any OBSERVED or INFERRED id still shows the run produced spans. The oracles below may use INFERRED edges.
+- **Shared node ids.** The run's node ids are production's: services are fused by name as ingest always does (`resolveFusedServiceId`), and files are keyed by repo-relative path, so a run edge and its production twin share a key.
+- **Calls show only from attached services.** A call reaches the run graph only when the services on both ends are attached. A loopback call to an unattached service resolves no peer and produces no edge, so it reads as uncovered.
 - **In memory only.** A scratch graph and its errors file are dropped when the run ends. Nothing in them is written to the project graph or a ledger. What a run may stage as FRONTIER is [`provenance.md`](./provenance.md)'s and ADR-309's (neat#1988), and it goes through the proposal path, never from here.
 
 ## 2. Telemetry: attach and sink
 
-**Attach.** Each booted service of a planned runtime gets NEAT's instrumentation:
+**Attach, only in images NEAT plans.** A booted service whose image NEAT plans ([`sandbox-qa.md`](./sandbox-qa.md) §3, Node and Python) gets NEAT's instrumentation:
 - **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232).
 - **Python.** `neat-otel`.
-- **Other runtimes.** A service of any other runtime runs unattached and is named in the verdict's coverage notes.
+- **Not attached.** A service booted from the repo's own Dockerfile or a compose `image` runs unattached: NEAT never edits a Dockerfile it didn't write ([`sandbox-qa.md`](./sandbox-qa.md) §1). A service of any other runtime runs unattached too. Each unattached service is named in the verdict's `coverage.note`, and its calls are missing from the run graph rather than counted as broken.
 
 **Variables.** NEAT sets only these on a booted service, in addition to [`sandbox-qa.md`](./sandbox-qa.md) §1's list:
 
@@ -83,35 +85,39 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | Cause | Reason |
 |---|---|
 | a booted service has no planned runtime, so it can't be attached | `no-runtime-plan` (repo) |
-| an image didn't build, or a service didn't come up | `build-failed` (repo) |
+| an image didn't build | `build-failed` (repo) |
+| a service built but exited before it was ready | `service-exited` (repo) |
+| the booted services don't fit the run's 8 GB | `capacity` (repo) |
 | the app's own steps ran past their time | `repo-timeout` (repo) |
 | the run's 30 minutes ran out | `budget` (NEAT) |
 | the sandbox or the sink container couldn't start | `sandbox-unavailable` (NEAT) |
 | a newer push replaced the run | `superseded` (NEAT) |
 | the runner was lost mid-run | `worker-lost` (NEAT) |
 | the condition is quarantined as flaky (D5) | `quarantined` (repo) |
-
 | a side's sink received no spans although its services were attached | `no-run-spans` (NEAT) |
 | the sink hit its 64 MB cap | `sink-truncated` (NEAT) |
 
-  `no-run-spans` and `sink-truncated` join the set in neat#2028 (decided by the orchestrator, 2026-12-13).
+  `capacity`, `service-exited`, `no-run-spans` and `sink-truncated` join the set in neat#2028 (decided by the orchestrator, 2026-12-13).
 - **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
 
 | Condition | Passes | Fails | Unknown |
 |---|---|---|---|
 | `recon-errors` | the head run raised no error that the base run didn't | the head run raised an error the base run didn't | either side failed to boot; the run timed out; either side's sink received no spans; the sink truncated |
 | `recon-divergences` | the head scratch graph introduces no divergence over the base scratch graph | it introduces one of the types the built-in divergence condition counts (ADR-277, G3) | as `recon-errors` |
-| `recon-observed-breaks` | no production edge the run exercised broke on head | a production edge whose base twin had no errors has a head twin with errors, or the base run exercised it and the head run didn't | as `recon-errors`. With no production graph it passes, with `coverage.note` "no production graph: production edges not checked" |
-| `recon-connectors` | the head run's stub log shows no answer to a host, method and path template the base run's didn't, and no extra write | the head run made a call to a stubbed host the base run never made, or more writes than base | the stub log could not be read, or the stub didn't start |
+| `recon-observed-breaks` | no production edge the run exercised broke on head, other than one the change removed on purpose | a production edge whose base twin had no errors has a head twin with errors, or the base run exercised it and the head run didn't, and the change didn't remove it on purpose (below) | as `recon-errors`. With no production graph it passes, with `coverage.note` "no production graph: production edges not checked" |
+| `recon-connectors` | the head run's stub log shows no call or write the base run's didn't, other than ones the head's code declares | the head run made a call to a stubbed host the base run never made, or more writes than base, and head's extracted graph declares no call from that service to that host | the stub log could not be read, or the stub didn't start |
 
-- **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, errorMessage)`, with no matching key in the base scratch errors file. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
+- **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, incident kind, dependencyNode)` (`incidentKindOf`, ADR-306), with no matching key in the base scratch errors file. The message is never part of the key: a message carrying a changing value (an id, a time) would make every head error new, and it never appears in a verdict anyway. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
 - **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
 - **The production set** (`recon-observed-breaks`). The production set of [`recon-coverage.md`](./recon-coverage.md) §1, read once when the run starts:
   - OBSERVED edges in the production environment that are traffic edges or served operations;
   - matched to the scratch graphs by `(type, source, target)`, with the environment segment dropped;
   - each break listed by edge key.
+  - **Removed on purpose, so not a break.** Base's extracted graph declared one of the edge's endpoints, or the edge itself as an EXTRACTED twin, and head's extracted graph no longer does: a deleted route, a deleted caller, a call the code stopped making. It's a lookup into the `baseGraph` and `headGraph` the gate already extracts, with no new mechanism. A node neither extracted graph holds (a database known only from spans) never excuses a break. Whether the code agrees with production is the built-in divergence condition's question, not this one's.
   - The production graph is the project's live graph. The hosted `POST /pr-verdict` holds it (`ctx.liveGraph`). It reaches providers through an optional `liveGraph` field on `GateContext` ([`no-regression-gate.md`](./no-regression-gate.md) §5). A local run has none.
-- **Stub state** (`recon-connectors`). The base and head stub logs ([`sandbox-qa.md`](./sandbox-qa.md) §8). This condition doesn't repeat a case's own side-effect checks ([`sandbox-qa.md`](./sandbox-qa.md) §9): it catches what no case declared. It waits for neat#1987's stub; until the stub exists the condition is not added to a run.
+- **Stub state** (`recon-connectors`). The base and head stub logs ([`sandbox-qa.md`](./sandbox-qa.md) §8). This condition doesn't repeat a case's own side-effect checks ([`sandbox-qa.md`](./sandbox-qa.md) §9): it catches what no case declared.
+  - **Added on purpose, so not new.** A call head's code declares, an EXTRACTED call from that booted service to the stubbed host's node in head's extracted graph, is an intended addition and doesn't fail the condition.
+  - It waits for neat#1987's stub; until the stub exists the condition is not added to a run.
 
 ## 4. What may appear in a verdict
 
@@ -138,11 +144,11 @@ The oracle logic was prototyped against scratch graphs built exactly as §1 says
 
 | Run | `recon-errors` | `recon-divergences` | `recon-observed-breaks` |
 |---|---|---|---|
-| base healthy, head with Postgres stopped | 4 new keys (service-b's database call and raw connect, service-a's call and its 5xx) | none: an outage is not a code-versus-production disagreement | 4 production edges, the two calls and the two served routes |
+| base healthy, head with Postgres stopped | 4 new keys by `(affectedNode, kind, dependencyNode)`: service-b's database call (`exception`, the database) and raw connect, service-a's call (`5xx`, service-b) and its own 5xx | none: an outage is not a code-versus-production disagreement | 4 production edges, the two calls and the two served routes, none excused because base and head declare the same nodes |
 | base healthy, head healthy | none | none | none |
 | base Postgres stopped, head adds a runtime-built call to `payments.internal` | (not measured) | exactly 1: `missing-extracted file:service-b:index.js -> frontier:payments.internal` | (not measured) |
 
-Running the stopped-Postgres case twice gave byte-identical outcomes.
+Running the stopped-Postgres case twice gave byte-identical outcomes. The first column and the last were re-run under the key and the removed-on-purpose rule above. The rule was first tried as "both endpoints declared in head", which wrongly excused the database break, because the database exists only in spans; the rule now compares base's extracted graph with head's. Removed-on-purpose and added-on-purpose on a real change aren't measured yet, and the code PR's tests cover them.
 
 **Pending (needs the hosted runner, K3 / neat-infra#499, or Docker; asked for before it runs):**
 1. Attach and sink inside the real sandbox. otel-node in a planned image on the `--internal` network, spans reaching `neat-sink`, and a scratch graph matching the replayed one.
