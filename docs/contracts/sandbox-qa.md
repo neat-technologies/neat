@@ -120,7 +120,7 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
 - **What it answers.**
   - A request matching a fixture gets the fixture's status and body.
   - Any other request gets status 200 and the empty JSON object `{}` (ADR-294 decision 3).
-  - The graph's observed status mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
+  - The graph keeps, per external host, only span and error counts and the last error's status (`ingest/edges.ts`), not a distribution. That mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
 - **Fixtures.** A repo may commit stub fixtures under `.neat/`. The working name `.neat/stubs.json` is a placeholder until D8 (neat#1989) names the file. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
 - **The stub log.** The stub appends one row per answer: host, method, the path template of the fixture or case that matched (otherwise none), status, the fault served if any, timing, and for side-effect matches the recipient hashes. The log stays inside the stub container and is read back before the container is removed. It is the only evidence for sections 9 and 2.
 - **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
@@ -156,7 +156,7 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
 - The sample's Redis and Postgres healthchecks run scripts from a bind mount, which is why section 7 drops `healthcheck`.
 - Its profiled `seed` service was extracted as a plain container InfraNode, which is why section 7 reads `profiles` from the file.
 - Postgres is in the graph twice, as `database:postgresql:db` and `infra:postgres:db`. The boot keys services by compose name, not by node id.
-- The extractors read only `docker-compose.yml` and `docker-compose.yaml` (`extract/infra/docker-compose.ts:51`, `extract/aliases.ts:91`), so a repo with `compose.yaml` gets no compose topology. That's a separate extraction fix.
+- The extractors read only `docker-compose.yml` and `docker-compose.yaml`, so a repo with `compose.yaml` gets no compose topology (neat#2016). The Postgres duplication is neat#2017. Both are extraction fixes outside this contract.
 
 **Pending before the code PRs:**
 1. **Boot on the Recon runner.** The voting sample booted under section 7 on the hosted runner, with boot time and memory per service measured against section 7's budget. It waits on neat-infra#499 (K3) and runs on neat-is-stg.
