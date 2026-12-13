@@ -214,7 +214,7 @@ function splicedContent(fileContent: string, snippet: string): string | null {
 
   let lastPushIdx = -1
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].includes('instrumentations.push(')) lastPushIdx = i
+    if (lines[i]!.includes('instrumentations.push(')) lastPushIdx = i
   }
   if (lastPushIdx >= 0) {
     lines.splice(lastPushIdx + 1, 0, snippet)
@@ -222,7 +222,7 @@ function splicedContent(fileContent: string, snippet: string): string | null {
   }
 
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].includes('new NodeSDK(')) {
+    if (lines[i]!.includes('new NodeSDK(')) {
       lines.splice(i, 0, snippet)
       return lines.join('\n')
     }

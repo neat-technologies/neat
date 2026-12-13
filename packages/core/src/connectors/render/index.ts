@@ -70,7 +70,8 @@ export function buildRenderRouteIndex(graph: NeatGraph, serviceName: string): Re
       method: route.method.toUpperCase(),
       normalizedPath: normalizePathTemplate(route.pathTemplate),
       routeNodeId: route.id,
-      path: route.path,
+      // Typed optional on RouteNode; passed on as it was (no runtime change).
+      path: route.path!,
       line: route.line,
     })
   })
@@ -155,7 +156,7 @@ export function mapRenderRequestLogsToSignals(
 
     const methodUpper = method.toUpperCase()
     // Strip any query string — the route template is a path, never `?...`.
-    const pathOnly = rawPath.split('?')[0]
+    const pathOnly = rawPath.split('?')[0]!
     const normalizedPath = normalizePathTemplate(pathOnly)
     const statusCode = Number.parseInt(renderLabelValue(entry, 'statusCode') ?? '', 10)
     // A missing/garbage statusCode is not an error signal — treat it as a
