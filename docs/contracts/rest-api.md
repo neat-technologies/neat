@@ -3,7 +3,7 @@ name: rest-api
 description: Routes serve at /X, the daemon's own project (ADR-096); the /projects/:project/X mount still ships but is legacy per ADR-229. JSON errors. Live graphology only — no graph.json reads at request time. Inbound bodies are Zod-validated. Outbound responses are always JSON objects (never bare arrays) per ADR-061's envelope rule.
 governs:
   - "packages/core/src/api.ts"
-adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297]
+adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297, ADR-309]
 enforcement: [lint, review]
 ---
 
@@ -115,6 +115,9 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 |------|--------|----------------|
 | `POST /graph/scan` | re-runs static-extraction pass | `{ nodesAdded, edgesAdded, durationMs }` |
 | `POST /graph/sessions` | an agent submits its own session ([`agent-sessions.md`](./agent-sessions.md) §8): the body is a `SubmittedSession`, validated against `SubmittedSessionSchema` (`@neat.is/types`; ISO 8601 timestamps with a zone, bounded strings and touch list), scrubbed, and ingested into the local agent-session layer as the `mcp` agent. Touches to files not in the graph are counted, never minted. 403 with recording off or on a public-read daemon, 400 on a body the schema rejects, 413 past 8 MiB. Backs `submit_session` | `201 { project, sessionNodeId, agent, sessionId, filesLinked, touchesOutsideGraph }` (SubmitSessionResult) |
+| `POST /graph/proposals` | stages a Sniper or Recon proposal as FRONTIER ([`provenance.md`](./provenance.md), ADR-309) through `stageProposal`: body `{ proposer, runId, candidateId, commit, pr?, edges: [{ source, target, type }] }`, at most 500 edges, validated against `FrontierProposalSchema`'s fields. An edge to a node the graph doesn't hold isn't staged and comes back in `notStaged`. 400 on a body the schema rejects, 403 on a public-read daemon | `201 { staged: string[], notStaged: [{ source, target, type }] }` |
+| `POST /graph/proposals/refuse` | refuses a candidate (`refuseCandidate`): body `{ candidateId }`. Drops every proposal staged under it | `200 { dropped: number }` |
+| `POST /graph/proposals/cull` | culls a closed PR's proposals (`cullProposals`): body `{ pr: { repo, number } }`. Expiry is culled by the reconcile sweep, not here | `200 { dropped: number }` |
 | `POST /gate/conditions/check` | the daemon half of `check_conditions` (ADR-281 target 4, [`mcp-tools.md`](./mcp-tools.md)): body `{ conditions, dir? }`, 1 to 50 conditions in the `--conditions` shape, each validated against `StatedConditionSchema` (`@neat.is/types`; node and edge types must be schema types). Node references resolve to ids (an id to itself, a name only when exactly one node has it), and each condition is previewed over the live graph without Lean: `no-path` and `keeps-edge` hold or fail with a witness (the shortest path, or the missing edge), the base-relative kinds say `gate` with how many matching edges or nodes the graph has now. With `dir`, `dirInProject` says whether it lies inside this project. Writes nothing. 400 on a body that isn't 1 to 50 entries | `{ project, resolved?, previews, problems, dirInProject? }` (ConditionsCheckResponse); `resolved` only when `problems` is empty |
 | `POST /gate/runs` | stores one `neat gate` run (ADR-282 decision 8): the body is a `GateRunRecord`, validated, appended to the project's `gate-runs.ndjson`. Writes the ledger only, never the graph. 400 on a body the schema rejects, 413 past 256 KiB | `201 { stored: true, project }` |
 | `POST /policies/check` | dry-run policy evaluation; body `{ hypotheticalAction? }`. With `?ref=<key>` it evaluates on that ref's view ([`ref-views.md`](./ref-views.md) §6) and the answer carries the `ref` block | `{ allowed, violations: PolicyViolation[], env? }`. Evaluated for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7) and `env` says which (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` |
@@ -126,7 +129,7 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
 
-On a durable hosted tenant, `POST /snapshot` and `POST /graph/scan` answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
+On a durable hosted tenant, `POST /snapshot`, `POST /graph/scan` and the three `/graph/proposals` routes answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
 On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
@@ -207,5 +210,10 @@ While debug mode is on (`neat debug on`, [`cli-surface.md`](./cli-surface.md) §
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
 
 On main, `/snapshot` replaces the project's static layer with the incoming snapshot through `replaceStaticLayer` (ADR-300, [`sync.md`](./sync.md) §1), and the other write routes write ledgers, files or scratch graphs.
+
+**The proposal routes (ADR-309, neat#1988)** change the graph only through `ingest/frontier.ts`, the FRONTIER writer, and only proposal-bearing FRONTIER edges: a settled edge, a node, or a hang-sensor FRONTIER edge is never written or dropped through them.
+- **The caller** is the hosted control plane (neat-infra K1, #497), on a Sniper or Recon run's staging, refusal and PR-closed events.
+- **Mounting and auth.** They are registered through `registerRoutes` like every route, so they answer at the root and on the legacy `/projects/:project` mount (ADR-229). They sit behind the daemon's REST bearer like every write route.
+- **Bodies** carry ids and the proposal context only: never source, a diff, a body, or anything from the change beyond node ids.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).
