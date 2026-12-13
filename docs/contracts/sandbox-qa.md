@@ -49,9 +49,22 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
   "routes": { "methods": ["GET", "HEAD", "POST"] },
   "steps":  [ { "name": "…",
                 "request": { "method": "POST", "path": "/users", "headers": { … }, "body": … },
-                "expect":  { "status": 201, "bodyContains": "…" } } ]
+                "expect":  { "status": 201, "bodyContains": "…" } } ],
+  "cases":  [ { "name": "…", "service": "web", "profiles": ["seed"],
+                "request": { … as a step … }, "expect": { … as a step … },
+                "faults": [ { "host": "api.vendor.test", "method": "POST", "path": "/v1/send", "fault": "429" } ],
+                "effects": [ { "host": "api.vendor.test", "method": "POST", "path": "/v1/send",
+                               "exactly": 1, "recipients": { "fields": ["to"], "distinct": 1, "values": ["…"] } } ] } ]
 }
 ```
+
+`.neat/stubs.json`:
+
+```
+{ "fixtures": [ { "host": "api.vendor.test", "method": "GET", "path": "/v1/items/{id}", "status": 200, "body": … } ] }
+```
+
+A case's `service` is a compose service name, and without it the case goes to the root app. `profiles` boots profiled services for that case (section 7). An effect has `exactly` or `atMost`, not both. Sections 8 and 9 give the rules.
 
 `.neat/traffic.json`:
 
@@ -59,7 +72,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 { "requests": [ { "method": "GET", "path": "/users/1", "headers": { … }, "body": "…", "status": 200 } ] }
 ```
 
-- A missing file is an empty one. A file that is not valid JSON or does not match the shape makes the check that reads it `unknown`. Unknown fields inside `app`, `routes`, a step or a recorded request are rejected.
+- A missing file is an empty one. A file that is not valid JSON or does not match the shape makes the check that reads it `unknown`. Unknown fields inside `app`, `routes`, a step, a case, a fixture or a recorded request are rejected.
 - A step's `expect.status` is one status or a list. Without it, any status below 400 passes. A step body that is not a string is sent as JSON. A step body is limited to 8000 characters, and a GET or HEAD step carries none. At most 100 steps and 500 recorded requests.
 - A recorded request's `status` is for the reader. The replay never compares against it.
 - **A change cannot weaken its own QA.** Steps and recorded requests are read from the base checkout and the head checkout, base's first, and an entry head kept unchanged runs once. A base entry that head removed or loosened still runs. `routes.methods` is read from the base checkout only. On the change that first adds a file, base has none and head's entries are what run.
@@ -81,7 +94,7 @@ A verdict is posted on public pull requests. A check's detail and evidence carry
 - **`routes` with no route to call** passes with the detail `none extracted, not applicable` and boots nothing. This is the coverage-note case of [`no-regression-gate.md`](./no-regression-gate.md) section 5, and becomes a note when that field exists.
 - **`steps`** runs against one booted head app, in order, so a later step can read what an earlier one wrote. It is added to a run only when a checkout's QA file declares steps or is malformed, or the caller hands some in.
 - **`n8n-workflows`** (ADR-294) imports the checkout's workflows with `n8n import:workflow --separate` into an image planned from `n8nio/n8n` (the repo's exact version when it pins one, else NEAT's default pinned by digest), and runs each with `n8n execute --id` from base and from head, each side from an empty instance. It reads each workflow's completed or errored status and each node's ran-or-not and output item count, and never compares output bodies. It fails when a workflow that completed on base errors on head, or a covered node ran on base and doesn't on head or changes its item count. A node the index says the stub can't serve (no alias for its host, a non-HTTP protocol, a Python Code node) and a workflow `n8n execute` can't start are unknown, counted in the detail, and never a fail; the check passes when nothing covered regressed. It is unknown as a whole when it couldn't run (no Docker, no image, no instance, a timeout). Pinned data plays no part: `n8n execute` ignores it. It is added to a run only when the base or head graph holds an n8n `WorkflowNode`.
-- **`cases`** (section 9) is added to a run only when a checkout declares cases or a malformed case file. Cases are read from base and head the way steps are, so a change cannot drop or loosen a base case.
+- **`cases`** (section 9) is added to a run only when a checkout's `.neat/qa.json` declares cases or is malformed. Cases are read from base and head the way steps are, so a change cannot drop or loosen a base case. Its `coverage.note` (neat#2018) says how many hosts were stubbed and how many were unknown. A fault the stub log doesn't show as served is `unknown` with the matching `reason` from neat#2018's closed set when one fits, and otherwise `unknown` with the fault named in the detail.
 - **`replay`** boots base and head, sends both the same requests in the same order from the same empty state, and compares status only. It is added to a run only when a checkout has recorded traffic or a malformed traffic file. NEAT has no recorder: the file is one the repo's owners commit.
 - **`openapi`** (ADR-297, lands with the #1920 code PRs) is added to a run when the head's `policy.json` has an `openapi` rule whose checks include `violated`. For each operation of a spec the rule names it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does, for GET and HEAD unless `routes.methods` in the base checkout names more, and validates the response's status and body against the operation's declared response. It passes when no operation violates its spec on head that didn't on base, fails when one does, and is `unknown` under the same conditions as `routes`. Its evidence names the operation, the status and the schema path that failed, never body content (section 2). It is the only place body shapes are checked: runtime judges method, path and status code only ([`divergence-query.md`](./divergence-query.md) §5k). Bodies are validated with a proven JSON Schema dependency that reads OpenAPI 3.0 and 3.1 (Ajv or equivalent), named with its reason in the code PR (Deniz, ADR-297, 2026-12-07). The sandbox that runs it is Recon (neat#1932), and a hosted pull request gets a Recon run.
 
@@ -121,13 +134,13 @@ One NEAT-built image serves every external host of a run, for apps and for n8n (
   - A request matching a fixture gets the fixture's status and body.
   - Any other request gets status 200 and the empty JSON object `{}` (ADR-294 decision 3).
   - The graph keeps, per external host, only span and error counts and the last error's status (`ingest/edges.ts`), not a distribution. That mix is not replayed at random, because a run must answer the same way on base and head. The last error status OBSERVED for a host is offered to cases as the fault `observed` (section 9).
-- **Fixtures.** A repo may commit stub fixtures under `.neat/`. The working name `.neat/stubs.json` is a placeholder until D8 (neat#1989) names the file. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
+- **Fixtures.** A repo may commit stub fixtures in `.neat/stubs.json`, the sandbox's own file beside `qa.json` and `traffic.json` (`.neat/recon.yml` has no stub key, neat#1989). Its schema is in `@neat.is/types` (`sandbox.ts`), strict like the other two. Each fixture gives a host, a method, a path template, a status and an optional body. Fixtures are read from the base checkout only, so a change cannot make its own cases pass by editing them; on the change that first adds the file, head's are read. A malformed file makes `cases` `unknown`. At most 200 fixtures, each body at most 8000 characters.
 - **The stub log.** The stub appends one row per answer: host, method, the path template of the fixture or case that matched (otherwise none), status, the fault served if any, timing, and for side-effect matches the recipient hashes. The log stays inside the stub container and is read back before the container is removed. It is the only evidence for sections 9 and 2.
 - **Bodies and recipients stay in the run.** The stub never stores a request body. It reads only the recipient fields a case names (section 9), hashes them with a salt made for the run and held in memory, and drops the values.
 
 ## 9. Cases
 
-A case is one unit: what is sent, which faults the stub injects, and what must hold afterwards (neat-infra#485's case register). Cases are declared in the suite file D8 (neat#1989) defines. The field names below are placeholders until D8's names land.
+A case is one unit: what is sent, which faults the stub injects, and what must hold afterwards (neat-infra#485's case register). Cases are declared under `cases` in `.neat/qa.json` (section 4), beside `steps`: a case's request is a step's request, and the case adds faults and side effects. `.neat/recon.yml` has no case key. It sets whether `cases` blocks or warns through `checks.cases`, and a case's accounts and seeds come from its `testData` (neat#1989, neat-infra#517). At most 100 cases.
 
 - **Faults.** A case may give a host, optionally narrowed to a method and path template, one of these:
   - `429`, with `Retry-After: 1`;
@@ -138,7 +151,7 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
   - `observed`, the host's last OBSERVED error status (section 8).
 - **A fault must be proven served.** It counts as served only when the stub log shows it answered with that fault. A case whose fault was never served is `unknown`, never a pass.
 - **Side effects.** A case may expect, per host, method and path template:
-  - a call count: `exactly` N or `at-most` N;
+  - a call count: `exactly` N or `atMost` N;
   - a number of distinct recipients, read from named request-body fields (for example `to`).
 
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
