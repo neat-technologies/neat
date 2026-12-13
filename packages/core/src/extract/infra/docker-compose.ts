@@ -8,6 +8,8 @@ import { classifyImage, makeInfraNode } from './shared.js'
 import { declared } from '../declare.js'
 import { composeServiceDbConfig, type ComposeService as DbComposeService } from '../databases/docker-compose.js'
 import { toDatabaseNode } from '../databases/index.js'
+import { retireSupersededNode } from '../retire.js'
+import { extractionSource } from '../calls/shared.js'
 
 interface ComposeService {
   image?: string
@@ -78,6 +80,9 @@ export async function addComposeInfra(
     // ingest key on, never a second InfraNode for the same store (#2017).
     const db = composeServiceDbConfig(composeName, svc as DbComposeService, composePath)
     if (db) {
+      // A graph saved before #2017 holds this store as `infra:<kind>:<name>`.
+      // Retire that id for this pass's source, so an upgraded install keeps one node.
+      retireSupersededNode(graph, makeInfraNode(classifyImage(svc.image!), composeName).id, extractionSource())
       const dbNode = toDatabaseNode(db)
       declared(graph, 'node', dbNode.id)
       if (!graph.hasNode(dbNode.id)) {
