@@ -34,13 +34,21 @@ Reused, with no new traversal:
 
 ## 1. The radius
 
-The **radius** of a PR is the changed nodes plus every node `getBlastRadius` reaches from any of them over the project graph: the head's extracted graph merged with the live graph's OBSERVED edges.
+The **radius** of a PR is the changed nodes plus every node `getBlastRadius` reaches from any of them over the project graph:
+- the head's extracted graph;
+- merged with the live graph's OBSERVED edges in the **production environment** only, `environmentFor(graph)` (`runtime-env.ts`): `productionEnv` from `.neat/environments.json`, else `production`, else the only environment present. This is the same environment [`recon-flows.md`](./recon-flows.md) mines and [`recon-coverage.md`](./recon-coverage.md) measures.
+  - A staging-only edge never widens or narrows a selection.
+  - With runtime evidence in several environments and none of them production, the radius uses the extracted graph alone, and the selection says so.
+
+**To a fixed point, not to depth 10.** `getBlastRadius` stops at `maxDepth` (default 10), and its result doesn't say it stopped. A dependent past the cap would drop out of the radius silently, and its flow would be skipped. Selection therefore passes an unbounded depth (`Number.POSITIVE_INFINITY`). The walk's own `enqueued` set already stops cycles, so it ends once every reachable dependent is in. This is the existing traversal with a different argument, not a second walker, and needs no truncation flag.
 
 **Why inbound, not forward.** It is walked inbound from the changed nodes, never forward from a flow. The forward walk (`getTransitiveDependencies`) deliberately never reports a service's own files (ADR-140), so a flow's forward footprint can't contain the file the PR changed. Measured on the #1961 shop (§6).
 
 ## 2. Selecting a flow
 
 **When a flow is selected.** On a PR, a flow is selected when any of its steps hits a route whose handler file is in the radius. A route with no handler `path` counts through its service: the route is in the radius when its owning service is.
+
+**A changed file nothing points at selects its whole service.** Some changed files have no inbound edge other than their service's `CONTAINS`. That's the code NEAT doesn't link: modules loaded by convention or by config, such as framework file routing, DI registration, plugins named in config, or Django `INSTALLED_APPS`. Such code can run on every request, yet no handler file reaches it, so the rule above would select nothing for it. So for each such file, every flow with a step on a route of that service is selected, with the reason "changed file has no inbound edge in the graph". It is the same over-approximation a route with no handler gets. `uncoveredSourcePaths` doesn't catch these files, because they are mapped, just not linked.
 
 **When the run falls back to the full suite**, with the reason recorded, on any of these:
 - **an uncovered path:** any `uncoveredSourcePaths` entry;
