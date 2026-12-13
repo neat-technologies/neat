@@ -37,6 +37,8 @@ export interface RenderedComment {
 /** The fields of an evidence line (evidence-line.md) the verdict comment prints. */
 export interface VerdictEvidence {
   env?: string
+  /** The host's word that `env` is the project's production environment. Absent is not production. */
+  production?: boolean
   productionEdges: number
   staticOnly: boolean
 }
@@ -81,6 +83,4 @@ export function renderVerdict(input: {
   evidenceAbsent?: string
   /** What `evidence` counts: the PR's touched set (default) or the whole project. */
   evidenceScope?: 'pr' | 'project'
-  /** The project's production environment; `production` when unset. */
-  productionEnv?: string
 }): RenderedComment & { tier: VerdictTier }

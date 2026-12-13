@@ -85,13 +85,22 @@ export async function fetchEvidence() {
   }
 }
 
-// `{ env?, productionEdges, staticOnly }` when the two agree (`staticOnly` exactly
-// when there are no production edges), else null.
+// `{ env?, production?, productionEdges, staticOnly }` when the two counts agree
+// (`staticOnly` exactly when there are no production edges), else null. `production`
+// is the host's word on whether `env` is the project's production environment; a host
+// from before that field leaves it out, and the renderer then treats the count as not
+// production.
 export function readEvidenceLine(raw) {
   if (!raw || typeof raw !== 'object') return null
-  const { env, productionEdges, staticOnly } = raw
+  const { env, production, productionEdges, staticOnly } = raw
   if (!Number.isInteger(productionEdges) || productionEdges < 0) return null
   if (typeof staticOnly !== 'boolean' || staticOnly !== (productionEdges === 0)) return null
   if (env !== undefined && typeof env !== 'string') return null
-  return { ...(env !== undefined ? { env } : {}), productionEdges, staticOnly }
+  if (production !== undefined && typeof production !== 'boolean') return null
+  return {
+    ...(env !== undefined ? { env } : {}),
+    ...(production !== undefined ? { production } : {}),
+    productionEdges,
+    staticOnly,
+  }
 }

@@ -18,6 +18,7 @@ Scoped on neat-infra#529 (D2 of the project, branch and environment selectors ep
 One pure function in core's queries layer, `evidenceLine` (`packages/core/src/evidence-line.ts`). It reads the graph it's given and writes nothing. The same graph, environment and scope always give the same answer:
 
 - `env`: the environment counted;
+- `production`: `true` when `env` is the project's production environment (its `productionEnv`, else `production`), decided here so a reader never needs the project's settings. Only then are the counted edges production evidence (action-hosted-seam.md, "The comment's tier"). Optional in the schema so a line from an older host parses; a reader treats it absent as not production;
 - `productionEdges`: how many production edges are in scope (section 2);
 - `otherEnvEdges`: the runtime edges of other environments the count left out (env-dimension.md §7), so narrowing to one environment is never silent;
 - `hiddenRuntimeEdges`: the runtime edges the ref view left out ([`ref-views.md`](./ref-views.md) §5, rule 3), and `0` off a view;
@@ -59,6 +60,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 - unlabelled edges beside production, counted in `otherEnvEdges`;
 - a PR scope, and a named environment with no evidence (static-only);
 - a branch view composed by `composeView` with hidden runtime edges and an incomplete layer, taken from the view;
+- `production` only for the project's production environment;
 - `prEvidence`: the production environment, the project's `productionEnv`, and `environment-required` when none resolves;
 - narrowing keeps every node and every static, EXTRACTED and FRONTIER edge;
 - the reads: `/graph` whole unless `env` is named, a derived read defaulting and saying what it left out, `/graph/evidence`, the 409, `productionEnv`, `/graph/edges/:id` ignoring `env`, and a repeated `env`.

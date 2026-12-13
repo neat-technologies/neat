@@ -85,12 +85,18 @@ describe('a production edge (evidence-line.md §2)', () => {
 describe('evidenceLine (evidence-line.md §1, §3)', () => {
   it('counts the project in one environment, with the other environments it left out', () => {
     const line = evidenceLine({ graph: project(), env: 'production' })
-    expect(line).toEqual({ env: 'production', productionEdges: 2, otherEnvEdges: 2, hiddenRuntimeEdges: 0, building: null, staticOnly: false })
+    expect(line).toEqual({ env: 'production', production: true, productionEdges: 2, otherEnvEdges: 2, hiddenRuntimeEdges: 0, building: null, staticOnly: false })
     expect(EvidenceLineSchema.parse(line)).toEqual(line)
   })
 
-  it('counts an explicit environment', () => {
-    expect(evidenceLine({ graph: project(), env: 'staging' })).toMatchObject({ env: 'staging', productionEdges: 1, otherEnvEdges: 4 })
+  it('counts an explicit environment, and says it is not production', () => {
+    expect(evidenceLine({ graph: project(), env: 'staging' })).toMatchObject({ env: 'staging', production: false, productionEdges: 1, otherEnvEdges: 4 })
+  })
+
+  it("says production only for the project's production environment", () => {
+    expect(evidenceLine({ graph: project(), env: 'staging', productionEnv: 'staging' }).production).toBe(true)
+    expect(evidenceLine({ graph: project(), env: 'production', productionEnv: 'staging' }).production).toBe(false)
+    expect(evidenceLine({ graph: project(), env: 'unknown' }).production).toBe(false)
   })
 
   it('counts unlabelled evidence beside production as left out, never silently dropped', () => {
@@ -129,6 +135,7 @@ describe('evidenceLine (evidence-line.md §1, §3)', () => {
     })
     expect(line).toEqual({
       env: 'production',
+      production: true,
       productionEdges: 2,
       otherEnvEdges: 1,
       hiddenRuntimeEdges: 3,
@@ -141,7 +148,7 @@ describe('evidenceLine (evidence-line.md §1, §3)', () => {
 describe('prEvidence (evidence-line.md §3, §4)', () => {
   it('counts the touched set in the production environment', () => {
     expect(prEvidence(project(), [WEB], 'production')).toEqual({
-      evidence: { env: 'production', productionEdges: 1, otherEnvEdges: 1, hiddenRuntimeEdges: 0, building: null, staticOnly: false },
+      evidence: { env: 'production', production: true, productionEdges: 1, otherEnvEdges: 1, hiddenRuntimeEdges: 0, building: null, staticOnly: false },
     })
   })
 
@@ -224,13 +231,15 @@ describe('the reads (rest-api.md, env-dimension.md §7)', () => {
     const get = await api(project())
     expect((await get('/graph/evidence')).body).toEqual({
       env: 'production',
+      production: true,
       productionEdges: 2,
       otherEnvEdges: 2,
       hiddenRuntimeEdges: 0,
       building: null,
       staticOnly: false,
     })
-    expect((await get('/graph/evidence?env=staging')).body).toMatchObject({ env: 'staging', productionEdges: 1 })
+    // A named non-production environment is counted, and the line says it isn't production.
+    expect((await get('/graph/evidence?env=staging')).body).toMatchObject({ env: 'staging', production: false, productionEdges: 1 })
   })
 
   it('refuses a derived read with several environments and none production, and answers the raw read', async () => {
@@ -246,7 +255,7 @@ describe('the reads (rest-api.md, env-dimension.md §7)', () => {
 
   it("defaults to the project's productionEnv", async () => {
     const get = await api(noProduction(), 'staging')
-    expect((await get('/graph/evidence')).body).toMatchObject({ env: 'staging', productionEdges: 1, otherEnvEdges: 1 })
+    expect((await get('/graph/evidence')).body).toMatchObject({ env: 'staging', production: true, productionEdges: 1, otherEnvEdges: 1 })
   })
 
   it('GET /graph/edges/:id takes no env and answers every environment', async () => {

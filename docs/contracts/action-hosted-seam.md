@@ -32,7 +32,7 @@ On main, the Action fails the check only through its two opt-in gates (`security
 1. `GET /graph/divergences` → declared-vs-observed divergences. The Action keeps the findings whose `source`/`target`/`nodeId` is a node this PR changed. *(Already served by the engine, ADR-060.)*
 2. `GET /graph/observed-dependencies/:nodeId` → for each node the PR **removes or changes**, does production actually run it. Response fields the Action reads: `observed` (bool), `inboundObservedCount` (number: OBSERVED callers), `dependencies` (array: the OBSERVED calls it makes), and the node-level **inbound block** `inboundVolume` / `window` / `inboundLastObserved` (ADR-190, §Traffic volume below). A node observed at all = an **observed break** if the PR removes/changes it. *(Already served, issue #593; inbound block ADR-190.)*
 
-3. `GET /graph/evidence` → the project's evidence line ([`evidence-line.md`](./evidence-line.md) §4). The Action reads `env`, `productionEdges` and `staticOnly`, and prints them; it never counts edges itself. A `409` (several environments and none production) is kept as the reason the line is absent. Any other failure, a malformed line, or a host from before this read leaves the evidence unknown.
+3. `GET /graph/evidence` → the project's evidence line ([`evidence-line.md`](./evidence-line.md) §4). The Action reads `env`, `production`, `productionEdges` and `staticOnly`, and prints them; it never counts edges itself. A `409` (several environments and none production) is kept as the reason the line is absent. Any other failure, a malformed line, or a host from before this read leaves the evidence unknown.
 
 ## The comment's tier, and when it may be green (neat-infra#527)
 
@@ -40,14 +40,14 @@ The verdict comment is green ("all clear") only when it was checked against prod
 
 - **Red:** one or more observed breaks.
 - **Yellow:** divergences or static concerns, and no break.
-- **Green:** no findings, and the evidence line counted production edges (`staticOnly: false`). The comment prints the count.
-- **Static-only:** no findings, and the line says `staticOnly: true`. The comment says no production traffic was in scope and that it is not a green result. It never says "all clear".
+- **Green:** no findings, and the evidence line counted production edges (`staticOnly: false`) in the project's production environment (`production: true`). The comment prints the count.
+- **Static-only:** no findings, and either the line says `staticOnly: true`, or it counted edges in an environment that isn't production (`production` false or absent: staging, unlabelled traffic, or a host from before the field). The comment says no production traffic was in scope and that it is not a green result, and shows a non-production count for information only. It never says "all clear".
 - **Unverified:** no findings and no evidence line. Absence is never read as static-only ([`evidence-line.md`](./evidence-line.md) §4): the comment says production evidence is unknown, with the verdict's `evidenceAbsent` reason in fixed words when it has one. It is not green either (ADR-282: an unknown never passes).
 
 A yellow comment carries the same evidence sentence. A red one adds the count when the line has one.
 
 - **Which scope.** The daemon passes the gate verdict's own line, which counts the PR's touched set (evidence-line.md §3). The Action has no verdict from the host, so it passes the project's line from `GET /graph/evidence`, and the comment says "for this project" rather than "what this PR touches".
-- **Which environment.** When the line's `env` isn't the project's production environment (`production` unless the project sets `productionEnv`), the comment names it, so staging traffic never reads as production evidence. A line with no `env` is unlabelled traffic and is named as that.
+- **Which environment.** The host decides whether the environment it counted is the project's production one (`production` unless the project sets `productionEnv`) and says so in the line's `production` field, so the Action never needs the project's settings. When it isn't, the comment names the environment, so staging traffic never reads as production evidence. A line with no `env` is unlabelled traffic and is named as that.
 - **The tier never decides the gate.** `passed` is the gate's (no-regression-gate.md). A static-only comment on a passing gate is a comment that isn't green, not a failed check.
 
 ## Auth

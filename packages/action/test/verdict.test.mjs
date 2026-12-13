@@ -12,7 +12,13 @@ const emptyGraph = { nodes: new Map(), edges: [] }
 
 // ── GREEN ─────────────────────────────────────────────────────────────────
 const cleanDiff = { graph: emptyGraph, delta: { ...emptyDelta, routesAdded: ['GET /health'] }, divergences: [], observedBreaks: [] }
-const line = (productionEdges, env = 'production') => ({ env, productionEdges, staticOnly: productionEdges === 0 })
+// `production` is the host's word that `env` is the project's production environment.
+const line = (productionEdges, env = 'production', production = env === 'production') => ({
+  env,
+  production,
+  productionEdges,
+  staticOnly: productionEdges === 0,
+})
 
 test('GREEN: a clean diff checked against production traffic renders all-clear + the fusion note', () => {
   const { body, tier } = renderVerdict({ ...cleanDiff, evidence: line(1204) })
@@ -69,24 +75,46 @@ test('UNVERIFIED: no evidence line is not read as static-only, and is never all 
   assert.equal(renderVerdict({ ...cleanDiff, evidence: { productionEdges: 3 } }).tier, 'unverified')
 })
 
-test('evidence counted outside the production environment is named, never passed off as production', () => {
-  const staging = renderVerdict({ ...cleanDiff, evidence: line(9, 'staging') })
-  assert.equal(staging.tier, 'green')
-  assert.ok(staging.body.includes("Checked against 9 observed edges in this PR's scope, counted in the `staging` environment, not production."))
+test('evidence counted outside the production environment is static-only, never all clear', () => {
+  // Staging traffic is shown for information, and the comment is not green (neat-infra#527).
+  for (const scope of ['pr', 'project']) {
+    const staging = renderVerdict({ ...cleanDiff, evidence: line(9, 'staging'), evidenceScope: scope })
+    assert.equal(staging.tier, 'static-only')
+    assert.ok(staging.body.includes('## ⚪ NEAT — static-only check'))
+    assert.ok(staging.body.includes('in the `staging` environment, shown for information only: it is not production evidence'))
+    assert.ok(staging.body.includes('NEAT counted 9 observed edges'))
+    assert.doesNotMatch(staging.body, /all clear|✅/i)
+  }
 
-  // The project's own production environment reads as production.
-  const live = renderVerdict({ ...cleanDiff, evidence: line(9, 'live'), productionEnv: 'live' })
+  // The host decides which environment is production: a project whose production
+  // environment is `live` reads as production when the host says so.
+  const live = renderVerdict({ ...cleanDiff, evidence: line(9, 'live', true) })
+  assert.equal(live.tier, 'green')
   assert.ok(live.body.includes("Checked against 9 observed edges in this PR's scope in production."))
 
-  // No environment on the line is unlabelled traffic.
-  const unlabelled = renderVerdict({ ...cleanDiff, evidence: { productionEdges: 1, staticOnly: false } })
-  assert.ok(unlabelled.body.includes('counted in traffic with no environment label, not production.'))
+  // A line that doesn't say (a host from before the field) is not production, even named `production`.
+  const old = renderVerdict({ ...cleanDiff, evidence: { env: 'production', productionEdges: 9, staticOnly: false } })
+  assert.equal(old.tier, 'static-only')
+  assert.doesNotMatch(old.body, /all clear|✅/i)
+
+  // No environment on the line is unlabelled traffic, never green.
+  const unlabelled = renderVerdict({ ...cleanDiff, evidence: { production: false, productionEdges: 1, staticOnly: false } })
+  assert.equal(unlabelled.tier, 'static-only')
+  assert.ok(unlabelled.body.includes('NEAT counted 1 observed edge in this PR\'s scope in traffic with no environment label'))
 
   // An environment name comes from telemetry labels: it stays one bounded code span.
   const nasty = renderVerdict({ ...cleanDiff, evidence: line(0, 'a`b\n## hi ' + 'x'.repeat(200)) })
   assert.doesNotMatch(nasty.body, /\n## hi/)
   assert.ok(nasty.body.includes('(counted in the `ab## hi x'))
   assert.ok(!nasty.body.includes('x'.repeat(65)))
+})
+
+test('YELLOW on staging traffic says static-only, without the fused-view claim', () => {
+  const yellow = { graph: emptyGraph, delta: emptyDelta, divergences: ['missing-observed: `GET /customers`'], observedBreaks: [] }
+  const y = renderVerdict({ ...yellow, evidence: line(4, 'staging') })
+  assert.equal(y.tier, 'yellow')
+  assert.ok(y.body.includes('**Static-only check.**'))
+  assert.doesNotMatch(y.body, /Observed-break checks ran live/)
 })
 
 test('YELLOW and RED say what they were checked against', () => {
@@ -327,7 +355,7 @@ test('RED: an absent inbound block degrades to counts, never a fabricated volume
 
 // ── The Action's evidence read (GET /graph/evidence) ────────────────────────
 test('fetchEvidence reads the host evidence line, and anything else is unknown', async () => {
-  let answer = { status: 200, body: { env: 'production', productionEdges: 0, otherEnvEdges: 2, hiddenRuntimeEdges: 0, building: null, staticOnly: true } }
+  let answer = { status: 200, body: { env: 'production', production: true, productionEdges: 0, otherEnvEdges: 2, hiddenRuntimeEdges: 0, building: null, staticOnly: true } }
   const server = http.createServer((req, res) => {
     res.statusCode = req.url === '/graph/evidence' ? answer.status : 404
     res.setHeader('content-type', 'application/json')
@@ -339,12 +367,20 @@ test('fetchEvidence reads the host evidence line, and anything else is unknown',
   const { fetchEvidence } = await import('../src/main.mjs')
   try {
     // Only the fields the comment prints are kept.
-    assert.deepEqual(await fetchEvidence(), { evidence: { env: 'production', productionEdges: 0, staticOnly: true } })
+    assert.deepEqual(await fetchEvidence(), { evidence: { env: 'production', production: true, productionEdges: 0, staticOnly: true } })
     const rendered = renderVerdict({ graph: emptyGraph, delta: emptyDelta, ...(await fetchEvidence()), evidenceScope: 'project' })
     assert.equal(rendered.tier, 'static-only')
 
     answer = { status: 200, body: { productionEdges: 12, staticOnly: false } }
     assert.deepEqual(await fetchEvidence(), { evidence: { productionEdges: 12, staticOnly: false } })
+
+    // The host says production: green is possible. It says staging: static-only, with the count shown.
+    answer = { status: 200, body: { env: 'production', production: true, productionEdges: 12, staticOnly: false } }
+    assert.equal(renderVerdict({ graph: emptyGraph, delta: emptyDelta, ...(await fetchEvidence()), evidenceScope: 'project' }).tier, 'green')
+    answer = { status: 200, body: { env: 'staging', production: false, productionEdges: 12, staticOnly: false } }
+    const staged = renderVerdict({ graph: emptyGraph, delta: emptyDelta, ...(await fetchEvidence()), evidenceScope: 'project' })
+    assert.equal(staged.tier, 'static-only')
+    assert.ok(staged.body.includes('NEAT counted 12 observed edges on the connected project in the `staging` environment'))
 
     // Several environments and none production: the host refuses, and the reason is kept.
     answer = { status: 409, body: { error: 'environment required' } }
@@ -355,6 +391,7 @@ test('fetchEvidence reads the host evidence line, and anything else is unknown',
       { status: 200, body: { productionEdges: 3, staticOnly: true } },
       { status: 200, body: { productionEdges: -1, staticOnly: false } },
       { status: 200, body: { productionEdges: 1, staticOnly: false, env: 7 } },
+      { status: 200, body: { productionEdges: 1, staticOnly: false, production: 'yes' } },
       { status: 404, body: { error: 'not found' } },
       { status: 200, body: 'not json' },
     ]) {

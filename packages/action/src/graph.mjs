@@ -312,8 +312,6 @@ const NOT_CHECKED_COPY = {
 const STATIC_NOTE =
   '<sub>Static view — this PR was compared against the extracted graph (EXTRACTED) only. Once production traffic (OBSERVED) is in scope, NEAT checks it against what production runs.</sub>'
 
-const DEFAULT_PRODUCTION_ENV = 'production'
-
 const EVIDENCE_ABSENT_WORDS = {
   'no-live-graph': 'this check ran without a live graph to count against',
   'environment-required': 'the project has several environments and none is named production',
@@ -325,12 +323,15 @@ const envLabel = (env) => fence(String(env).replace(/[`\r\n]/g, '').trim().slice
 
 // What the verdict was checked against, from the evidence line (evidence-line.md §4).
 // The renderer prints the line's fields and never counts edges itself.
-//   checked     — production edges were in scope
-//   static-only — the line says there were none (`staticOnly`)
+//   checked     — production edges were in scope, counted in the project's production
+//                 environment (the line's `production`, decided by the host)
+//   static-only — no production edges in scope (`staticOnly`), or edges counted in an
+//                 environment that isn't production (staging, unlabelled traffic, or a
+//                 host that doesn't say); that count is shown for information only
 //   unverified  — no line at all; its absence is never read as static-only
 // `scope` says what the count covers: the PR's touched set (the daemon's verdict) or
 // the whole connected project (the Action, which reads the project's line).
-function evidenceNote({ evidence, evidenceAbsent, evidenceScope, productionEnv }) {
+function evidenceNote({ evidence, evidenceAbsent, evidenceScope }) {
   if (!evidence || typeof evidence.staticOnly !== 'boolean') {
     const why = Object.hasOwn(EVIDENCE_ABSENT_WORDS, evidenceAbsent ?? '')
       ? EVIDENCE_ABSENT_WORDS[evidenceAbsent]
@@ -340,35 +341,32 @@ function evidenceNote({ evidence, evidenceAbsent, evidenceScope, productionEnv }
       line: `**Production evidence unknown:** ${why}. Nothing here was checked against production traffic, so this is not a green result.`,
     }
   }
-  // The count is production's only when the environment counted is the project's
-  // production environment. Anything else is named, so staging traffic never
-  // reads as production evidence.
-  const production = productionEnv || DEFAULT_PRODUCTION_ENV
-  const otherEnv =
-    evidence.env === undefined
-      ? 'traffic with no environment label'
-      : evidence.env !== production
-        ? `the ${envLabel(evidence.env)} environment`
-        : null
-  if (evidence.staticOnly) {
-    const where =
-      evidenceScope === 'project'
-        ? 'No production traffic is connected for this project'
-        : 'No production traffic reaches what this PR touches'
-    return {
-      kind: 'static-only',
-      line:
-        `**Static-only check.** ${where}${otherEnv ? ` (counted in ${otherEnv})` : ''}, ` +
-        'so nothing here was checked against production. This is not a green result.',
-    }
-  }
   const n = evidence.productionEdges
   const scope = evidenceScope === 'project' ? 'on the connected project' : "in this PR's scope"
+  if (!evidence.staticOnly && evidence.production === true) {
+    return {
+      kind: 'checked',
+      line: `Checked against ${n.toLocaleString('en-US')} observed edge${plural(n)} ${scope} in production.`,
+    }
+  }
+  // Not production: name where the count came from, so staging traffic never reads
+  // as production evidence.
+  const where =
+    evidence.env === undefined
+      ? 'traffic with no environment label'
+      : `the ${envLabel(evidence.env)} environment`
+  const none =
+    evidenceScope === 'project'
+      ? 'No production traffic is connected for this project'
+      : 'No production traffic reaches what this PR touches'
+  const info = evidence.staticOnly
+    ? evidence.production === true
+      ? ''
+      : ` (counted in ${where})`
+    : `. NEAT counted ${n.toLocaleString('en-US')} observed edge${plural(n)} ${scope} in ${where}, shown for information only: it is not production evidence`
   return {
-    kind: 'checked',
-    line:
-      `Checked against ${n.toLocaleString('en-US')} observed edge${plural(n)} ${scope}` +
-      (otherEnv ? `, counted in ${otherEnv}, not production.` : ' in production.'),
+    kind: 'static-only',
+    line: `**Static-only check.** ${none}${info}, so nothing here was checked against production. This is not a green result.`,
   }
 }
 
@@ -442,10 +440,9 @@ export function renderVerdict({
   evidence,
   evidenceAbsent,
   evidenceScope = 'pr',
-  productionEnv,
 }) {
   const copy = TONE_COPY[tone] ?? TONE_COPY.loud
-  const checked = evidenceNote({ evidence, evidenceAbsent, evidenceScope, productionEnv })
+  const checked = evidenceNote({ evidence, evidenceAbsent, evidenceScope })
 
   // Dedupe: a removed route/table that is an observed break is a 🔴 finding, so
   // don't also list it as a 🟠 static "removed reference."

@@ -354,7 +354,6 @@ async function computePrVerdict(
       // says static-only, and never all clear, when no production traffic is in this PR's scope.
       ...evidence,
       evidenceScope: 'pr',
-      ...(ctx.productionEnv !== undefined ? { productionEnv: ctx.productionEnv } : {}),
     })
     // The Action finds its own sticky comment by this marker. A hosted comment that carried it would be taken
     // for the Action's on a repo running both, and the two would overwrite each other. The caller stamps its

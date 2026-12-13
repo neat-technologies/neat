@@ -194,6 +194,38 @@ describe('createPrVerdictRunner', () => {
     expect(other.body).not.toMatch(/all clear|✅|Static-only check\./i)
   })
 
+  it('reads staging-only traffic as static-only, with the staging count shown for information', async () => {
+    // A project with no production traffic: its only runtime evidence is staging, so the line
+    // counts staging (evidence-line.md §3), and the comment must not call that an all clear.
+    const staged = makeGraph()
+    const dir = await tmp('neat-pr-staged-')
+    await write(dir, BASE_TREE)
+    await extractFromDirectory(staged, dir)
+    const shop = staged.findNode((_id, a) => a.type === NodeType.ServiceNode && a.name === 'shop-api')!
+    if (!staged.hasNode('service:web')) staged.addNode('service:web', { id: 'service:web', type: NodeType.ServiceNode, name: 'web' } as never)
+    staged.addEdgeWithKey('CALLS:observed:web->shop:staging', 'service:web', shop, {
+      id: 'CALLS:observed:web->shop:staging',
+      source: 'service:web',
+      target: shop,
+      type: EdgeType.CALLS,
+      provenance: Provenance.OBSERVED,
+      callCount: 40,
+      lastObserved: new Date().toISOString(),
+      env: 'staging',
+    })
+    const run = createPrVerdictRunner({
+      cloneCommit: async (_u, sha, dest) =>
+        write(dest, sha === BASE ? BASE_TREE : { ...BASE_TREE, 'src/index.js': BASE_TREE['src/index.js'] + '\n// tidy' }),
+    })
+    const v = await run(request({ changedFiles: ['src/index.js'] }), { liveGraph: staged })
+    expect(v.gate?.evidence).toMatchObject({ env: 'staging', production: false, staticOnly: false })
+    const n = v.gate!.evidence!.productionEdges
+    expect(n).toBeGreaterThan(0)
+    expect(v.body).toContain('NEAT — static-only check')
+    expect(v.body).toContain(`NEAT counted ${n} observed edge${n === 1 ? '' : 's'} in this PR's scope in the \`staging\` environment, shown for information only`)
+    expect(v.body).not.toMatch(/all clear|✅/i)
+  })
+
   it('falls back to comparing the two trees when no changed-files list is sent', async () => {
     const run = createPrVerdictRunner({ cloneCommit: fixtureClone() })
     const v = await run(request(), { liveGraph: await liveGraph() })
