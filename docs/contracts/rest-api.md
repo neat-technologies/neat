@@ -239,4 +239,36 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
   - `409` when the project has no scan path, when runtime evidence sits in several environments and none is production (nothing is mined, recon-flows.md §2), or when `.neat/recon.yml` or `.neat/qa.json` is malformed. The body names the reason and, for a malformed file, the file and key path, never a value.
 - **It holds only what recon-flows.md §6 allows:** flow ids, methods, route templates, status classes and session counts. Never a session hash, a concrete path, a parameter value, a body or a header.
 
+**The Recon run, suite and subject routes (J1, neat#1991).** Ruled here and not registered yet. They join the endpoint table above when their code lands. They are the daemon's half of the Recon MCP tools ([`mcp-tools.md`](./mcp-tools.md), Recon tools). All four sit behind the REST bearer, answer `403` on a public-read daemon (Recon is the project owner's), and answer `409` when the project has no scan path.
+
+- **A `POST` to `/recon/runs`** starts a local Recon run: `neat gate --sandbox --json` in the project's checkout, in the user's Docker (Deniz, #1991, 2026-12-13).
+  - **The body** is `{ scope?: 'blast-radius' | 'full' }`, with extra fields refused (`400`).
+  - **No caller input reaches a shell.** The daemon spawns its own Node (`process.execPath`) on its own CLI entry, with fixed arguments (`gate --sandbox --json`), in the project's scan path, with no shell. Nothing from the body or the request goes into the arguments, the environment or the working directory. The only variable the daemon adds is the run id it generated, `NEAT_RECON_RUN_ID`.
+  - **One at a time per project.** While a run is in flight, a second `POST` gets `409` with that run.
+  - **Scope.** `neat gate --sandbox` checks the whole suite until D4's selection reaches it, so a local run is recorded as `full` whatever was asked; a `full` pass answers a `blast-radius` question (neat-infra recon-runs.md rule 3).
+  - **The deadline** is the resolved suite's `budgets.minutes` (recon-suite.md §5), capped at 30. At the deadline the daemon ends the process group, and the run is `unknown` with reason `budget`.
+  - **The record.** The CLI posts its `GateRunRecord` to the gate-runs route as every `neat gate` does, carrying `reconRunId`. A run whose process exits without a record carrying its id is `unknown` with reason `worker-lost`. Docker missing is the sandbox condition's own `sandbox-unavailable`. None of these is ever a pass.
+  - **A daemon restart** forgets the run in flight; its record still lands in the ledger when the process finishes.
+  - It answers `202` with the run as a `ReconRunView` (`where: 'local'`, `status: 'running'`).
+- **A `GET` to `/recon/runs/current`** answers the run in flight, else the newest stored gate run, as a `ReconRunView`, with the verdict computed as neat-infra recon-runs.md rule 7 computes it. `404` when neither exists.
+- **`GateRunRecord` gains three optional fields:**
+  - `reconRunId`, the id the daemon handed in (`^[0-9a-f]{16}$`), absent on a run nobody started through the route;
+  - `subject: { commit, subjectDigest }`, of the checkout the gate ran on;
+  - `directives: ReconDirective[]` (incident-card.md §7, D9).
+
+  A record without them reads as before.
+- **A `GET` to `/recon/subject`** answers `{ owner, name, commit, clean, pushed, subjectDigest }` for the checkout:
+  - `owner` and `name` come from the `origin` remote, and are `null` when it isn't a GitHub repository;
+  - `commit` is `HEAD`'s full SHA;
+  - `clean` says no file differs from `HEAD`;
+  - `pushed` says a remote branch contains `HEAD`.
+
+  **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set: sha256 over the lines `<path>\0<sha256 of the file's bytes, or "deleted">\n`, sorted by path, one for each tracked file that differs from `HEAD` and each untracked file git doesn't ignore. A clean tree's digest is sha256 of the empty string. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't a git checkout.
+- **A `GET` to `/recon/suite`** answers `{ present, suite?, malformed?, reconFileHash }` for the checkout's `.neat/recon.yml`:
+  - `suite` is the file's keys, parsed (recon-suite.md §3);
+  - `malformed` is the reason when the file is malformed, naming the file and key path, never a value;
+  - `reconFileHash` is sha256 over the bytes read, as the flow proposal's basis takes it.
+
+  Keys the file leaves out come from the default preset (recon-suite.md §4), which a run resolves.
+
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

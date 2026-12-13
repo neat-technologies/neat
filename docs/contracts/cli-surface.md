@@ -300,7 +300,16 @@ The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local c
 
   On main, the hook prints no witness yet; that lands with #1885's code (packages/claude-skill/hooks/neat-ship-gate.mjs).
 - **Which `neat`.** `NEAT_GATE_CLI` first, then the CLI path `neat skill --apply` recorded in `~/.neat/hooks/ship-gate.json`, then `neat` on PATH.
-- Silent on every other command and tool. The hook only reads: the gate it runs writes nothing.
+- **Recon (opt-in, neat#1991).** With Recon on, the hook judges a push or merge by the change's Recon run rather than a plain `neat gate`. Deniz ruled on #1991 (2026-12-13) that the agent hook is opt-in and that `neat init` doesn't install it.
+  - **Turning it on and off.** `neat hooks --apply --recon` writes `~/.neat/hooks/ship-recon-enabled`, and `neat hooks --apply --no-recon` removes it. A plain `--apply`, `neat skill --apply` and `neat init` never write or remove it. `NEAT_SHIP_RECON=1` or `0` overrides it at run time.
+  - **What it checks.** It never runs Docker inline: a run can take 30 minutes, and the hook has 600 seconds. It asks the daemon for the checkout's subject (`GET /recon/subject`) and the newest run (`GET /recon/runs/current`, [`rest-api.md`](./rest-api.md)).
+    - **A `passed` run on exactly this subject** (the same `HEAD` and the same `subjectDigest`) gets the one-line pass note, and the command runs. A pass on an earlier commit or digest never counts (neat-infra recon-runs.md rule 2).
+    - **A run in flight** gets `NEAT RECON IS STILL RUNNING. Do not push this change yet.`, and says to wait on `recon_status`.
+    - **Otherwise,** it starts a run (`POST /recon/runs`) and the note leads with `NEAT RECON HAS NOT PASSED for this change. Do not push this change.` It names the run, any condition that didn't pass and the run's directives, and says to push once `recon_status` says passed.
+    - **An unreachable daemon or an unreadable answer** gets the `COULD NOT RUN` note (fail-closed).
+  - **Block.** The note is a nudge, and `--block-ship` turns it into a block, as for the plain gate.
+  - **Local only.** The hook asks the local daemon. A hosted project's Recon verdict reaches a pull request through its hosted check (neat-infra #498).
+- Silent on every other command and tool. The hook only reads: the gate it runs writes nothing. With Recon on, it may start a Recon run, which writes the gate-runs ledger and nothing else.
 
 ### The search hook (`neat hooks`, the plugin)
 
