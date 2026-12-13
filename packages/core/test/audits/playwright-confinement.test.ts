@@ -10,19 +10,36 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(__dirname, '../../../..')
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const
 
+// Every workspace the root declares (`workspaces` globs: `packages/*`, `demo/*`), plus the root.
+// Only `dir/*` and plain directories are expected; any other pattern fails the test rather than
+// being skipped quietly.
 function manifests(): string[] {
+  const root = JSON.parse(readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { workspaces?: string[] | { packages?: string[] } }
+  const globs = Array.isArray(root.workspaces) ? root.workspaces : (root.workspaces?.packages ?? [])
   const out = [path.join(REPO, 'package.json')]
-  const pkgs = path.join(REPO, 'packages')
-  for (const name of readdirSync(pkgs)) {
-    const file = path.join(pkgs, name, 'package.json')
-    if (existsSync(file)) out.push(file)
+  for (const glob of globs) {
+    if (glob.endsWith('/*') && !glob.slice(0, -2).includes('*')) {
+      const dir = path.join(REPO, glob.slice(0, -2))
+      if (!existsSync(dir)) continue
+      for (const name of readdirSync(dir).sort()) {
+        const file = path.join(dir, name, 'package.json')
+        if (existsSync(file)) out.push(file)
+      }
+    } else if (!glob.includes('*')) {
+      const file = path.join(REPO, glob, 'package.json')
+      if (existsSync(file)) out.push(file)
+    } else {
+      throw new Error(`workspace glob this audit can't expand: ${glob}`)
+    }
   }
   return out
 }
 
 describe('Playwright stays out of every NEAT package (recon-ui.md §2)', () => {
-  it('finds the workspace manifests', () => {
-    expect(manifests().length).toBeGreaterThan(3)
+  it('finds the workspace manifests, packages and demos alike', () => {
+    const found = manifests().map((f) => path.relative(REPO, f).split(path.sep)[0])
+    expect(found.filter((d) => d === 'packages').length).toBeGreaterThan(3)
+    expect(found).toContain('demo')
   })
 
   it('lists playwright in no dependency field of any workspace package.json', () => {
