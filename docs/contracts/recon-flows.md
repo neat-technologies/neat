@@ -88,7 +88,7 @@ Reused, not rebuilt:
   - `flow:<id>` goes into `.neat/recon.yml` `flows.add`.
 - **Resolved from the commit only.** A run resolves `flow:<id>` to the committed `qa.json` steps whose names start with `flow:<id> `, in their `n/k` order. A flow ref with no committed steps, or with a missing or repeated step, is malformed: the suite is unknown. Nothing is mined at run time.
 - **Never auto-committed.** NEAT never commits a proposal itself.
-- **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5) and the ledger's refused-session counts, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
+- **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5), the ledger's refused-session counts and the current `qa.json` step count, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
   - `env`: the environment the flows were mined from.
   - `add`: the flows to propose, in mined rank. Each has:
     - `ref`: `flow:<id>` of the safe steps (§3's id, over the steps after any cut);
@@ -99,6 +99,7 @@ Reused, not rebuilt:
     - `qa.steps`: the steps to append to `.neat/qa.json` `steps`, named as above;
     - `recon.flows.add`: the refs to append to `.neat/recon.yml` `flows.add`.
   - `listed`: refs not proposed because `flows.add` or `flows.skip` already names them, so a declined flow is never proposed again.
+  - `deferred`: flows left out so `qa.json` stays within its 100 steps ([`sandbox-qa.md`](./sandbox-qa.md) §4), each `{ ref, reason: "qa-steps-cap" }`. The proposal takes the current `qa.json` step count and fills the room left in rank order, never splitting a flow. A flow that doesn't fit is deferred, and a later, shorter one that fits still goes in.
   - `cut`: one row per mined flow that §4 cut, `{ ref, at, reason, kept }`. `ref` is the mined flow's id before the cut, and `kept` says whether its safe prefix was still proposed. `cutCounts` gives the rows by reason.
   - `refusedSessions`: `{ rate, cap }`, the new sessions §2's bounds refused.
   - Nothing else: it holds only what §6 allows.
