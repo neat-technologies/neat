@@ -78,13 +78,6 @@ export interface ResolvedReconSuiteResult {
 const union = (a: readonly string[], b: readonly string[] = []): string[] => [...new Set([...a, ...b])]
 
 /**
- * The destructive-GET words a run adds to core's list (recon-suite.md section 5, `flows.deny`):
- * base's only. A deny word makes the routes check and the flow emitter skip a route, which
- * loosens the run, so a change can't add one for itself: its words apply once it merges (D8
- * ruling 3, "head adds, can't loosen"). A malformed base adds none. The one owner of the rule:
- * the resolver and the gate's routes check both read it.
- */
-/**
  * The accepted flow refs (recon-suite.md section 5, `flows.add`): base's and head's together,
  * since a change can add a flow, which only adds steps to walk, and can't drop one until it
  * merges. A malformed side adds none. The one owner of the rule: the resolver and the gate's
@@ -94,6 +87,13 @@ export function suiteFlowRefs(base: ReconSuiteRead, head: ReconSuiteRead): strin
   return union(base.ok ? (base.suite.flows?.add ?? []) : [], head.ok ? head.suite.flows?.add : [])
 }
 
+/**
+ * The destructive-GET words a run adds to core's list (recon-suite.md section 5, `flows.deny`):
+ * base's only. A deny word makes the routes check and the flow emitter skip a route, which
+ * loosens the run, so a change can't add one for itself: its words apply once it merges (D8
+ * ruling 3, "head adds, can't loosen"). A malformed base adds none. The one owner of the rule:
+ * the resolver and the gate's routes check both read it.
+ */
 export function suiteDenyWords(base: ReconSuiteRead): string[] {
   return base.ok ? [...(base.suite.flows?.deny ?? [])] : []
 }

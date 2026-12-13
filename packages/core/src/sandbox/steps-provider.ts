@@ -43,7 +43,7 @@ export interface StepResult {
 }
 
 export interface SandboxStepsEvidence {
-  outcome: 'passed' | 'failed' | 'no-steps' | 'bad-steps' | 'calls-failed' | BootFailure
+  outcome: 'passed' | 'failed' | 'no-steps' | 'no-selected-flows' | 'bad-steps' | 'calls-failed' | BootFailure
   steps: StepResult[]
   bootMs: number | null
   // The accepted flows this run walked, and those selection left out. Absent with none accepted.
@@ -134,6 +134,15 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         if (!plan.ok) return result('unknown', `.neat/qa.json: ${plan.reason}`, { ...none, outcome: 'bad-qa-config' })
         const flowsRun = (options.flows?.accepted.length ?? 0) > 0 ? { flows: { ran: plan.ranFlows, skipped: plan.skippedFlows } } : {}
         const toRun = plan.run
+        if (toRun.length === 0 && plan.skippedFlows.length > 0) {
+          // Steps were declared, but every one belongs to a flow this change's selection left out.
+          // Nothing to walk is not a failure (sandbox-qa.md section 5), so it passes and says so.
+          const note = 'no accepted flow in this change\'s selection'
+          return {
+            ...result('pass', note, { ...none, outcome: 'no-selected-flows', ...flowsRun }),
+            coverage: { note, covered: 0, total: plan.skippedFlows.length },
+          }
+        }
         const steps = toRun.map((s) => s.step)
         if (steps.length === 0) {
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })

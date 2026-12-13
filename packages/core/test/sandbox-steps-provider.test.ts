@@ -213,6 +213,17 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     expect((r.evidence as SandboxStepsEvidence).flows).toEqual({ ran: [B], skipped: [A] })
   })
 
+  it('passes, boots nothing, and says why, when the selection leaves out every flow and no plain step is declared', async () => {
+    await repo({ steps: qa.steps.filter((st) => st.name !== 'health') })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B], selected: [] } }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe("no accepted flow in this change's selection")
+    expect(r.coverage).toEqual({ note: "no accepted flow in this change's selection", covered: 0, total: 2 })
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({ outcome: 'no-selected-flows', flows: { ran: [], skipped: [A, B] } })
+    expect(docker.calls).toEqual([])
+  })
+
   it('with no selection walks every accepted flow', async () => {
     await repo(qa)
     const docker = fakeDocker()
@@ -235,7 +246,7 @@ describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
     await repo(loosened)
     const r = await sandboxStepsProvider({ exec: fakeDocker().exec, flows: { accepted: [A, B] } }).run(ctx())
     expect(r.status).toBe('unknown')
-    expect(r.detail).toBe(`.neat/qa.json: ${A}'s QA steps are missing or repeat a position`)
+    expect(r.detail).toBe(`.neat/qa.json: ${A}'s QA steps are missing or repeat a position (a change that edits an accepted flow's step repeats it)`)
   })
 })
 

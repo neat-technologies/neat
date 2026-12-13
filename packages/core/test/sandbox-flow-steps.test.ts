@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { QaStepSchema } from '@neat.is/types'
-import { flowStepName, flowToSteps, parseFlowStepName, planQaSteps, UNSEEDED_CLASSES } from '../src/sandbox/flow-steps.js'
+import { checkFlowSteps, flowStepName, flowToSteps, parseFlowStepName, planQaSteps, UNSEEDED_CLASSES } from '../src/sandbox/flow-steps.js'
 
 // A mined flow as sandbox steps (recon-flows.md section 4, neat#1984).
 const g = (pathTemplate: string, statusClass: '2xx' | '3xx' | '4xx' | '5xx' = '2xx', method = 'GET') => ({ method, pathTemplate, statusClass })
@@ -76,9 +76,18 @@ describe('planQaSteps', () => {
     // A head that edits a base flow step leaves both in the base-then-head set: a repeat.
     expect(planQaSteps([s(`${A} 1/2 GET /a`, 'base'), s(`${A} 2/2 GET /b`, 'base'), s(`${A} 2/2 GET /b loosened`, 'head')], { accepted: [A] })).toEqual({
       ok: false,
-      reason: `${A}'s QA steps are missing or repeat a position`,
+      reason: `${A}'s QA steps are missing or repeat a position (a change that edits an accepted flow's step repeats it)`,
     })
     expect(planQaSteps([s(`${A} 1/2 GET /a`), s(`${A} 2/3 GET /b`)], { accepted: [A] }).ok).toBe(false)
+  })
+
+  it('checkFlowSteps is the one malformed rule, and planQaSteps answers what it does', () => {
+    for (const [steps, accepted] of [[set, [A]], [[s('login')], [A]], [[s(`${A} 1/2 GET /a`)], [A]]]] as const) {
+      const checked = checkFlowSteps(steps, accepted)
+      expect(checked.ok).toBe(false)
+      expect(planQaSteps(steps, { accepted })).toEqual(checked)
+    }
+    expect(checkFlowSteps(set, [A, B]).ok).toBe(true)
   })
 
   it('reads a step name the way flowStepName writes it, and leaves other names alone', () => {

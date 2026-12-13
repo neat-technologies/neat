@@ -79,37 +79,55 @@ export type QaStepPlan<From extends string> =
   | { ok: false; reason: string }
 
 /**
+ * The QA file's flow-step rule (recon-flows.md section 5). Under sandbox-qa.md section 4 a
+ * malformed QA file is malformed for every reader, so each check that reads `qa.json` (`steps`
+ * through planQaSteps, and the `cases` provider when it lands) calls this one function rather
+ * than re-deriving the rule. Malformed: a step with the reserved prefix whose flow isn't in
+ * `accepted`; an accepted flow with no committed steps; or a flow whose steps don't give each of
+ * `1/k` to `k/k` exactly once. On a good file it returns each accepted flow's steps.
+ */
+export function checkFlowSteps<From extends string>(
+  sourced: readonly SourcedStep<From>[],
+  accepted: readonly string[],
+): { ok: true; byFlow: Map<string, Array<{ s: SourcedStep<From>; n: number; k: number }>> } | { ok: false; reason: string } {
+  const acceptedSet = new Set(accepted)
+  const byFlow = new Map<string, Array<{ s: SourcedStep<From>; n: number; k: number }>>()
+  for (const s of sourced) {
+    const named = parseFlowStepName(s.step.name)
+    if (!named) continue
+    if (!acceptedSet.has(named.ref)) return { ok: false, reason: `a QA step is named after ${named.ref}, which flows.add does not accept` }
+    byFlow.set(named.ref, [...(byFlow.get(named.ref) ?? []), { s, n: named.n, k: named.k }])
+  }
+  for (const ref of acceptedSet) {
+    const steps = byFlow.get(ref)
+    if (!steps) return { ok: false, reason: `${ref} is in flows.add, but no QA step carries it` }
+    const k = steps[0]!.k
+    const ns = steps.map((x) => x.n).sort((a, b) => a - b)
+    const complete = steps.every((x) => x.k === k) && ns.length === k && ns.every((n, i) => n === i + 1)
+    if (!complete) {
+      return { ok: false, reason: `${ref}'s QA steps are missing or repeat a position (a change that edits an accepted flow's step repeats it)` }
+    }
+  }
+  return { ok: true, byFlow }
+}
+
+/**
  * Which QA steps a run sends (recon-flows.md section 5, sandbox-qa.md section 5). `sourced` is
  * the base-then-head step set (and the caller's), in order. A step not named after a flow always
  * runs. An accepted flow's steps run only when the flow is selected; with no selection
  * (`selected` undefined) every accepted flow runs. Each flow runs as one block, in its `n/k`
  * order, where its first step stands.
  *
- * Malformed, so the run can't trust the file: a step with the reserved prefix whose flow is not
- * in `accepted`; a flow whose steps don't give each of `1/k` to `k/k` exactly once (a missing or
- * a repeated step, which is also what a head that edits a base flow's step produces); or an
- * accepted flow with no committed steps.
+ * A malformed file (checkFlowSteps) comes back as `ok: false` with its reason.
  */
 export function planQaSteps<From extends string>(
   sourced: readonly SourcedStep<From>[],
   flows: { accepted: readonly string[]; selected?: readonly string[] },
 ): QaStepPlan<From> {
+  const checked = checkFlowSteps(sourced, flows.accepted)
+  if (!checked.ok) return checked
+  const byFlow = checked.byFlow
   const accepted = new Set(flows.accepted)
-  const byFlow = new Map<string, Array<{ s: SourcedStep<From>; n: number; k: number }>>()
-  for (const s of sourced) {
-    const named = parseFlowStepName(s.step.name)
-    if (!named) continue
-    if (!accepted.has(named.ref)) return { ok: false, reason: `a QA step is named after ${named.ref}, which flows.add does not accept` }
-    byFlow.set(named.ref, [...(byFlow.get(named.ref) ?? []), { s, n: named.n, k: named.k }])
-  }
-  for (const ref of accepted) {
-    const steps = byFlow.get(ref)
-    if (!steps) return { ok: false, reason: `${ref} is in flows.add, but no QA step carries it` }
-    const k = steps[0]!.k
-    const ns = steps.map((x) => x.n).sort((a, b) => a - b)
-    const complete = steps.every((x) => x.k === k) && ns.length === k && ns.every((n, i) => n === i + 1)
-    if (!complete) return { ok: false, reason: `${ref}'s QA steps are missing or repeat a position` }
-  }
   const runs = (ref: string) => flows.selected === undefined || flows.selected.includes(ref)
   const run: SourcedStep<From>[] = []
   const placed = new Set<string>()
