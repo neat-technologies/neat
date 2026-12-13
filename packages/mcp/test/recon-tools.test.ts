@@ -230,6 +230,42 @@ describe('recon_suite_propose', () => {
     expect(text(await reconSuitePropose(clientFor(routes(proposal('', 0))).client, { apply: true, refs: [`flow:${'c'.repeat(12)}`] }))).toMatch(/not in this proposal/)
   })
 
+  // The real file system, with renames onto recon.yml (and optionally the restore of qa.json) failing.
+  const failingFs = (failRestore: boolean) => ({
+    lstat: async (p: string) => fs.lstat(p).catch(() => null),
+    readFile: async (p: string) => fs.readFile(p).catch(() => null),
+    mkdir: async (p: string) => {
+      await fs.mkdir(p)
+    },
+    writeFile: (p: string, d: string | Buffer) => fs.writeFile(p, d, { flag: 'wx' }),
+    rename: async (from: string, to: string) => {
+      if (to.endsWith('recon.yml')) throw new Error('EIO: injected')
+      if (failRestore && from.includes('.restore.')) throw new Error('EIO: injected restore')
+      await fs.rename(from, to)
+    },
+    unlink: (p: string) => fs.unlink(p),
+  })
+
+  it("puts qa.json back exactly when recon.yml can't be replaced after it", async () => {
+    await fs.writeFile(path.join(repo, '.neat', 'recon.yml'), YML)
+    await fs.writeFile(path.join(repo, '.neat', 'qa.json'), QA)
+    const r = await reconSuitePropose(clientFor(routes(proposal(YML, 1))).client, { apply: true, dir: repo }, failingFs(false))
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/was put back as it was, so nothing was changed/)
+    expect(await fs.readFile(path.join(repo, '.neat', 'qa.json'), 'utf8')).toBe(QA)
+    expect(await fs.readFile(path.join(repo, '.neat', 'recon.yml'), 'utf8')).toBe(YML)
+    expect((await fs.readdir(path.join(repo, '.neat'))).sort()).toEqual(['qa.json', 'recon.yml'])
+  })
+
+  it('removes a qa.json it created, and says exactly what changed when it cannot put one back', async () => {
+    const created = await reconSuitePropose(clientFor(routes(proposal('', 0))).client, { apply: true, dir: repo }, failingFs(false))
+    expect(text(created)).toMatch(/nothing was changed/)
+    expect(await fs.readdir(path.join(repo, '.neat'))).toEqual([])
+    await fs.writeFile(path.join(repo, '.neat', 'qa.json'), QA)
+    const stuck = await reconSuitePropose(clientFor(routes(proposal('', 1))).client, { apply: true, dir: repo }, failingFs(true))
+    expect(text(stuck)).toMatch(/could not put .*qa\.json back: qa\.json now has the 4 new step\(s\) and recon\.yml is unchanged/)
+  })
+
   it('returns the contents over HTTP or without dir, and writes nothing', async () => {
     const out = text(await reconSuitePropose(clientFor(routes(proposal('', 0))).client, { apply: true, dir: repo, remote: true }))
     expect(out).toMatch(/reached over HTTP, so nothing was written/)

@@ -8,7 +8,7 @@ export interface SuiteFs {
   lstat(p: string): Promise<{ isSymbolicLink(): boolean; isDirectory(): boolean } | null>
   readFile(p: string): Promise<Buffer | null>
   mkdir(p: string): Promise<void>
-  writeFile(p: string, data: string): Promise<void>
+  writeFile(p: string, data: string | Buffer): Promise<void>
   rename(from: string, to: string): Promise<void>
   unlink(p: string): Promise<void>
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -236,9 +237,14 @@ describe('GET /recon/suite and /recon/subject', () => {
     await (await h.app).close()
   })
 
-  it("says whether ?dir= is inside the daemon's project", async () => {
+  it("says whether ?dir= is inside the daemon's project and its git working tree, never a nested repository", async () => {
+    execFileSync('git', ['init', '-q'], { cwd: checkout })
+    await fs.mkdir(path.join(checkout, 'src'))
+    await fs.mkdir(path.join(checkout, 'vendor', 'lib'), { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: path.join(checkout, 'vendor', 'lib') })
     const h = harness()
     expect((await h.call('GET', `/recon/suite?dir=${encodeURIComponent(path.join(checkout, 'src'))}`)).json().dirInProject).toBe(true)
+    expect((await h.call('GET', `/recon/suite?dir=${encodeURIComponent(path.join(checkout, 'vendor', 'lib'))}`)).json().dirInProject).toBe(false)
     expect((await h.call('GET', `/recon/suite?dir=${encodeURIComponent(dir)}`)).json().dirInProject).toBe(false)
     expect((await h.call('GET', '/recon/suite')).json().dirInProject).toBeUndefined()
     await (await h.app).close()

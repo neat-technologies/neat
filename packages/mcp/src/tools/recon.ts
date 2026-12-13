@@ -242,7 +242,7 @@ const nodeSuiteFs: SuiteFs = {
   mkdir: async (p) => {
     await fs.mkdir(p)
   },
-  writeFile: (p, data) => fs.writeFile(p, data, { encoding: 'utf8', flag: 'wx' }),
+  writeFile: (p, data) => fs.writeFile(p, data, typeof data === 'string' ? { encoding: 'utf8', flag: 'wx' } : { flag: 'wx' }),
   rename: (from, to) => fs.rename(from, to),
   unlink: (p) => fs.unlink(p),
 }
@@ -330,6 +330,8 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
   const qaPath = neatDir ? path.join(neatDir, 'qa.json') : null
   let reconYml: string | null = null
   let qaJson: string | null = null
+  // The bytes read, to put qa.json back exactly if recon.yml can't be replaced after it.
+  let qaOriginal: Buffer | null = null
   if (neatDir && reconPath && qaPath) {
     for (const p of [neatDir, reconPath, qaPath]) {
       const st = await deps.lstat(p)
@@ -337,7 +339,8 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
       if (p === neatDir && st && !st.isDirectory()) return formatErrorResponse(`${neatDir} exists and is not a directory. Nothing was written.`)
     }
     reconYml = (await deps.readFile(reconPath))?.toString('utf8') ?? null
-    qaJson = (await deps.readFile(qaPath))?.toString('utf8') ?? null
+    qaOriginal = await deps.readFile(qaPath)
+    qaJson = qaOriginal?.toString('utf8') ?? null
     let basis: { qaSteps: number; reconFileHash: string }
     try {
       basis = suiteBasisOf(reconYml, qaJson)
@@ -377,11 +380,31 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
     await deps.writeFile(tmpQa, next.qaJson)
     await deps.writeFile(tmpRecon, next.reconYml)
     await deps.rename(tmpQa, qaPath)
-    await deps.rename(tmpRecon, reconPath)
   } catch (err) {
     await deps.unlink(tmpQa).catch(() => {})
     await deps.unlink(tmpRecon).catch(() => {})
-    return formatErrorResponse(`Could not write the suite files under ${neatDir}: ${(err as Error).message}`)
+    return formatErrorResponse(`Could not write the suite files under ${neatDir}: ${(err as Error).message}. Nothing was changed.`)
+  }
+  try {
+    await deps.rename(tmpRecon, reconPath)
+  } catch (err) {
+    await deps.unlink(tmpRecon).catch(() => {})
+    // qa.json is already replaced: put back exactly what was read (or remove it, if it was absent).
+    const why = (err as Error).message
+    try {
+      if (qaOriginal === null) {
+        await deps.unlink(qaPath)
+      } else {
+        const tmpRestore = path.join(neatDir, `.qa.json.restore.${suffix}`)
+        await deps.writeFile(tmpRestore, qaOriginal)
+        await deps.rename(tmpRestore, qaPath)
+      }
+    } catch {
+      return formatErrorResponse(
+        `Could not write ${reconPath} (${why}), and could not put ${qaPath} back: qa.json now has the ${picked.steps.length} new step(s) and recon.yml is unchanged, so the QA file is malformed until they agree. Restore it with \`git checkout -- .neat/qa.json\`, or add the refs to flows.add by hand.`,
+      )
+    }
+    return formatErrorResponse(`Could not write ${reconPath} (${why}). ${qaPath} was put back as it was, so nothing was changed.`)
   }
   const digest = createHash('sha256').update(next.reconYml).digest('hex').slice(0, 12)
   return formatToolResponse({
