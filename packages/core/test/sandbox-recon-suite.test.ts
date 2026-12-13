@@ -9,6 +9,7 @@ import {
   parseReconSuite,
   readReconSuite,
   resolveReconSuite,
+  suiteDenyWords,
   RECON_SUITE_PATH,
   type ReconSuiteRead,
 } from '../src/sandbox/recon-suite.js'
@@ -243,4 +244,26 @@ describe('isDestructiveGet (Recon v0 matchesDeny, ported)', () => {
       expect(isDestructiveGet(template, extra)).toBe(want)
     })
   }
+})
+
+describe('suiteDenyWords', () => {
+  const read = (text: string): ReconSuiteRead => parseReconSuite(text)
+  const absent: ReconSuiteRead = { ok: true, suite: {}, present: false }
+
+  it('is base\'s and head\'s words together: head can add a word and never remove one', () => {
+    expect(suiteDenyWords(read('flows:\n  deny: [archive]'), read('flows:\n  deny: [export]'))).toEqual(['archive', 'export'])
+    expect(suiteDenyWords(read('flows:\n  deny: [archive]'), read('flows:\n  deny: []'))).toEqual(['archive'])
+    expect(suiteDenyWords(absent, absent)).toEqual([])
+  })
+
+  it('takes no words from a malformed side', () => {
+    expect(suiteDenyWords(read('flows: [nope'), read('flows:\n  deny: [export]'))).toEqual(['export'])
+  })
+
+  it('is what the resolver puts in flows.deny', () => {
+    const preset: ReconSuitePreset = { budgets: { minutes: 30, fixAttempts: 3 }, personas: [], platforms: [] }
+    const base = read('flows:\n  deny: [archive]')
+    const head = read('flows:\n  deny: [export, archive]')
+    expect(resolveReconSuite({ preset, base, head }).suite.flows.deny).toEqual(suiteDenyWords(base, head))
+  })
 })

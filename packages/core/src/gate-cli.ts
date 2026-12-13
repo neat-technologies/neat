@@ -9,6 +9,7 @@ import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { readReconSuite, suiteDenyWords } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
@@ -134,7 +135,10 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const providers = [sandboxTestsProvider()]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
-  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined }))
+  // The suite's deny words (base's and head's) join core's destructive-GET list for the routes
+  // check (recon-suite.md section 5).
+  const denyWords = suiteDenyWords(await readReconSuite(baseDir), await readReconSuite(headDir))
+  providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {

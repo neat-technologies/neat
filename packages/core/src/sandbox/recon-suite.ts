@@ -78,6 +78,16 @@ export interface ResolvedReconSuiteResult {
 const union = (a: readonly string[], b: readonly string[] = []): string[] => [...new Set([...a, ...b])]
 
 /**
+ * The destructive-GET words a run adds to core's list (recon-suite.md section 5, `flows.deny`):
+ * base's and head's together, since a change can add deny words and never remove one. A
+ * malformed side adds none. The one owner of the rule: the resolver and the gate's routes check
+ * both read it.
+ */
+export function suiteDenyWords(base: ReconSuiteRead, head: ReconSuiteRead): string[] {
+  return union(base.ok ? (base.suite.flows?.deny ?? []) : [], head.ok ? head.suite.flows?.deny : [])
+}
+
+/**
  * Resolve the suite (recon-suite.md section 5). The file overrides the preset key by key; budgets
  * never rise above the preset's maxima; head can lower budgets, add personas, platforms, flows and
  * deny words, turn `warn` into `block`, and remove auto-merge classes. Nothing else from head
@@ -109,7 +119,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
     flows: {
       add: union(b.flows?.add ?? [], h.flows?.add),
       skip: [...(b.flows?.skip ?? [])],
-      deny: union(b.flows?.deny ?? [], h.flows?.deny),
+      deny: suiteDenyWords(base, head),
     },
     checks,
     testData: {
