@@ -50,7 +50,15 @@ export const FlowProposalSchema = z
         })
         .strict(),
     ),
-    patch: z.object({ flows: z.object({ add: z.array(FlowRefSchema) }).strict() }).strict(),
+    // Both files' changes for accepting every proposed flow (recon-flows.md section 5): the
+    // steps to append to `.neat/qa.json`, named `flow:<id> n/k ...`, and the refs to append to
+    // `.neat/recon.yml` `flows.add`.
+    patch: z
+      .object({
+        qa: z.object({ steps: z.array(QaStepSchema) }).strict(),
+        recon: z.object({ flows: z.object({ add: z.array(FlowRefSchema) }).strict() }).strict(),
+      })
+      .strict(),
     listed: z.array(FlowRefSchema),
     cut: z.array(z.object({ ref: FlowRefSchema, at: z.number().int().nonnegative(), reason: FlowCutReasonSchema, kept: z.boolean() }).strict()),
     cutCounts: z.object({ method: z.number().int().nonnegative(), 'destructive-get': z.number().int().nonnegative() }).strict(),

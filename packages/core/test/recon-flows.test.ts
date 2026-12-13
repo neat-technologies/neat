@@ -19,7 +19,8 @@ import {
   sessionSaltPath,
   trimSessionLedger,
 } from '../src/ingest/session-sequence.js'
-import { flowId, mineFlows, proposeFlows, readSessionSteps } from '../src/recon-flows.js'
+import { flowId, flowStepName, mineFlows, proposeFlows, readSessionSteps } from '../src/recon-flows.js'
+import { QaConfigSchema } from '../src/sandbox/qa-config.js'
 
 // The sequence ledger and the miner (recon-flows.md sections 1 to 3, neat#1984). The ledger
 // test runs the #1961 shop's real captured spans (fixtures/otel-node-shop, neat#2008), with
@@ -82,7 +83,7 @@ describe('the sequence ledger on real spans', () => {
     const proposal = proposeFlows({ env: rows[0]!.env, flows, suite: suite(), refused: { rate: 0, cap: 0 } })
     expect(FlowProposalSchema.safeParse(proposal).success).toBe(true)
     expect(proposal.add[0]).toMatchObject({ ref: flows[0]!.id, steps: [{ method: 'GET', template: '/data' }, { method: 'GET', template: '/query' }], sessions: 3 })
-    expect(proposal.patch.flows.add).toContain(flows[0]!.id)
+    expect(proposal.patch.recon.flows.add).toContain(flows[0]!.id)
     expect(JSON.stringify(proposal)).not.toMatch(new RegExp(rows.map((r) => r.session).join('|')))
   })
 
@@ -285,16 +286,37 @@ describe('proposeFlows', () => {
         steps: [{ method: 'GET', template: '/login', statusClass: '2xx' }, { method: 'GET', template: '/users/:id', statusClass: '4xx' }],
         sessions: 5,
         qaSteps: [
-          { name: 'GET /login', request: { method: 'GET', path: '/login' }, expect: { class: ['2xx', '3xx', '4xx'] } },
-          { name: 'GET /users/:id', request: { method: 'GET', path: '/users/1' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+          { name: `${f.id} 1/2 GET /login`, request: { method: 'GET', path: '/login' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+          { name: `${f.id} 2/2 GET /users/:id`, request: { method: 'GET', path: '/users/1' }, expect: { class: ['2xx', '3xx', '4xx'] } },
         ],
       }],
-      patch: { flows: { add: [f.id] } },
+      patch: {
+        qa: {
+          steps: [
+            { name: `${f.id} 1/2 GET /login`, request: { method: 'GET', path: '/login' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+            { name: `${f.id} 2/2 GET /users/:id`, request: { method: 'GET', path: '/users/1' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+          ],
+        },
+        recon: { flows: { add: [f.id] } },
+      },
       listed: [],
       cut: [],
       cutCounts: { method: 0, 'destructive-get': 0 },
       refusedSessions: { rate: 4, cap: 2 },
     })
+  })
+
+  it('names each committed step by flow id and position, and keeps both when a long template is cut', () => {
+    const long = `/${'segment/'.repeat(15)}end`
+    const f = mined([r('GET', '/a'), r('GET', long)])
+    const p = proposeFlows({ env: 'production', flows: [f], suite: suite(), refused })
+    const names = p.patch.qa.steps.map((q) => q.name)
+    expect(names[0]).toBe(`${f.id} 1/2 GET /a`)
+    expect(names[1]!.length).toBe(100)
+    expect(names[1]!.startsWith(`${f.id} 2/2 GET /segment/`)).toBe(true)
+    expect(flowStepName(f.id, 1, 2, 'x')).toBe(`${f.id} 2/2 x`)
+    // Every committed step is a valid qa.json step.
+    expect(QaConfigSchema.safeParse({ steps: p.patch.qa.steps }).success).toBe(true)
   })
 
   it('on seeded data each QA step expects production\'s class', () => {
@@ -317,7 +339,7 @@ describe('proposeFlows', () => {
     const exported = mined([r('GET', '/export'), r('GET', '/b')])
     const p = proposeFlows({ env: 'production', flows: [logout, exported], suite: suite({ deny: ['export'] }), refused })
     expect(p.add).toEqual([])
-    expect(p.patch.flows.add).toEqual([])
+    expect(p.patch.recon.flows.add).toEqual([])
     expect(p.cut).toEqual([
       { ref: logout.id, at: 1, reason: 'destructive-get', kept: false },
       { ref: exported.id, at: 0, reason: 'destructive-get', kept: false },
@@ -330,7 +352,7 @@ describe('proposeFlows', () => {
     const declined = mined([r('GET', '/c'), r('GET', '/d')])
     const fresh = mined([r('GET', '/e'), r('GET', '/f')])
     const p = proposeFlows({ env: 'production', flows: [accepted, declined, fresh], suite: suite({ add: [accepted.id], skip: [declined.id] }), refused })
-    expect(p.patch.flows.add).toEqual([fresh.id])
+    expect(p.patch.recon.flows.add).toEqual([fresh.id])
     expect(p.listed).toEqual([accepted.id, declined.id])
   })
 

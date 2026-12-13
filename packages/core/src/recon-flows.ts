@@ -160,8 +160,26 @@ export function proposeFlows({ env, flows, suite, refused }: ProposeFlowsInput):
       ref,
       steps: kept.map((s, i) => ({ method: s.method.toUpperCase(), template: input[i]!.pathTemplate, statusClass: s.statusClass })),
       sessions: flow.sessions,
-      qaSteps: r.steps,
+      qaSteps: r.steps.map((step, i) => ({ ...step, name: flowStepName(ref, i, r.steps!.length, step.name) })),
     })
   }
-  return { env, add, patch: { flows: { add: add.map((a) => a.ref) } }, listed, cut, cutCounts, refusedSessions: { rate: refused.rate, cap: refused.cap } }
+  return {
+    env,
+    add,
+    patch: { qa: { steps: add.flatMap((a) => a.qaSteps) }, recon: { flows: { add: add.map((a) => a.ref) } } },
+    listed,
+    cut,
+    cutCounts,
+    refusedSessions: { rate: refused.rate, cap: refused.cap },
+  }
+}
+
+/**
+ * The committed name of step `i` (0-based) of a flow's `k` steps (recon-flows.md section 5):
+ * `flow:<id> n/k METHOD template`, cut to a step name's 100 characters. A run finds a flow's
+ * steps by the `flow:<id> ` prefix and orders them by `n/k`, so the cut only ever shortens the
+ * route text, never the id or the position.
+ */
+export function flowStepName(ref: string, i: number, k: number, label: string): string {
+  return `${ref} ${i + 1}/${k} ${label}`.slice(0, 100)
 }
