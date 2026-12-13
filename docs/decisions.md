@@ -7763,7 +7763,7 @@ Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic
 2. **Proposal context.** Each carries a `proposal` object, set only on FRONTIER: proposer (`sniper` or `recon`), run id, candidate id, commit, the PR when there is one, staged time, and an expiry of 14 days after staging. A hang-sensor FRONTIER edge carries none and keeps its own lifecycle.
 3. **No plain nodes.** An edge to a node the project graph doesn't hold isn't staged; the run's evidence lists it.
 4. **Graduation.** A proposal graduates:
-   - to EXTRACTED when extraction of a default-branch commit writes its twin;
+   - to EXTRACTED when extraction of a default-branch commit writes its twin. Only the hosted sync's default-branch extraction graduates today. If proposals ever reach a local graph, graduation there requires a clean working tree at the tip of the remote default branch, so an uncommitted or unpushed change never graduates a proposal.
    - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
 
    A passing Recon run alone graduates nothing.
