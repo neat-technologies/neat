@@ -202,3 +202,16 @@ describe('core side', () => {
     expect(parseUiDriverOutput('nope')).toBeNull()
   })
 })
+
+describe('loading the comparator across Playwright versions', () => {
+  it('takes utils.getComparator from lib/coreBundle (1.66) and falls back to lib/utils', async () => {
+    const fromCore = () => 'core'
+    expect(await driver.loadComparator(async (s: string) => (s.endsWith('coreBundle') ? { utils: { getComparator: fromCore } } : {}))).toBe(fromCore)
+    const fromUtils = () => 'utils'
+    const loaded = await driver.loadComparator(async (s: string) => {
+      if (s.endsWith('coreBundle')) throw Object.assign(new Error('x'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+      return { getComparator: fromUtils }
+    })
+    expect(loaded).toBe(fromUtils)
+  })
+})
