@@ -173,7 +173,9 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
 
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
 - **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
-- **A Flakes re-run is a fresh attempt.** A Flakes re-run of `cases` (section 5) starts from a fresh stub container and an empty stub log; side-effect counts and served faults are per attempt, never summed. Otherwise a slow-once fault wouldn't fire again and an exactly-once case that is correct would count two calls. The same holds for the run's `neat-sink` ([`recon-oracles.md`](./recon-oracles.md) §2, neat#2019): each attempt gets a fresh sink container and an empty sink file with its own 64 MB cap, and the scratch graph is built from that attempt's file only, so a first attempt's error spans can't fail the re-run and the two attempts never share the cap.
+- **A Flakes re-run is a fresh attempt.**
+  - **`cases` and the stub.** A Flakes re-run of `cases` (section 5) starts from a fresh stub container and an empty stub log; side-effect counts and served faults are per attempt, never summed. Otherwise a slow-once fault wouldn't fire again and an exactly-once case that is correct would count two calls.
+  - **The four `recon-*` conditions and the sink.** A Flakes re-run of `recon-errors`, `recon-divergences`, `recon-observed-breaks` or `recon-connectors` ([`recon-oracles.md`](./recon-oracles.md) §2, neat#2019) boots base and head again. Each side gets a fresh `neat-sink` container and an empty sink file with its own 64 MB cap, and each side's scratch graph and its errors file are built from that attempt's file only. So a first attempt's errors can't fail the re-run, the attempts never share the cap, and an attempt's head is only ever compared with the same attempt's base.
 
 ## 10. Evidence and pending experiments
 
