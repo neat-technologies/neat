@@ -6,7 +6,7 @@
 import { z } from 'zod'
 
 /** Why coverage could not be measured (section 5). A measured 0 is not one of these. */
-export const RunCoverageUnknownReasonSchema = z.enum(['no-production-evidence', 'no-run-spans', 'run-incomplete'])
+export const RunCoverageUnknownReasonSchema = z.enum(['no-production-evidence', 'no-run-spans', 'run-incomplete', 'sink-truncated'])
 export type RunCoverageUnknownReason = z.infer<typeof RunCoverageUnknownReasonSchema>
 
 /** Why a production edge was not covered (section 2). */

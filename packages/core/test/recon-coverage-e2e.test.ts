@@ -41,10 +41,10 @@ async function ingest(graph: NeatGraph, phase: 'healthy' | 'failing', env: strin
   }
 }
 
-async function runEdgeIds(phase: 'healthy' | 'failing', only?: string): Promise<string[]> {
+async function runGraph(phase: 'healthy' | 'failing', only?: string): Promise<NeatGraph> {
   const scratch = extracted.copy() as NeatGraph
   await ingest(scratch, phase, RECON_ENV, only)
-  return scratch.edges()
+  return scratch
 }
 
 let project: NeatGraph
@@ -64,14 +64,14 @@ afterAll(async () => {
 
 describe('recon coverage on the shop, real otel-node spans', () => {
   it('a run replaying production\'s traffic covers all of it', async () => {
-    const c = computeRunCoverage({ graph: project, runEdgeIds: await runEdgeIds('healthy'), runComplete: true })
+    const c = computeRunCoverage({ graph: project, runGraph: await runGraph('healthy'), runComplete: true })
     expect(RunCoverageSchema.safeParse(c).success).toBe(true)
     expect(c.total).toBeGreaterThan(0)
     expect(c).toMatchObject({ scope: 'full', env: 'production', value: 100, uncoveredCount: 0 })
   })
 
   it('counts both served routes, which ingest records as CONTAINS', async () => {
-    const c = computeRunCoverage({ graph: project, runEdgeIds: [], runComplete: true })
+    const c = computeRunCoverage({ graph: project, runGraph: extracted.copy() as NeatGraph, runComplete: true })
     expect(c.unknownBecause).toBe('no-run-spans')
     const served = project.edges().filter((id) => id.startsWith('CONTAINS:OBSERVED@production:service:') && id.includes('->route:'))
     expect(served.sort()).toEqual([
@@ -83,7 +83,7 @@ describe('recon coverage on the shop, real otel-node spans', () => {
   it('a run with only service-a instrumented covers its route and nothing it could not resolve, heaviest gap first', async () => {
     // Without service-b's server span, service-a's loopback call has no peer to land on,
     // so the run holds only service-a's served route. Coverage says so instead of guessing.
-    const c = computeRunCoverage({ graph: project, runEdgeIds: await runEdgeIds('healthy', 'service-a'), runComplete: true })
+    const c = computeRunCoverage({ graph: project, runGraph: await runGraph('healthy', 'service-a'), runComplete: true })
     expect(c).toMatchObject({ value: 25, covered: 1, total: 4, uncoveredCount: 3 })
     expect(c.uncovered).toEqual([
       { id: 'CONNECTS_TO:OBSERVED@production:file:service-b:index.js->database:postgresql:localhost', type: 'CONNECTS_TO', callCount: 10, reason: 'not-exercised' },
@@ -93,7 +93,7 @@ describe('recon coverage on the shop, real otel-node spans', () => {
   })
 
   it('a run whose database was down still exercised the calls it made', async () => {
-    const c = computeRunCoverage({ graph: project, runEdgeIds: await runEdgeIds('failing'), runComplete: true })
+    const c = computeRunCoverage({ graph: project, runGraph: await runGraph('failing'), runComplete: true })
     expect(c.value).not.toBeNull()
     expect(c.covered).toBeGreaterThan(0)
   })
@@ -101,7 +101,7 @@ describe('recon coverage on the shop, real otel-node spans', () => {
   it('a pull request touching only service-b measures service-b\'s slice', async () => {
     const c = computeRunCoverage({
       graph: project,
-      runEdgeIds: await runEdgeIds('healthy', 'service-b'),
+      runGraph: await runGraph('healthy', 'service-b'),
       runComplete: true,
       scope: new Set(['service:service-b', 'route:service-b:GET /query']),
     })
@@ -111,9 +111,9 @@ describe('recon coverage on the shop, real otel-node spans', () => {
   })
 
   it('gives the same figure twice', async () => {
-    const ids = await runEdgeIds('healthy', 'service-a')
-    expect(computeRunCoverage({ graph: project, runEdgeIds: ids, runComplete: true })).toEqual(
-      computeRunCoverage({ graph: project, runEdgeIds: ids, runComplete: true }),
+    const head = await runGraph('healthy', 'service-a')
+    expect(computeRunCoverage({ graph: project, runGraph: head, runComplete: true })).toEqual(
+      computeRunCoverage({ graph: project, runGraph: head, runComplete: true }),
     )
   })
 })

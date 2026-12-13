@@ -10,9 +10,9 @@ import {
   type RunCoverageUnknownReason,
   type UncoveredEdge,
 } from '@neat.is/types'
-import type { NeatGraph } from './graph.js'
+import { nodeScope, type NeatGraph } from './graph.js'
 import { envField, isRuntimeEdgeIn, resolveEnvironment } from './runtime-env.js'
-import { isTrafficEdge, nodeType } from './traffic-source.js'
+import { isTrafficEdge, nodeType, owningService } from './traffic-source.js'
 
 // Recon coverage (recon-coverage.md, neat#1983): the share of production's live
 // OBSERVED behaviour a Recon run exercised. A pure read of two graphs' worth of
@@ -32,10 +32,8 @@ function isServedOperationType(t: string | undefined): boolean {
   )
 }
 
-/** The env-free `(type, source, target)` key of an edge id (section 1), or null for a malformed id. */
-export function coverageKey(id: string): string | null {
-  const p = parseEdgeId(id)
-  return p ? `${p.type}\u0000${p.source}\u0000${p.target}` : null
+function keyOf(type: string, source: string, target: string): string {
+  return `${type}\u0000${source}\u0000${target}`
 }
 
 /**
@@ -70,12 +68,15 @@ export interface RunCoverageInput {
   /** The project's production environment (`productionEnv` in `.neat/environments.json`). */
   productionEnv?: string
   /**
-   * The run set's edge ids (recon-oracles.md section 1). Only OBSERVED ones can cover an
-   * edge: an INFERRED run edge is the stitcher's bridge, not something the run exercised.
+   * The head scratch graph (recon-oracles.md section 1). Its runtime edges in the run
+   * environment are the run set; only OBSERVED ones cover, since an INFERRED edge is the
+   * stitcher's bridge, not something the run exercised.
    */
-  runEdgeIds: Iterable<string>
+  runGraph: NeatGraph
   /** False when the run timed out, was cancelled or failed to boot. */
   runComplete: boolean
+  /** True when the run's sink stopped storing spans at its cap (recon-oracles.md section 2). */
+  sinkTruncated?: boolean
   /** A pull request's blast-radius slice (D4). Absent on merge, publish and deploy. */
   scope?: ReadonlySet<string>
   /** Production peers the sandbox's stub stood in for (D6). A run edge to one covers nothing. */
@@ -99,6 +100,7 @@ function unknown(scope: RunCoverage['scope'], env: string | undefined, reason: R
 export function computeRunCoverage(input: RunCoverageInput): RunCoverage {
   const scope: RunCoverage['scope'] = input.scope ? 'pr' : 'full'
   if (!input.runComplete) return unknown(scope, undefined, 'run-incomplete')
+  if (input.sinkTruncated) return unknown(scope, undefined, 'sink-truncated')
 
   const resolved = resolveEnvironment(input.graph, input.productionEnv ? { productionEnv: input.productionEnv } : {})
   if ('refused' in resolved || resolved.env === RECON_ENV) return unknown(scope, undefined, 'no-production-evidence')
@@ -111,21 +113,30 @@ export function computeRunCoverage(input: RunCoverageInput): RunCoverage {
   const stubbed = input.stubbedPeers ?? new Set<string>()
   const runKeys = new Set<string>()
   let runtimeEdges = 0
-  for (const id of input.runEdgeIds) {
-    const p = parseEdgeId(id)
-    if (!p || (p.provenance !== Provenance.OBSERVED && p.provenance !== Provenance.INFERRED)) continue
+  input.runGraph.forEachEdge((id, attrs) => {
+    const e = attrs as GraphEdge
+    if (!isRuntimeEdgeIn(e, RECON_ENV) || e.provenance === Provenance.STALE) return
     runtimeEdges++
-    if (p.provenance !== Provenance.OBSERVED || stubbed.has(p.target)) continue
-    runKeys.add(`${p.type}\u0000${p.source}\u0000${p.target}`)
-  }
+    const p = parseEdgeId(id)
+    if (!p || p.provenance !== Provenance.OBSERVED || stubbed.has(p.target)) return
+    runKeys.add(keyOf(p.type, p.source, p.target))
+  })
   if (runtimeEdges === 0) return unknown(scope, env, 'no-run-spans')
+
+  // Section 2: service grain on the source, the target exact. The same judgement
+  // recon-oracles.md section 3 makes for recon-observed-breaks, through the same calls.
+  const exercised = (id: string): boolean => {
+    const p = parseEdgeId(id)
+    if (!p) return false
+    const owner = owningService(input.graph, p.source)
+    return nodeScope(input.runGraph, owner).some((n) => runKeys.has(keyOf(p.type, n, p.target)))
+  }
 
   // Section 2: one edge, one count; the uncovered ranked by production callCount.
   let covered = 0
   const missed: UncoveredEdge[] = []
   for (const e of production) {
-    const key = coverageKey(e.id)
-    if (key && runKeys.has(key)) {
+    if (exercised(e.id)) {
       covered++
       continue
     }
