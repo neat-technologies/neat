@@ -173,6 +173,6 @@ Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-div
 ## 7. Not built
 
 - **Python attach.** A planned Python image runs unattached, and is named in the coverage note, until `neat-otel`'s attach is wired.
-- **`recon-connectors`**, until the run boots the stub.
+- **`recon-connectors`, and the stub in the oracle run**, until the run boots the stub (neat#2140). Until then the oracle run boots no stub, on either path, so a call to an external host fails alike on base and head: it reads as neither a new error nor a break, and it isn't exercised either.
 - **Attach for other runtimes.** Only Node and Python are planned, matching [`sandbox-qa.md`](./sandbox-qa.md) §3.
 - **Spans from a browser.** UI drivers (J4) and their browser spans are out of scope here.
