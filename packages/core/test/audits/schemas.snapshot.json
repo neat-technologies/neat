@@ -5981,6 +5981,21 @@
                 }
               }
             },
+            "outbound": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "expression",
+                      "no-url"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
             "qualname": "_string",
             "relPath": "_string",
             "service": "_string",
