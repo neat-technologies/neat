@@ -5,6 +5,7 @@
 
 import { z } from 'zod'
 import { GateChangeClassSchema, GateConditionNameSchema } from './gate.js'
+import { IncidentLocusSchema } from './incident-card.js'
 
 /** A persona, platform, test-data or deny-list name: lowercase letters, digits and dashes. */
 export const ReconNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
@@ -85,4 +86,48 @@ export interface ResolvedReconSuite {
   checks: Record<string, 'block' | 'warn'>
   testData: { accounts: string[]; seeds: string[]; database?: 'branch' | 'seeded' | 'staging' }
   autoMerge: { classes: z.infer<typeof GateChangeClassSchema>[] }
+}
+
+// ── Fix or directive (incident-card.md section 7, Recon D9, ADR-311) ─────────────────
+
+/**
+ * What a directive asks the user to look at. A closed set: each code fires only on a signal
+ * the graph already holds, and joins the set with its signal, never before it. The control
+ * plane renders a fixed template per code, so a directive carries no prose of its own.
+ */
+export const ReconDirectiveCodeSchema = z.enum([
+  'deploy-fault',
+  'connector-failing',
+  'dns',
+  'auth',
+  'billing',
+  'config-mismatch',
+  'dependency-unreachable',
+  'no-locus',
+])
+export type ReconDirectiveCode = z.infer<typeof ReconDirectiveCodeSchema>
+
+/** `{ code, graph ids, locus }`, the shape neat-infra recon-runs.md rule 11 stores. */
+export const ReconDirectiveSchema = z
+  .object({
+    code: ReconDirectiveCodeSchema,
+    nodes: z.array(z.string().min(1)).min(1),
+    locus: IncidentLocusSchema.nullable(),
+  })
+  .strict()
+export type ReconDirective = z.infer<typeof ReconDirectiveSchema>
+
+/** A booted compose service's own reason when it didn't come up or exited (sandbox-qa.md section 7). */
+export type ReconBootedDownReason = 'service-exited' | 'build-failed' | 'capacity'
+
+/**
+ * What a Recon run knows that a card doesn't (incident-card.md section 7, step 0): the hosts the
+ * stub serves, the booted services and their aliases, the faults the stub log shows it served,
+ * and the failing call this card is about, read from its incident's span attributes.
+ */
+export interface ReconRunFacts {
+  stubHosts: readonly string[]
+  booted: readonly { service: string; aliases: readonly string[]; down?: ReconBootedDownReason }[]
+  servedFaults: readonly { host: string; method?: string; path?: string; pathTemplate?: string; fault: string }[]
+  call?: { host?: string; method?: string; path?: string }
 }
