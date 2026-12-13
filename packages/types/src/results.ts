@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ProvenanceSchema, EdgeTypeSchema, GraphEdgeSchema } from './edges.js'
 import { RefBlockSchema } from './ref-view.js'
+import { EnvFieldsSchema } from './evidence-line.js'
 
 // Per-node classification inputs, kept separate so a caller can classify a node
 // without re-deriving anything (ADR-189). Every field reads real edge / incident
@@ -92,6 +93,8 @@ export const RootCauseResultSchema = z.object({
   candidates: z.array(RootCauseCandidateSchema).optional(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type RootCauseResult = z.infer<typeof RootCauseResultSchema>
 
@@ -187,6 +190,8 @@ export const BlastRadiusResultSchema = z.object({
   totalAffected: z.number().int().nonnegative(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type BlastRadiusResult = z.infer<typeof BlastRadiusResultSchema>
 
@@ -214,6 +219,8 @@ export const TransitiveDependenciesResultSchema = z.object({
   total: z.number().int().nonnegative(),
   // Present only on an answer read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type TransitiveDependenciesResult = z.infer<typeof TransitiveDependenciesResultSchema>
 

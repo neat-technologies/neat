@@ -1,4 +1,6 @@
 import { EnvironmentRequiredError, envField, resolveEnvironment } from './runtime-env.js'
+import { envView } from './env-view.js'
+import { evidenceLine } from './evidence-line.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -442,10 +444,26 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
 // the live graph, as it always was. With one it is the view resolved here, once,
 // at the start of the request: every later step of the request reads this same
 // object, so a mutation landing while the handler awaits never reaches its answer.
+//
+// `?env=` narrows it to one environment, in the same place (env-dimension.md §7).
+// A derived read always answers for one: the named environment, else the default.
+// A raw read (`/graph`, `/graph/node/:id`, `/source-baselines`, and the reads that
+// hand back stored records rather than answer a question) stays every environment's
+// unless one is named.
 interface ReadTarget {
   graph: NeatGraph
   view?: RefView
+  /** The graph before the environment narrowed it: the live graph or the ref's view. */
+  whole: NeatGraph
+  /** The environment the answer is for, when it was narrowed to one. */
+  env?: string
+  /** Runtime edges of other environments the narrowing left out. */
+  otherEnvEdges?: number
 }
+
+// `resolve` picks the environment the way `derived` does but keeps the graph whole,
+// for a read that counts on the whole graph itself (the evidence line).
+type ReadMode = 'derived' | 'resolve' | 'raw'
 
 const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
   ref_not_found: { status: 404, error: 'ref not found' },
@@ -457,14 +475,42 @@ const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
 
 // A read that names a ref is answered from that ref or refused with a fixed
 // code. It is never answered from the live graph instead.
-function resolveRead(
+async function resolveRead(
+  refs: RefRegistry,
+  proj: ProjectContext,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  mode: ReadMode,
+): Promise<ReadTarget | null> {
+  const ref = resolveRef(refs, proj, req, reply)
+  if (!ref) return null
+  const named = (req.query as { env?: unknown } | undefined)?.env
+  if (named !== undefined && typeof named !== 'string') {
+    void reply.code(400).send({ error: 'env must be a single environment name' })
+    return null
+  }
+  if (named === undefined && mode === 'raw') return ref
+  const resolved = resolveEnvironment(ref.graph, {
+    ...(named !== undefined ? { env: named } : { productionEnv: await readProductionEnv(proj.scanPath) }),
+  })
+  if ('refused' in resolved) {
+    void refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
+    return null
+  }
+  if (mode === 'resolve') return { ...ref, env: resolved.env }
+  const narrowed = envView(ref.graph, resolved.env)
+  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
+}
+
+// The ref half of a read: the live graph, or the view a named ref resolves to.
+function resolveRef(
   refs: RefRegistry,
   proj: ProjectContext,
   req: FastifyRequest,
   reply: FastifyReply,
 ): ReadTarget | null {
   const raw = (req.query as { ref?: unknown } | undefined)?.ref
-  if (raw === undefined) return { graph: proj.graph }
+  if (raw === undefined) return { graph: proj.graph, whole: proj.graph }
   const refuse = (code: RefErrorCode, detail?: string): null => {
     const { status, error } = REF_ERRORS[code]
     void reply.code(status).send({
@@ -484,7 +530,7 @@ function resolveRead(
   if (entry.status === 'building') return refuse('ref_building')
   if (entry.status === 'failed' || !entry.layer) return refuse('ref_failed', entry.error)
   const view = resolveView(refs, entry, proj.graph)
-  return { graph: view.graph, view }
+  return { graph: view.graph, view, whole: view.graph }
 }
 
 // A read that names no environment on a project with several, none of them its
@@ -493,9 +539,18 @@ function refuseEnvironment(reply: FastifyReply, err: EnvironmentRequiredError) {
   return reply.code(409).send({ error: err.message, code: err.code, environments: err.environments })
 }
 
-// Every answer from a view carries its `ref` block (ref-views.md §5.3).
-function withRef<T extends object>(read: ReadTarget, body: T): T & { ref?: RefBlock } {
-  return read.view ? { ...body, ref: read.view.ref } : body
+// Every answer from a view carries its `ref` block (ref-views.md §5.3), and every
+// answer narrowed to one environment says which, with the runtime edges of others
+// it left out, so narrowing is never silent (env-dimension.md §7).
+function withRef<T extends object>(
+  read: ReadTarget,
+  body: T,
+): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number } {
+  return {
+    ...body,
+    ...(read.view ? { ref: read.view.ref } : {}),
+    ...(read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
+  }
 }
 
 interface RouteContext {
@@ -713,7 +768,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/graph', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     const serialized = serializeGraph(read.graph, read.view?.sourceBaselines)
     return withRef(read, sessionLayerServed(ctx) ? serialized : withoutSessionLayer(serialized))
@@ -725,9 +780,38 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/source-baselines', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, { sourceBaselines: read.view?.sourceBaselines ?? readSourceBaselines(read.graph) })
+  })
+
+  // The evidence line (evidence-line.md, neat-infra#529): the production edges in
+  // scope, the runtime edges of other environments left out, the runtime edges a ref
+  // view hides and an incomplete layer's counts, for the project or a ref's view, in
+  // one environment. The dashboard prints these and never recounts.
+  scope.get<{ Params: { project?: string } }>('/graph/evidence', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    // Resolved, never narrowed: the line counts on the whole graph, so a copy would go unread.
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const ref = read.view?.ref
+    const line = evidenceLine({
+      graph: read.whole,
+      env: read.env as string,
+      ...(ref
+        ? {
+            view: {
+              hiddenRuntimeEdges: ref.hiddenRuntimeEdges,
+              building:
+                ref.extractionErrors !== undefined || ref.skippedFiles !== undefined
+                  ? { extractionErrors: ref.extractionErrors ?? 0, skippedFiles: ref.skippedFiles ?? 0 }
+                  : null,
+            },
+          }
+        : {}),
+    })
+    return ref ? { ...line, ref } : line
   })
 
   scope.get<{ Params: { project?: string; id: string } }>(
@@ -735,7 +819,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     async (req, reply) => {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
-      const read = resolveRead(ctx.refs, proj, req, reply)
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
       if (!read) return
       const { id } = req.params
       if (!read.graph.hasNode(id) || (isAgentSessionNodeId(id) && !sessionLayerServed(ctx))) {
@@ -778,7 +862,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     async (req, reply) => {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
-      const read = resolveRead(ctx.refs, proj, req, reply)
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
       if (!read) return
       // Recording off, or a public-read daemon: the layer is not served, and the
       // answer is the empty list whatever the node (agent-sessions.md §4, §6).
@@ -797,7 +881,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     async (req, reply) => {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
-      const read = resolveRead(ctx.refs, proj, req, reply)
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
       if (!read) return
       if (!sessionLayerServed(ctx)) return withRef(read, { count: 0, files: [] })
       const { nodeId } = req.params
@@ -818,7 +902,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/dependencies/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -868,7 +952,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/divergences', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     let typeFilter: Set<DivergenceType> | undefined
     if (req.query.type) {
@@ -1162,7 +1246,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/root-cause/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1201,7 +1285,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/security/reachable-cves', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, await scanProjectCves(read.graph, { service: req.query.service }))
   })
@@ -1241,7 +1325,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!proj) return
     const pkg = req.query.package?.trim()
     if (!pkg) return reply.code(400).send({ error: 'package is required' })
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, await isReachable(
       read.graph,
@@ -1261,7 +1345,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/security/fix-plan', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     const result = await scanProjectCves(read.graph, { service: req.query.service })
     if (result.advisories === 'disabled') return withRef(read, { advisories: 'disabled' as const, fixable: [], skipped: [] })
@@ -1281,7 +1365,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/incident-card/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1371,7 +1455,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/blast-radius/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1772,7 +1856,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const request = parsePrVerdictRequest(req.body)
       const epath = errorsPathFor(proj)
       const incidents = epath ? await readErrorEvents(epath) : []
-      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents })
+      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath) })
       return { project: proj.name, ...verdict }
     } catch (err) {
       if (!(err instanceof PrVerdictError)) throw err
@@ -1905,7 +1989,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
     // With `?ref=` the policies are evaluated on that ref's view, resolved once
     // here (ref-views.md §6). The policy file is the project's own either way.
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
 
     const policyPath = ctx.policyFilePathFor(proj)
@@ -1928,13 +2012,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const evalCtx = { now: () => Date.now() }
     // One set of policies, checked for one environment (ADR-280 decision 7): the
     // project's production environment, else the only one present.
-    const resolved = resolveEnvironment(read.graph, { productionEnv: await readProductionEnv(proj.scanPath) })
-    if ('refused' in resolved) return refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
-    const scope = { env: resolved.env }
+    // Resolved once with the read: `?env=`, else the default (env-dimension.md §7).
+    const scope = { env: read.env as string }
     if (!parsed.data.hypotheticalAction) {
       const violations = evaluateAllPolicies(read.graph, policies, evalCtx, scope)
       const blocking = violations.filter((v) => v.onViolation === 'block')
-      return withRef(read, { allowed: blocking.length === 0, violations, ...envField(resolved.env) })
+      return withRef(read, { allowed: blocking.length === 0, violations })
     }
 
     // For now the dry-run simulation re-uses evaluateAllPolicies on the
@@ -1947,8 +2030,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       allowed: blocking.length === 0,
       hypotheticalAction: parsed.data.hypotheticalAction,
       violations,
-      ...envField(resolved.env),
-    } as { allowed: boolean; hypotheticalAction: unknown; violations: PolicyViolation[]; env?: string })
+    } as { allowed: boolean; hypotheticalAction: unknown; violations: PolicyViolation[] })
   })
 
   // ── /extend — surgical instrumentation tools (ADR-081, ADR-086) ─────────
