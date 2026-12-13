@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { defaultTrigger, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
+import { defaultTrigger, pullRequestHead, runReconCommand, type ReconCommandDeps } from '../src/recon-cli.js'
 
 // `neat recon` (cli-surface.md; neat#1992). A temp git checkout gives readSubject a real clean,
 // pushed subject; the control plane is a fake fetch, and the local path a fake gate. Tests only.
@@ -143,6 +143,52 @@ describe('neat recon: hosted', () => {
     expect(g.calls).toHaveLength(0)
     // A new branch's first push: github.event.before is all zeros.
     expect(await runReconCommand(['--base', '0'.repeat(40)], deps({ env: { ...ENV, CI: 'true' } }).d)).toBe(2)
+  })
+
+  it('says the timeout in the JSON, and never lets a 429 wait past --timeout', async () => {
+    const f = cp([
+      { status: 201, body: hostedRun('queued') },
+      { status: 429, body: {}, headers: { 'retry-after': '3600' } },
+      { status: 200, body: hostedRun('running') },
+    ])
+    const slept: number[] = []
+    let t = 0
+    const { d, out } = deps({ fetchImpl: f.fetchImpl, sleep: async (ms) => { slept.push(ms); t += ms }, now: () => t })
+    expect(await runReconCommand(['--wait', '--timeout', '1', '--json'], d)).toBe(1)
+    expect(JSON.parse(out.join('').trim())).toMatchObject({ verdict: 'unknown', reason: 'budget', blocks: true })
+    expect(t).toBeLessThanOrEqual(60_000)
+    expect(Math.max(...slept)).toBeLessThanOrEqual(60_000)
+  })
+
+  it("refuses GitHub's merge commit: a pull_request event whose head isn't HEAD exits 2 naming ref:", async () => {
+    const event = JSON.stringify({ pull_request: { head: { sha: 'e'.repeat(40) } } })
+    const f = cp([{ status: 201, body: hostedRun('queued') }])
+    const { d, err } = deps({ fetchImpl: f.fetchImpl, env: { ...ENV, CI: 'true', GITHUB_BASE_REF: 'main', GITHUB_EVENT_PATH: '/event.json' }, readFile: async () => event })
+    expect(await runReconCommand([], d)).toBe(2)
+    expect(err.join('')).toContain('ref: ${{ github.event.pull_request.head.sha }}')
+    expect(f.calls).toHaveLength(0)
+    // At the pull request head, it goes ahead.
+    const ok = cp([{ status: 201, body: hostedRun('queued') }])
+    const at = deps({ fetchImpl: ok.fetchImpl, env: { ...ENV, CI: 'true', GITHUB_BASE_REF: 'main', GITHUB_EVENT_PATH: '/event.json' }, readFile: async () => JSON.stringify({ pull_request: { head: { sha: head } } }) })
+    expect(await runReconCommand([], at.d)).toBe(4)
+    expect(pullRequestHead('{"push":{}}')).toBeNull()
+    expect(pullRequestHead('not json')).toBeNull()
+  })
+
+  it('exits 2 naming fetch-depth: 0 in a shallow clone with no merge base', async () => {
+    const shallow = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-shallow-'))
+    try {
+      await git('git', ['clone', '-q', '--depth', '1', `file://${repo}`, shallow])
+      const g = (...args: string[]) => git('git', args, { cwd: shallow })
+      await g('remote', 'set-url', 'origin', 'https://github.com/acme/shop.git')
+      const f = cp([{ status: 201, body: hostedRun('queued') }])
+      const { d, err } = deps({ cwd: shallow, fetchImpl: f.fetchImpl, env: { ...ENV, CI: 'true', GITHUB_BASE_REF: 'develop' } })
+      expect(await runReconCommand([], d)).toBe(2)
+      expect(err.join('')).toContain('fetch-depth: 0')
+      expect(f.calls).toHaveLength(0)
+    } finally {
+      await fs.rm(shallow, { recursive: true, force: true })
+    }
   })
 
   it('refuses a dirty tree with exit 2, before calling the control plane', async () => {

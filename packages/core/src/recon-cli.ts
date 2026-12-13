@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { promises as fs } from 'node:fs'
 import { promisify } from 'node:util'
 import type { GateRunRecord, ReconRunView, ReconScope } from '@neat.is/types'
 import { runGateCommand } from './gate-cli.js'
@@ -39,7 +40,10 @@ const USAGE = [
   '3 the control plane is down or refused the credentials; 4 started, no verdict yet (no --wait)',
   '',
   'in CI:',
-  '  a pull request workflow needs nothing more: the base is the merge base with GITHUB_BASE_REF.',
+  '  a pull request workflow checks out the pull request head with full history, so the run is keyed',
+  '  on the commit the check reports on and the base is the merge base with GITHUB_BASE_REF:',
+  '    actions/checkout with  fetch-depth: 0  and  ref: ${{ github.event.pull_request.head.sha }}',
+  '  a shallow clone, or a checkout of GitHub\'s merge commit, exits 2 naming the setting it needs.',
   '  a push workflow passes --base ${{ github.event.before }}. On a new branch\'s first push that',
   '  is all zeros, which has no base, so it exits 2.',
   '  a push to the production branch passes --scope full.',
@@ -65,6 +69,20 @@ export interface ReconCommandDeps {
   binding?: (cwd: string) => Promise<'hosted' | 'local' | undefined>
   /** The git root of `cwd`. */
   gitRoot?: (cwd: string) => Promise<string>
+  /** Reads the GitHub event file (GITHUB_EVENT_PATH). */
+  readFile?: (file: string) => Promise<string>
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/
+
+/** A GitHub pull_request event's head commit, or null when the event isn't one. */
+export function pullRequestHead(eventJson: string): string | null {
+  try {
+    const sha = (JSON.parse(eventJson) as { pull_request?: { head?: { sha?: unknown } } })?.pull_request?.head?.sha
+    return typeof sha === 'string' && FULL_SHA.test(sha) ? sha : null
+  } catch {
+    return null
+  }
 }
 
 interface Parsed {
@@ -208,6 +226,16 @@ async function runHosted(
     err('neat recon: the working tree has uncommitted changes; commit and push first, or run with --local\n')
     return 2
   }
+  // A pull request workflow keys its check on the pull request's head, so the run must be too:
+  // never GitHub's synthetic merge commit, which actions/checkout gives by default.
+  if (env['GITHUB_EVENT_PATH']) {
+    const event = await (deps.readFile ?? ((f: string) => fs.readFile(f, 'utf8')))(env['GITHUB_EVENT_PATH']).catch(() => '')
+    const prHead = pullRequestHead(event)
+    if (prHead && prHead !== subject.commit) {
+      err('neat recon: HEAD is not the pull request head (actions/checkout gives a merge commit by default); check out with  ref: ${{ github.event.pull_request.head.sha }}\n')
+      return 2
+    }
+  }
   if (!subject.pushed) {
     err('neat recon: HEAD is not on the remote; push first, or run with --local\n')
     return 2
@@ -225,6 +253,15 @@ async function runHosted(
     }
   } else if (env['GITHUB_BASE_REF']) {
     baseCommit = (await mergeBaseOf(root, 'HEAD', `origin/${env['GITHUB_BASE_REF']}`).catch(() => null)) ?? undefined
+    if (!baseCommit) {
+      const shallow = await run('git', ['rev-parse', '--is-shallow-repository'], { cwd: root }).then((r) => r.stdout.trim() === 'true', () => false)
+      err(
+        shallow
+          ? `neat recon: a shallow clone has no merge base with origin/${env['GITHUB_BASE_REF']}; check out with  fetch-depth: 0\n`
+          : `neat recon: no merge base with origin/${env['GITHUB_BASE_REF']}; fetch it, or pass --base <ref>\n`,
+      )
+      return 2
+    }
   }
   if (!baseCommit && (trigger === 'pull-request' || trigger === 'push')) {
     err(`neat recon: a ${trigger} run needs a base commit; pass --base <ref>\n`)
@@ -286,7 +323,8 @@ async function runHosted(
   while (!isFinished(view)) {
     let wait = deps.pollMs ?? DEFAULT_POLL_MS
     if (now() + wait > deadline) {
-      const late: ReconRunView = { ...view, verdict: 'unknown', blocks: true }
+      // No verdict within the run's budget plus five minutes (or --timeout): unknown, `budget`.
+      const late: ReconRunView = { ...view, verdict: 'unknown', blocks: true, reason: 'budget' }
       err('neat recon: no verdict in time; the run is left running\n')
       print(late)
       return 1
@@ -298,7 +336,8 @@ async function runHosted(
       if (next && !(next.reason === 'sandbox-unavailable' && !next.runId)) view = next
     } catch (e) {
       if (e instanceof HttpError && e.status === 429) {
-        wait = (e.retryAfterSeconds ?? 0) * 1000
+        // Honour Retry-After, but never past the deadline: the loop then times out.
+        wait = Math.min((e.retryAfterSeconds ?? 0) * 1000, Math.max(0, deadline - now()))
         if (wait > 0) await sleep(wait)
         continue
       }
