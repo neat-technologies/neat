@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EdgeType, NodeType, parseFrontierId, type GateCondition, type GraphEdge, type SymbolNode, type WorkflowNode } from '@neat.is/types'
 import type { GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
@@ -151,6 +152,22 @@ export function startableCopy(json: Record<string, unknown>): Record<string, unk
     return { ...(n.id !== undefined ? { id: n.id } : {}), name: n.name, type: MANUAL_TRIGGER, typeVersion: 1, position: n.position ?? [0, 0], parameters: {} }
   })
   return startable ? { ...json, nodes: swapped } : null
+}
+
+/**
+ * The copy's webhook nodes each carry a `webhookId`. n8n registers a published webhook under it,
+ * and one without it is never served at its path (measured on 3.4.4, neat#1911). Exports from
+ * n8n's editor always have one; a hand-written export may not, so it gets one derived from the
+ * workflow's key and the node's name: stable across runs, and the checkout is never touched.
+ */
+export function withWebhookIds(json: Record<string, unknown>, key: string): Record<string, unknown> {
+  if (!Array.isArray(json.nodes)) return json
+  const nodes = (json.nodes as Array<Record<string, unknown>>).map((n) => {
+    if (n.type !== 'n8n-nodes-base.webhook' || (typeof n.webhookId === 'string' && n.webhookId !== '')) return n
+    const h = createHash('sha256').update(`${key}\u0000${String(n.name)}`).digest('hex')
+    return { ...n, webhookId: `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}` }
+  })
+  return { ...json, nodes }
 }
 
 /** What one workflow's run answered: its status and, per node, whether it ran and its output item count. */

@@ -1,0 +1,221 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { randomBytes } from 'node:crypto'
+import type { QaCase } from '@neat.is/types'
+import type { AppRequest, AppResponse } from './app.js'
+import type { GateContext } from '../gate-providers.js'
+import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, type Exec, type SandboxLimits } from './docker.js'
+import type { CaseResult } from './cases-grade.js'
+import { driverSend } from './compose-run.js'
+import { isCovered, N8N_IMAGE, n8nStubHosts, placeholderCredentials, reduceExecuteOutput, stepHostsInGraph, type WorkflowRun } from './n8n-plan.js'
+import { n8nEnv, n8nInstanceArgs, readExports, type SideExport } from './n8n-run.js'
+import type { StubLogRow } from './stub-server.js'
+import { planStub } from './stub-plan.js'
+import { startStub, trustLayerDockerfile } from './stub-container.js'
+import type { StubFixture } from './stubs.js'
+
+// Cases that reach n8n (sandbox-qa.md section 10, ADR-313 step C). A webhook case names
+// `service: n8n` and is sent to a fresh `n8n start` with only the webhook workflows published; a
+// workflow case names `workflow: <key>` and runs it once with `n8n execute`. Each case gets a fresh
+// instance from an empty database, beside the run's one stub, so section 9's faults, side effects
+// and quiet window are unchanged. The instance is section 5's: the pinned image as uid 1000, the
+// stub's CA, the placeholder credentials, the same settings.
+
+/** The reserved service name a webhook case targets. */
+export const N8N_SERVICE = 'n8n'
+const N8N_PORT = 5678
+const WEBHOOK = 'n8n-nodes-base.webhook'
+/** The log line n8n 3.x writes once a published workflow's triggers are registered (neat#1911). */
+export const PUBLISHED_LINE = 'Finished processing workflow publication outbox record'
+const READY_TIMEOUT_MS = 120_000
+/** Where a server instance writes its log, inside the instance. */
+export const SERVER_LOG = '/home/node/n8n.log'
+
+export function isN8nCase(c: QaCase): boolean {
+  return c.workflow !== undefined || c.service === N8N_SERVICE
+}
+
+/** The workflows a webhook case's server publishes: those with an enabled Webhook trigger. */
+export function webhookWorkflows(exports: readonly SideExport[]): SideExport[] {
+  return exports.filter((e) => e.nodes.some((n) => n.type === WEBHOOK && (n as { disabled?: unknown }).disabled !== true))
+}
+
+/** The server script: import, publish the webhook workflows, start. */
+export function serverScript(publish: readonly string[], withCredentials: boolean): string {
+  return [
+    'set -u',
+    ...(withCredentials ? ['n8n import:credentials --input=/tmp/neat/credentials.json > /dev/null 2>&1 || exit 3'] : []),
+    'n8n import:workflow --separate --input=/tmp/neat/workflows > /dev/null 2>&1 || exit 3',
+    ...publish.map((id) => `n8n publish:workflow --id=${id} > /dev/null 2>&1 || exit 4`),
+    'exec n8n start',
+    '',
+  ].join('\n')
+}
+
+/** The execute script for one workflow case. */
+export function executeScript(id: string, withCredentials: boolean): string {
+  return [
+    'set -u',
+    'mkdir -p /home/node/neat-out',
+    ...(withCredentials ? ['n8n import:credentials --input=/tmp/neat/credentials.json > /dev/null 2>&1 || exit 3'] : []),
+    'n8n import:workflow --separate --input=/tmp/neat/workflows > /dev/null 2>&1 || exit 3',
+    `timeout 120 n8n execute --id ${id} > /home/node/neat-out/run.out 2>&1; echo $? > /home/node/neat-out/run.code`,
+    '',
+  ].join('\n')
+}
+
+/**
+ * A workflow case's run against the case's stub log (sandbox-qa.md section 10). Null when it
+ * completed. An error fails the case only at a covered node that made no outside call, or one
+ * whose every logged call a fixture or one of the case's faults answered; any default answer,
+ * an uncovered node, or calls the log can't attribute make it unknown.
+ */
+export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered: ReadonlySet<string>, nodeHosts: ReadonlyMap<string, readonly string[]>, rows: readonly StubLogRow[]): CaseResult | null {
+  if (!run || run.status === 'not-started' || run.status === 'not-startable') return { name, status: 'unknown', detail: "the workflow couldn't be started" }
+  if (run.status === 'success') return null
+  const at = run.erroredAt
+  if (at === undefined) return { name, status: 'unknown', detail: 'the workflow errored, and n8n named no node' }
+  if (!covered.has(at)) return { name, status: 'unknown', detail: `the workflow errored at ${at}, which the stub can't serve` }
+  const hosts = nodeHosts.get(at) ?? []
+  if (hosts.length === 0) return { name, status: 'fail', detail: `the workflow errored at ${at}` }
+  const calls = rows.filter((r) => hosts.includes(r.host))
+  if (calls.length === 0) return { name, status: 'unknown', detail: `the workflow errored at ${at} before any call the stub log shows` }
+  if (calls.some((r) => r.template === undefined && r.fault === undefined)) {
+    return { name, status: 'unknown', detail: `the workflow errored at ${at}, after the stub's default answer; a fixture for it would decide` }
+  }
+  return { name, status: 'fail', detail: `the workflow errored at ${at}` }
+}
+
+export interface N8nCasesRun {
+  results: CaseResult[]
+  hosts: { served: number; unservable: number }
+}
+
+/**
+ * A workflow case's trigger: runs the workflow, and returns how to judge its run once the case's
+ * stub log is read. Absent for every other case.
+ */
+export type WorkflowTrigger = () => Promise<(rows: readonly StubLogRow[]) => CaseResult | null>
+
+type RunCaseFn = (stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, workflow?: WorkflowTrigger) => Promise<CaseResult>
+
+/** Run the n8n cases on head, with base's fixtures (section 10). */
+export async function runN8nCases(input: {
+  ctx: GateContext
+  cases: readonly QaCase[]
+  fixtures: readonly StubFixture[]
+  exec: Exec
+  limits: SandboxLimits
+  scratch: string
+  runCase: RunCaseFn
+}): Promise<N8nCasesRun | { unknown: string; reason?: 'sandbox-unavailable' }> {
+  const { ctx, exec, limits, scratch } = input
+  const exports = await readExports(ctx.headGraph, ctx.headDir)
+  const index = new Map(exports.map((e) => [e.w.key, stepHostsInGraph(ctx.headGraph, e.w.wid)]))
+  const stubHosts = n8nStubHosts(...index.values())
+  const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE], fixtures: input.fixtures, extraHosts: stubHosts })
+  if (!plan.ok) return { unknown: `.neat/stubs.json: ${plan.reason}` }
+  const hosts = { served: plan.plan.hosts.length, unservable: plan.plan.unservable.length }
+  const served = new Set(plan.plan.hosts.map((h) => h.host))
+  const id = `n8nc-${randomBytes(5).toString('hex')}`
+  const network = `neat-n8nc-net-${id}`
+  if (!(await createInternalNetwork(exec, network))) return { unknown: 'the run network could not be created', reason: 'sandbox-unavailable' }
+  let stubImage: string | null = null
+  let stubName: string | null = null
+  const image = `neat-n8nc-${id}`
+  let built = false
+  try {
+    const stub = await startStub(exec, network, plan.plan, id, scratch)
+    if (!stub) return { unknown: 'the stub could not be started', reason: 'sandbox-unavailable' }
+    stubName = stub.name
+    stubImage = stub.image
+    const layer = path.join(scratch, 'n8n-layer')
+    await fs.mkdir(layer, { recursive: true })
+    await fs.copyFile(stub.caPath, path.join(layer, 'ca.pem'))
+    await fs.writeFile(path.join(layer, 'Dockerfile'), trustLayerDockerfile(N8N_IMAGE))
+    if ((await buildImage(exec, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag: image, id, timeoutMs: 600_000 })).code !== 0) {
+      return { unknown: 'the n8n image did not build', reason: 'sandbox-unavailable' }
+    }
+    built = true
+    const credentials = placeholderCredentials(exports.flatMap((e) => e.nodes))
+    const results: CaseResult[] = []
+    for (const [n, c] of input.cases.entries()) {
+      const instance = `neat-n8nc-${id}-${n}`
+      try {
+        results.push(await runOne(c, instance))
+      } finally {
+        await removeContainer(exec, instance)
+      }
+    }
+    return { results, hosts }
+
+    async function stage(instance: string, script: string, alias?: string): Promise<boolean> {
+      const input = path.join(scratch, `in-${instance}`)
+      await fs.mkdir(path.join(input, 'workflows'), { recursive: true })
+      for (const e of exports) await fs.writeFile(path.join(input, 'workflows', `${e.id}.json`), JSON.stringify({ ...(e.json ?? e.original), id: e.id }))
+      if (credentials.length > 0) await fs.writeFile(path.join(input, 'credentials.json'), JSON.stringify(credentials))
+      await fs.writeFile(path.join(input, 'run.sh'), script)
+      // Server mode logs at debug to a file inside the instance, so readiness counts the
+      // publication lines there; docker logs is capped and keeps the start, where a late line is lost.
+      const env = { ...n8nEnv(randomBytes(24).toString('hex')), ...(alias ? { N8N_LOG_LEVEL: 'debug', N8N_LOG_OUTPUT: 'file', N8N_LOG_FILE_LOCATION: SERVER_LOG } : {}) }
+      const created = await exec('docker', n8nInstanceArgs({ name: instance, id, network, image, env, limits, ...(alias ? { alias } : {}) }), { timeoutMs: 60_000 })
+      if (created.code !== 0) return false
+      return (await exec('docker', ['cp', `${input}/.`, `${instance}:/tmp/neat`], { timeoutMs: 60_000 })).code === 0
+    }
+
+    async function runOne(c: QaCase, instance: string): Promise<CaseResult> {
+      if (c.workflow !== undefined) {
+        const e = exports.find((x) => x.w.key === c.workflow)
+        if (!e) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow the checkout doesn't have` }
+        if (!e.json) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow n8n execute can't start (a webhook or app trigger); give it a webhook case` }
+        if (!(await stage(instance, executeScript(e.id, credentials.length > 0)))) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
+        const stepHosts = index.get(e.w.key) ?? new Map()
+        const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), served)).map((nd) => nd.name))
+        const nodeHosts = new Map([...stepHosts.entries()].map(([k, v]) => [k, v.hosts]))
+        return input.runCase(stubName!, c, async () => null, async () => {
+          const started = await exec('docker', ['start', '--attach', instance], { timeoutMs: limits.runTimeoutMs })
+          let run: WorkflowRun | null = null
+          if (!started.timedOut) {
+            const out = path.join(scratch, `out-${instance}`)
+            if ((await exec('docker', ['cp', `${instance}:/home/node/neat-out/.`, out], { timeoutMs: 60_000 })).code === 0) {
+              const code = Number((await fs.readFile(path.join(out, 'run.code'), 'utf8').catch(() => '')).trim())
+              const stdout = await fs.readFile(path.join(out, 'run.out'), 'utf8').catch(() => '')
+              run = Number.isFinite(code) && stdout !== '' ? reduceExecuteOutput(stdout, code) : null
+            }
+          }
+          return (rows) => judgeWorkflowCase(c.name, run, covered, nodeHosts, rows)
+        })
+      }
+      // A webhook case: the server with only the webhook workflows published.
+      const publish = webhookWorkflows(exports)
+      if (publish.length === 0) return { name: c.name, status: 'unknown', detail: `case ${c.name} targets n8n, which has no webhook workflow` }
+      if (!(await stage(instance, serverScript(publish.map((e) => e.id), credentials.length > 0), N8N_SERVICE))) {
+        return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
+      }
+      if ((await exec('docker', ['start', instance], { timeoutMs: 60_000 })).code !== 0) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance did not start' }
+      const ready = await waitPublished(exec, instance, publish.length)
+      if (ready === 'exited') return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance exited before its webhooks were registered' }
+      if (ready === 'timeout') return { name: c.name, status: 'unknown', reason: 'repo-timeout', detail: `the webhook workflows weren't registered within ${READY_TIMEOUT_MS / 1000} s` }
+      return input.runCase(stubName!, c, driverSend(exec, network, `http://${N8N_SERVICE}:${N8N_PORT}`, id))
+    }
+  } finally {
+    if (stubName) await removeContainer(exec, stubName)
+    await removeNetwork(exec, network)
+    if (built) await removeBuild(exec, image, id)
+    if (stubImage) await removeBuild(exec, stubImage, id)
+  }
+}
+
+/** Wait for every published workflow's publication line, or the instance to exit, or the bound. */
+async function waitPublished(exec: Exec, instance: string, count: number): Promise<'ready' | 'exited' | 'timeout'> {
+  const until = Date.now() + READY_TIMEOUT_MS
+  while (Date.now() < until) {
+    const counted = await exec('docker', ['exec', instance, 'grep', '-c', PUBLISHED_LINE, SERVER_LOG], { timeoutMs: 30_000 })
+    const seen = Number(counted.stdout.trim())
+    if (Number.isFinite(seen) && seen >= count) return 'ready'
+    const state = await exec('docker', ['inspect', '--format', '{{.State.Running}}', instance], { timeoutMs: 30_000 })
+    if (state.stdout.trim() !== 'true') return 'exited'
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+  return 'timeout'
+}

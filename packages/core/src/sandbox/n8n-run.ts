@@ -20,6 +20,7 @@ import {
   reduceExecuteOutput,
   startableCopy,
   startedBy,
+  withWebhookIds,
   stepHostsInGraph,
   type ExportNode,
   type PlannedWorkflow,
@@ -47,10 +48,11 @@ export function n8nEnv(encryptionKey: string): Record<string, string> {
 }
 
 /** The `docker create` for one side's instance (sandbox-qa.md section 1): capped, unprivileged, nothing mounted. */
-export function n8nInstanceArgs(opts: { name: string; id: string; network: string; image: string; env: Record<string, string>; limits: SandboxLimits }): string[] {
+export function n8nInstanceArgs(opts: { name: string; id: string; network: string; image: string; env: Record<string, string>; limits: SandboxLimits; alias?: string }): string[] {
   const memory = `${Math.max(opts.limits.memoryMb, 1024)}m`
   return [
     'create', '--name', opts.name, '--label', `${SANDBOX_LABEL}=${opts.id}`, '--network', opts.network,
+    ...(opts.alias ? ['--network-alias', opts.alias] : []),
     '--memory', memory, '--memory-swap', memory,
     '--cpus', String(opts.limits.cpus), '--pids-limit', String(Math.max(opts.limits.pids, 256)),
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', N8N_USER,
@@ -80,7 +82,7 @@ export function n8nRunScript(ids: readonly string[], withCredentials: boolean): 
   ].join('\n')
 }
 
-interface SideExport {
+export interface SideExport {
   w: PlannedWorkflow
   id: string
   /** The copy imported, or null when `n8n execute` can't start it (sandbox-qa.md section 5). */
@@ -91,7 +93,7 @@ interface SideExport {
 }
 
 /** Read one side's exports from its checkout, each given the id it imports under. */
-async function readExports(graph: NeatGraph, dir: string): Promise<SideExport[]> {
+export async function readExports(graph: NeatGraph, dir: string): Promise<SideExport[]> {
   const out: SideExport[] = []
   for (const w of n8nWorkflows(graph)) {
     const svc = graph.hasNode(serviceId(w.service)) ? (graph.getNodeAttributes(serviceId(w.service)) as ServiceNode) : null
@@ -104,7 +106,8 @@ async function readExports(graph: NeatGraph, dir: string): Promise<SideExport[]>
     }
     const ownId = typeof json.id === 'string' || typeof json.id === 'number' ? String(json.id) : null
     const nodes = Array.isArray(json.nodes) ? (json.nodes as ExportNode[]).filter((n) => n && typeof n.name === 'string' && typeof n.type === 'string') : []
-    out.push({ w, id: importId(w, ownId), json: startableCopy(json), original: json, nodes })
+    const copy = withWebhookIds(json, w.key)
+    out.push({ w, id: importId(w, ownId), json: startableCopy(copy), original: copy, nodes })
   }
   return out
 }
