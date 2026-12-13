@@ -17,6 +17,9 @@ import {
   uiPlatformsOf,
   uiRunNote,
   uiFlowSteps,
+  uiDriverDockerfile,
+  UI_DRIVER_BASE_IMAGE,
+  PLAYWRIGHT_VERSION,
   type UiDriver,
   type UiVisitPlan,
 } from '../src/sandbox/ui-run.js'
@@ -249,5 +252,16 @@ describe('flow steps and the suite, read the way the steps check reads them', ()
       ['visual', 'unknown', '.neat/recon.yml: checks.ui: invalid_enum_value (head)'],
     ])
     expect(notes).toEqual([])
+  })
+})
+
+describe('the UI driver image (recon-ui.md section 2)', () => {
+  it('builds FROM the pinned Playwright image, installs the matching npm package in the build, and runs as pwuser', () => {
+    expect(UI_DRIVER_BASE_IMAGE).toMatch(new RegExp(`^mcr\\.microsoft\\.com/playwright:v${PLAYWRIGHT_VERSION.replace(/\./g, '\\.')}-noble@sha256:[0-9a-f]{64}$`))
+    const d = uiDriverDockerfile()
+    expect(d.split('\n')[0]).toBe(`FROM ${UI_DRIVER_BASE_IMAGE}`)
+    expect(d).toContain(`npm install --no-audit --no-fund --omit=dev playwright@${PLAYWRIGHT_VERSION}`)
+    expect(d).toContain('COPY driver.mjs /driver/driver.mjs')
+    expect(d).toContain('USER pwuser')
   })
 })
