@@ -2011,7 +2011,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
-  scope.get<{ Params: { project?: string } }>('/recon/suite', async (req, reply) => {
+  scope.get<{ Params: { project?: string }; Querystring: { dir?: string } }>('/recon/suite', async (req, reply) => {
     if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return reply
@@ -2019,8 +2019,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (refused) return refused
     const read = await readReconSuite(proj.scanPath!)
     const reconFileHash = createHash('sha256').update(read.text ?? '').digest('hex')
-    if (!read.ok) return reply.send({ present: true, malformed: read.reason, reconFileHash })
-    return reply.send({ present: read.present, ...(read.present ? { suite: read.suite } : {}), reconFileHash })
+    // With ?dir=, whether that path is inside this daemon's project: recon_suite_propose writes
+    // there only when it is, as check_conditions does (formal/conditions-check.ts dirInProject).
+    const inProject = typeof req.query.dir === 'string' ? { dirInProject: dirInProject(req.query.dir, proj.scanPath) === true } : {}
+    if (!read.ok) return reply.send({ present: true, malformed: read.reason, reconFileHash, ...inProject })
+    return reply.send({ present: read.present, ...(read.present ? { suite: read.suite } : {}), reconFileHash, ...inProject })
   })
 
   // The flow proposal read (rest-api.md, recon-flows.md section 5, neat#1984): the daemon's half

@@ -236,6 +236,14 @@ describe('GET /recon/suite and /recon/subject', () => {
     await (await h.app).close()
   })
 
+  it("says whether ?dir= is inside the daemon's project", async () => {
+    const h = harness()
+    expect((await h.call('GET', `/recon/suite?dir=${encodeURIComponent(path.join(checkout, 'src'))}`)).json().dirInProject).toBe(true)
+    expect((await h.call('GET', `/recon/suite?dir=${encodeURIComponent(dir)}`)).json().dirInProject).toBe(false)
+    expect((await h.call('GET', '/recon/suite')).json().dirInProject).toBeUndefined()
+    await (await h.app).close()
+  })
+
   it('answers 409 for a scan path outside a git checkout', async () => {
     const registry = new Projects()
     registry.set('shop', { graph: makeGraph(), paths: pathsForProject('shop', path.join(dir, 'neat-out')), scanPath: checkout })

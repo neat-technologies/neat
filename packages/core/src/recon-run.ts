@@ -350,3 +350,7 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   }
   return viewOfHostedRun(runs[0]!)
 }
+
+// Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that
+// owns recon.yml's format, so the MCP server takes no YAML dependency of its own.
+export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError } from './sandbox/recon-suite-patch.js'
