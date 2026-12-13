@@ -5,7 +5,11 @@ import type { NeatGraph } from '../../graph.js'
 import { findComposeFile, makeEdgeId, readYaml, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
 import { classifyImage, makeInfraNode } from './shared.js'
-import { declared } from '../declare.js'
+import { declared, liveGraphOf } from '../declare.js'
+import { composeServiceDbConfig, type ComposeService as DbComposeService } from '../databases/docker-compose.js'
+import { toDatabaseNode } from '../databases/index.js'
+import { retireSupersededNode } from '../retire.js'
+import { extractionSource } from '../calls/shared.js'
 
 interface ComposeService {
   image?: string
@@ -69,6 +73,25 @@ export async function addComposeInfra(
     const matchedServiceId = serviceNameToServiceNode(composeName, services)
     if (matchedServiceId) {
       composeNameToNodeId.set(composeName, matchedServiceId)
+      continue
+    }
+    // A compose service whose image is a database engine NEAT recognises is that
+    // database's one DatabaseNode, the node the database extractors and OTel
+    // ingest key on, never a second InfraNode for the same store (#2017).
+    const db = composeServiceDbConfig(composeName, svc as DbComposeService, composePath)
+    if (db) {
+      // A graph saved before #2017 holds this store as `infra:<kind>:<name>`.
+      // Retire that id for this pass's source, so an upgraded install keeps one node.
+      // On the live graph, not the pass's declaring handle, so the lowered
+      // declarer list isn't restored and re-stamped by finish().
+      retireSupersededNode(liveGraphOf(graph), makeInfraNode(classifyImage(svc.image!), composeName).id, extractionSource())
+      const dbNode = toDatabaseNode(db)
+      declared(graph, 'node', dbNode.id)
+      if (!graph.hasNode(dbNode.id)) {
+        graph.addNode(dbNode.id, { ...dbNode, discoveredVia: 'static' })
+        nodesAdded++
+      }
+      composeNameToNodeId.set(composeName, dbNode.id)
       continue
     }
     const kind = svc.image ? classifyImage(svc.image) : 'container'

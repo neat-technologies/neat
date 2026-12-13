@@ -1,7 +1,7 @@
 import { findComposeFile, readYaml } from '../shared.js'
 import { engineFromImage, type DbConfig } from './shared.js'
 
-interface ComposeService {
+export interface ComposeService {
   image?: string
   ports?: (string | number)[]
   environment?: Record<string, string> | string[]
@@ -49,19 +49,32 @@ export async function parse(serviceDir: string): Promise<DbConfig[]> {
 
   const out: DbConfig[] = []
   for (const [serviceName, svc] of Object.entries(raw.services)) {
-    if (!svc.image) continue
-    const meta = engineFromImage(svc.image)
-    if (!meta) continue
-    out.push({
-      host: serviceName,
-      port: portFromService(svc),
-      database: databaseFromEnv(svc),
-      engine: meta.engine,
-      engineVersion: meta.engineVersion,
-      sourceFile: abs,
-    })
+    const config = composeServiceDbConfig(serviceName, svc, abs)
+    if (config) out.push(config)
   }
   return out
+}
+
+// One compose service as a database, when its image names an engine NEAT
+// recognises. The compose service name is the host. The one place a compose
+// service becomes a DbConfig: the database parser above and the compose infra
+// extractor both read it, so a compose database is one node (#2017).
+export function composeServiceDbConfig(
+  serviceName: string,
+  svc: ComposeService,
+  sourceFile: string,
+): DbConfig | null {
+  if (!svc.image) return null
+  const meta = engineFromImage(svc.image)
+  if (!meta) return null
+  return {
+    host: serviceName,
+    port: portFromService(svc),
+    database: databaseFromEnv(svc),
+    engine: meta.engine,
+    engineVersion: meta.engineVersion,
+    sourceFile,
+  }
 }
 
 export const dockerComposeParser = { name: 'docker-compose', parse }

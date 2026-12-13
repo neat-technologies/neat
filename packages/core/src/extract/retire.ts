@@ -241,3 +241,38 @@ export function retireExtractedEdgesByMissingFile(
   dropOrphanedFileNodes(graph, source)
   return retired
 }
+
+// A node a producer now writes under a different id (#2017: a compose database
+// image was `infra:<kind>:<name>` and is now its DatabaseNode). A graph saved before
+// the change still holds the old id, alive and EXTRACTED, and nothing else retires
+// it: its edges' evidence files still exist. So the producer retires the old id
+// when it writes the new one, by the same declarer rule the missing-file sweep
+// uses (ADR-233): a pass retires only what its own source declared.
+// - An EXTRACTED edge this source declared alone is dropped; one another source
+//   also declared keeps its other declarers.
+// - The node is dropped once nothing else holds it: no edge left, and no other
+//   declarer. Otherwise only this source leaves its `declaredBy`.
+// - With no source (a local daemon) the pass owns every element, as in the sweep.
+// Returns true when the node was dropped.
+export function retireSupersededNode(graph: NeatGraph, nodeId: string, source: string | undefined): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const ownedBy = (declaredBy: string[] | undefined): boolean =>
+    !source || !declaredBy || declaredBy.length === 0 || declaredBy.includes(source)
+  for (const id of graph.edges(nodeId)) {
+    const edge = graph.getEdgeAttributes(id) as GraphEdge
+    if (edge.provenance !== Provenance.EXTRACTED || !ownedBy(edge.declaredBy)) continue
+    const rest = source && edge.declaredBy ? declarersWithout(edge.declaredBy, source) : undefined
+    if (rest) graph.replaceEdgeAttributes(id, { ...edge, declaredBy: rest })
+    else graph.dropEdge(id)
+  }
+  const node = graph.getNodeAttributes(nodeId) as GraphNode
+  if (!ownedBy(node.declaredBy)) return false
+  const rest = source && node.declaredBy ? declarersWithout(node.declaredBy, source) : undefined
+  if (graph.degree(nodeId) === 0 && !rest) {
+    graph.dropNode(nodeId)
+    return true
+  }
+  if (source && node.declaredBy) graph.replaceNodeAttributes(nodeId, { ...node, declaredBy: rest })
+  return false
+}
+
