@@ -45,6 +45,16 @@ describe('stepHosts and webhookRoute', () => {
     expect(webhookRoute(step('n8n-nodes-base.webhook', { path: '={{ $json.p }}' }))).toBeNull()
     expect(webhookRoute(step('n8n-nodes-base.httpRequest', { path: 'x' }))).toBeNull()
   })
+
+  it("never puts n8n's default UUID path, or another id-shaped segment, in a template", () => {
+    const uuid = 'f2a1c3d4-5b6e-4f70-8a91-b2c3d4e5f607'
+    expect(webhookRoute(step('n8n-nodes-base.webhook', { path: uuid, httpMethod: 'POST' }))).toEqual({ method: 'POST', template: '/webhook/:token' })
+    expect(webhookRoute(step('n8n-nodes-base.webhook', { path: `${uuid}/orders` }))!.template).toBe('/webhook/:token/orders')
+    expect(webhookRoute(step('n8n-nodes-base.webhook', { path: 'a3f9c2e81b7d4f60' }))!.template).toBe('/webhook/:token')
+    expect(webhookRoute(step('n8n-nodes-base.webhook', { path: 'Xk9pQ2rT7vL4mN8bZ1yW' }))!.template).toBe('/webhook/:token')
+    // Words stay words.
+    expect(webhookRoute(step('n8n-nodes-base.webhook', { path: 'customer-onboarding-intake' }))!.template).toBe('/webhook/customer-onboarding-intake')
+  })
 })
 
 describe('n8n hosts and webhooks in the graph', () => {
@@ -95,6 +105,16 @@ describe('n8n hosts and webhooks in the graph', () => {
     expect(graph.getNodeAttributes(rid)).toMatchObject({ type: NodeType.RouteNode, method: 'POST', pathTemplate: '/webhook/orders/new', framework: 'n8n' })
     expect(graph.hasEdge(extractedEdgeId(serviceId(svc), rid, EdgeType.CONTAINS))).toBe(true)
     expect(graph.hasEdge(extractedEdgeId(rid, sid('Hook'), EdgeType.CALLS))).toBe(true)
+  })
+
+  it("keeps a UUID webhook path out of the graph, with the route still calling the trigger", async () => {
+    const uuid = 'f2a1c3d4-5b6e-4f70-8a91-b2c3d4e5f607'
+    await fs.writeFile(path.join(dir, 'workflows', 'uuid.json'), JSON.stringify({ id: 'wfUuid000001', nodes: [{ name: 'Hook', type: 'n8n-nodes-base.webhook', typeVersion: 2, parameters: { path: uuid, httpMethod: 'POST' } }], connections: {} }))
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    const rid = routeId(svc, 'POST', '/webhook/:token')
+    expect(graph.hasEdge(extractedEdgeId(rid, symbolId(svc, 'workflows/uuid.json', stepQualname('Hook')), EdgeType.CALLS))).toBe(true)
+    expect(JSON.stringify(graph.export())).not.toContain(uuid)
   })
 
   it('keeps only the host, never the URL, its query or the expression', async () => {

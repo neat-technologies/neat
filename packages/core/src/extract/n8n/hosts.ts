@@ -54,12 +54,22 @@ export function stepHosts(step: N8nStep): StepHosts {
   return host === 'expression' ? { unknown: 'expression' } : { hosts: [host] }
 }
 
-/** A webhook trigger's route: its method (GET by default) and `/webhook/<path>`, when the path is literal. */
+// An id-shaped path segment: a UUID, 16+ hex, or 20+ base64url characters mixing letters and
+// digits. n8n's default webhook path is a random UUID and is the endpoint's only guard, so it
+// never enters a route template (static-extraction.md, n8n): it becomes `:token`.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export function isTokenSegment(seg: string): boolean {
+  if (UUID.test(seg) || /^[0-9a-f]{16,}$/i.test(seg)) return true
+  return /^[A-Za-z0-9_-]{20,}$/.test(seg) && /[0-9]/.test(seg) && /[A-Za-z]/.test(seg)
+}
+
+/** A webhook trigger's route: its method (GET by default) and `/webhook/<path>`, when the path is literal, with id-shaped segments as `:token`. */
 export function webhookRoute(step: N8nStep): { method: string; template: string } | null {
   if (step.type !== WEBHOOK) return null
   const p = step.parameters?.path
   if (p === undefined || p === '' || p.startsWith('=') || p.includes('{{')) return null
   const method = (step.parameters?.httpMethod ?? 'GET').toUpperCase()
   if (!/^[A-Z]+$/.test(method)) return null
-  return { method, template: canonicalizeTemplate(`/webhook/${p.replace(/^\/+/, '')}`) }
+  const segments = p.replace(/^\/+/, '').split('/').map((seg) => (isTokenSegment(seg) ? ':token' : seg))
+  return { method, template: canonicalizeTemplate(`/webhook/${segments.join('/')}`) }
 }
