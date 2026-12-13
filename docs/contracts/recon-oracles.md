@@ -1,0 +1,130 @@
+---
+name: recon-oracles
+description: Recon's scratch graph and graph oracles (neat#1982). A Recon run attaches NEAT's instrumentation inside the sandbox, the app's spans go to a sink container on the run's internal network, and NEAT ingests them into an in-memory scratch graph per side (base and head). Four deterministic oracles read the two scratch graphs and the production graph, each a separate required gate condition: recon-errors, recon-divergences, recon-observed-breaks and recon-connectors. Nothing from the scratch graph is persisted or merged into the project graph.
+governs:
+  - "packages/core/src/sandbox/recon-*.ts"
+  - "packages/core/src/sandbox/sink*.ts"
+  - "packages/core/test/recon-oracles*.test.ts"
+adr: [ADR-277, ADR-286, ADR-297, ADR-280, ADR-306]
+enforcement: [review]
+---
+
+# Recon oracles contract
+
+A Recon run (neat#1932: Recon is the one sandbox system) watches what the app under test does, in the graph's own terms, and gates on it. This is the part of Recon only NEAT can do: the run's spans become a graph, and that graph is compared with the base run's and with production's.
+
+**Ruled by Deniz on 2026-12-13.** Every recommended option on the D1 scope was accepted ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159); scope: [neat#1982](https://github.com/NEAT-Technologies/neat/issues/1982#issuecomment-7663052418)):
+- spans go to a sink container on the run's internal network, and NEAT reads its file after the run;
+- the error oracle compares head against base, so both sides boot;
+- the production-edge oracle with no production graph is a `coverage` note, not `unknown`;
+- the oracles are four separate required conditions;
+- the connector oracle compares stub state, never live connectors.
+
+The code is in `packages/core/src/sandbox/`, in the tooling layer. None of it exists yet; this contract comes first.
+
+## What already exists
+
+Recon reuses all of it; none of it is rebuilt.
+
+- **Booting the app.** `withSandboxedApp` and `sendAll` (`sandbox/app.ts`) boot the app on an `--internal` Docker network and drive it from a second container ([`sandbox-qa.md`](./sandbox-qa.md) §1, §3). A compose topology and the stub are [`sandbox-qa.md`](./sandbox-qa.md) §7 and §8 (neat#1987).
+- **Traffic.** The `routes`, `steps` and `replay` checks ([`sandbox-qa.md`](./sandbox-qa.md) §5), and the flows D3 and D4 choose ([`recon-flows.md`](./recon-flows.md), [`recon-selection.md`](./recon-selection.md)).
+- **Spans to graph.** `parseOtlpRequest` (`otel.ts`) and `handleSpan(ctx, span)` (`ingest.ts`) write into whatever graph and errors file the `IngestContext` names. So a scratch graph is an ordinary graph and needs no new ingest code ([`otel-ingest.md`](./otel-ingest.md)).
+- **Incidents.** Each error span becomes an `ErrorEvent` with its `affectedNode` and `dependencyNode` (ADR-306).
+- **The divergence delta.** `newDivergences(base, head)` over `computeDivergences` (`divergences.ts`, ADR-277).
+- **The production set.** `environmentFor` (`runtime-env.ts`) and `isTrafficEdge` (`traffic-source.ts`), as [`recon-coverage.md`](./recon-coverage.md) §1 uses them.
+- **Verdict plumbing.** The condition-provider seam (`gate-providers.ts`, [`no-regression-gate.md`](./no-regression-gate.md) §5): fail closed, and `unknown` never passes.
+
+## 1. The scratch graph
+
+- **One per side.** Base and head each get their own: a `copy()` of that side's extracted graph (the `baseGraph` and `headGraph` the gate already extracts) with the side's run spans ingested into it through `parseOtlpRequest` and `handleSpan`. Each side has a scratch `IngestContext`: a temporary errors file, and `scanPath` set to that side's checkout.
+- **The run environment.** Every booted service is given `deployment.environment.name=recon` (§2), so ingest keys the run's runtime edges apart from production's ([`env-dimension.md`](./env-dimension.md)). The head side's runtime edge keys are the run set [`recon-coverage.md`](./recon-coverage.md) §1 reads.
+- **In memory only.** A scratch graph and its errors file are dropped when the run ends. Nothing in them is written to the project graph or a ledger. What a run may stage as FRONTIER is [`provenance.md`](./provenance.md)'s and ADR-309's (neat#1988), and it goes through the proposal path, never from here.
+
+## 2. Telemetry: attach and sink
+
+**Attach.** Each booted service of a planned runtime gets NEAT's instrumentation:
+- **Node.** `@neat.is/otel-node` is installed in the image build, the only phase with network, and loaded with `NODE_OPTIONS=--require @neat.is/otel-node/register`, the same attach `neat init` writes (ADR-069, ADR-232).
+- **Python.** `neat-otel`.
+- **Other runtimes.** A service of any other runtime runs unattached and is named in the verdict's coverage notes.
+
+**Variables.** NEAT sets only these on a booted service, in addition to [`sandbox-qa.md`](./sandbox-qa.md) §1's list:
+
+| Variable | Value |
+|---|---|
+| `NODE_OPTIONS` (Node) | `--require @neat.is/otel-node/register` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://neat-sink:4318` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` |
+| `OTEL_SERVICE_NAME` | the graph's service name for that service (the compose name's service, [`sandbox-qa.md`](./sandbox-qa.md) §7) |
+| `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment.name=recon` |
+| `OTEL_BSP_SCHEDULE_DELAY` | `200` |
+
+**The sink.**
+- **What it is.** A container NEAT builds, on the run's `--internal` network under the alias `neat-sink`. It answers `POST /v1/traces` and appends each OTLP/JSON body to a file inside the container. Anything else gets a 404.
+- **Budget and cap.** It gets the stub's budget (256 MB, half a CPU, [`sandbox-qa.md`](./sandbox-qa.md) §7). It caps what it stores at 64 MB; past that it stops storing and records that it truncated.
+- **Reading it back.** The file is read back with `docker cp` before the container is removed, the same way as the stub log. Nothing is published and nothing reaches the host network. It is the pattern used to capture the real spans in neat#2008, about 15 lines of Node, with no new dependency.
+- **After the boots end.** NEAT waits 2 seconds after the last request so the batch processors flush, then stops the services and reads the sink.
+
+**What stays in the run.** Span attributes can hold anything the app put there. The scratch graph applies ingest's own scrubbing, and nothing from the spans reaches a verdict except what §4 allows.
+
+## 3. The four conditions
+
+Each is a required condition provider ([`no-regression-gate.md`](./no-regression-gate.md) §5) in the `sandbox` evidence section. Each runs only after both sides have booted and the traffic has been sent.
+
+- **Unknowns.** An `unknown` carries `GateCondition.reason`, one of the closed `GateUnknownReason` set (neat#2018). A boot failure caused by the repo is a repo-side reason, and a sink or runner failure is a NEAT-side one (neat#1932, ruling 7).
+- **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
+
+| Condition | Passes | Fails | Unknown |
+|---|---|---|---|
+| `recon-errors` | the head run raised no error that the base run didn't | the head run raised an error the base run didn't | either side failed to boot; the run timed out; either side's sink received no spans; the sink truncated |
+| `recon-divergences` | the head scratch graph introduces no divergence over the base scratch graph | it introduces one of the types the built-in divergence condition counts (ADR-277, G3) | as `recon-errors` |
+| `recon-observed-breaks` | no production edge the run exercised broke on head | a production edge whose base twin had no errors has a head twin with errors, or the base run exercised it and the head run didn't | as `recon-errors`. With no production graph it passes, with `coverage.note` "no production graph: production edges not checked" |
+| `recon-connectors` | the head run's stub log shows no answer to a host, method and path template the base run's didn't, and no extra write | the head run made a call to a stubbed host the base run never made, or more writes than base | the stub log could not be read, or the stub didn't start |
+
+- **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, errorMessage)`, with no matching key in the base scratch errors file. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
+- **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
+- **The production set** (`recon-observed-breaks`). The production set of [`recon-coverage.md`](./recon-coverage.md) §1, read once when the run starts:
+  - OBSERVED edges in the production environment that are traffic edges or served operations;
+  - matched to the scratch graphs by `(type, source, target)`, with the environment segment dropped;
+  - each break listed by edge key.
+  - The production graph is the project's live graph. The hosted `POST /pr-verdict` holds it (`ctx.liveGraph`). It reaches providers through an optional `liveGraph` field on `GateContext` ([`no-regression-gate.md`](./no-regression-gate.md) §5). A local run has none.
+- **Stub state** (`recon-connectors`). The base and head stub logs ([`sandbox-qa.md`](./sandbox-qa.md) §8). This condition doesn't repeat a case's own side-effect checks ([`sandbox-qa.md`](./sandbox-qa.md) §9): it catches what no case declared. It waits for neat#1987's stub; until the stub exists the condition is not added to a run.
+
+## 4. What may appear in a verdict
+
+The same rule as [`sandbox-qa.md`](./sandbox-qa.md) §2, because the verdict is posted on public pull requests.
+- **Allowed:** counts, node ids, edge keys, divergence types, and incident kinds.
+- **Never:** an error message, a span attribute value, a request or response body, a header, a URL with its query, or a screenshot.
+
+`recon-errors` names the affected nodes and the kind of each new incident (`5xx`, `exception`, `grpc-failure`, `transport`), never its message.
+
+## 5. Determinism
+
+The same commit, checkouts, traffic and stub fixtures give the same four outcomes. Flakes and quarantine are D5's (neat#1986), with the `quarantined` reason on the condition. An oracle never weighs an agent's judgement (the epic's principle: deterministic oracles gate).
+
+## 6. Evidence
+
+**Done, light and local, on real `@neat.is/otel-node` spans.** Inputs:
+- the #1961 shop's captured OTLP from neat#2008 (`packages/core/test/fixtures/otel-node-shop`);
+- one more capture of a head variant, made the same way with Postgres down and no Docker.
+
+The oracle logic was prototyped against scratch graphs built exactly as §1 says (extracted graph `copy()`, plus the run's spans through `parseOtlpRequest` and `handleSpan`):
+
+| Run | `recon-errors` | `recon-divergences` | `recon-observed-breaks` |
+|---|---|---|---|
+| base healthy, head with Postgres stopped | 4 new keys (service-b's database call and raw connect, service-a's call and its 5xx) | none: an outage is not a code-versus-production disagreement | 4 production edges, the two calls and the two served routes |
+| base healthy, head healthy | none | none | none |
+| base Postgres stopped, head adds a runtime-built call to `payments.internal` | (not measured) | exactly 1: `missing-extracted file:service-b:index.js -> frontier:payments.internal` | (not measured) |
+
+Running the stopped-Postgres case twice gave byte-identical outcomes.
+
+**Pending (needs the hosted runner, K3 / neat-infra#499, or Docker; asked for before it runs):**
+1. Attach and sink inside the real sandbox. otel-node in a planned image on the `--internal` network, spans reaching `neat-sink`, and a scratch graph matching the replayed one.
+2. Each oracle firing on a real regression inside the sandbox, three repeats each, with the flake rate recorded.
+3. Time and cost against neat#1932's limits (30 minutes, 8 vCPU and 8 GB) for both boots plus the sink.
+4. `recon-connectors` on neat#1987's stub.
+
+## 7. Not built
+
+- **All of it.** The sink, the attach in planned images, the scratch graphs and the four providers.
+- **Attach for other runtimes.** Only Node and Python are planned, matching [`sandbox-qa.md`](./sandbox-qa.md) §3.
+- **Spans from a browser.** UI drivers (J4) and their browser spans are out of scope here.
