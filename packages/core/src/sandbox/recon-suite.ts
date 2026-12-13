@@ -90,9 +90,9 @@ export function suiteDenyWords(base: ReconSuiteRead): string[] {
 
 /**
  * Resolve the suite (recon-suite.md section 5). The file overrides the preset key by key; budgets
- * never rise above the preset's maxima; head can lower budgets, add personas, platforms, flows and
- * deny words, turn `warn` into `block`, and remove auto-merge classes. Nothing else from head
- * applies until it is merged. `testData` is read from base only.
+ * never rise above the preset's maxima; head can lower budgets, add personas, platforms and flows,
+ * turn `warn` into `block`, and remove auto-merge classes. Nothing else from head applies until it
+ * is merged. `testData` and `flows.deny` are read from base only.
  */
 export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput): ResolvedReconSuiteResult {
   const malformed: ResolvedReconSuiteResult['malformed'] = []
