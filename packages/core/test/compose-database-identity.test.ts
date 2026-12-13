@@ -3,9 +3,8 @@ import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import { MultiDirectedGraph } from 'graphology'
-import { EdgeType, NodeType, Provenance, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { EdgeType, Provenance, type GraphEdge, type GraphNode } from '@neat.is/types'
 import { loadGraphFromDisk } from '../src/persist.js'
-import { retireSupersededNode } from '../src/extract/retire.js'
 import { extractFromDirectory } from '../src/extract.js'
 import type { NeatGraph } from '../src/graph.js'
 
@@ -88,26 +87,30 @@ describe('a graph saved before #2017 keeps one node per store after re-extractio
     expect(upgraded.filterNodes((id) => id.startsWith('infra:postgres') || id.startsWith('infra:redis'))).toEqual([])
   })
 
-  it('leaves another source its declaration, and keeps a node with runtime evidence', () => {
+  // Through a real pass, which writes through the pass's declaring handle: the
+  // retirement must not be undone by the handle restoring and re-stamping declaredBy.
+  it('leaves another source its declaration, and keeps a node with runtime evidence', async () => {
     const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
-    const node = (id: string, declaredBy?: string[]) =>
-      g.addNode(id, { id, type: NodeType.InfraNode, name: id, kind: 'postgres', ...(declaredBy ? { declaredBy } : {}) } as GraphNode)
-    g.addNode('service:a', { id: 'service:a', type: NodeType.ServiceNode, name: 'a', language: 'javascript' } as GraphNode)
-    node('infra:postgres:shared', ['other', 'repo'])
-    node('infra:postgres:seen', ['repo'])
-    const edge = (id: string, target: string, provenance: string, declaredBy?: string[]) =>
-      g.addEdgeWithKey(id, 'service:a', target, { id, source: 'service:a', target, type: EdgeType.DEPENDS_ON, provenance, ...(declaredBy ? { declaredBy } : {}) } as GraphEdge)
-    edge('e1', 'infra:postgres:shared', Provenance.EXTRACTED, ['other', 'repo'])
-    edge('e2', 'infra:postgres:seen', Provenance.EXTRACTED, ['repo'])
-    edge('e3', 'infra:postgres:seen', Provenance.OBSERVED)
+    await loadGraphFromDisk(g, path.join(__dirname, 'fixtures', 'compose-upgrade', 'main-snapshot.json'))
+    const pgEdge = 'DEPENDS_ON:service:fixture-web->infra:postgres:postgres'
+    g.replaceNodeAttributes('infra:postgres:postgres', { ...g.getNodeAttributes('infra:postgres:postgres'), declaredBy: ['other', 'repo'] })
+    g.replaceEdgeAttributes(pgEdge, { ...g.getEdgeAttributes(pgEdge), declaredBy: ['other', 'repo'] })
+    const seen = 'CALLS:OBSERVED:service:fixture-web->infra:redis:cache'
+    g.addEdgeWithKey(seen, 'service:fixture-web', 'infra:redis:cache', {
+      id: seen, source: 'service:fixture-web', target: 'infra:redis:cache', type: EdgeType.CALLS, provenance: Provenance.OBSERVED,
+    } as GraphEdge)
 
-    expect(retireSupersededNode(g, 'infra:postgres:shared', 'repo')).toBe(false)
-    expect(g.getNodeAttributes('infra:postgres:shared').declaredBy).toEqual(['other'])
-    expect(g.getEdgeAttributes('e1').declaredBy).toEqual(['other'])
+    await extractFromDirectory(g, path.join(__dirname, 'fixtures', 'infra', 'compose'), { source: 'repo' })
 
-    expect(retireSupersededNode(g, 'infra:postgres:seen', 'repo')).toBe(false)
-    expect(g.hasEdge('e2')).toBe(false)
-    expect(g.hasEdge('e3')).toBe(true)
-    expect(g.getNodeAttributes('infra:postgres:seen').declaredBy).toBeUndefined()
+    // Declared by another source too: it stays, with only that source left.
+    expect(g.getNodeAttributes('infra:postgres:postgres').declaredBy).toEqual(['other'])
+    expect(g.getEdgeAttributes(pgEdge).declaredBy).toEqual(['other'])
+    // Kept by runtime evidence: the OBSERVED edge stays, this source's EXTRACTED edge
+    // and declaration go.
+    expect(g.hasEdge(seen)).toBe(true)
+    expect(g.hasEdge('DEPENDS_ON:service:fixture-web->infra:redis:cache')).toBe(false)
+    expect(g.getNodeAttributes('infra:redis:cache').declaredBy).toBeUndefined()
+    // And the new nodes carry this pass's declaration.
+    expect(g.getNodeAttributes('database:redis:cache').declaredBy).toEqual(['repo'])
   })
 })

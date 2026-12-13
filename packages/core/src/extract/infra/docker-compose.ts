@@ -5,7 +5,7 @@ import type { NeatGraph } from '../../graph.js'
 import { findComposeFile, makeEdgeId, readYaml, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
 import { classifyImage, makeInfraNode } from './shared.js'
-import { declared } from '../declare.js'
+import { declared, liveGraphOf } from '../declare.js'
 import { composeServiceDbConfig, type ComposeService as DbComposeService } from '../databases/docker-compose.js'
 import { toDatabaseNode } from '../databases/index.js'
 import { retireSupersededNode } from '../retire.js'
@@ -82,7 +82,9 @@ export async function addComposeInfra(
     if (db) {
       // A graph saved before #2017 holds this store as `infra:<kind>:<name>`.
       // Retire that id for this pass's source, so an upgraded install keeps one node.
-      retireSupersededNode(graph, makeInfraNode(classifyImage(svc.image!), composeName).id, extractionSource())
+      // On the live graph, not the pass's declaring handle, so the lowered
+      // declarer list isn't restored and re-stamped by finish().
+      retireSupersededNode(liveGraphOf(graph), makeInfraNode(classifyImage(svc.image!), composeName).id, extractionSource())
       const dbNode = toDatabaseNode(db)
       declared(graph, 'node', dbNode.id)
       if (!graph.hasNode(dbNode.id)) {
