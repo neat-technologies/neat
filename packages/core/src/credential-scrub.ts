@@ -36,15 +36,34 @@ function attrHeaderName(key: string): string {
   return at >= 0 ? lower.slice(at + marker.length) : lower
 }
 
+// Attributes that name the person or the session behind a request, by OTel semantic
+// convention: `session.*` ids, `enduser.*` ids, and `user.*` identity. An app's SDK may set
+// them on every span, and the OTel demo's frontend copies `session.id` and `enduser.id` from
+// baggage onto each one, so a failing span would carry them into the incident record. A
+// debugging session never needs them, and NEAT is the store, so they are dropped like
+// credential headers. Matched on the exact key, case-insensitively.
+const USER_IDENTITY_ATTRIBUTES = new Set([
+  'session.id',
+  'session.previous_id',
+  'enduser.id',
+  'enduser.pseudo.id',
+  'user.id',
+  'user.email',
+  'user.name',
+  'user.full_name',
+  'user.hash',
+])
+
 function isSensitiveAttrKey(key: string): boolean {
-  return SENSITIVE_HEADER_NAMES.has(attrHeaderName(key))
+  return SENSITIVE_HEADER_NAMES.has(attrHeaderName(key)) || USER_IDENTITY_ATTRIBUTES.has(key.toLowerCase())
 }
 
 // Span attributes pass through so consumers can read source attribution
 // (`code.filepath`, `code.lineno`, `code.function`) and other SDK-emitted
-// context without ingest enumerating every key it cares about — with one
-// exception: credential-bearing header attributes are dropped (see above), so
-// a span that arrived carrying a cookie or bearer token doesn't persist it.
+// context without ingest enumerating every key it cares about, with two
+// exceptions: credential-bearing header attributes and user-identity attributes
+// are dropped (see above), so a span that arrived carrying a cookie, a bearer
+// token or a session id doesn't persist it.
 // Coerce the survivors to a JSON-safe shape — bigint values from the parsed
 // span (long ids, high-cardinality counters) become strings so the record can
 // be serialised to the ErrorEvent shape and round-tripped through
