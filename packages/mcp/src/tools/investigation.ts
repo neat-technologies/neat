@@ -29,7 +29,6 @@ import {
 import {
   emptyWithReadiness,
   projectPath,
-  stagedLines,
   withMissingNodeFallback,
   type SearchResponse,
 } from './shared.js'
@@ -263,8 +262,6 @@ async function composeCardResponse(
       `  fix-readiness: ${g.G.toFixed(2)}, ${BAND_WORDS[g.band] ?? g.band}${failedText}. Weighted score ${g.C.toFixed(2)} from ${factors}.`,
     )
   }
-  // Staged proposals come last, after everything settled (ADR-309).
-  lines.push(...stagedLines(card.staged))
   // A card from an incident rests on an observed failure. One composed for a
   // node with none claims only what its root-cause chain carries.
   const chainProvenances = [...new Set((card.rootCause?.chain ?? []).map((h) => h.provenance))]

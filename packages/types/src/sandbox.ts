@@ -14,7 +14,7 @@ export const STEPS_LIMIT = 100
 
 // A hostname as a network alias carries it: labels of letters, digits and hyphens, no scheme,
 // port or path.
-export const StubHostSchema = z
+const StubHost = z
   .string()
   .max(253)
   .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/)
@@ -35,14 +35,20 @@ export const QaRequestSchema = z
   })
   .strict()
 
-// When neat#2021's `expect.class` lands in the step shape, it lands here, and cases get it too.
+/** A status class a step can expect (recon-flows.md section 4). */
+export const StatusClassSchema = z.enum(['2xx', '3xx', '4xx', '5xx'])
+export type StatusClass = z.infer<typeof StatusClassSchema>
+
 export const QaExpectSchema = z
   .object({
-    // One status or a list of them. Without it, any status below 400 passes.
+    // One status or a list of them. Without it (and without `class`), any status below 400 passes.
     status: z.union([HttpStatus, z.array(HttpStatus).min(1)]).optional(),
+    // The status classes that pass (recon-flows.md section 4). Used instead of `status`, never with it.
+    class: z.array(StatusClassSchema).min(1).optional(),
     bodyContains: z.string().min(1).max(1000).optional(),
   })
   .strict()
+  .refine((e) => e.status === undefined || e.class === undefined, { message: 'expect.class is used instead of expect.status, never with it', path: ['class'] })
 
 // A GET or HEAD carries no body, and a body is limited to BODY_LIMIT characters.
 function checkRequestBody(request: z.infer<typeof QaRequestSchema>, ctx: z.RefinementCtx): void {
@@ -84,7 +90,7 @@ const MethodSchema = z.string().regex(/^[A-Za-z]+$/)
 
 export const CaseFaultSchema = z
   .object({
-    host: StubHostSchema,
+    host: StubHost,
     // Optional narrowing: without them, every request to the host gets the fault.
     method: MethodSchema.optional(),
     path: StubPathSchema.optional(),
@@ -94,7 +100,7 @@ export const CaseFaultSchema = z
 
 export const CaseEffectSchema = z
   .object({
-    host: StubHostSchema,
+    host: StubHost,
     method: MethodSchema,
     path: StubPathSchema,
     exactly: z.number().int().min(0).optional(),
@@ -204,7 +210,7 @@ export const STUB_FIXTURES_LIMIT = 200
 
 export const StubFixtureSchema = z
   .object({
-    host: StubHostSchema,
+    host: StubHost,
     method: z.string().regex(/^[A-Za-z]+$/),
     // A path template, `{name}` for a segment: `/v1/items/{id}`. No query string.
     path: z

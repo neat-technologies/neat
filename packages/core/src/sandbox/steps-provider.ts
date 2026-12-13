@@ -62,7 +62,13 @@ export function gradeStep(step: QaStep, response: AppResponse, from: StepSource 
   const base = { name: step.name, from, httpStatus: response.status }
   if (response.status === null) return { ...base, status: 'fail', reason: 'the app did not answer' }
   const wanted = step.expect?.status
-  if (wanted === undefined) {
+  const classes = step.expect?.class
+  if (classes !== undefined) {
+    const seen = `${Math.floor(response.status / 100)}xx`
+    if (!(classes as readonly string[]).includes(seen)) {
+      return { ...base, status: 'fail', reason: `answered ${response.status}, expected ${classes.join(' or ')}` }
+    }
+  } else if (wanted === undefined) {
     if (response.status >= 400) return { ...base, status: 'fail', reason: `answered ${response.status}, expected a status below 400` }
   } else {
     const allowed = Array.isArray(wanted) ? wanted : [wanted]

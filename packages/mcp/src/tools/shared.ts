@@ -10,27 +10,7 @@ import {
   formatToolResponse,
   type ToolResponse,
 } from '../format.js'
-import type { GraphNode, StagedItem } from '@neat.is/types'
-
-// Sniper and Recon proposals staged as FRONTIER (ADR-309), listed apart from the settled
-// answer above them: never part of it, never counted in it. One renderer for every read that
-// carries a `staged` list (the incident card, blast radius, divergences). Empty when none.
-// A stage can hold hundreds of edges; the header always gives the full count.
-export const STAGED_LINES_SHOWN = 10
-
-export function stagedLines(staged: readonly StagedItem[] | undefined): string[] {
-  if (!staged || staged.length === 0) return []
-  const lines = [
-    `  staged, not settled (${staged.length}): proposed by Sniper or Recon and not part of the answer above. Each graduates when its change merges or production traffic confirms it.`,
-  ]
-  for (const s of staged.slice(0, STAGED_LINES_SHOWN)) {
-    const pr = s.pr ? `, ${s.pr.repo}#${s.pr.number}` : ''
-    lines.push(`    • ${s.type} ${s.source} → ${s.target} [${s.proposer} run ${s.runId}${pr}]`)
-  }
-  const more = staged.length - STAGED_LINES_SHOWN
-  if (more > 0) lines.push(`    and ${more} more`)
-  return lines
-}
+import type { GraphNode } from '@neat.is/types'
 
 // Project-aware path builder. When `project` is set, route through
 // /projects/<name>/...; otherwise hit the legacy root URL (which the core

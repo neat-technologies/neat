@@ -206,14 +206,7 @@ export interface ComposeResult {
  * live graph as it stands now. Synchronous, so the runtime it reads is one state.
  * Neither argument is written.
  */
-export function composeView(
-  layer: NeatGraph,
-  live: NeatGraph,
-  repository: string,
-  // Which of the live graph's runtime edges to bring in; all of them when absent. Recon's
-  // PR selection keeps only production OBSERVED edges (recon-selection.md section 1).
-  keepRuntime?: (edgeId: string, edge: GraphEdge) => boolean,
-): ComposeResult {
+export function composeView(layer: NeatGraph, live: NeatGraph, repository: string): ComposeResult {
   const view = layer.copy() as NeatGraph
 
   live.forEachNode((id, liveAttrs) => {
@@ -250,7 +243,6 @@ export function composeView(
       if (!view.hasEdge(key)) view.addEdgeWithKey(key, source, target, withoutDeclarer(liveAttrs, repository))
       return
     }
-    if (keepRuntime && !keepRuntime(key, liveAttrs as GraphEdge)) return
     if (!view.hasNode(source) || !view.hasNode(target)) {
       hiddenRuntimeEdges++
       return

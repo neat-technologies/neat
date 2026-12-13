@@ -783,12 +783,14 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   await extract(baseGraph, input.baseDir, extractOpts)
   await extract(headGraph, input.headDir, extractOpts)
 
+  const head = graphFromExport(headGraph.export())
   const introducedDivergences = newDivergences(
     computeDivergences(baseGraph).divergences,
     computeDivergences(headGraph).divergences,
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
-  const { changedFiles, uncoveredPaths } = mapChangedPaths({ baseGraph, headGraph, changedPaths, baseDir: input.baseDir, headDir: input.headDir })
+  const changedFiles = changedFileNodeIds(head, changedPaths)
+  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())], checkoutDirProbe([input.headDir, input.baseDir]))
   const reach = blastReach(headGraph, changedFiles)
   const unlinked = unlinkedWorkspaceImports(headGraph, changedFiles)
 
@@ -847,26 +849,6 @@ const OUTPUT_SEGMENTS = new Set(['dist', 'build', 'out', 'node_modules', 'vendor
 
 /** What a directory (repo-relative, '' for the root) holds: its file names in either checkout. */
 export type DirProbe = (dir: string) => ReadonlySet<string>
-
-/**
- * A change's paths in the graph: the file nodes they map to, and the changed source paths
- * NEAT couldn't map to any (the gate's coverage note, and Recon selection's fallback,
- * recon-selection.md section 2). The one place both read it.
- */
-export function mapChangedPaths(input: {
-  baseGraph: NeatGraph
-  headGraph: NeatGraph
-  changedPaths: readonly string[]
-  baseDir: string
-  headDir: string
-}): { changedFiles: string[]; uncoveredPaths: string[] } {
-  const head = graphFromExport(input.headGraph.export())
-  const base = graphFromExport(input.baseGraph.export())
-  return {
-    changedFiles: changedFileNodeIds(head, [...input.changedPaths]),
-    uncoveredPaths: uncoveredSourcePaths(input.changedPaths, [head, base], checkoutDirProbe([input.headDir, input.baseDir])),
-  }
-}
 
 /** A DirProbe over checkouts on disk, cached per directory. */
 export function checkoutDirProbe(checkouts: readonly string[]): DirProbe {
