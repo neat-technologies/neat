@@ -49,3 +49,80 @@ export function flowToSteps(
   }))
   return cut ? { steps, cut } : { steps }
 }
+
+/**
+ * The committed name of step `i` (0-based) of a flow's `k` steps (recon-flows.md section 5):
+ * `flow:<id> n/k METHOD template`, cut to a step name's 100 characters. A run finds a flow's
+ * steps by the `flow:<id> ` prefix and orders them by `n/k`, so the cut only ever shortens the
+ * route text, never the id or the position.
+ */
+export function flowStepName(ref: string, i: number, k: number, label: string): string {
+  return `${ref} ${i + 1}/${k} ${label}`.slice(0, 100)
+}
+
+/** A committed flow step's name: `flow:<12 hex> n/k ...`. The prefix is reserved for accepted flows. */
+const FLOW_STEP_NAME = /^(flow:[0-9a-f]{12}) ([1-9][0-9]*)\/([1-9][0-9]*) /
+
+/** The flow ref and position a step name carries, or null for a step not named after a flow. */
+export function parseFlowStepName(name: string): { ref: string; n: number; k: number } | null {
+  const m = FLOW_STEP_NAME.exec(name)
+  return m ? { ref: m[1]!, n: Number(m[2]), k: Number(m[3]) } : null
+}
+
+export interface SourcedStep<From extends string = string> {
+  step: QaStep
+  from: From
+}
+
+export type QaStepPlan<From extends string> =
+  | { ok: true; run: SourcedStep<From>[]; ranFlows: string[]; skippedFlows: string[] }
+  | { ok: false; reason: string }
+
+/**
+ * Which QA steps a run sends (recon-flows.md section 5, sandbox-qa.md section 5). `sourced` is
+ * the base-then-head step set (and the caller's), in order. A step not named after a flow always
+ * runs. An accepted flow's steps run only when the flow is selected; with no selection
+ * (`selected` undefined) every accepted flow runs. Each flow runs as one block, in its `n/k`
+ * order, where its first step stands.
+ *
+ * Malformed, so the run can't trust the file: a step with the reserved prefix whose flow is not
+ * in `accepted`; a flow whose steps don't give each of `1/k` to `k/k` exactly once (a missing or
+ * a repeated step, which is also what a head that edits a base flow's step produces); or an
+ * accepted flow with no committed steps.
+ */
+export function planQaSteps<From extends string>(
+  sourced: readonly SourcedStep<From>[],
+  flows: { accepted: readonly string[]; selected?: readonly string[] },
+): QaStepPlan<From> {
+  const accepted = new Set(flows.accepted)
+  const byFlow = new Map<string, Array<{ s: SourcedStep<From>; n: number; k: number }>>()
+  for (const s of sourced) {
+    const named = parseFlowStepName(s.step.name)
+    if (!named) continue
+    if (!accepted.has(named.ref)) return { ok: false, reason: `a QA step is named after ${named.ref}, which flows.add does not accept` }
+    byFlow.set(named.ref, [...(byFlow.get(named.ref) ?? []), { s, n: named.n, k: named.k }])
+  }
+  for (const ref of accepted) {
+    const steps = byFlow.get(ref)
+    if (!steps) return { ok: false, reason: `${ref} is in flows.add, but no QA step carries it` }
+    const k = steps[0]!.k
+    const ns = steps.map((x) => x.n).sort((a, b) => a - b)
+    const complete = steps.every((x) => x.k === k) && ns.length === k && ns.every((n, i) => n === i + 1)
+    if (!complete) return { ok: false, reason: `${ref}'s QA steps are missing or repeat a position` }
+  }
+  const runs = (ref: string) => flows.selected === undefined || flows.selected.includes(ref)
+  const run: SourcedStep<From>[] = []
+  const placed = new Set<string>()
+  for (const s of sourced) {
+    const named = parseFlowStepName(s.step.name)
+    if (!named) {
+      run.push(s)
+      continue
+    }
+    if (placed.has(named.ref) || !runs(named.ref)) continue
+    placed.add(named.ref)
+    run.push(...byFlow.get(named.ref)!.sort((a, b) => a.n - b.n).map((x) => x.s))
+  }
+  const ordered = [...accepted]
+  return { ok: true, run, ranFlows: ordered.filter(runs), skippedFlows: ordered.filter((r) => !runs(r)) }
+}

@@ -2,6 +2,7 @@ import type { GateConditionProvider, GateProviderResult } from '../gate-provider
 import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
+import { planQaSteps } from './flow-steps.js'
 
 // The gate's `steps` condition (#1777): run the QA steps a repo or its agent declared against
 // the head checkout's app in the sandbox, and report pass or fail for each one.
@@ -21,6 +22,11 @@ export interface SandboxStepsOptions {
   installScripts?: boolean
   // Steps supplied by the caller. They are run after the checkouts' own steps, never instead.
   steps?: unknown
+  // Accepted Recon flows (the resolved `flows.add`) and, on a run that has one, D4's selection
+  // (recon-flows.md section 5). A step named `flow:<id> n/k ...` runs only when its flow is
+  // selected; with no selection every accepted flow runs. Absent: no flow is accepted, so a
+  // step using the reserved prefix makes the QA file malformed.
+  flows?: { accepted: readonly string[]; selected?: readonly string[] }
 }
 
 export type StepSource = 'base' | 'head' | 'caller'
@@ -40,6 +46,8 @@ export interface SandboxStepsEvidence {
   outcome: 'passed' | 'failed' | 'no-steps' | 'bad-steps' | 'calls-failed' | BootFailure
   steps: StepResult[]
   bootMs: number | null
+  // The accepted flows this run walked, and those selection left out. Absent with none accepted.
+  flows?: { ran: string[]; skipped: string[] }
 }
 
 function toRequest(step: QaStep): AppRequest {
@@ -122,7 +130,11 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           }
           add(parsed.data, 'caller')
         }
-        const steps = sourced.map((s) => s.step)
+        const plan = planQaSteps(sourced, options.flows ?? { accepted: [] })
+        if (!plan.ok) return result('unknown', `.neat/qa.json: ${plan.reason}`, { ...none, outcome: 'bad-qa-config' })
+        const flowsRun = (options.flows?.accepted.length ?? 0) > 0 ? { flows: { ran: plan.ranFlows, skipped: plan.skippedFlows } } : {}
+        const toRun = plan.run
+        const steps = toRun.map((s) => s.step)
         if (steps.length === 0) {
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
         }
@@ -141,16 +153,17 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         if (responses === null) {
           return result('unknown', 'the app booted, but the steps could not be run', { ...none, bootMs, outcome: 'calls-failed' })
         }
-        const graded = sourced.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
+        const graded = toRun.map(({ step, from }, i) => gradeStep(step, responses[i] ?? { status: null, contains: null }, from))
         const failed = graded.filter((step) => step.status === 'fail')
         const noun = steps.length === 1 ? 'step' : 'steps'
         if (failed.length === 0) {
-          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed' })
+          return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { steps: graded, bootMs, outcome: 'passed', ...flowsRun })
         }
         return result('fail', `${failed.length} of ${steps.length} QA ${noun} failed in the sandbox: ${failed[0]!.name}`, {
           steps: graded,
           bootMs,
           outcome: 'failed',
+          ...flowsRun,
         })
       })()
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built

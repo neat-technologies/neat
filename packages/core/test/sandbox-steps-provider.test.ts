@@ -191,6 +191,54 @@ describe('the sandboxed steps provider', () => {
   })
 })
 
+describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
+  const A = 'flow:aaaaaaaaaaaa'
+  const B = 'flow:bbbbbbbbbbbb'
+  const qa = {
+    steps: [
+      { name: 'health', request: { path: '/health' } },
+      { name: `${A} 1/2 GET /a`, request: { path: '/a' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${A} 2/2 GET /b`, request: { path: '/b' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${B} 1/2 GET /c`, request: { path: '/c' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${B} 2/2 GET /d`, request: { path: '/d' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+    ],
+  }
+
+  it('walks only the selected flows, plus every plain step, and says which ran', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B], selected: [B] } }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/c', '/d'])
+    expect((r.evidence as SandboxStepsEvidence).flows).toEqual({ ran: [B], skipped: [A] })
+  })
+
+  it('with no selection walks every accepted flow', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B] } }).run(ctx())
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/a', '/b', '/c', '/d'])
+  })
+
+  it('is unknown, and boots nothing, when a flow step names a flow flows.add does not accept', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] } }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toBe(`.neat/qa.json: a QA step is named after ${B}, which flows.add does not accept`)
+    expect(docker.calls).toEqual([])
+  })
+
+  it('reads flow steps base-then-head, so a head that edits a base flow step is malformed', async () => {
+    await baseQa(qa)
+    const loosened = { ...qa, steps: qa.steps.map((st) => (st.name === `${A} 2/2 GET /b` ? { ...st, expect: { class: ['2xx', '3xx', '4xx', '5xx'] } } : st)) }
+    await repo(loosened)
+    const r = await sandboxStepsProvider({ exec: fakeDocker().exec, flows: { accepted: [A, B] } }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toBe(`.neat/qa.json: ${A}'s QA steps are missing or repeat a position`)
+  })
+})
+
 describe('grading a step', () => {
   const step = { name: 's', request: { path: '/' } }
   it('passes any status below 400 when none is named', () => {
