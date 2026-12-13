@@ -294,7 +294,7 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions,
 async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, plan: UiPlatformPlan, driver: UiDriver, flowSteps: QaStep[], pagesFrom?: SideRun): Promise<SideRun> {
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
-  const shotsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
+  const shotsDir = await privateShotsDir()
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
     const planned: Partial<Record<UiPlatform, number>> = {}
@@ -350,7 +350,7 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
     return { side: { runs }, shotsDir, planned, pagesByPlatform, ...(broken ? { broken } : {}), ...(brokeOnHeadOnly ? { brokeOnHeadOnly } : {}) }
   })
   if (!ran.ok) {
-    await fs.rm(shotsDir, { recursive: true, force: true })
+    await removeShotsDir(shotsDir)
     return { side: { reason: ran.failure === 'no-docker' ? 'sandbox-unavailable' : undefined, detail: `the app could not be booted in the sandbox: ${ran.detail}` }, shotsDir: null, planned: pagesFrom?.planned ?? {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
   }
   return ran.value
@@ -439,6 +439,9 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
   let head: SideRun | undefined
   let base: SideRun | undefined
   let comparisons: UiComparison[] | undefined
+  // The comparison itself couldn't run (the comparator didn't load, the driver failed): visual is
+  // NEAT's gap, never zero comparisons read as no difference.
+  let compareFailed = false
   try {
     head = await runSide(ctx.headDir, ctx, options, plan, driver, flowSteps.steps)
     if ('runs' in head.side) {
@@ -454,11 +457,13 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
         for (const platform of plan.platforms) if (platform !== 'electron') head.planned[platform] = (head.planned[platform] ?? 0) + only.length
       }
       if ('runs' in base.side && head.shotsDir && base.shotsDir) {
-        comparisons = (await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)) ?? undefined
+        const compared = await driver.compare(compareEntries(head.side, base.side), base.shotsDir, head.shotsDir)
+        if (compared === null) compareFailed = true
+        else comparisons = compared
       }
     }
   } finally {
-    for (const dir of [head?.shotsDir, base?.shotsDir]) if (dir) await fs.rm(dir, { recursive: true, force: true })
+    for (const dir of [head?.shotsDir, base?.shotsDir]) if (dir) await removeShotsDir(dir)
     // The driver image is NEAT's own and cached (sandbox-qa.md section 1); only this run's containers go.
     if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
   }
@@ -472,7 +477,11 @@ export async function runUi(ctx: GateContext, options: UiRunOptions): Promise<{ 
     checks: options.checks,
     determinismProven: options.determinismProven ?? UI_DETERMINISM_PROVEN,
   })
-  return out && { ui: out.ui.result, visual: out.visual.result }
+  if (!out) return null
+  if (compareFailed && out.visual.result.reason !== 'visual-unproven') {
+    return { ui: out.ui.result, visual: { name: 'visual', status: 'unknown', reason: 'sandbox-unavailable', detail: "the screenshot comparison couldn't run", ...(out.visual.result.coverage ? { coverage: out.visual.result.coverage } : {}) } }
+  }
+  return { ui: out.ui.result, visual: out.visual.result }
 }
 
 /**
@@ -517,6 +526,30 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
  * `docker cp`: nothing is mounted or published (sandbox-qa.md section 1). Pending the Docker
  * go: the image build and real engines.
  */
+/**
+ * A run's screenshot directory: `shots` inside a private (0700) parent made by mkdtemp. Only
+ * `shots` is opened for reading before it is copied into the driver, so on a shared /tmp no
+ * other local user can reach the screenshots through the parent (recon-ui.md section 7).
+ */
+export async function privateShotsDir(): Promise<string> {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
+  await fs.chmod(parent, 0o700)
+  const shots = path.join(parent, 'shots')
+  await fs.mkdir(shots)
+  return shots
+}
+
+/** Remove a shot directory made by privateShotsDir, its private parent with it. */
+export async function removeShotsDir(shots: string): Promise<void> {
+  await fs.rm(path.dirname(shots), { recursive: true, force: true })
+}
+
+/** Make a shot directory and its files readable by any user, so a container's user can read a copy. Its parent stays private. */
+export async function openForReading(dir: string): Promise<void> {
+  await fs.chmod(dir, 0o755).catch(() => undefined)
+  for (const name of await fs.readdir(dir).catch(() => [] as string[])) await fs.chmod(path.join(dir, name), 0o644).catch(() => undefined)
+}
+
 export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null): UiDriver {
   let runs = 0
   const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null): Promise<string | null> => {
@@ -558,6 +591,10 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
       return parsed.side
     },
     async compare(entries, baseShots, headShots) {
+      // The shot directories are mkdtemp's 0700, and docker cp keeps the mode, so the driver's
+      // unprivileged user couldn't read them (found by the determinism experiment). Open them up
+      // for reading: they hold only this run's screenshots, removed with it.
+      for (const dir of [baseShots, headShots]) await openForReading(dir)
       const plan = { mode: 'compare', baseDir: '/tmp/base', headDir: '/tmp/head', threshold: 0.2, entries }
       const stdout = await runDriver(null, plan, [[`${baseShots}/.`, '/tmp/base'], [`${headShots}/.`, '/tmp/head']], null)
       const parsed = stdout === null ? null : parseUiDriverOutput(stdout)

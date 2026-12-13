@@ -200,6 +200,20 @@ export function ratioFromComparator(comparator) {
   }
 }
 
+/**
+ * Playwright's own screenshot comparator. Playwright 1.66 exports it from `lib/coreBundle` as
+ * `utils.getComparator` and no longer exports `lib/utils`; older versions did the reverse.
+ */
+export async function loadComparator(load = (s) => import(s)) {
+  try {
+    const core = await load('playwright-core/lib/coreBundle')
+    const get = core?.utils?.getComparator ?? core?.default?.utils?.getComparator
+    if (typeof get === 'function') return get
+  } catch {}
+  const utils = await load('playwright-core/lib/utils')
+  return utils.getComparator
+}
+
 async function main() {
   const [planPath, outDir] = process.argv.slice(2)
   const fs = await import('node:fs/promises')
@@ -208,8 +222,7 @@ async function main() {
   if (outDir) await fs.mkdir(outDir, { recursive: true })
   let out
   if (plan.mode === 'compare') {
-    const { getComparator } = await import('playwright-core/lib/utils')
-    out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator(getComparator('image/png')))
+    out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
   } else if (plan.platform === 'electron') {
     const { _electron } = await import('playwright')
     const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
@@ -240,7 +253,9 @@ async function main() {
 
 // Run only as `node driver.mjs ...`, never on import (tests import the functions above).
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().catch(() => {
+  // A failure says what kind it was (an error name or code, never a message, which can quote a path).
+  main().catch((err) => {
+    process.stderr.write(`driver failed: ${String(err?.code ?? err?.name ?? 'error').slice(0, 64)}\n`)
     process.exitCode = 1
   })
 }
