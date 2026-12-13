@@ -19,6 +19,9 @@ import {
   uiFlowSteps,
   walkRedirect,
   uiDriverDockerfile,
+  uiDriverCacheTag,
+  sweepSandboxCache,
+  buildUiDriverImage,
   UI_DRIVER_BASE_IMAGE,
   PLAYWRIGHT_VERSION,
   type UiDriver,
@@ -354,5 +357,54 @@ describe('following a head redirect within its origin (recon-ui.md section 3)', 
     const r = await walkRedirect(async () => { asked++; return null }, origin, '/start', 'https://accounts.example.com/login')
     expect(r.outcome).toBe('stands')
     expect(asked).toBe(0)
+  })
+})
+
+describe('the UI driver image cache (sandbox-qa.md section 1)', () => {
+  it('tags by a digest of every input, so a changed input is a new image', () => {
+    const a = uiDriverCacheTag(uiDriverDockerfile(), 'driver v1')
+    expect(a).toMatch(/^neat-ui-driver:[0-9a-f]{64}$/)
+    expect(uiDriverCacheTag(uiDriverDockerfile(), 'driver v1')).toBe(a)
+    expect(uiDriverCacheTag(uiDriverDockerfile(), 'driver v2')).not.toBe(a)
+    expect(uiDriverCacheTag(uiDriverDockerfile() + '\n', 'driver v1')).not.toBe(a)
+  })
+
+  it('reuses a cached image without building, and builds one into the cache with its label, never a run label', async () => {
+    const calls: string[][] = []
+    let cached = true
+    const exec: Exec = async (_c, args) => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect' && args[2] === '--format' && args[3] === '{{.Id}}') return ok({ code: cached ? 0 : 1 })
+      return ok()
+    }
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cache-'))
+    try {
+      const tag = await buildUiDriverImage(exec, 'run1', dir)
+      expect(tag).toMatch(/^neat-ui-driver:[0-9a-f]{64}$/)
+      expect(calls.some((c) => c[0] === 'build')).toBe(false)
+      cached = false
+      calls.length = 0
+      await buildUiDriverImage(exec, 'run2', dir)
+      const build = calls.find((c) => c[0] === 'build')!
+      expect(build).toEqual(expect.arrayContaining(['--label', 'neat-sandbox-cache=1', '--tag', tag!]))
+      expect(build.join(' ')).not.toContain('neat-sandbox=')
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('sweeps cached images older than 14 days with a plain rmi, never forced', async () => {
+    const calls: string[][] = []
+    const now = Date.parse('2026-12-31T00:00:00Z')
+    const exec: Exec = async (_c, args) => {
+      calls.push(args)
+      if (args[0] === 'images') return ok({ stdout: 'old1\nnew1\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: 'sha256:old1 2026-12-01T10:00:00.123Z\nsha256:new1 2026-12-30T10:00:00Z\n' })
+      return ok()
+    }
+    await sweepSandboxCache(exec, now)
+    const rmis = calls.filter((c) => c[0] === 'rmi')
+    expect(rmis).toEqual([['rmi', 'sha256:old1']])
+    expect(rmis.flat()).not.toContain('--force')
   })
 })

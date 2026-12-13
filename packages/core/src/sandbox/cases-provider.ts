@@ -149,8 +149,16 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   const started = await ctl(exec, stub, 'case', stubCasePayload(kase))
   if (!started) return { name: kase.name, status: 'unknown', detail: "the stub couldn't start the case" }
   const response = await send(toRequest(kase))
-  const log = await quietLog(async () => (await ctl<{ rows: StubLogRow[] }>(exec, stub, 'log'))?.rows ?? null, clock)
+  let truncated = false
+  const log = await quietLog(async () => {
+    const got = await ctl<{ rows: StubLogRow[]; truncated?: boolean }>(exec, stub, 'log')
+    if (got?.truncated) truncated = true
+    return got?.rows ?? null
+  }, clock)
   if (!log) return { name: kase.name, status: 'unknown', detail: "the stub log couldn't be read" }
+  // Rows the stub dropped past its cap could hold the fault or the call that decides the case:
+  // never a pass or a fail on missing evidence (sandbox-qa.md section 9).
+  if (truncated) return { name: kase.name, status: 'unknown', detail: 'the stub log was truncated' }
   if (!log.settled) {
     return (kase.faults?.length ?? 0) > 0
       ? { name: kase.name, status: 'unknown', reason: 'fault-unproven', detail: 'side effects still arriving at 5 s, so the faults are not proven' }
