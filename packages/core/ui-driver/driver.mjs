@@ -205,6 +205,7 @@ async function main() {
   const fs = await import('node:fs/promises')
   const path = await import('node:path')
   const plan = JSON.parse(await fs.readFile(planPath, 'utf8'))
+  if (outDir) await fs.mkdir(outDir, { recursive: true })
   let out
   if (plan.mode === 'compare') {
     const { getComparator } = await import('playwright-core/lib/utils')

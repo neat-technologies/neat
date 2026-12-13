@@ -388,7 +388,8 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
       },
     })
     expect(code).toBe(0)
-    expect(seen).toEqual([['tests', 'routes', 'stated-conditions']])
+    // ui and visual are always registered; each decides from the graphs whether it applies (recon-ui.md).
+    expect(seen).toEqual([['tests', 'routes', 'ui', 'visual', 'stated-conditions']])
   })
 
   it('registers proven-policies when the head has a policy.json', async () => {

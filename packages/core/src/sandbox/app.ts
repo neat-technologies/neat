@@ -55,6 +55,10 @@ export interface BootedApp {
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
   bootMs: number
+  // The app's internal Docker network and its address on it, for a second container that drives
+  // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
+  network: string
+  url: string
 }
 
 export type BootFailure =
@@ -308,6 +312,8 @@ export async function withSandboxedApp<T>(
       send,
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
       bootMs: Date.now() - started,
+      network,
+      url: `http://${appName}:${port}`,
     }
     return { ok: true, value: await use(app), notes }
   } finally {
