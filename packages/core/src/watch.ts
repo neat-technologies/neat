@@ -32,6 +32,7 @@ import {
   startStalenessLoop,
 } from './ingest.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
+import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import {
   evaluateAllPolicies,
   loadPolicyFile,
@@ -342,6 +343,8 @@ export interface WatchOptions {
   scanPath: string
   outPath: string
   errorsPath: string
+  // The sequence ledger (recon-flows.md section 2). Absent: nothing recorded.
+  sessionsPath?: string
   staleEventsPath: string
   embeddingsCachePath?: string
   // Project name this watch instance owns. Defaults to `default` for the
@@ -532,7 +535,11 @@ export async function startWatch(
     onPolicyTrigger,
     // Graduate FRONTIER surfaces whose twin arrived + stage surfaces for current
     // hangs (ADR-226), each post-ingest tick.
-    onReconcile: (g) => reconcileFrontierSurfaces(g, opts.errorsPath),
+    onReconcile: async (g) => {
+      await reconcileFrontierSurfaces(g, opts.errorsPath)
+      // The sequence ledger's trim runs here, off the ingest path (recon-flows.md section 2).
+      if (opts.sessionsPath) await trimSessionLedger(opts.sessionsPath).catch((err: unknown) => console.warn(`neat watch: session ledger trim: ${(err as Error).message}`))
+    },
   })
 
   // Connectors plane (docs/contracts/connectors.md, ADR-124; on-ramp ADR-130) —
@@ -637,6 +644,8 @@ export async function startWatch(
   const onSpan = makeSpanHandler({
     graph,
     errorsPath: opts.errorsPath,
+    ...(opts.sessionsPath ? { sessionsPath: opts.sessionsPath } : {}),
+    ...(opts.sessionsPath && opts.neatHome ? { sessionSaltPath: sessionSaltPath(opts.neatHome, projectName) } : {}),
     scanPath: opts.scanPath,
     project: projectName,
     writeErrorEventInline: false,

@@ -190,7 +190,8 @@ export function ensureObservedRouteNode(
   return id
 }
 
-export function ingestServerRoute(s: SpanIngest): void {
+/** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
+export function ingestServerRoute(s: SpanIngest): string | undefined {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence } = s
   // A SERVER span's route fuses onto the declared RouteNode, giving an inbound
   // route its OBSERVED twin the way GraphQL/gRPC serving spans do (#576). Matched
@@ -225,5 +226,7 @@ export function ingestServerRoute(s: SpanIngest): void {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
       upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, undefined, durationMs, errorDetail, s.env)
     }
+    return routeNodeId
   }
+  return undefined
 }

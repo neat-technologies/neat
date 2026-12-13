@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs, closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import path from 'node:path'
 import { GateRunRecordSchema, type GateRunRecord } from '@neat.is/types'
+import { serialized } from './serial-queue.js'
 
 // The gate-runs ledger (persistence.md, gate-runs.ndjson; ADR-282 decision 8): one
 // row per `neat gate` run posted to the daemon, so GET /gate/verdict can serve the
@@ -27,23 +28,8 @@ export const GATE_RUNS_MAX_BYTES = 32 * 1024 * 1024
 
 // One queue per ledger path: appends and trims to a ledger run one at a time in this
 // process, so two concurrent POSTs can't both rewrite it and lose a row.
-const queues = new Map<string, Promise<unknown>>()
 // Rows per ledger, counted once on first use and kept in step with each append.
 const rowCounts = new Map<string, number>()
-
-function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = queues.get(key) ?? Promise.resolve()
-  const next = prev.then(fn, fn)
-  const settled = next.then(
-    () => undefined,
-    () => undefined,
-  )
-  queues.set(key, settled)
-  void settled.then(() => {
-    if (queues.get(key) === settled) queues.delete(key)
-  })
-  return next
-}
 
 async function countRows(ledgerPath: string): Promise<number> {
   try {

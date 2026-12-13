@@ -1451,6 +1451,8 @@ export async function main(): Promise<void> {
       process.env.NEAT_STALE_EVENTS_PATH ??
         path.join(path.dirname(outPath), path.basename(projectPaths.staleEventsPath)),
     )
+    // The sequence ledger sits beside the others (recon-flows.md section 2).
+    const sessionsPath = path.join(path.dirname(outPath), path.basename(projectPaths.sessionsPath!))
 
     const embeddingsCachePath = process.env.NEAT_EMBEDDINGS_CACHE_PATH
       ? path.resolve(process.env.NEAT_EMBEDDINGS_CACHE_PATH)
@@ -1470,6 +1472,7 @@ export async function main(): Promise<void> {
       scanPath,
       outPath,
       errorsPath,
+      sessionsPath,
       staleEventsPath,
       project,
       // Resolve NEAT_HOME so a `neat watch` picks up connectors added to
