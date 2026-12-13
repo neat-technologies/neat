@@ -8,7 +8,18 @@ import { readRepoJson } from './repo-json.js'
 
 export const QA_CONFIG_PATH = '.neat/qa.json'
 
-export { QaConfigSchema, QaStepSchema, STEPS_LIMIT, type QaConfig, type QaStep } from '@neat.is/types'
+export {
+  CASES_LIMIT,
+  QaCaseSchema,
+  QaConfigSchema,
+  QaStepSchema,
+  STEPS_LIMIT,
+  type CaseEffect,
+  type CaseFault,
+  type QaCase,
+  type QaConfig,
+  type QaStep,
+} from '@neat.is/types'
 
 export type QaConfigResult = { ok: true; config: QaConfig } | { ok: false; reason: string }
 
