@@ -92,7 +92,8 @@ Reused, not rebuilt:
   - on a PR, D4's selection ([`recon-selection.md`](./recon-selection.md));
   - on a merge, publish or deploy, every accepted flow;
   - with no D4 selection (a local `neat gate --sandbox`, say), every accepted flow, as on a merge.
-- **Other steps are unchanged.** A step not named after a flow always runs, as before. One deterministic runner walks each flow once, and selection decides which.
+- **Other steps are unchanged.** A step not named after a flow runs as before, unless the deny list below skips it. One deterministic runner walks each flow once, and selection decides which.
+- **The deny list applies at run time** (ruled by the orchestrator, 2026-12-13). Every GET or HEAD step a run sends is checked against base's deny list (core's words plus `flows.deny`, §4) when the run starts, committed flow steps included, so an older acceptance never exempts a destructive GET. A flow with a step that matches is skipped whole, never cut partway; a step not named after a flow is skipped alone. Each is reported with the reason `destructive-get` in the `steps` evidence and in the UI page plan ([`recon-ui.md`](./recon-ui.md) §3), and neither makes the file malformed.
 - **Never auto-committed.** NEAT never commits a proposal itself.
 - **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5), the ledger's refused-session counts and the current `qa.json` step count, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
   - `env`: the environment the flows were mined from.
