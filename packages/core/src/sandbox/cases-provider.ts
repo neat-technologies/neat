@@ -6,15 +6,16 @@ import { NodeType, type GateUnknownReason, type QaCase } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
-import { DRIVER_IMAGE, DRIVER_SCRIPT, parseDriverAnswers, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
+import { withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
+import { driverSend } from './compose-run.js'
 import { caseFlow } from './case-flow.js'
 import { gradeCase, type CaseResult } from './cases-grade.js'
-import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, spawnExec, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readQaConfig } from './qa-config.js'
 import { overlappingFaults, planStub } from './stub-plan.js'
-import { STUB_LIMITS, startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
+import { startStub, stubControlArgs, trustLayerDockerfile } from './stub-container.js'
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
@@ -166,23 +167,6 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected })
 }
 
-/** Send one request from a driver container on the network. Shared with the oracle run's compose path. */
-export function driverSend(exec: Exec, network: string, baseUrl: string, id: string): (r: AppRequest) => Promise<AppResponse | null> {
-  let n = 0
-  return async (request) => {
-    const name = `neat-cases-driver-${id}-${n++}`
-    try {
-      const r = await exec(
-        'docker',
-        ['run', '--name', name, '--label', `${SANDBOX_LABEL}=${id}`, '--network', network, '--memory', `${STUB_LIMITS.memoryMb}m`, '--cpus', String(STUB_LIMITS.cpus), '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', UNPRIVILEGED_USER, DRIVER_IMAGE, 'node', '-e', DRIVER_SCRIPT, baseUrl, JSON.stringify([request])],
-        { timeoutMs: 120_000 },
-      )
-      return r.code === 0 ? (parseDriverAnswers(r.stdout, 1)?.[0] ?? null) : null
-    } finally {
-      await removeContainer(exec, name)
-    }
-  }
-}
 
 function summarize(results: CaseResult[], hosts: SandboxCasesEvidence['hosts']): GateProviderResult {
   const failed = results.filter((r) => r.status === 'fail')

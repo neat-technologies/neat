@@ -67,6 +67,9 @@ function checkRequestBody(request: z.infer<typeof QaRequestSchema>, ctx: z.Refin
 export const QaStepSchema = z
   .object({
     name: z.string().min(1).max(100),
+    // A compose service name (sandbox-qa.md §4): on a compose topology the step goes to it, else
+    // to the root service. Ignored without a compose file.
+    service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(63).optional(),
     request: QaRequestSchema,
     expect: QaExpectSchema.optional(),
   })

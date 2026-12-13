@@ -112,10 +112,12 @@ describe('bootCompose with a fake exec', () => {
     const ca = path.join(checkout, 'ca.pem')
     await fs.writeFile(ca, 'PEM')
     const calls: string[][] = []
+    // Match db by its whole tag suffix: the boot's id is random hex, so a bare `includes('db')` also
+    // matches web's tag whenever the id holds `db`.
     const exec: Exec = async (_cmd, args) => {
       calls.push(args)
       if (args[0] === 'image' && args[1] === 'inspect' && args.includes('{{.Config.User}}')) return ok({ stdout: '\n' })
-      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: args.at(-1)!.includes('db') || args.at(-1) === 'postgres:15' ? '{"/var/lib/postgresql/data":{}}|{"5432/tcp":{}}\n' : 'null|{"3000/tcp":{}}\n' })
+      if (args[0] === 'image' && args[1] === 'inspect') return ok({ stdout: /-\d+-db(-trust)?$/.test(args.at(-1)!) || args.at(-1) === 'postgres:15' ? '{"/var/lib/postgresql/data":{}}|{"5432/tcp":{}}\n' : 'null|{"3000/tcp":{}}\n' })
       if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
       return ok()
     }
