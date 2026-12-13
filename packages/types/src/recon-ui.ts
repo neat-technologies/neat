@@ -35,3 +35,23 @@ export const UiPlatformPlanSchema = z.object({
   unknownNames: z.array(z.string()),
 })
 export type UiPlatformPlan = z.infer<typeof UiPlatformPlanSchema>
+
+/** At most this many pages per platform and engine (recon-ui.md section 3). */
+export const UI_PAGE_CAP = 25
+
+/**
+ * One page a UI run visits (recon-ui.md section 3), named so no concrete path appears:
+ * a route by its template, a flow step by its `flow:<12hex> n/k METHOD template` name.
+ */
+export const UiPageSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('route'), template: z.string() }),
+  z.object({ kind: z.literal('flow'), flow: z.string(), step: z.string() }),
+])
+export type UiPage = z.infer<typeof UiPageSchema>
+
+/** The pages for one platform and engine: the visited ones, and how many were planned before the cap. */
+export const UiPagePlanSchema = z.object({
+  pages: z.array(UiPageSchema),
+  total: z.number().int().nonnegative(),
+})
+export type UiPagePlan = z.infer<typeof UiPagePlanSchema>
