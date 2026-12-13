@@ -460,7 +460,9 @@ interface ReadTarget {
   otherEnvEdges?: number
 }
 
-type ReadMode = 'derived' | 'raw'
+// `resolve` picks the environment the way `derived` does but keeps the graph whole,
+// for a read that counts on the whole graph itself (the evidence line).
+type ReadMode = 'derived' | 'resolve' | 'raw'
 
 const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
   ref_not_found: { status: 404, error: 'ref not found' },
@@ -494,6 +496,7 @@ async function resolveRead(
     void refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
     return null
   }
+  if (mode === 'resolve') return { ...ref, env: resolved.env }
   const narrowed = envView(ref.graph, resolved.env)
   return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
 }
@@ -788,7 +791,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/graph/evidence', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
+    // Resolved, never narrowed: the line counts on the whole graph, so a copy would go unread.
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
     if (!read) return
     const ref = read.view?.ref
     const line = evidenceLine({

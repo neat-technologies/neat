@@ -41,8 +41,9 @@ export function narrowToEnv(graph: NeatGraph, env: string): EnvView {
 // The last view per source graph and environment, reused while the graph hasn't
 // changed, the way a ref view is (ref-view.ts resolveView). A request holds the view
 // it was given for its whole life, so a later mutation never reaches its answer.
-// The environment comes from a query string, so at most a few are held per graph.
-const MAX_CACHED_ENVS = 4
+// The environment comes from a query string, and ingest moves the mutation count on
+// nearly every span, so at most two (production and one other) are held per graph.
+const MAX_CACHED_ENVS = 2
 const cache = new WeakMap<NeatGraph, Map<string, { mutation: number; view: EnvView }>>()
 
 /** `narrowToEnv`, cached on the source graph's mutation count. */

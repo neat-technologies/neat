@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -259,5 +259,37 @@ describe('the reads (rest-api.md, env-dimension.md §7)', () => {
   it('refuses an env given twice', async () => {
     const get = await api(project())
     expect((await get('/graph/evidence?env=a&env=b')).status).toBe(400)
+  })
+})
+
+describe('the schemas pin the rules (evidence-line.md §1, §4)', () => {
+  it('refuses a line whose staticOnly disagrees with its count', async () => {
+    const { EvidenceLineSchema: S } = await import('@neat.is/types')
+    const ok = { productionEdges: 0, otherEnvEdges: 0, hiddenRuntimeEdges: 0, building: null, staticOnly: true }
+    expect(S.safeParse(ok).success).toBe(true)
+    expect(S.safeParse({ ...ok, staticOnly: false }).success).toBe(false)
+    expect(S.safeParse({ ...ok, productionEdges: 2 }).success).toBe(false)
+  })
+
+  it('refuses a verdict carrying both evidence and evidenceAbsent', async () => {
+    const { NoRegressionGateVerdictSchema: V } = await import('@neat.is/types')
+    const line = { productionEdges: 1, otherEnvEdges: 0, hiddenRuntimeEdges: 0, building: null, staticOnly: false }
+    const base = { conditions: [], findings: [], passed: true }
+    expect(V.safeParse({ ...base, evidence: line }).success).toBe(true)
+    expect(V.safeParse({ ...base, evidenceAbsent: 'no-live-graph' }).success).toBe(true)
+    expect(V.safeParse({ ...base, evidence: line, evidenceAbsent: 'no-live-graph' }).success).toBe(false)
+  })
+})
+
+describe('the evidence read counts without copying', () => {
+  it('never copies the graph, where a derived read on the same project does', async () => {
+    const graph = project()
+    const copy = vi.spyOn(graph, 'copy')
+    const app = await buildApi({ graph })
+    const res = await app.inject({ method: 'GET', url: '/graph/evidence' })
+    expect(res.json()).toMatchObject({ env: 'production', productionEdges: 2, otherEnvEdges: 2 })
+    expect(copy).not.toHaveBeenCalled()
+    await app.inject({ method: 'GET', url: `/graph/blast-radius/${encodeURIComponent(ORDERS)}` })
+    expect(copy).toHaveBeenCalledTimes(1)
   })
 })

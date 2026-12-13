@@ -24,6 +24,9 @@ export const EvidenceLineSchema = z.object({
   building: EvidenceBuildingSchema.nullable(),
   // True when productionEdges is 0: nothing in scope was checked against production traffic.
   staticOnly: z.boolean(),
+}).refine((l) => l.staticOnly === (l.productionEdges === 0), {
+  message: 'staticOnly is true exactly when productionEdges is 0',
+  path: ['staticOnly'],
 })
 export type EvidenceLine = z.infer<typeof EvidenceLineSchema>
 

@@ -78,6 +78,9 @@ export const NoRegressionGateVerdictSchema = z.object({
   evidence: EvidenceLineSchema.optional(),
   // Why `evidence` is absent. Absence is never read as static-only.
   evidenceAbsent: EvidenceAbsentSchema.optional(),
+}).refine((v) => v.evidence === undefined || v.evidenceAbsent === undefined, {
+  message: 'a verdict carries evidence or evidenceAbsent, never both',
+  path: ['evidenceAbsent'],
 })
 export type NoRegressionGateVerdict = z.infer<typeof NoRegressionGateVerdictSchema>
 
