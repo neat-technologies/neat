@@ -42,7 +42,7 @@ Scoped on neat-infra#508 and ruled by the orchestrator on 2026-12-13 (decisions 
 - **Web and mobile-web.** The pages are of two kinds:
   - **Routes:** each GET route the run's `routes` check called that answered 2xx with a `text/html` content type, in the same call with the same stand-in values (sandbox-qa.md §5). A route on the destructive-GET deny list is never visited.
   - **Flows:** each accepted flow the run selected, walked step by step in a page context. On a PR that's D4's selection ([`recon-flows.md`](./recon-flows.md) §5). On a merge, publish or deploy it's every accepted flow.
-- **Order and cap.** Routes come first, sorted by template, then flows in suite order. At most 25 pages per platform and engine. Pages past the cap aren't visited and are counted in the coverage note (§6).
+- **Order and cap.** Routes come first, sorted by template, then flows in suite order. At most 25 pages per platform and engine. Pages past the cap aren't visited and are counted in the coverage note (§6). A flow is planned whole or not at all, so a walk is never cut mid-flow: one that doesn't fit in what's left of the cap is skipped, and a later, shorter one can still fit.
 - **Electron.** The app is launched with Playwright's Electron support, and each window it opens within the load bound is one page. Flows and routes don't apply to Electron. A window is named by the order it opened in, `window:1`, `window:2` and so on, never by its title (page text) or its URL (a `file://` path on the runner).
 - **A page is identified** by its route template, its flow step's name (`flow:<12hex> n/k METHOD template`), or an Electron window's `window:N`. A concrete path never appears in a verdict, an artifact name or a log line (sandbox-qa.md §2).
 
