@@ -87,6 +87,41 @@ describe('selecting a PR\'s flows', () => {
   })
 })
 
+describe('non-source changes written in a source language', () => {
+  it('a *.config.* file or a migration runs the full suite', () => {
+    for (const changed of ['service-b/next.config.js', 'service-a/vite.config.ts', 'service-b/migrations/001_items.ts', 'service-b/db/migrate/20261213_add.rb']) {
+      expect(selectFlows(input({ changedPaths: [changed] }))).toMatchObject({ mode: 'full', fullBecause: expect.stringContaining('non-source') })
+    }
+  })
+})
+
+describe('the environment of the runtime edges', () => {
+  it('unlabelled telemetry is the only environment, so it is production', async () => {
+    const unlabelled = stat.copy() as NeatGraph
+    const ctx: IngestContext = { graph: unlabelled, errorsPath: path.join(dir, 'unlabelled.ndjson'), scanPath: shop }
+    for (const line of (await fs.readFile(path.join(FIXTURE, 'healthy.otlp.ndjson'), 'utf8')).trim().split('\n').sort()) {
+      for (const span of parseOtlpRequest(JSON.parse(line.replaceAll('__SHOP__', shop)) as OtlpTracesRequest)) await handleSpan(ctx, span)
+    }
+    const s = selectFlows(input({ changedPaths: ['service-b/index.js'], liveGraph: unlabelled }))
+    expect(s.extractedOnly).toBeUndefined()
+    expect(refs(s.selected)).toContain('step:data')
+  })
+
+  it('several environments and none production: the extracted graph alone, and it says so', async () => {
+    const mixed = stat.copy() as NeatGraph
+    const ctx: IngestContext = { graph: mixed, errorsPath: path.join(dir, 'mixed.ndjson'), scanPath: shop }
+    let i = 0
+    for (const line of (await fs.readFile(path.join(FIXTURE, 'healthy.otlp.ndjson'), 'utf8')).trim().split('\n').sort()) {
+      for (const span of parseOtlpRequest(JSON.parse(line.replaceAll('__SHOP__', shop)) as OtlpTracesRequest)) {
+        await handleSpan(ctx, { ...span, env: i++ % 2 === 0 ? 'staging' : 'preview' })
+      }
+    }
+    const s = selectFlows(input({ changedPaths: ['service-b/index.js'], liveGraph: mixed }))
+    expect(s.extractedOnly).toBe(true)
+    expect(refs(s.skipped)).toEqual(['step:data'])
+  })
+})
+
 describe('edges of the rule', () => {
   it('a changed file nothing points at selects its service\'s flows', async () => {
     const orphanShop = path.join(dir, 'shop-orphan')
