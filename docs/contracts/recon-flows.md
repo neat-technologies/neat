@@ -84,6 +84,18 @@ Reused, not rebuilt:
 
 - **Proposed, then committed.** Mined flows are proposed into `.neat/recon.yml` `flows.add` for a person or an agent to accept (S5 proposes suite changes). A run executes committed flows, so a verdict is bound to inputs in the commit. A flow is accepted by committing it, and declined by listing it under `flows.skip`.
 - **Never auto-committed.** NEAT never commits a proposal itself.
+- **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5) and the ledger's refused-session counts, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
+  - `env`: the environment the flows were mined from.
+  - `add`: the flows to propose, in mined rank. Each has:
+    - `ref`: `flow:<id>` of the safe steps (§3's id, over the steps after any cut);
+    - `steps`: each step's `method`, route `template` and `statusClass`;
+    - `sessions`;
+    - `qaSteps`: the §4 steps, with `expect.class` from the suite's `testData.database`.
+  - `patch`: `{ flows: { add: [ref, ...] } }`, the refs to append to `flows.add`. It's empty when there's nothing new.
+  - `listed`: refs not proposed because `flows.add` or `flows.skip` already names them, so a declined flow is never proposed again.
+  - `cut`: one row per mined flow that §4 cut, `{ ref, at, reason, kept }`. `ref` is the mined flow's id before the cut, and `kept` says whether its safe prefix was still proposed. `cutCounts` gives the rows by reason.
+  - `refusedSessions`: `{ rate, cap }`, the new sessions §2's bounds refused.
+  - Nothing else: it holds only what §6 allows.
 - **In the run's evidence.** A run records the flow ids it walked and the commit they came from.
 
 ## 6. What may appear in a verdict or a proposal
