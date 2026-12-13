@@ -223,4 +223,19 @@ They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, an
 - **Mounting and auth.** They are registered through `registerRoutes` like every route, so they answer at the root and on the legacy `/projects/:project` mount (ADR-229). They sit behind the daemon's REST bearer like every write route.
 - **Bodies** carry ids and the proposal context only: never source, a diff, a body, or anything from the change beyond node ids.
 
+**The flow proposal read (Recon D3, neat#1984).** Ruled here and not registered yet. It joins the endpoint table above when its code lands; until then the table and the ADR-061 #6 audit hold only what `api.ts` registers.
+- **A `GET` to `/recon/flows/proposal`** answers `200` with a `FlowProposal` ([`recon-flows.md`](./recon-flows.md) §5) for the project. It's the daemon's half of J1's `recon_suite_propose` (neat#1991): it proposes and never writes `.neat/recon.yml` or `.neat/qa.json`.
+- **What it reads:**
+  - the project's sequence ledger, through `readSessionSteps`, for the production environment (`environmentFor`, recon-flows.md §2);
+  - the project checkout's `.neat/recon.yml`, read once, with `flows.deny` and `testData` from it as base's (recon-suite.md §5);
+  - the current `.neat/qa.json` step count;
+  - the ledger's refused-session counts.
+
+  It mines with `mineFlows` and builds the answer with `proposeFlows`. The same ledger and files give the same answer.
+- **Status codes:**
+  - `401` without the REST bearer, like every route;
+  - `403` on a public-read daemon. Mined journeys come from real sessions, so they're withheld from anonymous readers, as the session layer is;
+  - `409` when the project has no scan path, when runtime evidence sits in several environments and none is production (nothing is mined, recon-flows.md §2), or when `.neat/recon.yml` or `.neat/qa.json` is malformed. The body names the reason and, for a malformed file, the file and key path, never a value.
+- **It holds only what recon-flows.md §6 allows:** flow ids, methods, route templates, status classes and session counts. Never a session hash, a concrete path, a parameter value, a body or a header.
+
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).
