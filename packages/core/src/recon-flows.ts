@@ -121,6 +121,10 @@ export interface ProposeFlowsInput {
   refused: RefusedSessions
   // How many steps `.neat/qa.json` already holds; the proposal fits in what's left of STEPS_LIMIT.
   qaStepCount: number
+  // How many sessions the mined rows held.
+  sessions: number
+  // sha256 hex of `.neat/recon.yml` as read (of '' when absent), echoed in `basis`.
+  reconFileHash: string
 }
 
 /**
@@ -133,7 +137,7 @@ export interface ProposeFlowsInput {
  * The flows fill what's left of qa.json's STEPS_LIMIT in rank order, never split: one that
  * doesn't fit is deferred (`qa-steps-cap`), and a later, shorter one that fits still goes in.
  */
-export function proposeFlows({ env, flows, suite, refused, qaStepCount }: ProposeFlowsInput): FlowProposal {
+export function proposeFlows({ env, flows, suite, refused, qaStepCount, sessions, reconFileHash }: ProposeFlowsInput): FlowProposal {
   let room = Math.max(0, STEPS_LIMIT - qaStepCount)
   const deferred: FlowProposal['deferred'] = []
   const listedAlready = new Set([...suite.flows.add, ...suite.flows.skip])
@@ -183,5 +187,7 @@ export function proposeFlows({ env, flows, suite, refused, qaStepCount }: Propos
     cut,
     cutCounts,
     refusedSessions: { rate: refused.rate, cap: refused.cap },
+    sessions,
+    basis: { qaSteps: qaStepCount, reconFileHash },
   }
 }

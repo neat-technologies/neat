@@ -82,6 +82,10 @@ describe('readStubFixtures reads base only', () => {
 
     await writeStubs(base, { fixtures: [{ ...fixture, host: 'secret-token-123:1' }] })
     const shape = await readStubFixtures(base, head)
-    expect(shape).toEqual({ ok: false, reason: `${STUBS_PATH} does not match the expected shape`, from: 'base' })
+    expect(shape).toMatchObject({ ok: false, from: 'base' })
+    // The file and the key path, never the value it rejected.
+    const reason = shape.ok ? '' : shape.reason
+    expect(reason.startsWith(`${STUBS_PATH}: fixtures.0.host: `)).toBe(true)
+    expect(reason).not.toContain('secret-token-123')
   })
 })
