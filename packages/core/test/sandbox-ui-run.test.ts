@@ -5,8 +5,8 @@ import path from 'node:path'
 import { MultiDirectedGraph } from 'graphology'
 import { NodeType, type GraphEdge, type GraphNode, type UiSideResult } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
-import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import { pageKey } from '../src/sandbox/ui-verdict.js'
+import { evaluateGateProviders, type GateContext } from '../src/gate-providers.js'
 import type { BootedApp } from '../src/sandbox/app.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { DEFAULT_LIMITS } from '../src/sandbox/docker.js'
@@ -18,6 +18,9 @@ import {
   uiPlatformsOf,
   uiRunNote,
   uiFlowSteps,
+  openForReading,
+  privateShotsDir,
+  removeShotsDir,
   walkRedirect,
   compareEntries,
   uiDriverDockerfile,
@@ -408,6 +411,77 @@ describe('the UI driver image cache (sandbox-qa.md section 1)', () => {
     const rmis = calls.filter((c) => c[0] === 'rmi')
     expect(rmis).toEqual([['rmi', 'sha256:old1']])
     expect(rmis.flat()).not.toContain('--force')
+  })
+})
+
+describe('a comparison that cannot run never reads as no difference', () => {
+  let baseDir = ''
+  let headDir = ''
+  beforeEach(async () => {
+    baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-base-'))
+    headDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-cmp-head-'))
+    for (const d of [baseDir, headDir]) await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: 'node server.js' } }))
+  })
+  afterEach(async () => {
+    for (const d of [baseDir, headDir]) await fs.rm(d, { recursive: true, force: true })
+  })
+
+  const exec: Exec = async (_cmd, args) => {
+    if (args[0] === 'inspect') return ok({ stdout: 'true\n' })
+    if (args[0] === 'run' && !args.includes('--detach')) {
+      const requests = JSON.parse(args[args.length - 1]!) as unknown[]
+      return ok({ stdout: JSON.stringify(requests.map(() => ({ status: 200, type: 'text/html' }))) + '\n' })
+    }
+    return ok()
+  }
+  // The driver loads, visits, and then can't compare: what a missing comparator export looks like.
+  const driver: UiDriver = {
+    async visit(_app, plan): Promise<UiSideResult> {
+      return { runs: plan.engines.map((e) => ({ platform: plan.platform, engine: e.engine, pages: plan.pages.map((p) => ({ page: p.page, outcome: 'loaded' as const, statusClass: '2xx' as const, consoleErrors: 0, captured: true })) })) }
+    },
+    async compare() { return null },
+  }
+  const g = graph([['site', { framework: 'next' }]])
+  g.addNode('route:site:GET /', { id: 'route:site:GET /', type: NodeType.RouteNode, name: '/', service: 'site', method: 'GET', pathTemplate: '/' } as unknown as GraphNode)
+
+  it('is unknown, sandbox-unavailable, once determinism is proven', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: { visual: 'block' }, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, determinismProven: true }), ctxOf(g, g, { baseDir, headDir }))
+    const visual = evaluated.find((e) => e.condition.name === 'visual')!.condition
+    expect(visual).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect(evaluated.find((e) => e.condition.name === 'ui')!.condition.status).toBe('pass')
+  })
+
+  it('stays visual-unproven before then, NEAT side either way', async () => {
+    const { evaluated } = await evaluateGateProviders(sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS }), ctxOf(g, g, { baseDir, headDir }))
+    expect(evaluated.find((e) => e.condition.name === 'visual')!.condition).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+  })
+})
+
+describe('screenshot directories copied into the driver', () => {
+  it('sit under a private 0700 parent, which opening them for reading leaves private', async () => {
+    const shots = await privateShotsDir()
+    try {
+      await fs.writeFile(path.join(shots, 'web-chromium-000.png'), 'x', { mode: 0o600 })
+      await openForReading(shots)
+      expect((await fs.stat(path.dirname(shots))).mode & 0o777).toBe(0o700)
+      expect((await fs.stat(shots)).mode & 0o777).toBe(0o755)
+    } finally {
+      await removeShotsDir(shots)
+    }
+    await expect(fs.stat(path.dirname(shots))).rejects.toBeTruthy()
+  })
+
+  it('are opened for reading, since mkdtemp makes them 0700 and docker cp keeps the mode', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-shots-'))
+    try {
+      await fs.writeFile(path.join(dir, 'web-chromium-000.png'), 'x', { mode: 0o600 })
+      expect((await fs.stat(dir)).mode & 0o777).toBe(0o700)
+      await openForReading(dir)
+      expect((await fs.stat(dir)).mode & 0o777).toBe(0o755)
+      expect((await fs.stat(path.join(dir, 'web-chromium-000.png'))).mode & 0o777).toBe(0o644)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
