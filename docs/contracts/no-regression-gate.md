@@ -11,7 +11,7 @@ governs:
   - "packages/action/src/github.mjs"
   - "packages/action/test/gate-step.test.mjs"
   - "packages/action/action.yml"
-adr: [ADR-277, ADR-235, ADR-286, ADR-291]
+adr: [ADR-277, ADR-235, ADR-286, ADR-291, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -84,6 +84,7 @@ The gate runs three ways (Deniz, 2026-11-29): as a local command, as a GitHub ch
 
   The log names the route that merged. Any other verdict, including none, turns auto-merge off and never reaches the merge API, so a later commit that doesn't pass can't merge on an earlier enable. Any other refusal from GitHub merges nothing and is logged. The route needs the repository to allow auto-merge (for route 1) and a token with `pull-requests: write` and `contents: write`.
 - NEAT never merges on a gate that failed or did not run. [`direction.md`](../direction.md) item 5 states the rule. The agent route is the agent's own merge command after the ship-gate hook has cleared it.
+- A merge NEAT starts on its own, not a repo owner's `merge-on-pass`, needs more than a passing gate: it needs merge eligibility (section 6, ADR-310).
 
 ## 5. Condition providers
 
@@ -123,3 +124,29 @@ A check that needs more than the two graphs (running the repo's tests, booting t
 - **Passed through.** `runGateProviders` keeps a provider's `reason` and `coverage` on the condition it files, and `buildGateVerdict` keeps every condition as given. A provider that throws gets no reason: the throw is NEAT's error, but nothing tells which kind.
 
   On recon-wip, no provider sets either field yet, and the action's comment, the `NEAT gate` check and the `gate_verdict` MCP tool print `detail` only. Each surface shows them in a code PR after this contract.
+
+## 6. Change classes and merge eligibility (ADR-310)
+
+Recon D5, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). This section governs a merge **NEAT starts on its own**: a Sniper fix pull request, or a change Recon passed, merged with no person asking. The `merge-on-pass` input (section 4) is a repo owner's own opt-in for their pull requests, and this section doesn't change it.
+
+**Change classes.** A gate run's change class comes from a closed set, `GateChangeClassSchema` in `gate.ts`. The set has one class, Deniz's own pick: `advisory-bump`, a dependency bump the deterministic applier wrote that clears an advisory. A change is `advisory-bump` only when all of these hold:
+
+1. every changed path is an npm manifest (`package.json`) or its lockfile (`package-lock.json`), the applier's scope (`security-apply.ts`);
+2. each changed manifest is byte-equal to what the applier's manifest edit (`applyFixAction`) writes on the base checkout for the advisories the change clears. The edit moves a direct spec to the fixed version, keeping its range operator, or pins a transitive one through `overrides`. The lockfile is not compared byte for byte, because npm's resolver regenerates it and can resolve differently as new versions are published;
+3. `security` passes, and its diff removes at least one advisory and introduces none.
+
+Any other change has no class, and no class is ever eligible.
+
+**Eligibility.** `mergeEligibility` (`packages/core/src/merge-eligibility.ts`, queries layer) is the one rule, and the action and the control plane both read it. A NEAT-started merge is eligible only when all of these hold:
+
+- the gate verdict passed;
+- the Recon verdict passed for the same subject, the exact commit and file-hash digest (neat-infra `recon-runs.md` rule 2);
+- `proven-policies` is `pass`, proven, and not held heuristically under the grace period ([`formal-proofs.md`](./formal-proofs.md) section 7);
+- for a Sniper fix, `stated-conditions` is `pass` with at least one condition stated ([`formal-proofs.md`](./formal-proofs.md) section 5);
+- the change's class is in core's set (`AUTO_MERGE_CLASSES`) and in the repo's `autoMerge.classes`, read from the base checkout's `.neat/recon.yml` ([`recon-suite.md`](./recon-suite.md) sections 3 and 5). Auto-merge is off until a repo opts in (Deniz, 2026-12-13, recorded on neat#1989). With no `.neat/recon.yml` in base, no `autoMerge` key, or an empty list, no class is in the repo's set, so nothing is eligible. That holds whatever the default preset says. The file can list only classes in core's set.
+
+Anything else is not eligible, and the merge doesn't start. The result names which of these failed, by condition name or class, never with a message.
+
+**Pinned to the subject.** An eligible merge is made at the head sha eligibility was computed on, the way `merge-on-pass` pins its direct merge (section 4). A newer commit has no eligibility until it is computed again.
+
+On recon-wip, nothing here is built: `GateChangeClassSchema`, `AUTO_MERGE_CLASSES` and `merge-eligibility.ts` don't exist. Eligibility also depends on two things that aren't built. The `proven-policies` grace-period marker comes with the #1920 code PRs. The Recon verdict lookup comes with neat-infra#497.
