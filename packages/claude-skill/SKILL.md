@@ -222,6 +222,40 @@ with `npx neat.is list` or restart it with `npx neat.is up`; wire MCP with
 `npx neat.is skill --apply`.
 <!-- GRAPH_FIRST_END -->
 
+## Recon: QA for each change
+
+Recon runs your change in a sandbox and judges it against the base: the repo's
+tests, a call to every route, the QA steps in `.neat/qa.json`, the graph checks,
+and the app's pages in a real browser. Run it with `recon_run` and read it with
+`recon_status`, as above.
+
+- **A pass speaks for one exact change.** It covers the commit and the working
+  tree it ran on. Any later edit, committed or not, needs a new run.
+- **Directives are the user's.** A deploy, a credential or a dependency outside
+  the repo is reported for the user to fix. Pass it on; don't work around it.
+- **The suite is `.neat/recon.yml`.** It holds policy only: budgets, platforms,
+  `flows` (`add`, `skip`, `deny`), `checks` (`block` or `warn`), test-data names
+  and auto-merge classes. Boot, steps and traffic stay in `.neat/qa.json`. A
+  change can tighten its own suite, but loosening one (a `warn`, a skip, a deny
+  word) applies only once it merges.
+- **Flows come from real sessions.** Take flow ids from `recon_suite_propose`,
+  never by hand, and commit the files it writes.
+- **Expect a class against empty data.** In a QA step, prefer
+  `"expect": { "class": ["2xx", "3xx", "4xx"] }` to an exact status unless the
+  data is seeded.
+- **A skipped route isn't a passing route.** The `routes` check never calls a
+  route whose path names a destructive action (`logout`, `delete`, `reset`, ...)
+  or a word in base's `flows.deny`.
+- **`ui` fails when a page that loaded on base breaks on head.** It names the
+  page by route template or flow step: fix the page, not the test.
+  `visual-unproven` is NEAT's gap, never the change's.
+- **In CI, use `neat recon --wait`.** Treat every non-zero exit as not passed:
+  `3` means NEAT couldn't be reached, and `4` (started, no verdict) is never a
+  pass. A pull request job needs the PR head with full history.
+- **The push hook is opt-in.** With `neat hooks --apply --recon`, a push or
+  merge checks this change's Recon verdict. If it says Recon is running, wait on
+  `recon_status`; don't retry the push.
+
 ## Prerequisites
 
 - Build a graph from this project with `npx neat.is` (or run `npx neat.is init . --apply` when setting it up manually). The first-run door starts a per-project daemon in the background.

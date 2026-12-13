@@ -31,9 +31,9 @@ Or edit `~/.claude/settings.json` by hand:
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The thirty-one tools
+## The thirty-five tools
 
-NEAT exposes thirty-one tools by default, in three groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
+NEAT exposes thirty-five tools by default, in four groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
 
 ### Twenty-one read tools, query the graph
 
@@ -102,6 +102,19 @@ These are the headless half of `neat connect`: an agent pastes a provider API to
 | `neat_connect` | Connect a provider by pasting its API token. NEAT verifies it against the provider, seals it, and pulls the provider into the graph as OBSERVED. |
 | `neat_connection_status` | List connected providers and each connection's status, connecting, healthy, error, needs reconnect. |
 | `neat_disconnect` | Disconnect a provider and drop its stored connections. |
+
+### Four Recon tools, QA for each change
+
+Recon runs a change in a sandbox and judges it against the base. It runs hosted when the project is connected to hosted NEAT, otherwise locally in your Docker, and answers in one shape either way. Only `passed` is clear.
+
+| Tool | What it does |
+| --- | --- |
+| `recon_run` | Starts a run for this change and answers at once. |
+| `recon_status` | The run's verdict, whether it blocks, each condition, and the directives: what the user must fix outside the repo. |
+| `recon_suite_get` | Reads `.neat/recon.yml`, the suite's committed policy. |
+| `recon_suite_propose` | Proposes user flows mined from real sessions, and can write them into `qa.json` and `recon.yml`. It never commits. |
+
+In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
 
 ## A worked example
 
