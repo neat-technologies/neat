@@ -90,7 +90,8 @@ Reused, not rebuilt:
 - **The name prefix is reserved.** A step name starting `flow:<12 hex> n/k ` belongs to an accepted flow. A step with that prefix whose `flow:<id>` is not in the resolved `flows.add`, or that doesn't complete its flow's `1/k` to `k/k`, makes the QA file malformed.
 - **Walked once, by `steps`.** An accepted flow's steps run as part of sandbox-qa.md §5's `steps` condition, and only for the flows in the run's selected set:
   - on a PR, D4's selection ([`recon-selection.md`](./recon-selection.md));
-  - on a merge, publish or deploy, every accepted flow.
+  - on a merge, publish or deploy, every accepted flow;
+  - with no D4 selection (a local `neat gate --sandbox`, say), every accepted flow, as on a merge.
 - **Other steps are unchanged.** A step not named after a flow always runs, as before. One deterministic runner walks each flow once, and selection decides which.
 - **Never auto-committed.** NEAT never commits a proposal itself.
 - **The proposal's shape.** Core builds the proposal and never writes `.neat/recon.yml`. One pure function, `proposeFlows` (`packages/core/src/recon-flows.ts`), takes the mined flows, the resolved suite ([`recon-suite.md`](./recon-suite.md) §5), the ledger's refused-session counts and the current `qa.json` step count, and returns `FlowProposal` (`@neat.is/types`). J1's `recon_suite_propose` (neat#1991) and S5 (neat-infra#506) consume this shape and nothing else:
