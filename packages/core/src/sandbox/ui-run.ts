@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  UI_PAGE_CAP,
   UI_PLATFORMS,
   type GateUnknownReason,
   type QaStep,
@@ -14,7 +15,7 @@ import {
   type UiSideResult,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
-import { withSandboxedApp, type BootedApp } from './app.js'
+import { withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
 import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
@@ -168,7 +169,55 @@ async function routeAnswers(app: BootedApp, ctx: GateContext, options: UiRunOpti
   const calls = routePlan(ctx.headGraph, options.methods, options.denyWords).calls.filter((c) => c.method === 'GET')
   const responses = calls.length > 0 ? await app.send(calls.map(({ method, path: p }) => ({ method, path: p }))) : []
   if (responses === null) return null
-  return calls.map((c, i) => ({ template: c.pathTemplate, status: responses[i]?.status ?? null, ...(responses[i]?.contentType ? { contentType: responses[i]!.contentType! } : {}) }))
+  return calls.map((c, i) => ({
+    template: c.pathTemplate,
+    path: c.path,
+    status: responses[i]?.status ?? null,
+    ...(responses[i]?.contentType ? { contentType: responses[i]!.contentType! } : {}),
+    ...(responses[i]?.location ? { location: responses[i]!.location! } : {}),
+  }))
+}
+
+/** How far a head redirect is followed (recon-ui.md section 3). */
+export const REDIRECT_HOPS = 10
+
+/**
+ * Follow a head redirect within the app's origin only (recon-ui.md section 3). `broke`: a URL
+ * visited twice, the hop bound reached, or a final 4xx, 5xx or no answer. `page`: a final 2xx
+ * HTML. `stands`: a Location on another origin, never followed, or anything else.
+ */
+export async function walkRedirect(
+  send: (path: string) => Promise<AppResponse | null>,
+  origin: string,
+  start: string,
+  location: string,
+): Promise<{ outcome: 'broke' | 'page' | 'stands'; status: number | null }> {
+  const seen = new Set<string>([start])
+  let loc: string | null = location
+  let from = start
+  for (let hop = 0; hop < REDIRECT_HOPS; hop++) {
+    let next: URL
+    try {
+      next = new URL(loc!, origin + from)
+    } catch {
+      return { outcome: 'stands', status: null }
+    }
+    if (next.origin !== new URL(origin).origin) return { outcome: 'stands', status: null }
+    const p = next.pathname + next.search
+    if (seen.has(p)) return { outcome: 'broke', status: null }
+    seen.add(p)
+    const r = await send(p)
+    if (!r || r.status === null) return { outcome: 'broke', status: null }
+    if (r.status >= 300 && r.status < 400) {
+      if (!r.location) return { outcome: 'stands', status: r.status }
+      loc = r.location
+      from = p
+      continue
+    }
+    if (r.status >= 400) return { outcome: 'broke', status: r.status }
+    return { outcome: servesPage({ template: '', status: r.status, contentType: r.contentType ?? undefined }) ? 'page' : 'stands', status: r.status }
+  }
+  return { outcome: 'broke', status: null }
 }
 
 async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions, flowSteps: QaStep[]): Promise<{ pages: PlannedPage[]; total: number; broken: Array<{ template: string; status: number | null }> } | null> {
@@ -180,9 +229,18 @@ async function pagesFor(app: BootedApp, ctx: GateContext, options: UiRunOptions,
     page,
     path: page.kind === 'route' ? fillPathTemplate(page.template) : page.kind === 'flow' ? (byName.get(page.step) ?? '/') : '/',
   }))
-  // Templates that broke on head (5xx or no answer): planned too, if base serves them as a page
-  // (recon-ui.md section 3), so a change can't hide a page from ui by breaking it.
+  // Templates that broke on head (5xx or no answer, or a redirect that loops or ends broken):
+  // planned too, if base serves them as a page (recon-ui.md section 3), so a change can't hide a
+  // page from ui by breaking it. A redirect ending on a working page is planned as a page.
   const broken = routes.filter((r) => r.status === null || r.status >= 500).map((r) => ({ template: r.template, status: r.status }))
+  for (const r of routes) {
+    if (r.status === null || r.status < 300 || r.status >= 400 || !r.location) continue
+    const walked = await walkRedirect(async (p) => (await app.send([{ method: 'GET', path: p }]))?.[0] ?? null, app.url, r.path, r.location)
+    if (walked.outcome === 'broke') broken.push({ template: r.template, status: walked.status })
+    else if (walked.outcome === 'page' && !pages.some((x) => x.page.kind === 'route' && x.page.template === r.template) && pages.length < UI_PAGE_CAP) {
+      pages.push({ page: { kind: 'route', template: r.template }, path: fillPathTemplate(r.template) })
+    }
+  }
   return { pages, total: plan.total, broken }
 }
 
@@ -212,10 +270,11 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
       brokeOnHeadOnly = pagesFrom.broken!.filter((b) => htmlOnBase.has(b.template))
       for (const platform of plan.platforms) {
         if (platform === 'electron') continue
+        // Broke-on-head pages first, inside the cap (recon-ui.md section 3).
         pagesByPlatform[platform] = [
-          ...(pagesByPlatform[platform] ?? []),
           ...brokeOnHeadOnly.map((b) => ({ page: { kind: 'route' as const, template: b.template }, path: fillPathTemplate(b.template) })),
-        ]
+          ...(pagesByPlatform[platform] ?? []),
+        ].slice(0, UI_PAGE_CAP)
       }
     }
     const runs: UiSideResult['runs'] = []

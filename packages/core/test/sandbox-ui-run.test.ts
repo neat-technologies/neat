@@ -17,6 +17,7 @@ import {
   uiPlatformsOf,
   uiRunNote,
   uiFlowSteps,
+  walkRedirect,
   uiDriverDockerfile,
   UI_DRIVER_BASE_IMAGE,
   PLAYWRIGHT_VERSION,
@@ -304,11 +305,45 @@ describe('a page broken on head is planned from base (recon-ui.md section 3)', (
     for (const t of ['/', '/about']) g.addNode(`route:site:GET ${t}`, { id: `route:site:GET ${t}`, type: NodeType.RouteNode, name: t, service: 'site', method: 'GET', pathTemplate: t } as unknown as GraphNode)
     const providers = sandboxUiProviders({ checks: {}, driverAvailable: true, driver, exec, limits: DEFAULT_LIMITS, scope: 'blast-radius' })
     const { evaluated } = await evaluateGateProviders(providers, ctxOf(g, g, { baseDir, headDir }))
-    // Head plans only / (its /about 500s); base visits / and /about.
-    expect(visits).toEqual([{ side: 'head', paths: ['/'] }, { side: 'base', paths: ['/', '/about'] }])
+    // Head plans only / (its /about 500s); base visits /about first, inside the cap, then /.
+    expect(visits).toEqual([{ side: 'head', paths: ['/'] }, { side: 'base', paths: ['/about', '/'] }])
     const ui = evaluated.find((e) => e.condition.name === 'ui')!.condition
     expect(ui.status).toBe('fail')
     expect(ui.detail).toContain('route /about')
     expect(ui.coverage).toMatchObject({ total: 2 })
+  })
+})
+
+describe('following a head redirect within its origin (recon-ui.md section 3)', () => {
+  const origin = 'http://neat-sandbox-app-1:3000'
+  const answers = (m: Record<string, { status: number | null; location?: string; contentType?: string }>) => async (p: string) => {
+    const a = m[p]
+    return a ? { status: a.status, contains: null, ...(a.contentType ? { contentType: a.contentType } : {}), ...(a.location ? { location: a.location } : {}) } : null
+  }
+
+  it('is a page when the chain ends on 2xx HTML, relative or absolute', async () => {
+    const send = answers({ '/login': { status: 302, location: `${origin}/home` }, '/home': { status: 200, contentType: 'text/html' } })
+    expect(await walkRedirect(send, origin, '/account', '/login')).toEqual({ outcome: 'page', status: 200 })
+  })
+
+  it('is broke on a loop, a final 4xx or 5xx, or no answer', async () => {
+    expect((await walkRedirect(answers({ '/a': { status: 302, location: '/b' }, '/b': { status: 302, location: '/a' } }), origin, '/start', '/a')).outcome).toBe('broke')
+    expect(await walkRedirect(answers({ '/x': { status: 404 } }), origin, '/start', '/x')).toEqual({ outcome: 'broke', status: 404 })
+    expect((await walkRedirect(answers({}), origin, '/start', '/nowhere')).outcome).toBe('broke')
+    // A redirect back to the start is a loop.
+    expect((await walkRedirect(answers({}), origin, '/start', '/start')).outcome).toBe('broke')
+  })
+
+  it('is broke at the 10-hop bound', async () => {
+    const m: Record<string, { status: number; location: string }> = {}
+    for (let i = 0; i < 20; i++) m[`/h${i}`] = { status: 302, location: `/h${i + 1}` }
+    expect((await walkRedirect(answers(m), origin, '/start', '/h0')).outcome).toBe('broke')
+  })
+
+  it('never follows another origin: the page stands', async () => {
+    let asked = 0
+    const r = await walkRedirect(async () => { asked++; return null }, origin, '/start', 'https://accounts.example.com/login')
+    expect(r.outcome).toBe('stands')
+    expect(asked).toBe(0)
   })
 })
