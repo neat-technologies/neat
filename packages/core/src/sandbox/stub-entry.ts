@@ -11,14 +11,29 @@ import type { StubPlan } from './stub-plan.js'
 // nothing on the run's network can start a case or read the log.
 
 export const CONTROL_PORT = 8099
+/** A control request's body: a case is at most 10 faults and 20 effects (QaCaseSchema), far under this. */
+export const CONTROL_BODY_LIMIT = 256 * 1024
 
 /** The control server: start a case, read the log, reset for a fresh attempt. */
 export function controlServer(stub: ReturnType<typeof createStub>): http.Server {
   return http.createServer((req, res) => {
     let body = ''
-    req.on('data', (c) => (body += c))
+    let over = false
+    req.on('data', (c) => {
+      // Read to the end either way, so the client isn't left writing; keep nothing past the cap.
+      if (over) return
+      body += c
+      if (body.length > CONTROL_BODY_LIMIT) {
+        over = true
+        body = ''
+      }
+    })
     req.on('end', () => {
       res.setHeader('content-type', 'application/json')
+      if (over) {
+        res.statusCode = 413
+        return res.end('{"ok":false}')
+      }
       try {
         if (req.method === 'POST' && req.url === '/case') {
           stub.activateCase(JSON.parse(body || '{}') as StubCase)
@@ -29,6 +44,13 @@ export function controlServer(stub: ReturnType<typeof createStub>): http.Server 
           return res.end('{"ok":true}')
         }
         if (req.method === 'GET' && req.url === '/log') return res.end(JSON.stringify({ rows: stub.log(), truncated: stub.truncated() }))
+        // A case's expected recipients, hashed with this run's key and trimmed as the stub trims a
+        // body's (sandbox-qa.md section 9). The values never leave the container; the hashes do.
+        if (req.method === 'POST' && req.url === '/hash') {
+          const values = (JSON.parse(body || '{}') as { values?: unknown }).values
+          if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) throw new Error('bad')
+          return res.end(JSON.stringify({ hashes: values.map((v) => stub.hashRecipient(v.trim())) }))
+        }
       } catch {
         res.statusCode = 400
         return res.end('{"ok":false}')
@@ -39,11 +61,22 @@ export function controlServer(stub: ReturnType<typeof createStub>): http.Server 
   })
 }
 
-/** `ctl <case|reset|log> [json]`: one call to the local control port; prints its answer. */
+/** `ctl <case|reset|log|hash> [json]`: one call to the local control port; prints its answer. */
+async function readStdin(): Promise<string> {
+  let s = ''
+  for await (const chunk of process.stdin) {
+    s += String(chunk)
+    if (s.length > CONTROL_BODY_LIMIT) break
+  }
+  return s
+}
+
 async function ctl(action: string, payload: string | undefined): Promise<number> {
-  const path = action === 'log' ? '/log' : action === 'case' ? '/case' : action === 'reset' ? '/reset' : null
+  // `hash` reads its values from stdin, never argv.
+  if (action === 'hash' && payload === undefined) payload = await readStdin()
+  const path = action === 'log' ? '/log' : action === 'case' ? '/case' : action === 'reset' ? '/reset' : action === 'hash' ? '/hash' : null
   if (!path) return 2
-  const r = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method: action === 'log' ? 'GET' : 'POST', ...(action === 'case' ? { body: payload ?? '{}' } : {}) })
+  const r = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method: action === 'log' ? 'GET' : 'POST', ...(action === 'case' || action === 'hash' ? { body: payload ?? '{}' } : {}) })
   process.stdout.write((await r.text()) + '\n')
   return r.ok ? 0 : 1
 }

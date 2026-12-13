@@ -33,8 +33,10 @@ export interface UiVerdictInput {
   comparisons?: readonly UiComparison[]
   /** The resolved suite's `checks` (recon-suite.md section 3). */
   checks: Readonly<Record<string, 'block' | 'warn'>>
-  /** Whether the determinism experiment has passed (recon-ui.md section 5). */
-  determinismProven: boolean
+  /** The `platform engine` pairs in this run, from the plan (enginesFor), whether or not they ran. */
+  runEngines: readonly string[]
+  /** The `platform engine` pairs whose determinism is proven (recon-ui.md section 5). */
+  provenEngines: readonly string[]
 }
 
 export interface UiConditionOut {
@@ -85,7 +87,13 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
   const head = isUnavailable(input.head) ? null : input.head
   const cov = coverage(input, head)
   const uiRequired = input.checks['ui'] !== 'warn'
-  const visualRequired = input.checks['visual'] === 'block' && input.determinismProven
+  // Proven per engine (recon-ui.md section 5): visual is required, with block, only when every
+  // engine in the run is proven; pages on an unproven engine are never judged.
+  const proven = new Set(input.provenEngines)
+  const allProven = input.runEngines.length > 0 && input.runEngines.every((e) => proven.has(e))
+  const anyProven = input.runEngines.some((e) => proven.has(e))
+  const unprovenEngines = input.runEngines.filter((e) => !proven.has(e))
+  const visualRequired = input.checks['visual'] === 'block' && allProven
 
   const unknown = (name: string, detail: string, reason?: GateUnknownReason): GateProviderResult => ({
     name, status: 'unknown', detail, ...(reason ? { reason } : {}), coverage: cov,
@@ -131,8 +139,10 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
 
   // visual: a page's screenshot changed past the threshold.
   let visual: GateProviderResult
-  const comps = input.comparisons ?? []
-  if (!input.determinismProven) {
+  const all = input.comparisons ?? []
+  const comps = all.filter((c) => proven.has(`${c.platform} ${c.engine}`))
+  const unjudged = all.length - comps.length
+  if (!anyProven) {
     visual = unknown('visual', 'visual is not judged until the determinism experiment passes', 'visual-unproven')
   } else if (isUnavailable(input.base)) {
     visual = unknown('visual', input.base.detail, input.base.reason)
@@ -153,6 +163,10 @@ export function uiConditions(input: UiVerdictInput): { ui: UiConditionOut; visua
     } else {
       visual = { name: 'visual', status: 'pass', detail: `${comps.length} pages within ${UI_VISUAL_MAX_DIFF_RATIO * 100}%`, coverage: cov }
     }
+  }
+  // A pass on the proven engines says nothing about the others: their pages stay unproven.
+  if (anyProven && unprovenEngines.length > 0 && visual.status === 'pass') {
+    visual = unknown('visual', `${visual.detail} on proven engines; ${unjudged} pages on ${unprovenEngines.join(', ')} not judged until their determinism is proven`, 'visual-unproven')
   }
 
   return { ui: { result: ui, required: uiRequired }, visual: { result: visual, required: visualRequired } }

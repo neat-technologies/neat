@@ -47,6 +47,9 @@ export interface AppResponse {
   // The response's media type, lowercased with its parameters dropped (`text/html`), or null
   // when there was no answer or no Content-Type. Never the body (recon-ui.md section 3).
   contentType?: string | null
+  // A redirect's Location header, for a 3xx only (recon-ui.md section 3 follows it within the
+  // app's origin). Stays in the run: it can carry a concrete path.
+  location?: string | null
 }
 
 export interface BootedApp {
@@ -78,9 +81,22 @@ export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
   | { ok: false; failure: BootFailure; detail: string; notes: string[] }
 
+/**
+ * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
+ * image and its network, it may start containers beside it (the stub) and hand back an image to
+ * run instead (a trust layer FROM the built one) and more environment. Its teardown runs with the
+ * app's. Null means it couldn't, and the boot fails. Callers that don't pass it are unchanged.
+ */
+export type BeforeStart = (ctx: { exec: Exec; network: string; image: string; id: string; scratch: string }) => Promise<{
+  image?: string
+  env?: Record<string, string>
+  teardown?: () => Promise<void>
+} | null>
+
 export interface AppOptions extends PlanOptions {
   exec: Exec
   limits: SandboxLimits
+  beforeStart?: BeforeStart
 }
 
 // Requests go to the request container a few at a time, so one call's arguments stay small.
@@ -98,8 +114,10 @@ export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<A
 }
 
 // The container that makes the requests. Node is used for its built-in fetch; the app's own
-// image may have no HTTP client at all.
-export const DRIVER_IMAGE = 'node:20-slim'
+// image may have no HTTP client at all. Pinned by digest, so a run's images are reproducible
+// (sandbox-qa.md section 1): the multi-arch index of node:20-slim as of 2026-12-13 (Node 20.20.2).
+// The stub image builds FROM it too.
+export const DRIVER_IMAGE = 'node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0'
 
 // Calls each request in turn and prints one result per request: the status, the media type
 // (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.
@@ -113,6 +131,7 @@ const main = async () => {
       const res = await fetch(base + r.path, { method: r.method, headers: r.headers, body: r.body, redirect: 'manual', signal: AbortSignal.timeout(10000) })
       const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null
       const answer = { status: res.status, type }
+      if (res.status >= 300 && res.status < 400) answer.location = res.headers.get('location')
       if (r.contains !== undefined) answer.contains = (await res.text()).includes(r.contains)
       out.push(answer)
     } catch { out.push(null) }
@@ -138,12 +157,13 @@ export function parseDriverAnswers(stdout: string, count: number): AppResponse[]
   return answers.map((answer: unknown): AppResponse => {
     if (typeof answer === 'number') return { status: answer, contains: null, contentType: null }
     if (answer && typeof answer === 'object') {
-      const { status, contains, type } = answer as { status?: unknown; contains?: unknown; type?: unknown }
+      const { status, contains, type, location } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown }
       if (typeof status === 'number') {
         return {
           status,
           contains: typeof contains === 'boolean' ? contains : null,
           contentType: typeof type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type) ? type : null,
+          ...(typeof location === 'string' && location.length > 0 && location.length <= 2048 ? { location } : {}),
         }
       }
     }
@@ -216,6 +236,7 @@ export async function withSandboxedApp<T>(
   const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], labels: [id], dirs: [scratch] }
   const release = holdResources(resources)
   let driverRuns = 0
+  let beforeTeardown: (() => Promise<void>) | undefined
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
@@ -283,11 +304,20 @@ export async function withSandboxedApp<T>(
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
     if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
-    const env = { PORT: String(port), ...(appConfig.env ?? {}) }
+    let runImage = image
+    let extraEnv: Record<string, string> = {}
+    if (options.beforeStart) {
+      const before = await options.beforeStart({ exec, network, image, id, scratch }).catch(() => null)
+      if (!before) return fail('start-failed', 'the containers beside the app could not be started')
+      if (before.teardown) beforeTeardown = before.teardown
+      if (before.image) runImage = before.image
+      extraEnv = before.env ?? {}
+    }
+    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
     const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits, user }), {
+    const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
     if (start.code !== 0) return fail('start-failed', 'the app container did not start')
@@ -318,6 +348,7 @@ export async function withSandboxedApp<T>(
     return { ok: true, value: await use(app), notes }
   } finally {
     await removeContainer(exec, appName)
+    if (beforeTeardown) await beforeTeardown().catch(() => undefined)
     await removeNetwork(exec, network)
     await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })

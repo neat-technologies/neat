@@ -17,7 +17,7 @@ import {
   trustLayerDockerfile,
   writeStubContext,
 } from '../src/sandbox/stub-container.js'
-import { controlServer } from '../src/sandbox/stub-entry.js'
+import { CONTROL_BODY_LIMIT, controlServer } from '../src/sandbox/stub-entry.js'
 import { createStub } from '../src/sandbox/stub-server.js'
 import type { StubPlan } from '../src/sandbox/stub-plan.js'
 
@@ -59,7 +59,8 @@ describe('the run CA', () => {
 describe('the image and its run', () => {
   it('installs openssl in the build, runs unprivileged, and serves from the bundled entry', () => {
     const d = stubDockerfile()
-    expect(d).toMatch(/^FROM node:20-slim/)
+    // Pinned by digest (sandbox-qa.md section 1).
+    expect(d).toMatch(/^FROM node:20-slim@sha256:[0-9a-f]{64}\n/)
     expect(d).toContain('apt-get install -y --no-install-recommends openssl')
     expect(d).toContain('USER 65534:65534')
     expect(d).toContain('CMD ["node", "/stub/stub-entry.cjs", "serve"]')
@@ -95,6 +96,8 @@ describe('the image and its run', () => {
     expect(stubControlArgs('s', 'case', { faults: [] })).toEqual(['exec', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'case', '{"faults":[]}'])
     expect(stubControlArgs('s', 'log')).toEqual(['exec', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'log'])
     expect(caCopyArgs('s', '/tmp/ca.pem')).toEqual(['cp', 's:/stub/certs/ca.pem', '/tmp/ca.pem'])
+    // hash takes its values on stdin: none on the command line.
+    expect(stubControlArgs('s', 'hash', { values: ['secret@x.io'] })).toEqual(['exec', '-i', 's', 'node', '/stub/stub-entry.cjs', 'ctl', 'hash'])
   })
 })
 
@@ -121,7 +124,14 @@ describe('the control server', () => {
       expect((await fetch(`${c}/reset`, { method: 'POST' })).status).toBe(200)
       expect(((await (await fetch(`${c}/log`)).json()) as { rows: unknown[] }).rows).toEqual([])
       expect((await fetch(`${c}/nope`)).status).toBe(404)
+      // Expected recipients hashed with the run's key, trimmed as the stub trims a body's.
+      const h = (await (await fetch(`${c}/hash`, { method: 'POST', body: JSON.stringify({ values: [' a@x.io ', 'a@x.io'] }) })).json()) as { hashes: string[] }
+      expect(h.hashes[0]).toBe(h.hashes[1])
+      expect(h.hashes[0]).toBe(stub.hashRecipient('a@x.io'))
+      expect((await fetch(`${c}/hash`, { method: 'POST', body: JSON.stringify({ values: [1] }) })).status).toBe(400)
       expect((await fetch(`${c}/case`, { method: 'POST', body: 'not json' })).status).toBe(400)
+      // The body is capped; an oversized one is refused and the case isn't changed.
+      expect((await fetch(`${c}/case`, { method: 'POST', body: 'x'.repeat(CONTROL_BODY_LIMIT + 1) })).status).toBe(413)
     } finally {
       front.close()
       ctl.close()

@@ -10,7 +10,7 @@ import { canonicalJson } from '../spec-diff.js'
 import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { isDeniedStep } from './flow-steps.js'
-import { gradeStep, stepRequest, type StepResult } from './steps-provider.js'
+import { gradeStep, toRequest, type StepResult } from './steps-provider.js'
 
 // A Recon QA agent's findings, judged (recon-findings.md, Recon S4, neat-infra#505).
 //
@@ -147,7 +147,7 @@ export function reconReproProvider(options: ReconReproOptions = {}): GateConditi
           if (f.steps.some((s) => isDeniedStep(s, options.denyWords))) refused.add(i)
         })
         const replayed = findings.map((f, i) => ({ f, i })).filter(({ i }) => !refused.has(i))
-        const requests: AppRequest[] = replayed.flatMap(({ f }) => f.steps.map(stepRequest))
+        const requests: AppRequest[] = replayed.flatMap(({ f }) => f.steps.map(toRequest))
         const refusedFindings = (): ReproFinding[] =>
           [...refused].map((i) => ({ id: reconFindingId(findings[i]!), code: findings[i]!.code, outcome: 'refused', failing: [] }))
 

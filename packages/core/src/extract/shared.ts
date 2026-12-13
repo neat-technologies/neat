@@ -355,6 +355,11 @@ export interface ComposeService {
   container_name?: string
   hostname?: string
   networks?: string[] | Record<string, unknown>
+  // Recon's boot (sandbox-qa.md section 7) reads these too.
+  command?: string | string[]
+  entrypoint?: string | string[]
+  expose?: (string | number)[]
+  profiles?: string[]
 }
 
 /**

@@ -16,7 +16,7 @@
 //     pages: [{ page: UiPage, path }], loadTimeoutMs, idleTimeoutMs,
 //     electron?: { args: string[] } }
 // Plan, compare mode:
-//   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, file }] }
+//   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, baseFile, headFile }] }
 
 import { fileURLToPath } from 'node:url'
 
@@ -97,14 +97,15 @@ export async function visitAll(browser, plan, run, outDir, join) {
   try {
     const page = await context.newPage()
     for (let i = 0; i < plan.pages.length; i++) {
-      results.push(
-        await visitPage(page, plan.pages[i], {
-          baseUrl: plan.baseUrl,
-          loadTimeoutMs: plan.loadTimeoutMs,
-          idleTimeoutMs: plan.idleTimeoutMs,
-          shotPath: join(outDir, shotName(plan.platform, run.engine, i)),
-        }),
-      )
+      const shot = shotName(plan.platform, run.engine, i)
+      const result = await visitPage(page, plan.pages[i], {
+        baseUrl: plan.baseUrl,
+        loadTimeoutMs: plan.loadTimeoutMs,
+        idleTimeoutMs: plan.idleTimeoutMs,
+        shotPath: join(outDir, shot),
+      })
+      // Each captured result names its own screenshot, so pairing never depends on position.
+      results.push(result.captured ? { ...result, shot } : result)
     }
   } finally {
     await context.close()
@@ -146,7 +147,7 @@ export async function visitWindows(app, plan, outDir, join) {
     win.off?.('pageerror', onPageError)
     win.off?.('console', onConsole)
     const broke = !loaded || threw
-    results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured })
+    results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured, ...(captured ? { shot: shotName('electron', 'electron', i) } : {}) })
   }
   return { platform: 'electron', engine: 'electron', pages: results }
 }
@@ -160,7 +161,7 @@ export async function compareAll(plan, readFile, compare) {
   for (const e of plan.entries) {
     let ratio = null
     try {
-      const [a, b] = await Promise.all([readFile(`${plan.baseDir}/${e.file}`), readFile(`${plan.headDir}/${e.file}`)])
+      const [a, b] = await Promise.all([readFile(`${plan.baseDir}/${e.baseFile}`), readFile(`${plan.headDir}/${e.headFile}`)])
       ratio = compare(a, b, plan.threshold)
     } catch {
       ratio = null
@@ -200,6 +201,20 @@ export function ratioFromComparator(comparator) {
   }
 }
 
+/**
+ * Playwright's own screenshot comparator. Playwright 1.66 exports it from `lib/coreBundle` as
+ * `utils.getComparator` and no longer exports `lib/utils`; older versions did the reverse.
+ */
+export async function loadComparator(load = (s) => import(s)) {
+  try {
+    const core = await load('playwright-core/lib/coreBundle')
+    const get = core?.utils?.getComparator ?? core?.default?.utils?.getComparator
+    if (typeof get === 'function') return get
+  } catch {}
+  const utils = await load('playwright-core/lib/utils')
+  return utils.getComparator
+}
+
 async function main() {
   const [planPath, outDir] = process.argv.slice(2)
   const fs = await import('node:fs/promises')
@@ -208,8 +223,7 @@ async function main() {
   if (outDir) await fs.mkdir(outDir, { recursive: true })
   let out
   if (plan.mode === 'compare') {
-    const { getComparator } = await import('playwright-core/lib/utils')
-    out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator(getComparator('image/png')))
+    out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
   } else if (plan.platform === 'electron') {
     const { _electron } = await import('playwright')
     const app = await _electron.launch({ args: plan.electron?.args ?? ['.'], timeout: plan.loadTimeoutMs })
@@ -240,7 +254,9 @@ async function main() {
 
 // Run only as `node driver.mjs ...`, never on import (tests import the functions above).
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().catch(() => {
+  // A failure says what kind it was (an error name or code, never a message, which can quote a path).
+  main().catch((err) => {
+    process.stderr.write(`driver failed: ${String(err?.code ?? err?.name ?? 'error').slice(0, 64)}\n`)
     process.exitCode = 1
   })
 }

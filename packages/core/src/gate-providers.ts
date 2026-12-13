@@ -42,11 +42,16 @@ export interface GateConditionProvider {
   // condition applies: how a run says why a check was left out. Never affects `passed`; a throw
   // adds nothing. Names and counts only.
   note?(ctx: GateContext): string | null | Promise<string | null>
+  // Set only by a provider whose own contract gives its condition a weight that depends on the
+  // run (today only Recon's `visual`, recon-ui.md section 5): its run result's `required`, when
+  // present, replaces `required` for that run, and the detail says so. Any other provider's
+  // run-result `required` is ignored, and a throw keeps `required` (no-regression-gate.md section 5).
+  runWeighted?: boolean
 }
 
 // A condition plus an optional evidence blob for the stored gate run. The blob never
 // affects the verdict.
-export type GateProviderResult = GateCondition & { evidence?: unknown }
+export type GateProviderResult = GateCondition & { evidence?: unknown; required?: boolean }
 
 // A provider's outcome, ready for buildGateVerdict.
 export interface EvaluatedCondition {
@@ -123,18 +128,19 @@ export async function evaluateGateProviders(
     }
     try {
       const result = await p.run(ctx)
+      const weighted = p.runWeighted === true && typeof result.required === 'boolean'
       // The provider's name wins over whatever `run` returned. Its reason (only on an
       // unknown, as the schema holds) and its coverage note ride along unchanged.
       const condition: GateCondition = {
         name: p.name,
         status: result.status,
-        detail: result.detail,
+        detail: weighted ? `${result.detail} (${result.required ? 'required' : 'not required'} in this run)` : result.detail,
         ...(result.status === 'unknown' && result.reason ? { reason: result.reason } : {}),
         ...(result.coverage ? { coverage: result.coverage } : {}),
       }
       out.push({
         condition,
-        required: p.required,
+        required: weighted ? result.required! : p.required,
         ...(p.section && result.evidence !== undefined ? { section: p.section, evidence: result.evidence } : {}),
       })
     } catch {

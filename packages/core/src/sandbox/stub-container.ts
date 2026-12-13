@@ -114,7 +114,13 @@ export function trustLayerDockerfile(serviceImage: string): string {
 }
 
 /** `docker exec` into the stub's control port: start a case, read the log, or reset. */
-export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset', payload?: unknown): string[] {
+/**
+ * `docker exec` into the stub's control port. A case's payload goes on argv: it carries faults and
+ * effects without expected recipient values (stripped by the caller, the stub never needs them).
+ * `hash` takes its values on stdin (`-i`), so no recipient value is ever on a command line.
+ */
+export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset' | 'hash', payload?: unknown): string[] {
+  if (action === 'hash') return ['exec', '-i', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', 'hash']
   return ['exec', name, 'node', `${STUB_DIR}/stub-entry.cjs`, 'ctl', action, ...(action === 'case' ? [JSON.stringify(payload ?? {})] : [])]
 }
 

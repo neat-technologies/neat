@@ -12,6 +12,7 @@ import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
+import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
@@ -158,6 +159,8 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   if (declared || callerSteps !== undefined) {
     providers.push(sandboxStepsProvider({ flows, denyWords, ...(callerSteps !== undefined ? { steps: callerSteps } : {}) }))
   }
+  // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
+  if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
   // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the

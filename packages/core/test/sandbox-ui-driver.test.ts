@@ -5,6 +5,7 @@ import path from 'node:path'
 // @ts-expect-error: a plain .mjs file with no types, by design (recon-ui.md section 2)
 import * as driver from '../ui-driver/driver.mjs'
 import { parseUiDriverOutput, uiDriverPath } from '../src/sandbox/ui-driver.js'
+import { UiPageResultSchema } from '@neat.is/types'
 
 // Recon's UI driver (recon-ui.md sections 2 to 5, neat-infra#508), against fake page objects.
 // A real browser run is pending the Docker go.
@@ -122,6 +123,8 @@ describe('visitAll and visitWindows', () => {
       [{ kind: 'window', n: 2 }, 'broke', 0, false],
       [{ kind: 'window', n: 3 }, 'broke', 0, false],
     ])
+    // Only a captured window names its screenshot.
+    expect(run.pages.map((p: { shot?: string }) => p.shot)).toEqual(['electron-electron-000.png', undefined, undefined])
     expect(JSON.stringify(run)).not.toMatch(/Secret|file:/)
   })
 })
@@ -130,10 +133,26 @@ describe('compareAll and the comparator ratio', () => {
   const plan = {
     baseDir: '/b', headDir: '/h', threshold: 0.2,
     entries: [
-      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/' }, file: 'web-chromium-000.png' },
-      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/x' }, file: 'web-chromium-001.png' },
+      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/' }, baseFile: 'web-chromium-000.png', headFile: 'web-chromium-000.png' },
+      { platform: 'web', engine: 'chromium', page: { kind: 'route', template: '/x' }, baseFile: 'web-chromium-001.png', headFile: 'web-chromium-001.png' },
     ],
   }
+
+  it('accepts a bare screenshot name on a result, and rejects a path', () => {
+    const base = { page: { kind: 'route', template: '/' }, outcome: 'loaded', statusClass: '2xx', consoleErrors: 0, captured: true }
+    expect(UiPageResultSchema.safeParse({ ...base, shot: 'web-chromium-000.png' }).success).toBe(true)
+    expect(UiPageResultSchema.safeParse({ ...base, shot: 'mobile-web-chromium-012.png' }).success).toBe(true)
+    for (const shot of ['../x-000.png', '/tmp/web-chromium-000.png', 'web-chromium-000.png/..', 'web chromium-000.png']) {
+      expect(UiPageResultSchema.safeParse({ ...base, shot }).success).toBe(false)
+    }
+  })
+
+  it("reads each side's own file", async () => {
+    const read = async (f: string) => Buffer.from(f)
+    const seen: string[] = []
+    await driver.compareAll({ ...plan, entries: [{ ...plan.entries[0], baseFile: 'web-chromium-002.png' }] }, async (f: string) => { seen.push(f); return read(f) }, () => 0)
+    expect(seen.sort()).toEqual(['/b/web-chromium-002.png', '/h/web-chromium-000.png'])
+  })
 
   it('gives each entry a ratio, and null when a side has no screenshot', async () => {
     const files = new Set(['/b/web-chromium-000.png', '/h/web-chromium-000.png', '/h/web-chromium-001.png'])
@@ -200,5 +219,22 @@ describe('core side', () => {
     expect(parseUiDriverOutput(JSON.stringify({ runs: [], extra: 1 }))).toBeNull()
     expect(parseUiDriverOutput(JSON.stringify({ runs: [{ platform: 'ios', engine: 'chromium', pages: [] }] }))).toBeNull()
     expect(parseUiDriverOutput('nope')).toBeNull()
+  })
+})
+
+describe('loading the comparator across Playwright versions', () => {
+  it('takes utils.getComparator from lib/coreBundle (1.66) and falls back to lib/utils', async () => {
+    const fromCore = () => 'core'
+    expect(await driver.loadComparator(async (s: string) => (s.endsWith('coreBundle') ? { utils: { getComparator: fromCore } } : {}))).toBe(fromCore)
+    const fromUtils = () => 'utils'
+    const loaded = await driver.loadComparator(async (s: string) => {
+      if (s.endsWith('coreBundle')) throw Object.assign(new Error('x'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+      return { getComparator: fromUtils }
+    })
+    expect(loaded).toBe(fromUtils)
+  })
+
+  it('throws when neither path loads, so the driver fails loudly instead of comparing nothing', async () => {
+    await expect(driver.loadComparator(async () => { throw Object.assign(new Error('x'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }) })).rejects.toBeTruthy()
   })
 })

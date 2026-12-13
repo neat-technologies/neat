@@ -55,8 +55,8 @@ export interface SandboxStepsEvidence {
   denied?: DeniedStep[]
 }
 
-/** The request one QA step sends. Shared with `recon-repro`, so a finding replays exactly as a step runs. */
-export function stepRequest(step: QaStep): AppRequest {
+/** A QA step's (or a case's, or a Recon finding's) request as the driver sends it: JSON for a non-string body. One owner, shared with `cases` and `recon-repro`, so a case and a finding are sent exactly as a step is. */
+export function toRequest(step: Pick<QaStep, 'request'>): AppRequest {
   const { method = 'GET', path, headers, body } = step.request
   const request: AppRequest = { method: method.toUpperCase(), path }
   if (body !== undefined) {
@@ -168,7 +168,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
           return result('unknown', 'no QA steps were declared, so there was nothing to run', { ...none, outcome: 'no-steps' })
         }
 
-        const requests = steps.map(stepRequest)
+        const requests = steps.map(toRequest)
         const ran = await withSandboxedApp(
           ctx.headDir,
           { exec, limits, installScripts: options.installScripts },

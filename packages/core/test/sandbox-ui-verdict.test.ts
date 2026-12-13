@@ -18,7 +18,8 @@ function input(over: Partial<UiVerdictInput>): UiVerdictInput {
     planned: { web: 2 },
     head: side(res(home, 'loaded'), res(shop, 'loaded')),
     checks: {},
-    determinismProven: true,
+    runEngines: ['web chromium'],
+    provenEngines: ['web chromium'],
     ...over,
   }
 }
@@ -114,9 +115,31 @@ describe('visual', () => {
   })
 
   it('stays unknown and non-required until determinism is proven, even with block', () => {
-    const out = valid(uiConditions(input({ base, comparisons: [comp(home, 0.5)], checks: { visual: 'block' }, determinismProven: false })))
+    const out = valid(uiConditions(input({ base, comparisons: [comp(home, 0.5)], checks: { visual: 'block' }, provenEngines: [] })))
     expect(out.visual.result).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
     expect(out.visual.required).toBe(false)
+  })
+
+  it('is proven per engine: an unproven engine in the run keeps visual unknown and non-required', () => {
+    const wk = { platform: 'web' as const, engine: 'webkit' as const, page: home, ratio: 0.5 }
+    const out = valid(uiConditions(input({ base, comparisons: [comp(home, 0), wk], checks: { visual: 'block' }, runEngines: ['web chromium', 'web webkit'] })))
+    expect(out.visual.result).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+    expect(out.visual.result.detail).toContain('web webkit')
+    expect(out.visual.required).toBe(false)
+  })
+
+  it('still fails on a proven engine when another engine is unproven, non-required', () => {
+    const out = valid(uiConditions(input({ base, comparisons: [comp(home, 0.5)], checks: { visual: 'block' }, runEngines: ['web chromium', 'web firefox'] })))
+    expect(out.visual.result.status).toBe('fail')
+    expect(out.visual.required).toBe(false)
+  })
+
+  it('treats the mobile-web device and Electron as unproven, even on Chromium', () => {
+    for (const runEngines of [['mobile-web chromium'], ['electron electron']]) {
+      const out = valid(uiConditions(input({ base, comparisons: [comp(home, 0.5)], checks: { visual: 'block' }, runEngines })))
+      expect(out.visual.result).toMatchObject({ status: 'unknown', reason: 'visual-unproven' })
+      expect(out.visual.required).toBe(false)
+    }
   })
 
   it('passes at or under 0.1% and fails over it', () => {
@@ -139,6 +162,7 @@ describe('visual', () => {
       head: { runs: [{ platform: 'electron', engine: 'electron', pages: [res({ kind: 'window', n: 1 }, 'loaded')] }] },
       base: { runs: [] },
       comparisons: [{ platform: 'electron', engine: 'electron', page: { kind: 'window', n: 1 }, ratio: 0.2 }],
+      runEngines: ['electron electron'], provenEngines: ['electron electron'],
     })))
     expect(out.visual.result.detail).toContain('electron electron window:1')
   })
