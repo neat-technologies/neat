@@ -20,12 +20,15 @@ const SINK_DIR = '/tmp/neat-sink'
 /**
  * The sink, as a script: `node -e SINK_SCRIPT <dir> <capBytes> [port]`. Writes `<dir>/spans.ndjson`,
  * and `<dir>/truncated`: `0` from the start, `1` once over the cap, so a flag that can't be read
- * is never read as "not truncated". A body that isn't JSON is answered and dropped.
+ * is never read as "not truncated". A body that isn't JSON is answered and dropped. One body over
+ * 16 MB isn't held (its parse would need several times that against the 256 MB budget): it's
+ * dropped and the flag set, so the run is truncated, never silently short.
  */
 export const SINK_SCRIPT = `
 const http = require('http'), fs = require('fs'), path = require('path')
 const [dir, capArg, portArg] = process.argv.slice(1)
 const cap = Number(capArg)
+const bodyCap = Math.min(cap, 16 * 1024 * 1024)
 fs.mkdirSync(dir, { recursive: true })
 const spans = path.join(dir, 'spans.ndjson'), flag = path.join(dir, 'truncated')
 fs.writeFileSync(spans, ''); fs.writeFileSync(flag, '0')
@@ -33,15 +36,16 @@ let stored = 0, truncated = false
 http.createServer((req, res) => {
   if (req.method !== 'POST' || req.url.split('?')[0] !== '/v1/traces') { res.statusCode = 404; return res.end() }
   const chunks = []; let size = 0
-  req.on('data', (c) => { size += c.length; if (size <= cap) chunks.push(c) })
+  req.on('data', (c) => { size += c.length; if (size <= bodyCap) chunks.push(c) })
   req.on('end', () => {
     let line = null
-    try { if (size <= cap) line = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch {}
+    try { if (size <= bodyCap) line = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch {}
     if (line !== null) {
-      if (truncated || stored + line.length + 1 > cap) {
+      const bytes = Buffer.byteLength(line) + 1
+      if (truncated || stored + bytes > cap) {
         if (!truncated) { truncated = true; fs.writeFileSync(flag, '1') }
-      } else { fs.appendFileSync(spans, line + '\\n'); stored += line.length + 1 }
-    } else if (size > cap && !truncated) { truncated = true; fs.writeFileSync(flag, '1') }
+      } else { fs.appendFileSync(spans, line + '\\n'); stored += bytes }
+    } else if (size > bodyCap && !truncated) { truncated = true; fs.writeFileSync(flag, '1') }
     res.setHeader('content-type', 'application/json'); res.end('{}')
   })
 }).listen(Number(portArg || ${SINK_PORT}))
@@ -68,9 +72,14 @@ export async function startSink(exec: Exec, network: string, id: string): Promis
 
 /**
  * Read a sink's span file and its truncation flag back with `docker cp`, before the container
- * goes. Null when the span file couldn't be read.
+ * goes. Null when the sink isn't still running, was OOM-killed, or either file couldn't be read.
  */
 export async function readSink(exec: Exec, name: string, scratch: string): Promise<{ text: string; truncated: boolean } | null> {
+  // A sink that died during the run (killed for memory on a huge body, or crashed) stopped
+  // storing without setting its flag, so its files read as complete when they aren't. Only a
+  // sink still running, never OOM-killed, is read; anything else is unreadable.
+  const state = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.OOMKilled}}', name], { timeoutMs: 30_000 })
+  if (state.code !== 0 || state.stdout.trim() !== 'true false') return null
   const dest = await fs.mkdtemp(path.join(scratch, 'sink-'))
   const spans = path.join(dest, 'spans.ndjson')
   const flag = path.join(dest, 'truncated')

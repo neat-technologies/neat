@@ -70,7 +70,10 @@ describe('the sink container', () => {
   it('reads back as unreadable, never as not truncated, when the flag file cannot be copied', async () => {
     const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sink-read-'))
     dirs.push(scratch)
+    const running = (args: string[]) => args[0] === 'inspect' ? { code: 0, timedOut: false, stdout: 'true false\n', stderr: '', durationMs: 1 } : null
     const exec: Exec = async (_cmd, args) => {
+      const r = running(args)
+      if (r) return r
       const dest = args[2]!
       if (args[1]!.endsWith('/truncated')) return { code: 1, timedOut: false, stdout: '', stderr: '', durationMs: 1 }
       await fs.writeFile(dest, '{"resourceSpans":[]}\n')
@@ -78,10 +81,28 @@ describe('the sink container', () => {
     }
     expect(await readSink(exec, 'neat-sink-x', scratch)).toBeNull()
     const ok: Exec = async (_cmd, args) => {
+      const r = running(args)
+      if (r) return r
       await fs.writeFile(args[2]!, args[1]!.endsWith('/truncated') ? '1' : '{"resourceSpans":[]}\n')
       return { code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 }
     }
     expect(await readSink(ok, 'neat-sink-x', scratch)).toEqual({ text: '{"resourceSpans":[]}\n', truncated: true })
+  })
+
+  it('reads back as unreadable when the sink died during the run, whatever its files say', async () => {
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sink-dead-'))
+    dirs.push(scratch)
+    for (const state of ['false false', 'false true', 'true true']) {
+      const copies: string[] = []
+      const exec: Exec = async (_cmd, args) => {
+        if (args[0] === 'inspect') return { code: 0, timedOut: false, stdout: `${state}\n`, stderr: '', durationMs: 1 }
+        copies.push(args[1]!)
+        await fs.writeFile(args[2]!, args[1]!.endsWith('/truncated') ? '0' : '{"resourceSpans":[]}\n')
+        return { code: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 }
+      }
+      expect(await readSink(exec, 'neat-sink-x', scratch)).toBeNull()
+      expect(copies).toEqual([])
+    }
   })
 })
 
