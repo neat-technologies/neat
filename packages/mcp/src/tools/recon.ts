@@ -427,7 +427,7 @@ export const reconTools = [
   defineTool({
     name: 'recon_run',
     description:
-      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs hosted when the project is connected to hosted NEAT, otherwise locally (neat gate --sandbox in Docker). Answers at once with the run; it never waits it out.",
+      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs locally (neat gate --sandbox in Docker). Hosted Recon isn't available yet: on a hosted project the run reports that, never a pass. Answers at once with the run; it never waits it out.",
     schema: {
       scope: ReconScopeSchema.optional().describe('blast-radius (the default) checks the flows the change reaches; full runs the whole suite, as a merge to production, a publish or a deploy does.'),
       commit: z.string().optional().describe('Hosted only: a full commit SHA you have pushed. Required when this server is reached over HTTP; otherwise the checkout\'s clean, pushed HEAD is used.'),
