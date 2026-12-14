@@ -89,7 +89,7 @@ On main, `startWatch` loads `policy.json` once at startup and does not reload it
 
 ## Validation
 
-`PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse.
+`PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse. A ref that fails to resolve is not a parse failure: its part is skipped and the rest of the spec is read.
 
 On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies (packages/core/src/policy.ts:785).
 
