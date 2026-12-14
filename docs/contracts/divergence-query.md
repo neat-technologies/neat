@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
   - "packages/mcp/src/index.ts"
-adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301, ADR-304]
+adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301, ADR-304, ADR-310]
 enforcement: [lint, breaker, review]
 ---
 
@@ -67,6 +67,10 @@ On main, `DivergenceSchema` is a union of ten variants (`packages/types/src/dive
 
 Each `Divergence` carries `source`, `target`, `confidence`, `reason` (human-readable), `recommendation` (human-readable, what to do about it). The type-specific variants carry additional fields (`extracted` edge, `observed` edge, `extractedVersion`, etc.); at column grain (ADR-157 §4) the two `missing-*` variants carry `table` + `column` in place of the edge fields, with `source` and `target` both the `sql-table` node id so node scoping still resolves them, and consumers branch on which locus is present (`'column' in d`). At symbol/field grain (ADR-215 §5f) the `observed-symbol-mismatch` variant carries `mismatchKind`, the accessed `symbol`, the declaring `location` (`file:line`), a `provenance`, and the fused `incidentId` + `errorMessage`, with `source` and `target` both the code node. The `observed-failing` variant (ADR-220 §5g) carries a `failureKind`, a `provenance`, and one of two loci: the **edge locus** (`edgeType` + the `observed` edge + `spanCount`/`errorCount`/`errorRate`, `source`/`target` the edge endpoints) or the **incident locus** (`location`, `incidentId`, `errorMessage`, `incidentCount`, `httpStatusCode`, `source`/`target` both the code node); consumers branch on which is present (`'observed' in d`, or the presence of `edgeType`). On the STALE-at-onset locus (ADR-271 §5j) the `missing-observed` variant additionally carries the `stale` twin — the transitioned OBSERVED→STALE edge, keeping its `lastObserved` — beside the `extracted` edge; its presence distinguishes a went-quiet dependency from a never-run one (`'stale' in d`).
 
+### Staged proposals (ADR-310)
+
+`DivergenceResultSchema` gains an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch a node a returned divergence names. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. A staged edge never creates, removes or changes a divergence. FRONTIER is outside the settled graph the detectors compare, and the list sits beside the divergences, not among them. Absent when nothing is staged.
+
 ## Three surfaces, one query
 
 ### REST
@@ -96,7 +100,7 @@ Three-part response per ADR-039: NL summary + structured `DivergenceResult` + fo
 
 - `--type <type[,type]>` — filter by type
 - `--min-confidence <float>` — filter by minimum confidence (0.0-1.0)
-- `--node <id>` — scope to divergences involving a specific node
+- `--node <id>`: scope to divergences involving a specific node; a service scope also covers the files it owns (file-awareness §2), so `service:svc` returns the divergences on `file:svc:*` too (#1971)
 - `--json` — machine-readable output per ADR-050 rule 3
 - `--project <name>` — project scoping per ADR-026
 
@@ -188,6 +192,8 @@ The five edge-triple types ask *"does a declared edge have an observed twin?"* a
 - **Edge locus.** A declared+observed dependency edge whose observed error rate is over the threshold. Both provenances must be present: an observed-only failing edge is already the headline `missing-extracted` finding (and has no declared intent to diverge against), and a declared-only edge has no observed calls to fail — so neither is re-flagged. "Predominantly failing" is `errorCount / spanCount >= 0.5` over an edge with `spanCount >= 5`. Half is the defensible line between *degraded* (a working dependency erroring on a minority of calls — an SLO/alerting concern, not a divergence) and *broken* (the declared intent is not realized for most calls); the 5-span floor keeps a one-off or low-volume blip off the surface. The `spanCount`/`errorCount`/`errorRate` ride on the finding as evidence, and — additively — the edge's bounded last-error **`lastError`** exemplar when the edge recorded one (ADR-236): the rate says how much is failing, the exemplar says *what* (a timeout vs a deadlock vs a connection-refused), the first question a root-cause reading asks. It is read straight off `signal.lastError` on the observed edge — no new computation, and absent when the edge carried no exemplar. This holds the existing false-positive discipline: a healthy or flaky-but-working edge never trips 50%.
 
 - **Incident locus.** A declared external call whose recorded incident indicates a transport/5xx failure, fused to the declaring `file:line` through the same locus machinery §5f uses (`symbolLocus`, ADR-215; recoverable from a stacktrace by ADR-216). This covers the wrong-host / connection-refused and deadline cases where the failing call mints no successful observed edge, so the signal lives only in the incident store — read from `opts.incidents` (§4), never re-fetched, so the function stays pure. Repeated incidents of one `(locus, family)` collapse to a single finding carrying the `incidentCount`.
+
+  An incident whose call has no declared twin rides the edge finding instead, the incident-locus mirror of the edge-locus rule above. When the incident carries a `dependencyNode` (ADR-306) and its `file -> dependency` OBSERVED edge is a `missing-extracted` finding (static analysis never resolved the call, an env-var host being the usual reason), the failure is appended to that finding's reason and no `observed-failing` is emitted: one call, one finding, and no claim that the code declared what static analysis never resolved (#1976). An incident with no `dependencyNode` recorded in a request (same trace and service) where a stamped call failed is that call's symptom, a handler answering 5xx because its call failed, and is not a finding of its own.
 
 **Classified on generic failure *semantics*, never a provider/framework/host/language name** (the ADR-158 §6 invariant, scanned). The failure kinds are a closed, neutral set: `error-rate` (the edge locus), and the incident-locus transport families `connection-refused`, `deadline-exceeded`, `timeout`, `unavailable`, `server-error`. The transport families match cross-language semantics from the error text — a gRPC/status name (`DEADLINE_EXCEEDED`, `UNAVAILABLE`), a POSIX errno (`ECONNREFUSED`, `ETIMEDOUT`, `ECONNRESET`), and their plain-English equivalents — so a new phrasing joins a family and a new language never gets a branch; a 5xx is classified structurally off the incident's `httpStatusCode` (500–599), never a message substring, and a 4xx is a client-side concern left out.
 

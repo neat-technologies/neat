@@ -50,6 +50,7 @@ import { attachGraphToEventBus } from './events.js'
 import { handleSpan, makeErrorSpanWriter, startStalenessLoop } from './ingest.js'
 import { incidentRetry } from './incident-retry.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
+import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import type { ConnectorRegistration } from './connectors/index.js'
 import { maybeStartRepoSync, type RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
@@ -73,6 +74,7 @@ import {
   writeAtomically,
 } from './registry.js'
 import { assertBindAuthority, readAuthEnv } from './auth.js'
+import { configureCpuHold, cpuHold, cpuHoldOptionsFromEnv } from './cpu-hold.js'
 import {
   appendUnroutedSpan,
   buildUnroutedSpanRecord,
@@ -393,6 +395,17 @@ function teardownSlot(slot: ProjectSlot): void {
 // extractFromDirectory pass to finish.
 export type BootstrapPhase = 'bootstrapping' | 'active' | 'broken'
 
+/**
+ * neatd's start line. Projects bootstrap after the daemon is up, so at this point
+ * none has finished: count the registered ones and say they're starting, rather
+ * than the zero finished slots, which read as "no projects" right before each one
+ * logs itself active (#1975).
+ */
+export function daemonStartedLine(pid: number, bootstrap: Pick<BootstrapTracker, 'list'>): string {
+  const n = bootstrap.list().length
+  return `neatd: started, PID ${pid}, ${n} project${n === 1 ? '' : 's'} registered${n > 0 ? ', starting' : ''}`
+}
+
 export interface BootstrapTracker {
   status: (name: string) => BootstrapPhase | undefined
   list: () => Array<{ name: string; status: BootstrapPhase; elapsedMs: number }>
@@ -579,7 +592,10 @@ async function bootstrapProject(
   connectors: ConnectorRegistration[] = [],
   neatHome?: string,
 ): Promise<ProjectSlot> {
-  const paths = pathsForProject(entry.name, path.join(entry.path, 'neat-out'))
+  const paths = {
+    ...pathsForProject(entry.name, path.join(entry.path, 'neat-out')),
+    sessionSaltPath: sessionSaltPath(neatHome ?? neatHomeFromEnv(), entry.name),
+  }
 
   // Path missing on disk → mark broken and surface the reason. Daemon
   // continues with the rest of the registry.
@@ -665,7 +681,14 @@ async function bootstrapProject(
     // re-sync *after* boot — so a pass with no source found nothing here and
     // retired the whole restored EXTRACTED layer (#1291). Naming one keeps the
     // sweep to files this pass owns, which on a tenant is none of them.
-    await extractFromDirectory(graph, entry.path, { source: entry.name })
+    // errorsPath is this slot's own ledger, so the pass writes the coverage
+    // sidecar under the name the per-project /health reads (#883). Without it a
+    // named project's /health carried no coverage and every MCP answer said the
+    // index was still building (#1973).
+    await extractFromDirectory(graph, entry.path, {
+      source: entry.name,
+      errorsPath: paths.errorsPath,
+    })
     // The daemon owns shutdown, so the persist loop must not exit the process
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time
@@ -682,7 +705,11 @@ async function bootstrapProject(
       // Graduate FRONTIER surfaces whose OBSERVED twin has arrived + stage surfaces
       // for current hangs (ADR-226), each post-ingest tick — the periodic point
       // where OBSERVED state has settled and the errors ledger is current.
-      onReconcile: (g) => reconcileFrontierSurfaces(g, paths.errorsPath),
+      onReconcile: async (g) => {
+        await reconcileFrontierSurfaces(g, paths.errorsPath)
+        // The sequence ledger's trim runs here, off the ingest path (recon-flows.md section 2).
+        if (paths.sessionsPath) await trimSessionLedger(paths.sessionsPath).catch((err: unknown) => console.warn(`neatd: session ledger trim: ${(err as Error).message}`))
+      },
     })
     // Two planes, each in its own module (#1373), started in the order the loops
     // had: the per-project plane (connectors + hosted connectors), which resolves
@@ -859,6 +886,9 @@ export function resolveHost(opts: DaemonOptions, authTokenSet: boolean): string 
   if (!authTokenSet) return '127.0.0.1'
   return '0.0.0.0'
 }
+
+// How long loading the projects may keep the CPU on a host that only gives it during requests.
+const BOOT_HOLD_MAX_MS = 30 * 60_000
 
 export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandle> {
   const home = neatHomeFor(opts)
@@ -1381,6 +1411,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     try {
       otlpApp = await buildOtelReceiver({
         authToken: auth.otelToken,
+        previousAuthToken: auth.otelTokenPrevious,
         trustProxy: auth.trustProxy,
         onSpan: async (span) => {
           // ADR-049 OTel routing — dispatch by service.name. Broken slots
@@ -1397,6 +1428,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
             {
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
+              ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
+              ...(slot.paths.sessionSaltPath ? { sessionSaltPath: slot.paths.sessionSaltPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               // Receiver already wrote the error event synchronously below.
@@ -1430,6 +1463,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
             {
               graph: slot.graph,
               errorsPath: slot.paths.errorsPath,
+              ...(slot.paths.sessionsPath ? { sessionsPath: slot.paths.sessionsPath } : {}),
+              ...(slot.paths.sessionSaltPath ? { sessionSaltPath: slot.paths.sessionSaltPath } : {}),
               scanPath: slot.entry.path,
               project: slot.entry.name,
               writeErrorEventInline: false,
@@ -1544,11 +1579,24 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     }
   }
 
+  // On a host that only runs the daemon while it is answering a request, the
+  // work below happens between requests, so the daemon holds one to itself while
+  // it has any (cpu-hold.ts, ADR-309). The listener the request comes back in on
+  // is up by now. Off unless the environment names the address.
+  if (bind) {
+    const hold = cpuHoldOptionsFromEnv()
+    configureCpuHold(hold)
+    if (hold) console.log(`neatd: holding CPU through ${hold.url} while there is work between requests`)
+  }
+  // Loading the projects is the first of that work: a start nobody asked for,
+  // a new revision say, has no request of its own to run on.
+  const booted = cpuHold.begin('boot', { maxMs: BOOT_HOLD_MAX_MS })
+
   // Issue #340 — listeners are live; kick off per-project bootstrap in the
   // background. Polled callers watch /health for transitions.
   const initialBootstrap = loadAll().catch((err) => {
     console.warn(`neatd: initial bootstrap pass failed — ${(err as Error).message}`)
-  })
+  }).finally(booted)
 
   let reloading: Promise<void> | null = initialBootstrap
   const reload = async (): Promise<void> => {
@@ -1645,6 +1693,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       }
       registryWatcher = null
     }
+    // End the daemon's own held request first: the listener below waits for
+    // every open response before it closes.
+    if (bind) configureCpuHold(null)
     if (otlpApp) await otlpApp.close().catch(() => {})
     if (restApp) await restApp.close().catch(() => {})
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).

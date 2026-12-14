@@ -145,7 +145,7 @@ Two orchestrator-side refinements:
 1. **Auto-pause siblings on activation.** When the orchestrator activates a project (via `neat <path>` or `npx neat.is <path>`), every other `active` project in the registry transitions to `paused`. `broken` projects are not touched. Operators who want concurrent multi-project activation use the existing `neat resume <name>` verb explicitly.
 2. **Port-availability probe before daemon spawn.** The orchestrator probes `:8080`, `:4318`, and `:6328` for availability before spawning `neatd`. On collision, the orchestrator emits a clear message naming the held port plus the recovery commands (`neatd stop`, `lsof -i :<port>`), and exits non-zero. No silent process leak; no opaque exit-1.
 
-On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/orchestrator.ts:631`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
+On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/ports.ts`, re-exported by `orchestrator.ts` and `project-resolve.ts`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
 
 ### Consequences
 
@@ -7734,3 +7734,322 @@ Run on 2026-12-08 through the built stdio server (`node packages/mcp/dist/index.
 - The same works with a hosted binding: graph reads go through the relay, the attach stays on the laptop, and the relay keeps its no-write rule.
 - The MCP server gains a local write path beside `check_conditions`' one file: manifests, `.env.neat`, installer-generated files and the package manager's own lockfile update. `mcp-tools.md` records it as the second exception to the REST-only path.
 - `NEAT_HOME` gains an `attach/` directory of small records holding prior manifest bytes. They hold no `.env` contents: the installers never overwrite an existing `.env.neat`, so a `.env.neat` only ever appears there as a file the apply created.
+
+## ADR-306: A failing call carries the dependency it was reaching, and root cause takes that dependency as evidence
+
+### Status
+
+Accepted. Option C on #1969, ruled by Deniz on 2026-12-11: "c makes sense because a stopped service could be the fault of anything, even external to the service itself. neat should just enrich the story so the agent or the card provider can give all the evidence as to the culprit. test this a couple times, too. before u merge your pr. see if it works". Amends ADR-114 (the cross-service walk gains a final dependency hop) and ADR-223 (a node kind NEAT never watches emit telemetry is not classified `unreachable` from its silence). Numbered 306 because ADR-305 is held by open PR #1962.
+
+### Contracts
+
+`otel-ingest.md` (an incident gains `dependencyNode`; the message chain names a failed database call and, on a calling span, the peer that answered), `get-root-cause.md` (new section: the dependency a failure was reaching is the final hop), `rest-api.md` (`/incidents/:nodeId` membership), `incident-card.md` (the card's default incident uses the same membership). `ErrorEventSchema` gains an optional `dependencyNode` and `NodeContextSchema` an optional `unobservedKind`, plain optional growth under `schema.md`.
+
+### Context
+
+A two-service shop: service-a's `/data` calls service-b's `/query`, which queries Postgres. With Postgres stopped, pg's client span sets only an ERROR status, so every incident read "unknown error". Each incident is attributed to the caller (otel-ingest.md: a failing response is attributed to the source), so the three incidents landed on `file:service-b:index.js`, root cause from either service stopped at that file, `get_incident_history` on the database was empty, and service-a's client incident read "500 on GET /query", service-b's route, as if service-a served it. The graph already held the evidence: an OBSERVED `CONNECTS_TO` from `file:service-b:index.js` to `database:postgresql:localhost` with three errors in three calls. Nothing joined the incident to it.
+
+Moving `affectedNode` to the database would make NEAT say the database is broken, and a stopped dependency can be the fault of anything: the database, the network, the caller's configuration, something outside the system. The ruling keeps the caller as the place the failure was recorded and adds the dependency as evidence.
+
+### Decision
+
+1. An incident recorded from a calling span (CLIENT, PRODUCER or unkinded) carries `dependencyNode`, the id of the node that span's OBSERVED edge targets. It is resolved by the functions the edge is minted with: `databaseTarget` for a database span (one owner for the edge and the stamp), the datastore engine for an OpenTracing datastore span, the gRPC method id, the peer-host service lookup. A loopback or unplaceable host and a serving span leave it off. `affectedNode` is unchanged.
+2. A node's incident history, the card's default incident and `ask` list an incident when it was recorded at the node or when its `dependencyNode` is the node (`incidentConcernsNode`). A node's own error signal keeps reading only incidents recorded there (`incidentMatchesNode`), so a database never counts its callers' failures as errors it emitted.
+3. Root cause takes one more hop when the localizing incident carries a `dependencyNode` and the failing side holds an OBSERVED edge to it with errors. This applies at the end of the cross-service CALLS chain and in the in-process case. The dependency becomes `rootCauseNode` and the edge the last entry of `traversalPath`.
+4. The hop is worded as evidence: the failing calls, the edge's error count and last error, the file:line where it surfaced, and that NEAT has not observed the dependency itself. `fixRecommendation` asks whether the dependency is running and reachable, then points at the file:line.
+5. A database, infrastructure or config node is never classified `unreachable` for producing no telemetry of its own: that is how such a node always looks.
+6. A failed database call with no exception names its `db.system`, `db.name` and peer ("postgresql call failed (shop at localhost)"). A calling span's HTTP line names the peer that answered ("500 from service-b on GET /query"). A route node's incidents are its service's incidents served on that `http.route` and method.
+
+### Evidence
+
+`packages/core/test/incident-dependency-failure.test.ts` drives the shop through `parseOtlpRequest` and `handleSpan`. On main: messages "unknown error" and "500 on GET /query", root cause `file:service-b:index.js` for both services, nothing for the route, empty history on the database. On this change: the incidents stay on `file:service-b:index.js` and `file:service-a:index.js` and carry `database:postgresql:localhost` and `service:service-b`; root cause from either service ends at the database through the file with the evidence wording; the REST history on the database lists the three failing calls; the database's card leads with them; `ask` names the database. Three stop/start rounds stamp exactly the outage calls, and a healthy database records no incident and no root cause. A handler that throws with a clean database call names the file and stamps nothing.
+
+### Consequences
+
+- An agent reading a card for a stopped database sees which caller failed, where, how often, and that the database itself was not observed, and decides the culprit from evidence.
+- Incidents recorded before this change carry no `dependencyNode` and read as before.
+
+## ADR-307: Blast-radius confidence leaves out cleanliness
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12 on #1976 item 4, option A, as relayed by the orchestrator: "Blast radius drops the cleanliness factor, because errors on an edge are evidence that the dependent exists. Root cause and every other traversal keep the full formula." Amends the confidence cascade in `traversal.md` for `getBlastRadius` only.
+
+### Contracts
+
+`traversal.md` (Confidence cascading), `get-blast-radius.md` (the `confidence` field).
+
+### Context
+
+Per-edge confidence is provenance x volume x recency x cleanliness, and `cleanlinessWeight` floors an edge at 0.3 once half its calls fail. On the #1961 shop with Postgres stopped, every call on `file:service-b:index.js -> database:postgresql:localhost` failed, so `get_blast_radius` on the database reported its callers at about 0.3 and 0.09 over an all-OBSERVED chain (0.25 in the dogfood run). The question blast radius answers is whether a node depends on the origin. A failing call answers yes as firmly as a clean one.
+
+### Decision
+
+1. `getBlastRadius` computes each affected node's confidence with the cleanliness factor switched off: provenance x volume x recency per hop, multiplied along the path.
+2. It uses the shared `confidenceForEdge` / `confidenceFromMix` with an option, not a second formula.
+3. Root cause, relate, transitive dependencies, divergence and every other caller keep cleanliness.
+
+### Consequences
+
+- A failing dependency's blast radius reads at the confidence of the evidence that reaches it, so an agent sizing a fix around a down database sees its callers as certain dependents.
+- A root-cause chain over failing edges still reads lower than a clean one.
+
+## ADR-308: A root cause that has recovered still answers and says it recovered
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12, as relayed by the orchestrator: "say it recovered. Root cause still answers after a recovery, but says the cause has recovered, for example 'last failing 4 min ago; calls since are healthy'. Base that on the edge's existing lastObserved and error signal. Don't add a new tracker. The history stays visible." Amends ADR-306's dependency hop and ADR-114's cross-service result.
+
+### Contracts
+
+`get-root-cause.md` (the dependency-hop section).
+
+### Context
+
+On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started), root cause on service-a after Postgres came back still named the failure with no word that it had stopped, so an agent read a resolved outage as live.
+
+### Decision
+
+1. Root cause keeps answering from the recorded failures after a recovery.
+2. When the edge carrying the evidence (the dependency hop's edge, or the cross-service chain's last failing call) was observed after its last failure, the reason ends: "It has since recovered: the last failing call was N min ago, and the calls observed since are healthy."
+3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar, so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Deniz ruled this on 2026-12-12, as relayed by the orchestrator: "the incidents own the last-failure time." ADR-236 is unchanged: the exemplar still records only a failure that carries detail. Both times are on the span clock `lastObserved` uses. Nothing new is tracked.
+
+### Evidence
+
+`packages/core/test/otel-node-shop.test.ts` replays real `@neat.is/otel-node` spans captured from the shop, with Postgres down and then up, over three rounds. Each recovered phase, and each later healthy phase, names the database and ends with the recovery sentence; no failing phase does.
+
+### Consequences
+
+- An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
+
+## ADR-309: The daemon holds a request to itself while it works between requests
+
+### Status
+
+Accepted. Sinan asked for it on 2026-12-13 as option B of neat-infra #519 ("do the real fix and just merge into main"), and it merges under Deniz's standing authorisation on neat-infra #422 (2026-12-08). Deniz has not ruled on it himself; a ruling from him replaces this status. The hosting half, the tenant template's switch and the sidecar's side of it, is neat-infra #540 (INFRA-ADR-038).
+
+### Contracts
+
+`daemon.md` (§Work between requests), `rest-api.md` (the write-side table).
+
+### Context
+
+A hosted tenant runs on Cloud Run with CPU allocated around the clock, and is billed around the clock whether or not anything is happening (neat-infra #519). Cloud Run's other mode allocates and bills CPU only while a request is open, at about 1.54 times the rate. The daemon could not use it, because much of what it does happens after a request has been answered or with no request at all.
+
+Two measurements say how far from usable it was. On a probe service on 12 December (neat-infra #519), 1.6 CPU-seconds of work started after the response took 3 to 9 minutes to finish, and a one-second timer fired on 41% of its ticks, with gaps of up to 5.6 seconds. On 13 December this daemon ran as a hosted staging tenant with CPU only while a request is open and nothing else changed. It took 178 seconds to load its project, and got there only because a trace arrived. The spans in that trace were applied 5 minutes 14 seconds after the trace was accepted, when the next trace arrived. The hosted connection list timed out four times, the sidecar's upload of the graph timed out twice, and nothing either trace changed reached the archive in the 10 minutes the tenant was watched after the first.
+
+The same probe showed the way out and the trap. While a request the service had sent to itself was open, a 1.6 second job ran in 1.6 seconds and a 30 second job in 29.5, and the host charged for those seconds and no others. A request the caller hung up on left the host charging 60 seconds a minute until the service was deleted.
+
+### Decision
+
+1. **The daemon holds its own CPU.** With `NEAT_CPU_HOLD_URL` set to the address its host routes to it, the daemon keeps one `POST /cpu-hold` to that address open for as long as it has work between requests. The request comes back in on its own listener and is held with headers sent and no body. The daemon ends the response when the work is done. It never hangs up from the calling side.
+2. **Off unless configured.** Without the variable there is no request and every call into the hold is a no-op, so a local or self-hosted daemon is unchanged. The core names no host: the variable is an address and nothing else.
+3. **Work counts itself in and out, and one request covers all of it.** The request opens with the first piece of work and ends 250 ms after the last. Work that must not start starved waits for the request to arrive back, at most 5 seconds, then starts either way.
+4. **What holds.** A telemetry batch until its queue drains; a periodic save that has something to save; findings from trigger to the end of evaluation; a connector poll; the hosted connector listing; a repository sync pass; a dependency-code tick; an incident-commit retry; project loading at boot.
+5. **What does not.** A save tick on an unchanged graph, which can tell from memory there is nothing to do. The staleness loop, the ref sweep, the machine plane and the session recorder, which only read and mark memory and run the next time the process has CPU.
+6. **Never in the way.** A hold that can't be had never stops the work. The daemon says so once, carries on, retries with a backoff of 1 to 30 seconds, and says once when it is back.
+7. **Bounded.** A request is replaced after 240 seconds, the new one arriving before the old one ends, so it stays under a host's request timeout. One piece of work holds for at most 15 minutes, 30 for boot and a repository sync pass, then is let go with a warning.
+8. **The door answers only its own process.** `POST /cpu-hold` sits outside the graph token and answers only the key the process made at start (32 random bytes, constant-time compare), which leaves the process only in its own request. Anything else gets the 404 of a path that does not exist. The route reads and writes no graph.
+9. **A helper on the same instance can ask.** `POST /cpu-hold/helper`, gated by the token the daemon already shares with its sidecar, holds CPU for as long as the caller keeps the request open, up to 5 minutes, and answers 200 once the CPU is held. The hosted snapshot sidecar uses it for its periodic backup. Who commits the archive and when is unchanged: A2 of ADR-302 stays not taken.
+
+### Evidence
+
+Measured on 2026-12-13 with this branch's daemon as one hosted staging tenant: 1 vCPU and 2 GiB, a 0.25 vCPU sidecar beside it, one instance. Three revisions of the same service ran for 12 minutes each, and each was sent one trace after two minutes and another five minutes later.
+
+| | CPU around the clock | CPU only while a request is open, hold off | the same, hold on |
+|---|---|---|---|
+| Project loaded, after the listener was up | 1.6 s | 178 s | 8.8 s |
+| Spans applied, after the trace was accepted | 83 ms | 5 min 14 s | 52 ms |
+| Archive changed, after each trace | 114 s, 109 s | not in the 10 minutes watched | 109 s, 106 s |
+| Timeouts logged | none | 4 connection lists, 2 archive uploads | none |
+| Instance seconds billed, over the ten minutes of the two traces | 600 | 3.5 | 17.2 |
+
+With the hold on, the host's request log and the daemon's own `cpu held` lines agree on what was held: 0.45 to 0.5 seconds once a minute for the hosted connection list, 0.25 seconds for a trace, 0.95 and 1.15 seconds for the save after each trace, and 1.9 to 2.9 seconds for each of the sidecar's three backups. The 3.5 seconds billed with the hold off are what starving costs: almost nothing, because almost nothing was done. The 8.8 seconds to load are the rollout. The new instance's first hold request reached the outgoing revision and was answered 404, and the hold arrived 7 seconds after the listener was up, once traffic had moved.
+
+`packages/core/test/cpu-hold.test.ts` holds the behaviour in 24 tests: one request for any number of overlapping pieces of work, ended by the daemon and never by hanging up; the replacement of a request that has grown old, with no gap; the cap on one piece of work; work going ahead when nothing answers, when the answer is slow and when it is not a 200, and the recovery from each; a new request when the host cuts the one it had; the 404 and 410 of the door; the helper door and its token; both routes through a real daemon's listener without the graph token; and a persist loop that takes no hold while the graph is unchanged.
+
+### Consequences
+
+- A daemon on a host that gives CPU only while a request is open does its work between requests at full speed, and the host charges for the seconds it works. What that comes to for a hosted tenant is in neat-infra INFRA-ADR-038.
+- Work the daemon does on a timer under a hold is a request to its host. A hosted daemon lists its connections once a minute, so it never goes a minute without a request and its host never scales it to zero. Polling less often when nothing is connected is the next saving, and is not taken here.
+- New work between requests has to count itself in. Work that does not is starved on such a host, the way the daemon without the hold was above, and no check catches it. The lists in `daemon.md` of what holds and what does not are what a review reads it against.
+- The hold assumes one instance behind the address. With more, a hold request can reach another instance, which answers 404 because the key is its process's own, and the work runs unheld until a request lands at home. On a rollout this happens once, as measured.
+- A daemon that cannot reach its own address says so once and runs as it would have without the hold.
+- The host's request log gains one `POST /cpu-hold` line per hold, and each is a request the host counts.
+- The loops that take no hold run late on an idle instance. They act when the process next has CPU, which on a hosted daemon is within the minute.
+
+## ADR-310: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, every recommended option on the D7 scope accepted ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159); scope: [neat#1988](https://github.com/NEAT-Technologies/neat/issues/1988#issuecomment-7663053342)). Amends ADR-094 and ADR-226 for the future face of FRONTIER, and candidate-assessment.md §5 for persistence.
+
+### Contracts
+
+- `provenance.md`: the FRONTIER section, proposals from Sniper and Recon.
+- `lifecycle.md`: the proposal exits table.
+- `candidate-assessment.md` §5: persisted staging.
+- `incident-card.md` §5, `get-blast-radius.md`, `divergence-query.md`, `no-regression-gate.md` §3 and `sandbox-qa.md` §2: the `staged` list, and the verdict's `stagedCount`.
+
+### Context
+
+FRONTIER (ADR-094, ADR-226) has a future face, "a PR's would-be edges", and three exits: graduate, refused and culled. On main:
+- **On copies only.** That face is staged only on in-memory copies inside `neat assess` (`extract/candidate-stage.ts`).
+- **No proposal context, no cull.** A staged edge carries no proposal context, and nothing culls one (provenance.md, "On main").
+
+Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic, neat-infra#509). Agents and the gate need to see those proposals next to what is settled, without either one being mistaken for the other.
+
+### Decision
+
+1. **Persisted.** A Sniper fix's added edges, and the edges a Recon run observed on that fix that production lacks, are staged as FRONTIER in the project graph through `stageFrontierEdge`.
+2. **Proposal context.** Each carries a `proposal` object, set only on FRONTIER: proposer (`sniper` or `recon`), run id, candidate id, commit, the PR when there is one, staged time, and an expiry of 14 days after staging. A hang-sensor FRONTIER edge carries none and keeps its own lifecycle.
+3. **No plain nodes.** An edge to a node the project graph doesn't hold isn't staged; the run's evidence lists it.
+4. **Graduation.** A proposal graduates:
+   - to EXTRACTED when extraction of a default-branch commit writes its twin. Only the hosted sync's default-branch extraction graduates today. If proposals ever reach a local graph, graduation there requires a clean working tree at the tip of the remote default branch, so an uncommitted or unpushed change never graduates a proposal.
+   - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
+
+   A passing Recon run alone graduates nothing.
+5. **Refusal.** A Recon run on the candidate that fails, an `unknown` with a repo-side reason, or a policy `block`, drops the candidate's staged edges. An `unknown` with a NEAT-side reason (`allowance`, `sandbox-unavailable`, `superseded` and the rest) refuses nothing: NEAT's outage says nothing about the change, so the proposal stays staged until a later run decides it or it expires. An `unknown` with no reason refuses nothing either (orchestrator, 2026-12-13): a proposal that isn't graduated stays staged until it expires, so nothing unproven lands and the fail-closed rule still holds. `refusesCandidate` in `ingest/frontier.ts` is the one place this is decided.
+6. **Cull.** The PR closing unmerged, or the expiry passing, drops the edge in the existing sweep.
+7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain an optional `staged` list next to the settled answer. The gate verdict reports only its candidate's `stagedCount`, never a run id or PR reference, because a verdict may be public. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+8. **Schema growth.** `proposal` on `GraphEdge`, `staged` on the three reads and `stagedCount` on the verdict are optional growth under ADR-031. `SCHEMA_VERSION` doesn't move and nothing is migrated, as with `lastError` (ADR-236).
+9. **Both graduations are ungated.** They follow settled facts: the merge's extraction, and production traffic. lifecycle.md's "does not graduate until the policy gate passes" governs FRONTIER without a proposal.
+
+### Evidence
+
+Light and local, on real `@neat.is/otel-node` spans (the #1961 shop's captured OTLP, neat#2008):
+- **Settled answers unchanged.** With two proposal edges staged through `stageFrontierEdge` on the live graph, root cause, blast radius, transitive dependencies and divergences answered exactly as without them. The only differing field was `lastObservedAgeMs`, which is read from the wall clock between the two calls.
+- **Graduation on production traffic.** A run-observed edge (`file:service-b:index.js` CONNECTS_TO the database) staged on a static graph graduated when the captured production spans arrived: `promoteFrontierEdges` returned 1, and no FRONTIER edge was left.
+- **The EXTRACTED mapping exists.** `promoteCandidate` already maps a staged edge to its EXTRACTED twin.
+
+Pending: graduation to EXTRACTED on a real merge, refusal and cull on the control plane's run and PR events (neat-infra K1, K2), and the same flow on `neat-is-stg`.
+
+### Consequences
+
+- Sniper's and Recon's proposals are visible to every agent, labelled as staged, and never change a settled answer.
+- A proposal that never lands leaves nothing behind once its PR closes or 14 days pass.
+
+## ADR-311: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D5, every recommended option, with the auto-merge set his own pick: "auto-merge on a green Recon is limited to a dependency bump the deterministic applier wrote that clears an advisory. It is a closed set in core that `recon.yml` can only narrow" (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1986.
+
+### Contracts
+
+- `no-regression-gate.md` section 6 (new): change classes and merge eligibility.
+- `sandbox-qa.md` section 5 (Flakes) and section 1 (the image kept for the re-run).
+- `policy-actions.md` (block scope: merge eligibility is the third gating point).
+- `formal-proofs.md` section 5 (a Sniper fix states its conditions).
+
+### Context
+
+Recon blocks a change until it passes, and Sniper writes fixes. Neither could merge on its own: Sniper's output is an artifact, a draft or a ready pull request (neat-infra `sniper-execution.md` rule 8), and the action's `merge-on-pass` is a repo owner's opt-in for their own pull requests. `policy-actions.md` allows a new block point only with an ADR. Nothing in either repo knew what kind of change a pull request is, or what to do with a check that fails and then passes.
+
+### Decision
+
+1. **A merge NEAT starts on its own is gated by merge eligibility.** That covers a Sniper fix, or a change Recon passed, merged with no person asking. It is eligible only when all of these hold:
+   - the gate passed;
+   - Recon passed for the same subject;
+   - every policy is proven, and not held heuristically;
+   - for a Sniper fix, at least one stated condition is proven;
+   - its change class is in core's set and in the repo's `recon.yml`.
+
+   One function (`mergeEligibility`) decides it, for the action and the control plane alike. A repo owner's `merge-on-pass` is not changed.
+2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. A repo turns a class on by listing it in `recon.yml`, a reviewed change, and can list only classes in core's set. Auto-merge is off until it does (Deniz, 2026-12-13, ruled on #2023, recorded on neat#1989).
+3. **A failing required check is re-run once,** against the same subject and image. Failing twice is `fail`. Failing and then passing is `unknown` with reason `quarantined`. It blocks, it is recorded and shown, and an owner can move it to `warn` in a reviewed `recon.yml` change, for any check but `tests`.
+
+### Evidence
+
+Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (axios `^1.7.0`), with a hand-written advisory card for axios fixed in 1.7.4 and the lockfile regeneration stubbed, because the class never compares lockfile bytes.
+
+- **The applier's manifest edit is reproducible.** Two runs of `applyFixAction` wrote byte-equal manifests (`^1.7.0` to `^1.7.4`), so "byte-equal to the applier's edit" is a test a gate can run.
+- **The predicate holds on six cases.** It accepted the applier's own edit and rejected five other changes:
+  - a bump past the fixed version (`^1.8.0`);
+  - the fixed bump plus an unrelated dependency bump;
+  - the fixed bump plus a code change;
+  - a changed range operator (`~1.7.4`);
+  - the same edit, reformatted.
+- **Already covered elsewhere.** `security-apply.test.ts` covers the applier's edits (direct, operator kept, transitive override) and its re-verification by `scan_diff`.
+
+**Pending, not claimed.**
+
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. Pending the hosted runner (K3, neat-infra#499): it isn't run on a laptop (ruled by the orchestrator for Deniz, 2026-12-13). It would show how often one re-run hides a real failure.
+- **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
+
+### Consequences
+
+- Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
+- A flaky check stays visible, and it never turns a run green by passing on a second try.
+- Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
+
+## ADR-312: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D9, every recommended option (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1990.
+
+### Contracts
+
+`incident-card.md` section 7 (new).
+
+### Context
+
+Recon finds failures, and Sniper fixes code. A failure whose cause is the user's own (a stopped database, a workload that can't pull its image, a host that doesn't resolve) is not code Sniper can fix: sending it there burns attempts and still leaves the user without the one thing they must do. The card already says where a failure surfaced (`locus`, null when unknown), what caused it (`rootCause`), and since ADR-306, which dependency a failing call was reaching. neat-infra's `recon-runs.md` rule 11 already fixes what a directive looks like: `{ code, graph ids, locus }` from a closed set of codes.
+
+### Decision
+
+1. **A fix needs a locus in the repo and a code root cause** (D9 decision 1). Everything else is a directive.
+2. **A user-owned root cause is a directive first.** A database, infra, config or frontier node is checked before the locus, so a caller's file never pulls a user-owned cause into Sniper. A failing call to an unobserved dependency is the directive `dependency-unreachable` (ADR-306), unless a `version-mismatch`, `compat-violation` or `observed-symbol-mismatch` divergence implicates the caller's code (D9 decision 2).
+3. **No new node kinds.** Directive codes fire on signals the graph already holds: a deploy fault, a connector incident, `ENOTFOUND`, a 401, 402 or 403 from a dependency the repo doesn't own, a `config-mismatch` divergence (D9 decision 3). A code joins the closed set with its signal, never before it.
+4. **Core owns the codes** in `@neat.is/types`, and the control plane renders a template per code (D9 decision 4).
+5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a booted service that isn't up is the repo's, under that service's own reason (`service-exited`, `build-failed` or `capacity`). A failing call to a host that is neither stubbed nor booted (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive, reported as `unknown` with `stub-missed-host`. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
+
+### Evidence
+
+Checked locally on 2026-12-13 with a draft of the rule in a throwaway test. It composed incident cards with `buildIncidentCard` and classified each against a known cause:
+
+- **The stopped-database shop** (the #1961 two-service shop), on the real `@neat.is/otel-node` spans in `fixtures/otel-node-shop`, healthy then failing. All four distinct incidents were directives: `dependency-unreachable` on `database:postgresql:localhost`. They were service-a's two 500s, service-b's `connection to localhost:5433 failed`, and `postgresql call failed`. The true cause was the stopped database. Every card's root cause was the database, through the chain ADR-306 built.
+  - A first draft treated any divergence as implicating the caller. It sent three of the four to `no-locus`, because the cards carried `missing-extracted` divergences, which say what static analysis missed and nothing about the failure. That's why decision 2 names the three implicating types.
+- **A code fault.** The shop's real healthy spans, with one service-a SERVER span turned into a `TypeError` by hand (semi-synthetic). It came out as a fix in `service-a/index.js`, with the locus INFERRED at file grain.
+- **Three k8s deploy faults** (`image-pull`, `scaled-to-zero`, `crash-loop`), from the connector's fixtures. These are mock list shapes that mirror the bench's faults, not a capture. All three were `deploy-fault` directives on the workload's service.
+
+Eight of eight went the way the true cause says.
+
+**Not exercised:**
+- step 0 (injected faults, booted services that aren't up, hosts neither stubbed nor booted), which needs the stub and the compose boot (neat#2015);
+- steps 3 and 4 (`dns`, `auth`, `billing`), for want of a fixture with those failures;
+- the SREGym pass-0 set, whose cards aren't stored anywhere I found. Re-running it needs a k8s cluster, which waits for neat-is-stg.
+
+### Consequences
+
+- Sniper gets only failures it can act on, and the user gets each one NEAT can't fix as a code, the graph ids and a locus.
+- A code bug that surfaces at a dependency (a query the database rejects) goes to the user, until the driver's error class reaches the span.
+- `secret-missing` waits on the k8s connector classifying a container blocked by a missing secret.
+
+## ADR-313: Recon QAs programmatic flows first: n8n fixtures, two triggers, vendor answer packs and a seeded Postgres
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-13, through the orchestrator, on the scope neat-15 posted for programmatic flows (neat-infra#509, neat#1911). It settles ADR-294's open point on repo-supplied fixtures.
+
+### Contracts
+
+`sandbox-qa.md` (§6 not built, §10 programmatic flows). Builds on ADR-294 (n8n in the sandbox against a stub), ADR-293 (n8n in the graph) and sandbox-qa §8 and §9 (the stub, and cases).
+
+### Context
+
+Many repos ship QA automations rather than pages: n8n workflows, webhooks and API-to-API jobs, often with many vendor nodes and a database. What exists: ADR-294's contract for `n8n-workflows` (not built), the shared stub with faults and recipient counts, and the `cases` check. The stub answers every request no fixture matches with `{}` (ADR-294 decision 3). A vendor node that reads fields from its reply is likely to error on that, on base and head alike, which is never a fail but gives no coverage either; this is expected, not yet measured, and the packs' first PR measures it. Postgres isn't HTTP, so the stub can't stand in for it.
+
+### Decision
+
+1. **R1, fixtures.** n8n runs read the repo's answers from the same `.neat/stubs.json` apps use, from base only, so a change can't rewrite the answers it is tested against.
+2. **R2, triggers.** Both are built together. A webhook trigger runs n8n as a server (`n8n start`) on the run's internal network, and a case sends its request to `/webhook/<path>` like any case. In server mode only webhook-triggered workflows are activated, so a schedule, cron or polling trigger never fires on its own during a run. A case may name a workflow instead of a request (`workflow: <key>`), run with `n8n execute`, for schedule, polling and manual triggers.
+3. **R3, vendor answer packs.** NEAT keeps small, versioned answer packs for common vendor hosts (for example Google with its OAuth token endpoint, Slack and Stripe). They stay honest: a pack answer is NEAT's stand-in shape, never production data; the coverage note names the hosts and nodes a pack answered; and a pass that rests on pack answers is never presented as tested against the real vendor. A repo fixture (R1) always wins over a pack.
+4. **R4, Postgres.** Postgres is a real container in the sandbox, seeded from the repo's test data (neat#1989), with cases like any other service. No production data enters.
+
+### Consequences
+
+- The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
+- Electron and the other UI work stay live and resume after this.
+- A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.

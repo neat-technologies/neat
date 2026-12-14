@@ -71,10 +71,12 @@ describe('GET /graph/dependencies — correct answers over the real demo graph',
 
   it('reaches the real transitive dependency (the database) at depth 3', async () => {
     const r = await deps('file:service-a:index.js', 3)
-    // service-a → CALLS → service-b → (file-first) → file that CONNECTS_TO the db.
+    // service-a → CALLS → service-b → (its own file, no depth) → CONNECTS_TO the db.
+    // Stepping into a file the service owns costs no depth (#1971), so the database
+    // is two dependency hops away.
     const db = r.dependencies.find((d) => d.nodeId === 'database:postgresql:payments-db')
     expect(db, 'database:postgresql:payments-db must be reachable transitively').toBeDefined()
-    expect(db).toMatchObject({ edgeType: 'CONNECTS_TO', provenance: 'EXTRACTED', distance: 3 })
+    expect(db).toMatchObject({ edgeType: 'CONNECTS_TO', provenance: 'EXTRACTED', distance: 2 })
   })
 
   it('does not report structural CONTAINS children as dependencies (§36 refinement, ADR-140)', async () => {

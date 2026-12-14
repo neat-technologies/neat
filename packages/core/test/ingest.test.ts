@@ -1102,9 +1102,8 @@ describe('handleSpan', () => {
     expect(events[0]!.errorMessage).toBe('synthetic failure (counter=3)')
   })
 
-  it('errorMessage falls back to literal `unknown error`, never span.name (issue #285)', async () => {
-    // No exception event — the field reads the literal 'unknown error' so
-    // the schema's required-string contract holds. span.name is reserved for
+  it('errorMessage never reads span.name or status.message (issue #285)', async () => {
+    // No exception event. span.name is reserved for
     // OTel HTTP server instrumentation's request-method payload and stays
     // out of the chain. status.message (the auto-instrumentation pollution
     // from NEAT-BUG-11) is also out.
@@ -1118,8 +1117,11 @@ describe('handleSpan', () => {
     )
     const events = await readErrorEvents(ctx.errorsPath)
     expect(events).toHaveLength(1)
-    expect(events[0]!.errorMessage).toBe('unknown error')
+    // A failing database call names the store it called (#1969), never the
+    // span name or the polluted status message.
+    expect(events[0]!.errorMessage).toBe('postgresql call failed (neatdemo at payments-db)')
     expect(events[0]!.errorMessage).not.toBe('pg.query')
+    expect(events[0]!.errorMessage).not.toBe('GET')
   })
 
   it('does not log an ErrorEvent for a successful span', async () => {
@@ -1179,7 +1181,7 @@ describe('buildErrorEventForReceiver — file-grain + HTTP-context fallback (#58
 
   it('falls back to the originating service and `unknown error` with no HTTP/code context', () => {
     const ev = buildErrorEventForReceiver(
-      serverErrorSpan({ attributes: { 'db.system': 'postgresql' } }),
+      serverErrorSpan({ attributes: {} }),
     )
     expect(ev!.errorMessage).toBe('unknown error')
     expect(ev!.affectedNode).toBe('service:harvest-api')

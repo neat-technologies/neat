@@ -26,6 +26,7 @@ interface LibraryCoverageResult {
   package_version?: string
   registration?: string
   notes?: string
+  service?: string
 }
 
 export async function neatListUninstrumented(
@@ -46,7 +47,8 @@ export async function neatListUninstrumented(
       const pkgBit = l.instrumentation_package
         ? ` → ${l.instrumentation_package}@${l.package_version ?? '*'}`
         : ' → no registry entry'
-      return `  • ${l.library} [${l.coverage}]${pkgBit}${l.notes ? ` — ${l.notes}` : ''}`
+      const where = l.service ? ` (${l.service})` : ''
+      return `  • ${l.library}${where} [${l.coverage}]${pkgBit}${l.notes ? `: ${l.notes}` : ''}`
     })
     return formatToolResponse({
       summary: `${libs.length} librar${libs.length === 1 ? 'y needs' : 'ies need'} instrumentation beyond the auto-instrumentations bundle.`,
@@ -104,6 +106,7 @@ interface ProjectInstrumentationState {
   hookFiles: string[]
   envNeat: boolean
   installedDeps: Record<string, string>
+  byService?: Record<string, Record<string, string>>
 }
 
 export async function neatDescribeProjectInstrumentation(
@@ -126,6 +129,14 @@ export async function neatDescribeProjectInstrumentation(
       }
     } else {
       lines.push('  installed OTel deps: (none)')
+    }
+    const services = Object.entries(state.byService ?? {})
+    if (services.length > 1) {
+      lines.push('  by service:')
+      for (const [service, deps] of services) {
+        const names = Object.entries(deps).map(([pkg, ver]) => `${pkg}@${ver}`)
+        lines.push(`    ${service}: ${names.length > 0 ? names.join(', ') : '(no OTel deps)'}`)
+      }
     }
     const ready = state.hookFiles.length > 0
     return formatToolResponse({
@@ -267,7 +278,7 @@ export const instrumentationTools = [
   defineTool({
     name: 'neat_list_uninstrumented',
     description:
-      'When the graph lacks expected runtime evidence, list project libraries outside automatic instrumentation coverage. Returns first-party, third-party, and gap libraries that may need an explicit instrumentation package.',
+      'When the graph lacks expected runtime evidence, list project libraries outside automatic instrumentation coverage. Returns first-party, third-party, and gap libraries that may need an explicit instrumentation package. In a monorepo it reads each service\'s package.json and names the service per library; with no package.json anywhere it answers 404 naming the paths checked.',
     schema: { project: projectField },
     build: (ctx) => async (input) => neatListUninstrumented(ctx.client, { project: ctx.projectFor(input) }),
   }),
@@ -285,7 +296,7 @@ export const instrumentationTools = [
   defineTool({
     name: 'neat_describe_project_instrumentation',
     description:
-      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies before you change code.",
+      "When OBSERVED evidence is missing, inspect this project's instrumentation wiring. Returns hook-file presence, .env.neat presence, and installed OTel dependencies, per service in a monorepo (byService), before you change code. With no package.json anywhere it answers 404 naming the paths checked.",
     schema: { project: projectField },
     build: (ctx) => async (input) => neatDescribeProjectInstrumentation(ctx.client, { project: ctx.projectFor(input) }),
   }),

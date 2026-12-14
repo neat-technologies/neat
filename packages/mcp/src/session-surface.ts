@@ -52,6 +52,9 @@ export const TOOL_FAMILIES = {
   // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
   // the conditions an agent states its change keeps true (ADR-281 target 4).
   gate: ['gate_verdict', 'check_conditions'],
+  // Recon (neat#1991): run Recon hosted or local, read a run and its directives, read the
+  // suite, and propose mined flows. On by default and in `core`, like `gate`.
+  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],
@@ -83,6 +86,7 @@ const DEFAULT_FAMILIES: readonly Family[] = [
   'policy',
   'security',
   'gate',
+  'recon',
   'extend',
   'connectors',
   'attach',
@@ -90,7 +94,7 @@ const DEFAULT_FAMILIES: readonly Family[] = [
 
 // `core` keeps its meaning: the graph-read families, without the operative extend
 // group and the hosted connector group.
-const CORE_FAMILIES: readonly Family[] = ['investigation', 'navigation', 'policy', 'security', 'gate']
+const CORE_FAMILIES: readonly Family[] = ['investigation', 'navigation', 'policy', 'security', 'gate', 'recon']
 
 type Env = Record<string, string | undefined>
 

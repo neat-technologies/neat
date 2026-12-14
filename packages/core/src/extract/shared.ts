@@ -329,6 +329,62 @@ export async function exists(p: string): Promise<boolean> {
   }
 }
 
+// The Compose spec's default file names, in the order `docker compose` looks for
+// them (#2016). Compose v2 writes `compose.yaml`; the docker-compose names are the
+// older ones it still reads.
+export const COMPOSE_FILENAMES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'] as const
+
+/** The compose file `docker compose` would pick in `dir`, or null when there is none. */
+export async function findComposeFile(dir: string): Promise<string | null> {
+  for (const name of COMPOSE_FILENAMES) {
+    const abs = path.join(dir, name)
+    if (await exists(abs)) return abs
+  }
+  return null
+}
+
+// One compose service, as every compose reader sees it: extraction's topology,
+// alias and database passes, and Recon's boot after them (#2016). One type and
+// one parse, so the readers can't drift apart. Only the keys some reader uses.
+export interface ComposeService {
+  image?: string
+  build?: string | { context?: string; dockerfile?: string; target?: string }
+  depends_on?: string[] | Record<string, unknown>
+  ports?: (string | number)[]
+  environment?: Record<string, string> | string[]
+  container_name?: string
+  hostname?: string
+  networks?: string[] | Record<string, unknown>
+  // Recon's boot (sandbox-qa.md section 7) reads these too.
+  command?: string | string[]
+  entrypoint?: string | string[]
+  expose?: (string | number)[]
+  profiles?: string[]
+}
+
+/**
+ * A compose file's services, parsed. Pair it with `findComposeFile`. Null when the
+ * file declares no services. Throws when it isn't valid YAML, so each caller records
+ * the error with the file's path under its own producer name.
+ */
+export async function readComposeServices(file: string): Promise<Record<string, ComposeService> | null> {
+  const raw = await readYaml<{ services?: Record<string, ComposeService> } | null>(file)
+  return raw?.services ?? null
+}
+
+/** A service's `depends_on` as names, for both the list and the long (map) form. */
+export function composeDependsOn(svc: ComposeService): string[] {
+  const value = svc.depends_on
+  if (!value) return []
+  return Array.isArray(value) ? value : Object.keys(value)
+}
+
+// A compose file or an override of one, by lowercased base name: `compose.yaml`,
+// `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`.
+export function isComposeFileName(base: string): boolean {
+  return /^(?:docker-)?compose(?:[.-][^/]*)?\.ya?ml$/.test(base)
+}
+
 // Thin re-export so existing callers (calls/, configs.ts, databases/, infra/)
 // keep their import path. Wire format lives in @neat.is/types/identity.ts per
 // ADR-029.

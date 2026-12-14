@@ -1,6 +1,6 @@
 {
   "name": "@neat.is/core",
-  "version": "0.12.4",
+  "version": "0.12.7",
   "description": "NEAT graph engine: tree-sitter extraction, OTel ingest, REST API",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
@@ -47,6 +47,11 @@
       "import": "./dist/project-resolve.js",
       "require": "./dist/project-resolve.cjs"
     },
+    "./recon-run": {
+      "types": "./dist/recon-run.d.ts",
+      "import": "./dist/recon-run.js",
+      "require": "./dist/recon-run.cjs"
+    },
     "./security": {
       "types": "./dist/security.d.ts",
       "import": "./dist/security.js",
@@ -65,7 +70,9 @@
   "files": [
     "dist",
     "compat.json",
-    "proto"
+    "proto",
+    "ui-driver",
+    "stub-dist"
   ],
   "scripts": {
     "build": "tsup",
@@ -81,7 +88,7 @@
     "@fastify/cors": "^10.0.0",
     "@grpc/grpc-js": "^1.14.3",
     "@grpc/proto-loader": "^0.8.0",
-    "@neat.is/types": "^0.12.4",
+    "@neat.is/types": "^0.12.7",
     "chokidar": "^4.0.3",
     "fastify": "^5.0.0",
     "graphology": "^0.25.4",

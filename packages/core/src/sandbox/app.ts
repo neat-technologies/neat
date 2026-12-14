@@ -1,3 +1,4 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -44,6 +45,12 @@ export interface AppResponse {
   status: AppStatus
   // Whether the body held the text the request asked about. null when it did not ask.
   contains: boolean | null
+  // The response's media type, lowercased with its parameters dropped (`text/html`), or null
+  // when there was no answer or no Content-Type. Never the body (recon-ui.md section 3).
+  contentType?: string | null
+  // A redirect's Location header, for a 3xx only (recon-ui.md section 3 follows it within the
+  // app's origin). Stays in the run: it can carry a concrete path.
+  location?: string | null
 }
 
 export interface BootedApp {
@@ -52,6 +59,10 @@ export interface BootedApp {
   // The same calls, with the answer to each request's `contains` question.
   send(requests: AppRequest[]): Promise<AppResponse[] | null>
   bootMs: number
+  // The app's internal Docker network and its address on it, for a second container that drives
+  // it from the same network (the UI driver, recon-ui.md section 2). Never reachable from outside.
+  network: string
+  url: string
 }
 
 export type BootFailure =
@@ -65,15 +76,57 @@ export type BootFailure =
   | 'start-failed'
   | 'not-ready'
 
+/**
+ * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
+ * no Docker is NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are
+ * the repo's. Other failures carry no reason.
+ */
+export function bootFailureReason(failure: BootFailure): GateUnknownReason | undefined {
+  switch (failure) {
+    case 'no-docker':
+      return 'sandbox-unavailable'
+    case 'build-failed':
+      return 'build-failed'
+    case 'build-timed-out':
+      return 'repo-timeout'
+    case 'no-plan':
+    case 'no-start-command':
+      return 'no-runtime-plan'
+    default:
+      return undefined
+  }
+}
+
 // `notes` are things the check's report should say whatever the outcome, such as a
 // Dockerfile built without stage labels.
 export type AppRunResult<T> =
   | { ok: true; value: T; notes: string[] }
   | { ok: false; failure: BootFailure; detail: string; notes: string[] }
 
+/**
+ * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
+ * image and its network, it may start containers beside it (the stub) and hand back an image to
+ * run instead (a trust layer FROM the built one) and more environment. Its teardown runs with the
+ * app's. Null means it couldn't, and the boot fails. Callers that don't pass it are unchanged.
+ */
+export type BeforeStart = (ctx: {
+  exec: Exec
+  network: string
+  image: string
+  id: string
+  scratch: string
+  /** The runtime of the image NEAT planned, or null when the image is the repo's own Dockerfile (never edited, sandbox-qa.md section 1). */
+  planned: 'node' | 'python' | null
+}) => Promise<{
+  image?: string
+  env?: Record<string, string>
+  teardown?: () => Promise<void>
+} | null>
+
 export interface AppOptions extends PlanOptions {
   exec: Exec
   limits: SandboxLimits
+  beforeStart?: BeforeStart
 }
 
 // Requests go to the request container a few at a time, so one call's arguments stay small.
@@ -91,26 +144,62 @@ export async function sendAll(app: BootedApp, requests: AppRequest[]): Promise<A
 }
 
 // The container that makes the requests. Node is used for its built-in fetch; the app's own
-// image may have no HTTP client at all.
-export const DRIVER_IMAGE = 'node:20-slim'
+// image may have no HTTP client at all. Pinned by digest, so a run's images are reproducible
+// (sandbox-qa.md section 1): the multi-arch index of node:20-slim as of 2026-12-13 (Node 20.20.2).
+// The stub image builds FROM it too.
+export const DRIVER_IMAGE = 'node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0'
 
-// Calls each request in turn and prints one result per request. Redirects are reported, not
-// followed, so a redirect to an outside host is never chased.
-const DRIVER_SCRIPT = `
+// Calls each request in turn and prints one result per request: the status, the media type
+// (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.
+// Redirects are reported, not followed, so a redirect to an outside host is never chased.
+export const DRIVER_SCRIPT = `
 const [base, json] = process.argv.slice(1)
 const out = []
 const main = async () => {
   for (const r of JSON.parse(json)) {
     try {
       const res = await fetch(base + r.path, { method: r.method, headers: r.headers, body: r.body, redirect: 'manual', signal: AbortSignal.timeout(10000) })
-      if (r.contains === undefined) out.push(res.status)
-      else out.push({ status: res.status, contains: (await res.text()).includes(r.contains) })
+      const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null
+      const answer = { status: res.status, type }
+      if (res.status >= 300 && res.status < 400) answer.location = res.headers.get('location')
+      if (r.contains !== undefined) answer.contains = (await res.text()).includes(r.contains)
+      out.push(answer)
     } catch { out.push(null) }
   }
   console.log(JSON.stringify(out))
 }
 main()
 `
+
+/**
+ * The driver's last stdout line as one AppResponse per request, or null when it isn't a list
+ * of the right length. A bare number (the older form) is a status alone; anything unreadable
+ * is no answer.
+ */
+export function parseDriverAnswers(stdout: string, count: number): AppResponse[] | null {
+  let answers: unknown
+  try {
+    answers = JSON.parse(stdout.trim().split('\n').pop() ?? '')
+  } catch {
+    return null
+  }
+  if (!Array.isArray(answers) || answers.length !== count) return null
+  return answers.map((answer: unknown): AppResponse => {
+    if (typeof answer === 'number') return { status: answer, contains: null, contentType: null }
+    if (answer && typeof answer === 'object') {
+      const { status, contains, type, location } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown }
+      if (typeof status === 'number') {
+        return {
+          status,
+          contains: typeof contains === 'boolean' ? contains : null,
+          contentType: typeof type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type) ? type : null,
+          ...(typeof location === 'string' && location.length > 0 && location.length <= 2048 ? { location } : {}),
+        }
+      }
+    }
+    return { status: null, contains: null, contentType: null }
+  })
+}
 
 const DEFAULT_PORT = 3000
 const DEFAULT_READY_SECONDS = 60
@@ -177,6 +266,7 @@ export async function withSandboxedApp<T>(
   const resources: SandboxResources = { containers: [appName], networks: [network], images: [image], labels: [id], dirs: [scratch] }
   const release = holdResources(resources)
   let driverRuns = 0
+  let beforeTeardown: (() => Promise<void>) | undefined
 
   const drive = async (requests: AppRequest[], timeoutMs: number): Promise<AppResponse[] | null> => {
     const name = `neat-sandbox-driver-${id}-${driverRuns++}`
@@ -214,16 +304,7 @@ export async function withSandboxedApp<T>(
         { timeoutMs },
       )
       if (result.code !== 0 || result.timedOut) return null
-      const answers: unknown = JSON.parse(result.stdout.trim().split('\n').pop() ?? '')
-      if (!Array.isArray(answers) || answers.length !== requests.length) return null
-      return answers.map((answer: unknown): AppResponse => {
-        if (typeof answer === 'number') return { status: answer, contains: null }
-        if (answer && typeof answer === 'object') {
-          const { status, contains } = answer as { status?: unknown; contains?: unknown }
-          if (typeof status === 'number') return { status, contains: typeof contains === 'boolean' ? contains : null }
-        }
-        return { status: null, contains: null }
-      })
+      return parseDriverAnswers(result.stdout, requests.length)
     } catch {
       return null
     } finally {
@@ -253,11 +334,21 @@ export async function withSandboxedApp<T>(
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
     if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
-    const env = { PORT: String(port), ...(appConfig.env ?? {}) }
+    let runImage = image
+    let extraEnv: Record<string, string> = {}
+    if (options.beforeStart) {
+      const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
+      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
+      if (!before) return fail('start-failed', 'the containers beside the app could not be started')
+      if (before.teardown) beforeTeardown = before.teardown
+      if (before.image) runImage = before.image
+      extraEnv = before.env ?? {}
+    }
+    const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
     const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
-    const start = await exec('docker', appArgs({ image, name: appName, network, command, env, limits, user }), {
+    const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
     if (start.code !== 0) return fail('start-failed', 'the app container did not start')
@@ -282,10 +373,13 @@ export async function withSandboxedApp<T>(
       send,
       call: async (requests) => (await send(requests))?.map((response) => response.status) ?? null,
       bootMs: Date.now() - started,
+      network,
+      url: `http://${appName}:${port}`,
     }
     return { ok: true, value: await use(app), notes }
   } finally {
     await removeContainer(exec, appName)
+    if (beforeTeardown) await beforeTeardown().catch(() => undefined)
     await removeNetwork(exec, network)
     await removeBuild(exec, image, id)
     await fs.rm(scratch, { recursive: true, force: true })

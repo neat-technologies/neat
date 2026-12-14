@@ -2,14 +2,16 @@
  * `.gitignore` automation for the init flow (ADR-073 §6).
  *
  * Init writes a snapshot under `<projectDir>/neat-out/`. Un-ignored, that
- * directory leaks the snapshot into git history within one commit. The
- * helper here ensures `neat-out/` is present in `<projectDir>/.gitignore` —
- * appending to an existing file with a NEAT comment header, creating the
- * file when absent, no-oping when the line is already there.
+ * directory leaks the snapshot into git history within one commit. A plain
+ * `neat init` also writes its SDK install plan to `<projectDir>/neat.patch`
+ * for review, which otherwise sits untracked in the repo (#1975). The helper
+ * here ensures both lines are in `<projectDir>/.gitignore`: it appends the
+ * missing ones under a NEAT comment header, creates the file when absent, and
+ * no-ops when both are there. Nothing is ever deleted.
  *
- * Idempotency rule: an exact-match line (`neat-out/` or `neat-out`, with
- * any surrounding whitespace) counts as already-present. No duplicate
- * line is written on a re-run.
+ * Idempotency rule, per line: an exact match (`neat-out/` or `neat-out`;
+ * `neat.patch` or `/neat.patch`; surrounding whitespace ignored) counts as
+ * already present. No duplicate line is written on a re-run.
  */
 
 import { promises as fs } from 'node:fs'
@@ -27,10 +29,13 @@ export interface EnsureNeatOutResult {
   file: string
 }
 
-function isNeatOutLine(line: string): boolean {
-  const trimmed = line.trim()
-  return trimmed === 'neat-out/' || trimmed === 'neat-out'
-}
+export const NEAT_PATCH_LINE = 'neat.patch'
+
+// Each line NEAT keeps in .gitignore, with the spellings that already count as it.
+const NEAT_IGNORE_LINES: ReadonlyArray<{ line: string; matches: readonly string[] }> = [
+  { line: NEAT_OUT_LINE, matches: ['neat-out/', 'neat-out'] },
+  { line: NEAT_PATCH_LINE, matches: ['neat.patch', '/neat.patch'] },
+]
 
 export async function ensureNeatOutIgnored(projectDir: string): Promise<EnsureNeatOutResult> {
   const file = path.join(projectDir, '.gitignore')
@@ -42,18 +47,18 @@ export async function ensureNeatOutIgnored(projectDir: string): Promise<EnsureNe
   }
 
   if (existing === null) {
-    await fs.writeFile(file, `${NEAT_HEADER}\n${NEAT_OUT_LINE}\n`, 'utf8')
+    await fs.writeFile(file, `${NEAT_HEADER}\n${NEAT_IGNORE_LINES.map((l) => l.line).join('\n')}\n`, 'utf8')
     return { action: 'created', file }
   }
 
-  for (const line of existing.split(/\r?\n/)) {
-    if (isNeatOutLine(line)) return { action: 'unchanged', file }
-  }
+  const present = new Set(existing.split(/\r?\n/).map((l) => l.trim()))
+  const missing = NEAT_IGNORE_LINES.filter((l) => !l.matches.some((m) => present.has(m))).map((l) => l.line)
+  if (missing.length === 0) return { action: 'unchanged', file }
 
   // Append with a leading newline if the file doesn't already end in one,
   // so the comment header sits on its own line.
   const needsLeadingNewline = existing.length > 0 && !existing.endsWith('\n')
-  const appended = `${needsLeadingNewline ? '\n' : ''}\n${NEAT_HEADER}\n${NEAT_OUT_LINE}\n`
+  const appended = `${needsLeadingNewline ? '\n' : ''}\n${NEAT_HEADER}\n${missing.join('\n')}\n`
   await fs.writeFile(file, existing + appended, 'utf8')
   return { action: 'added', file }
 }

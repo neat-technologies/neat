@@ -42,6 +42,12 @@ export const MCP_TOOL_NAMES = [
   // The conditions an agent states its change keeps true (ADR-281 target 4): resolved
   // and previewed by the daemon, then written to .neat/conditions.json for neat gate.
   'check_conditions',
+  // Four Recon tools (neat#1991, mcp-tools.md the Recon tools): start a run hosted or local, read
+  // a run with its directives, read the suite, and propose (and apply) mined flows.
+  'recon_run',
+  'recon_status',
+  'recon_suite_get',
+  'recon_suite_propose',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',

@@ -1,5 +1,6 @@
 import type { ErrorEvent } from '@neat.is/types'
 import { appendRuntimeIncident } from './durable-incident.js'
+import { cpuHold } from './cpu-hold.js'
 
 // When an incident can't be stored, everything else is kept and the lost incident
 // is counted loudly (ruled by Deniz 2026-11-15, #1678; otel-ingest.md §Error events).
@@ -224,7 +225,8 @@ export class IncidentRetryQueue {
 
   private startTimer(): void {
     if (this.timer) return
-    this.timer = setInterval(() => { void this.retryNow() }, this.retryMs)
+    // A retry runs on a timer, between requests (cpu-hold.ts).
+    this.timer = setInterval(() => { void cpuHold.run('incident-retry', () => this.retryNow()) }, this.retryMs)
     this.timer.unref?.()
   }
 

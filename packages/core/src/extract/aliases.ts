@@ -9,8 +9,10 @@ import {
   CONFIG_FILE_EXTENSIONS,
   IGNORED_DIRS,
   exists,
+  findComposeFile,
   isPythonVenvDir,
-  readYaml,
+  readComposeServices,
+  type ComposeService,
   type DiscoveredService,
 } from './shared.js'
 
@@ -25,16 +27,6 @@ import {
 // resolveServiceId in ingest.ts checks aliases before falling back to a
 // FRONTIER placeholder; promoteFrontierNodes uses them to retire stale
 // placeholders once they map to a real service.
-
-interface ComposeService {
-  container_name?: string
-  hostname?: string
-  networks?: string[] | Record<string, unknown>
-}
-
-interface ComposeFile {
-  services?: Record<string, ComposeService>
-}
 
 interface K8sDoc {
   kind?: string
@@ -87,19 +79,12 @@ async function collectComposeAliases(
   scanPath: string,
   serviceIndex: Map<string, string>,
 ): Promise<void> {
-  let composePath: string | null = null
-  for (const name of ['docker-compose.yml', 'docker-compose.yaml']) {
-    const abs = path.join(scanPath, name)
-    if (await exists(abs)) {
-      composePath = abs
-      break
-    }
-  }
+  const composePath = await findComposeFile(scanPath)
   if (!composePath) return
 
-  let compose: ComposeFile
+  let services: Record<string, ComposeService> | null
   try {
-    compose = await readYaml<ComposeFile>(composePath)
+    services = await readComposeServices(composePath)
   } catch (err) {
     recordExtractionError(
       'aliases compose',
@@ -108,9 +93,9 @@ async function collectComposeAliases(
     )
     return
   }
-  if (!compose?.services) return
+  if (!services) return
 
-  for (const [composeName, svc] of Object.entries(compose.services)) {
+  for (const [composeName, svc] of Object.entries(services)) {
     const serviceId = serviceIndex.get(composeName)
     if (!serviceId) continue
     const aliases = new Set<string>([composeName])

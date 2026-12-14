@@ -17,7 +17,7 @@ import {
   pathsUnderScan,
   changedNodeIds as changedNodeIdsOf,
 } from './graph.mjs'
-import { fetchDivergences, fetchObservedBreaks } from './host.mjs'
+import { fetchDivergences, fetchEvidence, fetchObservedBreaks } from './host.mjs'
 
 export async function graphStep(owner, repo, prNumber, baseSha, changedPaths) {
   const head = extractGraph(WORKSPACE)
@@ -58,6 +58,9 @@ export async function graphStep(owner, repo, prNumber, baseSha, changedPaths) {
     const divergences = await fetchDivergences(changedNodeIds)
     const scanNodes = base ? changedNodesForObservedScan(base, head) : []
     const observedBreaks = await fetchObservedBreaks(scanNodes)
+    // What the host has to check against: its project-wide evidence line. With no
+    // production traffic, or no line at all, the comment is never an all clear.
+    const evidence = await fetchEvidence()
     ;({ marker, body } = renderVerdict({
       graph: head,
       delta,
@@ -67,6 +70,8 @@ export async function graphStep(owner, repo, prNumber, baseSha, changedPaths) {
       tone: TONE,
       sniperDispatchUrl: SNIPER_DISPATCH_URL,
       graphDiffUrl: GRAPH_DIFF_URL,
+      ...evidence,
+      evidenceScope: 'project',
     }))
   } else {
     // Static tier: no connected host, so the Action can't see production. Keep
