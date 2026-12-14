@@ -39,9 +39,18 @@ export function selectPatch(proposal: FlowProposal, refs?: readonly string[]): {
 
 /**
  * Both files' new text. `null` means the file is absent. Steps are appended to qa.json's
- * `steps`; refs not already in recon.yml's `flows.add` are appended to it.
+ * `steps`; refs not already in recon.yml's `flows.add` are appended to it. `platforms` not
+ * already listed are appended to `platforms`, and each of `block` is set to `block` under
+ * `checks` (recon-suite.md section 9).
  */
-export function patchSuiteFiles(input: { reconYml: string | null; qaJson: string | null; steps: readonly QaStep[]; refs: readonly string[] }): {
+export function patchSuiteFiles(input: {
+  reconYml: string | null
+  qaJson: string | null
+  steps: readonly QaStep[]
+  refs: readonly string[]
+  platforms?: readonly string[]
+  block?: readonly string[]
+}): {
   reconYml: string
   qaJson: string
 } {
@@ -73,5 +82,25 @@ export function patchSuiteFiles(input: { reconYml: string | null; qaJson: string
     else doc.setIn(['flows', 'add'], doc.createNode([ref]))
     have.push(ref)
   }
+  appendAll(doc, 'platforms', input.platforms ?? [])
+  if (input.block && input.block.length > 0) {
+    const checks = doc.get('checks')
+    if (checks !== undefined && !YAML.isMap(checks)) throw new SuitePatchError('.neat/recon.yml checks is not a mapping')
+    for (const name of input.block) doc.setIn(['checks', name], 'block')
+  }
   return { reconYml: doc.toString(), qaJson }
+}
+
+/** Append each value not already in the top-level list `key`, creating the list when absent. */
+function appendAll(doc: YAML.Document, key: string, values: readonly string[]): void {
+  if (values.length === 0) return
+  const current = doc.get(key)
+  if (current !== undefined && !YAML.isSeq(current)) throw new SuitePatchError(`.neat/recon.yml ${key} is not a list`)
+  const have = YAML.isSeq(current) ? current.items.map((i) => (YAML.isScalar(i) ? String(i.value) : String(i))) : []
+  for (const v of values) {
+    if (have.includes(v)) continue
+    if (YAML.isSeq(doc.get(key))) doc.addIn([key], v)
+    else doc.set(key, doc.createNode([v]))
+    have.push(v)
+  }
 }

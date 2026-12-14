@@ -5,6 +5,9 @@ governs:
   - "packages/types/src/recon.ts"
   - "packages/core/src/sandbox/recon-suite.ts"
   - "packages/core/test/sandbox-recon-suite.test.ts"
+  - "packages/types/src/recon-suite-change.ts"
+  - "packages/core/src/sandbox/recon-suite-change.ts"
+  - "packages/core/test/sandbox-recon-suite-change.test.ts"
 adr: [ADR-286, ADR-282, ADR-294, ADR-297]
 enforcement: [review]
 ---
@@ -125,6 +128,65 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 - Per-service boot for a repo with several services: still a `qa.json` concern ([`sandbox-qa.md`](./sandbox-qa.md) section 6), Recon D6.
 - How a quarantine is recorded (Recon D5).
 
+
+## 9. Agent proposals: tightening only (Recon S5, draft)
+
+**Draft, for Deniz.** neat-infra `recon-agents.md` rules 18 to 20 (Sinan, 2026-12-13, waiting on Deniz's acceptance) say an agent may propose only tightening changes to the suite, as a pull request, and that core writes the patch. This section is core's half: what the patch is, how a backed-up finding becomes `qa.json` steps, and the check that refuses anything else. The choices marked **(chosen)** are open for Deniz; the alternative is beside each.
+
+### 9a. The change
+
+`ReconSuiteChangeSchema` in `@neat.is/types` (`recon-suite-change.ts`), built by `buildSuiteChange` in `packages/core/src/sandbox/recon-suite-change.ts`. Pure: text in, text out. It holds:
+- `files`: the whole new text of each file it changes, `.neat/qa.json` and `.neat/recon.yml`, written by core's `patchSuiteFiles` (so comments, key order and every other key of `recon.yml` survive), each with the sha256 of its text so a consumer can show it carried it unchanged. A file the change leaves alone is absent, so a findings-only change never creates a `recon.yml`. A consumer commits them as they are and writes no YAML or JSON of its own (recon-agents rule 20).
+- `basis`: sha256 of each file as read, of the empty string when absent. A consumer applies nothing unless the files it is about to replace still hash to these. This is stronger than `FlowProposal.basis` (a step count), because a finding adds steps whose names must not already be there.
+- `tightening`: at least one entry, from the closed set below. Ids, names and counts only.
+- `refused`: each finding left out, as `{ finding, reason }`.
+
+There is no change with nothing in it: with no tightening, `buildSuiteChange` returns `change: null` with the refusals.
+
+### 9b. The closed set
+
+An agent may propose these four, and nothing else (recon-agents rule 18):
+
+| `kind` | What | From |
+|---|---|---|
+| `flows.add` | a mined flow's ref appended to `flows.add`, its steps appended to `qa.json` | `FlowProposal.patch` (recon-flows.md §5), selected by ref |
+| `qa.steps` | a backed-up finding's steps appended to `qa.json` (9c) | `recon-repro`'s evidence and the pass it judged (recon-findings.md) |
+| `platforms` | a platform name appended to `platforms` | the caller (J4's planner) |
+| `checks.block` | a condition set to `block`, where base has it `warn` or leaves `visual` to warn | the caller |
+
+**(chosen) The set is an allowlist, not a denylist of loosenings.** Section 5 lets a head lower a budget or remove an auto-merge class, which also tighten, but rule 18 doesn't list them, so an agent can't propose them: a person makes those changes. The alternative is to allow every section 5 tightening; it would let an agent cut a run's minutes below what the suite needs, which fails runs on time rather than on behaviour.
+
+### 9c. From a backed-up finding to `qa.json` steps
+
+`findingSteps` takes the agent pass `recon-repro` judged, the replay's per-finding evidence (`ReconReproEvidence.findings`), the current `qa.json` and the suite's deny words, and returns the steps to append and the findings refused. A finding becomes steps only when every point holds; the first that fails is its refusal reason:
+
+1. **Backed up** (`not-backed-up`): its replay outcome is `regressed`. A pre-existing, unreproduced or refused finding is never proposed.
+2. **Passes on the default branch** (`failed-on-base`): every step that failed on head passed on base. A step that failed on both sides would fail the suite on the branch it is committed to.
+3. **Safe** (`destructive-get`): no GET or HEAD step is a destructive GET under the deny list of the `recon.yml` being changed (`isDeniedStep`). `recon-repro` already refused these; the check is repeated because the deny list may have grown since.
+4. **No credentials** (`header`, `credential`). A committed file is read by everyone with the repository. **(chosen)** A step may send only the `accept` and `content-type` headers, and a step whose request, as JSON, holds a value `redactSecretValues` (`credential-scrub.ts`) would redact is refused. The alternative, stripping the header or value, changes the request the replay judged, so the committed step would no longer be the one that regressed.
+5. **Not there already** (`listed`): no `qa.json` step is named for the finding.
+6. **Fits** (`qa-steps-cap`): `qa.json` stays within 100 steps, after the proposed flows. Findings fill the room in the pass's order, never split, as flows do.
+
+The steps keep their `service`, `request` and `expect` exactly. **(chosen) Their names are replaced** with `finding:<12 hex> n/k METHOD`, the finding's id (recon-findings.md §1), its position and its method, because the agent wrote the original names and recon-findings.md §4 keeps agent text out of a verdict, which a step name reaches. The id makes them findable, as `flow:<id>` does for flows. Unlike a flow prefix, `finding:` is not reserved in the QA parser: the steps are ordinary steps, run every time.
+
+**Known limit.** `recon-repro` sends a finding's steps from an empty app. In `qa.json` they run after every earlier step, against the state those wrote (sandbox-qa.md §5). A step can pass or fail differently there. The suite pull request's own Recon run (recon-agents rule 19) is where that shows.
+
+### 9d. The tightening check
+
+`checkSuiteTightening(before, after)` compares two pairs of file texts and answers `{ ok: true, tightening }` or `{ ok: false, reasons }`. Each reason names the file, the key path and a code, never a value, as section 7's reasons do. It refuses:
+- either `recon.yml` malformed (section 7), or either `qa.json` not a valid QA file (sandbox-qa.md §4);
+- in `recon.yml`, any change to `version`, `budgets`, `personas`, `flows.skip`, `flows.deny`, `testData` or `autoMerge`; a platform or `flows.add` ref removed; a check removed, set to `warn`, or moved from `block`;
+- in `qa.json`, any change outside `steps`, or any change to an existing step (the existing steps must be the new file's first steps, unchanged and in order);
+- an appended step not named for a flow ref newly in `flows.add` or for a finding, or a flow or finding whose appended steps don't give each of `1/k` to `k/k` exactly once;
+- a ref newly in `flows.add` with no appended steps.
+
+`buildSuiteChange` runs the check on its own output and throws `SuitePatchError` when it refuses, so core never hands out a change that loosens. A consumer that only carries the files (the hosted control plane) relies on that, and on each file's hash to show it carried them unchanged.
+
+### 9e. Where it runs
+
+Core's function runs where its inputs are, and every consumer takes `ReconSuiteChange` and nothing else:
+- **Locally**, `recon_suite_propose` (mcp-tools.md) can build one from the daemon's flow proposal. It keeps its own path until a code PR moves it over.
+- **Hosted** (neat-infra#506): the Recon worker, which holds the pass, the replay's evidence and the checkout, builds the change at the end of a run whose `recon-repro` failed, and posts it to the control plane on the run's credential. Flows reach the worker in its dispatch, from the tenant daemon's `GET /recon/flows/proposal`, once that hand-off is built. **(chosen)** The alternative, a daemon route that builds the change, would need the control plane to forward a pass's steps to the daemon, and recon-runs rule 10 keeps request bodies out of the control plane's hands except in transit to the repository.
 
 ## Evidence
 
