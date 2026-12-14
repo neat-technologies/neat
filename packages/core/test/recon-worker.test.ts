@@ -203,8 +203,9 @@ describe('recon worker (recon-worker.md)', () => {
     expect(splitCloneUrl('https://x-access-token:ghs_abc@github.com/acme/shop.git')).toEqual({
       url: 'https://github.com/acme/shop.git',
       header: `Authorization: Basic ${Buffer.from('x-access-token:ghs_abc').toString('base64')}`,
+      key: 'http.https://github.com/.extraheader',
     })
-    expect(splitCloneUrl('https://github.com/acme/shop.git')).toEqual({ url: 'https://github.com/acme/shop.git', header: null })
+    expect(splitCloneUrl('https://github.com/acme/shop.git')).toEqual({ url: 'https://github.com/acme/shop.git', header: null, key: null })
 
     const cp = fakeCp((c) => (c.url.endsWith('/clone') ? { status: 200, body: { cloneUrl: 'https://x-access-token:ghs_abc@github.com/acme/shop.git' } } : { status: 200, body: {} }))
     const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
@@ -212,7 +213,7 @@ describe('recon worker (recon-worker.md)', () => {
     for (const s of seen) expect(JSON.stringify(s.args)).not.toContain('ghs_abc')
     const fetch = seen.find((s) => s.args.includes('fetch'))!
     expect(fetch.args).toContain('https://github.com/acme/shop.git')
-    expect(fetch.env?.GIT_CONFIG_KEY_0).toBe('http.extraHeader')
+    expect(fetch.env?.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
     // Nothing writes a remote or config, so the token can't land in .git/config.
     for (const s of seen.filter((x) => x.cmd === 'git')) expect(['remote', 'config', 'clone']).not.toContain(s.args.find((a) => !a.startsWith('-') && !a.includes('=')))
     // Only the fetch carries it: neither the gate nor any other git call does.

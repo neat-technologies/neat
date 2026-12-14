@@ -92,13 +92,14 @@ function sendableNode(n: string): boolean {
  * A clone URL's inline credential moved into an `http.extraHeader`, so the token is never on a
  * command line (where `ps` reads it) and never in `.git/config`. Null credential for a public URL.
  */
-export function splitCloneUrl(cloneUrl: string): { url: string; header: string | null } {
+export function splitCloneUrl(cloneUrl: string): { url: string; header: string | null; key: string | null } {
   const u = new URL(cloneUrl)
-  if (!u.username && !u.password) return { url: cloneUrl, header: null }
+  if (!u.username && !u.password) return { url: cloneUrl, header: null, key: null }
   const basic = Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`, 'utf8').toString('base64')
   u.username = ''
   u.password = ''
-  return { url: u.toString(), header: `Authorization: Basic ${basic}` }
+  // Scoped to the URL's origin (neat-infra recon-runner rule 6), so a redirect elsewhere never carries it.
+  return { url: u.toString(), header: `Authorization: Basic ${basic}`, key: `http.${u.origin}/.extraheader` }
 }
 
 /** The test-data names base's suite asks for, and whether it asks for a database the control plane provides. */
@@ -205,7 +206,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const wants = dispatch.baseCommit ? [dispatch.commit, dispatch.baseCommit] : [dispatch.commit]
     const source = splitCloneUrl(cloneUrl)
     // The credential reaches this one fetch through the environment, never argv or the repo's config.
-    const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: source.header } : {}) }
+    const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: source.key!, GIT_CONFIG_VALUE_0: source.header } : {}) }
     const cloned =
       (await git(['init', '--quiet'])).code === 0 &&
       (await exec('git', ['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${dispatch.baseCommit ? 1 : 2}`, source.url, ...wants], { cwd: repo, timeoutMs: Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS)), env: fetchEnv })).code === 0 &&
