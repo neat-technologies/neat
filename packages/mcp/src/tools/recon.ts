@@ -11,7 +11,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import { GATE_UNKNOWN_REASON_SIDE, ReconScopeSchema, type FlowProposal, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
+import { GATE_UNKNOWN_REASON_SIDE, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
 import {
   HttpError as CoreHttpError,
   ReconSetupError,
@@ -419,6 +419,175 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
   })
 }
 
+// ── recon_explore_* (recon-explore.md, neat-infra#502) ─────────────────────────
+
+// The explore pass's tools: a bounded session on the checkout's app in the local sandbox, one typed
+// action at a time, ended with findings. The model is the caller's; NEAT carries each action out from
+// one container on the app's network and keeps nothing it returns.
+
+export interface ExploreDeps {
+  sleep?: (ms: number) => Promise<void>
+  /** How long recon_explore_start waits for the boot before answering that it's still booting. */
+  waitMs?: number
+  remote?: boolean
+}
+
+const EXPLORE_WAIT_MS = 45_000
+const EXPLORE_POLL_MS = 2_000
+const EXPLORE_PROVENANCE = 'the local daemon (an explore session in your Docker)'
+const notLocal = (): ToolResponse =>
+  formatErrorResponse('An explore session runs on the local daemon, in your Docker. This NEAT is reached over HTTP, and the hosted explore path is not built yet, so nothing was started.')
+
+/** The daemon's JSON error body out of an HttpError's message, when it carries one. */
+function daemonError(err: unknown): { error?: string; code?: string; session?: ReconExploreSessionView } {
+  const message = (err as Error).message ?? ''
+  const at = message.indexOf(': {')
+  if (at < 0) return {}
+  try {
+    return JSON.parse(message.slice(at + 2)) as { error?: string; code?: string; session?: ReconExploreSessionView }
+  } catch {
+    return {}
+  }
+}
+
+function exploreFailure(err: unknown, what: string): ToolResponse {
+  if (err instanceof HttpError) {
+    const body = daemonError(err)
+    return formatErrorResponse(`${what}: ${body.error ?? err.message} (${err.status}).`)
+  }
+  return formatErrorResponse(`${what}: could not reach the NEAT daemon (${(err as Error).message}). Start it with \`neat up\` in the project.`)
+}
+
+function sessionLine(v: ReconExploreSessionView): string {
+  return `session ${v.sessionId}, ${v.status}, ${v.actions.used} of ${v.actions.limit} actions used, ends by ${v.expiresAt}`
+}
+
+export function renderExploreSession(v: ReconExploreSessionView, started: boolean): ToolResponse {
+  if (v.status === 'ended') {
+    const why =
+      v.endedBecause === 'boot-failed'
+        ? `the app could not be booted${v.reason ? ` (${v.reason})` : ''}${v.detail ? `: ${v.detail}` : ''}`
+        : v.endedBecause === 'timeout'
+          ? 'it reached its time limit'
+          : v.endedBecause === 'daemon-closed'
+            ? 'the daemon closed'
+            : 'it was ended'
+    return formatToolResponse({
+      summary: `The explore session ${v.sessionId} has ended: ${why}. Everything it booted is removed. Call recon_explore_start for a new one, or recon_explore_end with this session id to report findings.`,
+      provenance: EXPLORE_PROVENANCE,
+      ...(v.endedBecause === 'boot-failed' ? { isError: true } : {}),
+    })
+  }
+  const head = started ? 'Started an explore session' : 'An explore session is already live for this project'
+  if (v.status === 'booting') {
+    return formatToolResponse({
+      summary: `${head} (${v.sessionId}). NEAT is still building and booting the app in the sandbox. Call recon_explore_start again in a minute to check; it answers this same session.`,
+      block: sessionLine(v),
+      provenance: EXPLORE_PROVENANCE,
+    })
+  }
+  return formatToolResponse({
+    summary: `${head} (${v.sessionId}), and the app is up in the sandbox with no route out. Act on it with recon_explore_http (one request a call, paths only, as a user or client would). When done, call recon_explore_end with your findings: each a code, the graph ids it concerns, and the requests that show it as QA steps with what a correct answer looks like. NEAT replays every finding on base and head with no model in each later local Recon run.`,
+    block: sessionLine(v),
+    provenance: EXPLORE_PROVENANCE,
+  })
+}
+
+export async function reconExploreStart(client: HttpClient, input: { minutes?: number; project?: string }, deps: ExploreDeps = {}): Promise<ToolResponse> {
+  if (deps.remote) return notLocal()
+  if (!client.post) return formatErrorResponse('This MCP client cannot POST to the daemon.')
+  let answer: ReconExploreStartAnswer
+  try {
+    answer = await client.post<ReconExploreStartAnswer>(projectPath(input.project, '/recon/explore'), input.minutes !== undefined ? { minutes: input.minutes } : {})
+  } catch (err) {
+    return exploreFailure(err, 'The explore session did not start')
+  }
+  let session = answer.session
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const deadline = Date.now() + (deps.waitMs ?? EXPLORE_WAIT_MS)
+  while (session.status === 'booting' && Date.now() < deadline) {
+    await sleep(EXPLORE_POLL_MS)
+    try {
+      session = await client.get<ReconExploreSessionView>(projectPath(input.project, `/recon/explore/${session.sessionId}`))
+    } catch (err) {
+      return exploreFailure(err, 'Could not read the explore session')
+    }
+  }
+  return renderExploreSession(session, answer.started)
+}
+
+export interface ExploreHttpInput {
+  sessionId: string
+  method?: string
+  path: string
+  headers?: Record<string, string>
+  body?: unknown
+  project?: string
+}
+
+export async function reconExploreHttp(client: HttpClient, input: ExploreHttpInput, deps: ExploreDeps = {}): Promise<ToolResponse> {
+  if (deps.remote) return notLocal()
+  if (!client.post) return formatErrorResponse('This MCP client cannot POST to the daemon.')
+  const request = {
+    ...(input.method !== undefined ? { method: input.method } : {}),
+    path: input.path,
+    ...(input.headers !== undefined ? { headers: input.headers } : {}),
+    ...(input.body !== undefined ? { body: input.body } : {}),
+  }
+  let answer: { result: ReconExploreHttpResult; session: ReconExploreSessionView }
+  try {
+    answer = await client.post(projectPath(input.project, `/recon/explore/${encodeURIComponent(input.sessionId)}/actions`), { kind: 'http', request })
+  } catch (err) {
+    return exploreFailure(err, 'The request was not carried out')
+  }
+  const r = answer.result
+  const method = (input.method ?? 'GET').toUpperCase()
+  if (r.status === null) {
+    return formatToolResponse({
+      summary: `${method} ${input.path}: the app did not answer within 10 seconds (no status). ${answer.session.actions.used} of ${answer.session.actions.limit} actions used.`,
+      provenance: EXPLORE_PROVENANCE,
+    })
+  }
+  const size = `${r.bodyBytes} byte${r.bodyBytes === 1 ? '' : 's'}${r.truncated ? ', cut at the limit' : ''}`
+  const lines = [
+    ...r.headers.map(([k, v]) => `${k}: ${v}`),
+    ...(r.headersTruncated ? ['(some headers were left out or cut)'] : []),
+    '',
+    r.encoding === 'base64' ? `(body is not text; base64)\n${r.body}` : r.body,
+  ]
+  return formatToolResponse({
+    summary: `${method} ${input.path} answered ${r.status} in ${r.ms} ms (${size}). ${answer.session.actions.used} of ${answer.session.actions.limit} actions used. NEAT keeps none of this answer.`,
+    block: lines.join('\n'),
+    provenance: EXPLORE_PROVENANCE,
+  })
+}
+
+export async function reconExploreEnd(client: HttpClient, input: { sessionId: string; findings?: unknown[]; project?: string }, deps: ExploreDeps = {}): Promise<ToolResponse> {
+  if (deps.remote) return notLocal()
+  if (!client.post) return formatErrorResponse('This MCP client cannot POST to the daemon.')
+  let answer: ReconExploreEndAnswer
+  try {
+    answer = await client.post<ReconExploreEndAnswer>(projectPath(input.project, `/recon/explore/${encodeURIComponent(input.sessionId)}/end`), { findings: input.findings ?? [] })
+  } catch (err) {
+    return exploreFailure(err, 'The session was not ended')
+  }
+  const lines: string[] = []
+  for (const k of answer.kept) lines.push(`  kept     ${k.id} (${k.code})`)
+  for (const r of answer.refused) {
+    lines.push(`  refused  finding ${r.index} ${r.id}: ${r.reason === 'limit' ? 'the project already holds the most findings Recon replays' : 'a step is a destructive GET under the deny list'}`)
+  }
+  const where = answer.findingsFile
+    ? ` The project now holds ${answer.total} finding(s) in ${answer.findingsFile}. Every later local Recon run (recon_run) replays them on base and head with no model: one that passes on base and fails on head blocks until it's fixed, and one that fails on both is pre-existing and never blocks. Delete that file to drop them.`
+    : answer.kept.length === 0 && answer.refused.length === 0
+      ? ''
+      : ' This daemon has no data directory for the project, so nothing was kept.'
+  return formatToolResponse({
+    summary: `Ended explore session ${answer.session.sessionId}; everything it booted is removed. ${answer.kept.length} finding(s) kept, ${answer.refused.length} refused.${where}`,
+    block: lines.join('\n'),
+    provenance: EXPLORE_PROVENANCE,
+  })
+}
+
 // ── registration ─────────────────────────────────────────────────────────────────
 
 const notConfigured = (): ToolResponse => formatErrorResponse('The Recon tools are not configured on this server.')
@@ -463,5 +632,40 @@ export const reconTools = [
       project: projectField,
     },
     build: (ctx) => async (input) => reconSuitePropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+  }),
+  defineTool({
+    name: 'recon_explore_start',
+    description:
+      "Start an explore pass: NEAT boots this checkout's app in the local sandbox (no route out, external hosts stubbed) for a bounded session, so you can test what you built as a user or client would. Use it only after a substantial feature or redesign, not on every change. Answers with the session id; asking again answers the live session. Then act with recon_explore_http and finish with recon_explore_end.",
+    schema: {
+      minutes: z.number().int().min(1).max(30).optional().describe('How long the session may live, boot included. Default 20, at most 30.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => reconExploreStart(ctx.client, input, { ...(ctx.remote ? { remote: true } : {}) }),
+  }),
+  defineTool({
+    name: 'recon_explore_http',
+    description:
+      "Send one HTTP request to the app in an explore session and get back its status, headers and body (capped at 32 KiB). The request goes from a container on the app's own network; a destructive GET (delete, logout, reset and the like) is refused. NEAT keeps nothing the app returns.",
+    schema: {
+      sessionId: z.string().describe('The session recon_explore_start answered.'),
+      method: z.string().optional().describe('GET by default.'),
+      path: z.string().describe('The path and query, starting with /. Never a full URL: the request only ever goes to the app in the sandbox.'),
+      headers: z.record(z.string(), z.string()).optional(),
+      body: z.unknown().optional().describe('A string is sent as is; anything else as JSON. At most 8000 characters, and none on GET or HEAD.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => reconExploreHttp(ctx.client, input as ExploreHttpInput, { ...(ctx.remote ? { remote: true } : {}) }),
+  }),
+  defineTool({
+    name: 'recon_explore_end',
+    description:
+      "End an explore session, tearing down everything it booted, and report what you found. Each finding is { code, nodes, steps }: a code (server-error, unexpected-client-error, page-broken, not-saved, duplicate-side-effect, wrong-access, dead-end), the graph ids it concerns, and the requests that show it as QA steps ({ name, request, expect } with what a correct answer looks like). NEAT replays them on base and head with no model in every later local Recon run; only that replay can block.",
+    schema: {
+      sessionId: z.string().describe('The session to end.'),
+      findings: z.array(z.unknown()).optional().describe('At most 20 findings, 50 steps each. Omit or pass [] when you found nothing.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => reconExploreEnd(ctx.client, input, { ...(ctx.remote ? { remote: true } : {}) }),
   }),
 ]
