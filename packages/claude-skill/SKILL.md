@@ -63,7 +63,7 @@ shipped server.
 | `security_fix_plan` | What is the upgrade plan to clear this project's known vulnerabilities? Returns, per dependency, the ones a single version bump fixes (fixable: package, current version, the version to move to, and the advisories that bump clears) and the ones a bump cannot fix (skipped: the reason, plus the breaking release that would clear it when one exists). Read-only; it proposes the plan and does not apply it. Run `neat security fix --apply` in the CLI to write the fixes. Both lists are capped with "N more"; pass package=<name> for one dependency's entry, or service=<name> to narrow. For a finding's full card call get_reachable_cves. |
 | `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, and when it ran. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
 | `check_conditions` | State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it. |
-| `recon_run` | Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs hosted when the project is connected to hosted NEAT, otherwise locally (neat gate --sandbox in Docker). Answers at once with the run; it never waits it out. |
+| `recon_run` | Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs locally (neat gate --sandbox in Docker). Hosted Recon isn't available yet: on a hosted project the run reports that, never a pass. Answers at once with the run; it never waits it out. |
 | `recon_status` | Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block. |
 | `recon_suite_get` | Read the project's Recon suite, .neat/recon.yml as committed: budgets, personas, platforms, flows, checks and test data, any malformed entry, and the file's hash. |
 | `recon_suite_propose` | Propose user flows NEAT mined from real sessions for Recon to walk, and why others were left out. With apply and dir (an absolute path in your checkout), writes the accepted flows into .neat/qa.json and .neat/recon.yml, only if the files still match what the proposal was built from. Never commits. |
@@ -224,6 +224,40 @@ not been extracted or connected. If a graph answer is empty, check the daemon
 with `npx neat.is list` or restart it with `npx neat.is up`; wire MCP with
 `npx neat.is skill --apply`.
 <!-- GRAPH_FIRST_END -->
+
+## Recon: QA for each change
+
+Recon runs your change in a sandbox and judges it against the base: the repo's
+tests, a call to every route, the QA steps in `.neat/qa.json`, the graph checks,
+and the app's pages in a real browser. Run it with `recon_run` and read it with
+`recon_status`, as above.
+
+- **A pass speaks for one exact change.** It covers the commit and the working
+  tree it ran on. Any later edit, committed or not, needs a new run.
+- **Directives are the user's.** A deploy, a credential or a dependency outside
+  the repo is reported for the user to fix. Pass it on; don't work around it.
+- **The suite is `.neat/recon.yml`.** It holds policy only: budgets, platforms,
+  `flows` (`add`, `skip`, `deny`), `checks` (`block` or `warn`), test-data names
+  and auto-merge classes. Boot, steps and traffic stay in `.neat/qa.json`. A
+  change can tighten its own suite, but loosening one (a `warn`, a skip, a deny
+  word) applies only once it merges.
+- **Flows come from real sessions.** Take flow ids from `recon_suite_propose`,
+  never by hand, and commit the files it writes.
+- **Expect a class against empty data.** In a QA step, prefer
+  `"expect": { "class": ["2xx", "3xx", "4xx"] }` to an exact status unless the
+  data is seeded.
+- **A skipped route isn't a passing route.** The `routes` check never calls a
+  route whose path names a destructive action (`logout`, `delete`, `reset`, ...)
+  or a word in base's `flows.deny`.
+- **`ui` fails when a page that loaded on base breaks on head.** It names the
+  page by route template or flow step: fix the page, not the test.
+  `visual-unproven` is NEAT's gap, never the change's.
+- **In CI, use `neat recon --wait`.** Treat every non-zero exit as not passed:
+  `3` means NEAT couldn't be reached, and `4` (started, no verdict) is never a
+  pass. A pull request job needs the PR head with full history.
+- **The push hook is opt-in.** With `neat hooks --apply --recon`, a push or
+  merge checks this change's Recon verdict. If it says Recon is running, wait on
+  `recon_status`; don't retry the push.
 
 ## Prerequisites
 

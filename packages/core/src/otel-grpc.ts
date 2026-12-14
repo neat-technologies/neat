@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { timingSafeEqual } from 'node:crypto'
+import { bearerMatches, previousTokenBuffer, type PreviousToken } from './auth.js'
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
 import { parseOtlpRequest, type ParsedSpan, type SpanHandler } from './otel.js'
@@ -21,6 +21,10 @@ export interface BuildOtelGrpcReceiverOptions {
   // ADR-073 §4 — bearer required in the gRPC call's `authorization` metadata
   // when set. Same precedence as the HTTP receiver: NEAT_OTEL_TOKEN ?? NEAT_AUTH_TOKEN.
   authToken?: string
+  // The ingest token being rotated out, accepted until its expiry (neat-infra#457).
+  previousAuthToken?: PreviousToken
+  // The clock that expiry is read against. Tests set it.
+  now?: () => number
   // Skip the request-side check when an upstream proxy already authenticated.
   trustProxy?: boolean
 }
@@ -81,7 +85,10 @@ export async function startOtelGrpcReceiver(
   const service = loadTraceService()
 
   const requiresAuth = !opts.trustProxy && !!opts.authToken && opts.authToken.length > 0
-  const expectedHeader = requiresAuth ? `Bearer ${opts.authToken}` : ''
+  const expectedHeader = Buffer.from(requiresAuth ? `Bearer ${opts.authToken}` : '', 'utf8')
+  const prev = requiresAuth ? previousTokenBuffer(opts.previousAuthToken, opts.authToken!) : undefined
+  const previousHeader = prev ? { token: Buffer.from(`Bearer ${prev.token.toString('utf8')}`, 'utf8'), until: prev.until } : undefined
+  const now = opts.now ?? Date.now
 
   server.addService(service, {
     Export: (
@@ -93,10 +100,7 @@ export async function startOtelGrpcReceiver(
       if (requiresAuth) {
         const meta = call.metadata.get('authorization')
         const got = meta.length > 0 ? String(meta[0]) : ''
-        const a = Buffer.from(got, 'utf8')
-        const b = Buffer.from(expectedHeader, 'utf8')
-        const ok = a.length === b.length && timingSafeEqual(a, b)
-        if (!ok) {
+        if (!bearerMatches(Buffer.from(got, 'utf8'), expectedHeader, previousHeader, now())) {
           callback({ code: grpc.status.UNAUTHENTICATED, message: 'unauthorized' })
           return
         }

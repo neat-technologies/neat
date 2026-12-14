@@ -819,9 +819,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
     if (!read) return
     const ref = read.view?.ref
+    // Whether the counted environment is the project's production one is decided here, so a
+    // reader (the Action) never needs the project's `productionEnv` (action-hosted-seam.md).
+    const productionEnv = await readProductionEnv(proj.scanPath)
     const line = evidenceLine({
       graph: read.whole,
       env: read.env as string,
+      productionEnv,
       ...(ref
         ? {
             view: {
