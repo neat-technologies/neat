@@ -2,6 +2,7 @@
 name: recon-worker
 description: "`neat recon worker`, the process inside a hosted Recon runner VM (neat-infra#583 R1). It reads the control plane's dispatch, clones base and head, runs `neat gate --sandbox` on them within the run's deadline, uploads scrubbed request evidence, and reports the gate's conditions with the run's own credential. It never asserts a verdict, and every way it falls short ends in a terminal callback with a reason. The run's credential and any test-data value never reach a log, a file, the gate's environment or code under test."
 governs:
+  - "packages/types/src/recon-worker.ts"
   - "packages/core/src/recon-worker.ts"
   - "packages/core/test/recon-worker.test.ts"
 adr: [ADR-282, ADR-313]

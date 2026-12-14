@@ -13,33 +13,12 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:c
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { z } from 'zod'
-import { GateRunRecordSchema, type GateRunRecord, type ReconSubject } from '@neat.is/types'
+import { GateRunRecordSchema, ReconWorkerDispatchSchema as ReconDispatchSchema, type GateRunRecord, type ReconSubject, type ReconWorkerDispatch as ReconDispatch } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
 
-const sha = z.string().regex(/^[0-9a-f]{40}$/)
-const repoPart = z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine((s) => s !== '.' && s !== '..')
-
-/** The fields of neat-infra's `ReconDispatch` the worker reads. Anything else is ignored. */
-export const ReconDispatchSchema = z.object({
-  runId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
-  attempt: z.number().int().positive(),
-  repo: z.object({ owner: repoPart, name: repoPart }),
-  commit: sha,
-  subjectDigest: z.string().min(1),
-  baseCommit: sha.optional(),
-  scope: z.enum(['blast-radius', 'full']),
-  budgets: z.object({ deadlineAt: z.string().refine((s) => Number.isFinite(Date.parse(s))) }),
-  secrets: z.boolean(),
-  testData: z.object({ database: z.string(), url: z.string().url() }),
-  callbackUrl: z.string().url(),
-  callbackToken: z.string().min(1).optional(),
-  /** The run's revision when it was dispatched; the first callback's compare-and-swap names it. */
-  revision: z.number().int().nonnegative().optional(),
-})
-export type ReconDispatch = z.infer<typeof ReconDispatchSchema>
+export { ReconDispatchSchema, type ReconDispatch }
 
 /** The reasons a worker may report (neat-infra `RECON_WORKER_REASONS`). */
 export type WorkerReason = 'budget' | 'sandbox-unavailable' | 'teardown-failed'
