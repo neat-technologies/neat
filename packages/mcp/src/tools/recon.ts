@@ -11,12 +11,25 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
+import {
+  CasesEvidenceSchema,
+  N8nWorkflowsEvidenceSchema,
+  workflowId,
+  type CasesEvidence,
+  type GateCondition,
+  type GateRunRecord,
+  type GraphNode,
+  type N8nWorkflowEvidence,
+  type N8nWorkflowsEvidence,
+  type ReconCaseRefusalReason,
+} from '@neat.is/types'
 import { GATE_UNKNOWN_REASON_SIDE, ReconScopeSchema, type FlowProposal, type ReconExploreEndAnswer, type ReconExploreHttpResult, type ReconExploreSessionView, type ReconExploreStartAnswer, type ReconDirective, type ReconRunView, type ReconSubject, type ReconSuiteReadAnswer } from '@neat.is/types'
 import {
   HttpError as CoreHttpError,
   ReconSetupError,
   SuitePatchError,
   TransportError,
+  buildSuiteChange,
   patchSuiteFiles,
   readReconRun,
   reconTarget,
@@ -419,6 +432,297 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
   })
 }
 
+// ── recon_evidence (mcp-tools.md; sandbox-qa.md section 5) ─────────────────────────
+
+const EVIDENCE_PROVENANCE = 'the stored gate run (GET /gate/verdict), sandbox section'
+/** Nodes shown per workflow without `workflow`; the rest are counted. */
+const NODES_SHOWN = 10
+/** Cases shown; the rest are counted. */
+const CASES_SHOWN = 30
+
+const sideOf = (reason: GateCondition['reason']): string =>
+  reason ? ` (${reason}, ${GATE_UNKNOWN_REASON_SIDE[reason] === 'neat' ? "NEAT's side" : "the repo's side"})` : ''
+
+function conditionLines(c: GateCondition): string[] {
+  const lines = [`${c.name}: ${c.status === 'unknown' ? 'not run' : c.status}${sideOf(c.reason)}. ${c.detail}`]
+  if (c.coverage) {
+    const measure = c.coverage.covered !== undefined && c.coverage.total !== undefined ? `${c.coverage.covered} of ${c.coverage.total} ` : ''
+    lines.push(`  coverage: ${measure}${c.coverage.note}`)
+  }
+  return lines
+}
+
+const WHY_TEXT: Record<NonNullable<N8nWorkflowEvidence['why']>, string> = {
+  'not-startable': 'started by a webhook or an app trigger, so a webhook case judges it, not this check',
+  'started-by-caller': 'started by another workflow, so it runs through its caller',
+  'not-started': 'n8n could not start it',
+  'errored-uncovered': "errored on head at a node the stub can't serve",
+  'uncovered-silent': "a node the stub can't serve ran on base and not on head",
+}
+
+const runText = (r: { ran: boolean; items: number } | undefined): string => (!r ? '-' : r.ran ? `${r.items} item${r.items === 1 ? '' : 's'}` : "didn't run")
+
+function workflowLines(w: N8nWorkflowEvidence, all: boolean): string[] {
+  const sides = [w.base ? `base ${w.base}` : null, w.head ? `head ${w.head}` : null, w.erroredAt !== undefined ? `errored at ${w.erroredAt}` : null].filter(Boolean).join(', ')
+  const head = w.outcome === 'not-judged' ? `not judged${w.why ? `: ${WHY_TEXT[w.why]}` : ''}` : w.outcome
+  const lines = [`  • ${w.name} (${w.key}): ${head}${sides ? `; ${sides}` : ''}`]
+  const shown = all ? w.nodes : w.nodes.filter((n) => n.outcome === 'regressed' || n.outcome === 'not-judged').slice(0, NODES_SHOWN)
+  for (const n of shown) {
+    const what = n.outcome === 'not-judged' ? "not judged (the stub can't serve it)" : n.outcome === 'not-run' ? 'ran on neither side' : n.outcome
+    lines.push(`      ${what}  ${n.name}${n.covered ? '' : ' (uncovered)'}: base ${runText(n.base)}, head ${runText(n.head)}`)
+  }
+  const rest = w.nodes.length - shown.length
+  if (rest > 0) {
+    const counts = new Map<string, number>()
+    for (const n of w.nodes) if (!shown.includes(n)) counts.set(n.outcome, (counts.get(n.outcome) ?? 0) + 1)
+    lines.push(`      + ${[...counts].map(([o, k]) => `${k} ${o}`).join(', ')}: call recon_evidence with workflow=${JSON.stringify(w.key)} for every node.`)
+  }
+  if (w.nodesLeftOut > 0) lines.push(`      ${w.nodesLeftOut} more node(s) the run's evidence bound left out.`)
+  return lines
+}
+
+function n8nBlock(c: GateCondition | undefined, raw: unknown, workflow: string | undefined): string[] {
+  if (!c) return ['n8n-workflows: not in this run (neither checkout holds an n8n workflow).']
+  const lines = conditionLines(c)
+  const parsed = raw === undefined ? null : N8nWorkflowsEvidenceSchema.safeParse(raw)
+  if (!parsed || !parsed.success) {
+    lines.push("  Per-workflow and per-node evidence wasn't recorded for this run (it ran before NEAT kept it, or the record is unreadable). That isn't nothing having run: the detail above is the check's.")
+    return lines
+  }
+  const ev: N8nWorkflowsEvidence = parsed.data
+  const list = workflow !== undefined ? ev.workflows.filter((w) => w.key === workflow) : ev.workflows
+  if (workflow !== undefined && list.length === 0) lines.push(`  No workflow keyed ${JSON.stringify(workflow)} in this run's evidence.`)
+  for (const w of list) lines.push(...workflowLines(w, workflow !== undefined))
+  if (ev.workflowsLeftOut > 0) lines.push(`  ${ev.workflowsLeftOut} more workflow(s) the run's evidence bound left out.`)
+  return lines
+}
+
+const targetText = (t: CasesEvidence['cases'][number]['target']): string =>
+  !t ? '' : t.kind === 'workflow' ? ` [workflow ${t.workflow}]` : t.kind === 'service' ? ` [service ${t.service}]` : t.kind === 'webhook' ? ' [n8n webhook]' : ' [app]'
+
+function casesBlock(c: GateCondition | undefined, raw: unknown): string[] {
+  if (!c) return ['cases: not in this run (no .neat/qa.json declares cases).']
+  const lines = conditionLines(c)
+  const parsed = raw === undefined ? null : CasesEvidenceSchema.safeParse(raw)
+  if (!parsed || !parsed.success) {
+    lines.push("  Per-case evidence wasn't recorded for this run.")
+    return lines
+  }
+  const order = { fail: 0, unknown: 1, pass: 2 } as const
+  const cases = [...parsed.data.cases].sort((a, b) => order[a.status] - order[b.status])
+  for (const k of cases.slice(0, CASES_SHOWN)) {
+    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' ? '' : `: ${k.detail}`}`)
+  }
+  if (cases.length > CASES_SHOWN) lines.push(`  + ${cases.length - CASES_SHOWN} more case(s).`)
+  lines.push(`  Stub hosts: ${parsed.data.hosts.served} served, ${parsed.data.hosts.unservable} it couldn't serve.`)
+  return lines
+}
+
+export interface ReconEvidenceInput {
+  runId?: string
+  workflow?: string
+  project?: string
+}
+
+/** A Recon run's n8n and cases evidence: per workflow, per node, per case, and each coverage note. Read-only. */
+export async function reconEvidence(client: HttpClient, deps: ReconToolDeps, input: ReconEvidenceInput): Promise<ToolResponse> {
+  const target = targetFor(deps, input.project)
+  let view: ReconRunView | null
+  try {
+    view = await readReconRun(target, input.runId, { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+  } catch (err) {
+    return failure(err, 'Could not read the Recon run')
+  }
+  if (!view) {
+    return formatEmptyResponse(
+      input.runId ? `Run ${input.runId} is not the newest Recon run any more, so its evidence isn't served here. Call recon_evidence without runId for the newest.` : 'No Recon run yet for this project, so there is no evidence to read. Call recon_run.',
+    )
+  }
+  const id = view.runId ? ` ${view.runId}` : ''
+  if (view.where === 'hosted') {
+    const lines = view.conditions.filter((c) => c.name === 'n8n-workflows' || c.name === 'cases').map((c) => `${c.name}: ${c.status === 'unknown' ? 'not run' : c.status}${sideOf(c.reason)}`)
+    return formatToolResponse({
+      summary: `Hosted run${id} is ${view.verdict}. The hosted run gives each condition's name and status only, so per-workflow, per-node and per-case evidence isn't served for a hosted run yet. Run Recon locally (\`neat recon --local\`) to read it.`,
+      block: lines.length > 0 ? lines.join('\n') : 'Neither n8n-workflows nor cases is among this run\'s conditions.',
+      confidence: 1,
+      provenance: 'the hosted control plane (Recon run API)',
+    })
+  }
+  if (view.verdict === 'in-flight') {
+    return formatEmptyResponse(`Local run${id} is still running, so it has no evidence yet. Call recon_evidence again once recon_status says it finished.`)
+  }
+  let record: GateRunRecord
+  try {
+    record = await client.get<GateRunRecord>(projectPath(input.project, '/gate/verdict'))
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 404) {
+      return formatEmptyResponse(`Local run${id} ended${view.reason ? ` ${view.reason}` : ''} without a stored record, so it has no evidence. It blocks; run Recon again.`)
+    }
+    if (err instanceof HttpError) return formatErrorResponse(`The daemon refused the gate run read: ${err.message}.`)
+    return formatErrorResponse(`Could not reach the NEAT daemon (${(err as Error).message}). Start it with \`neat up\` in the project.`)
+  }
+  if (view.runId && record.reconRunId !== view.runId) {
+    return formatEmptyResponse(`Local run${id} ended${view.reason ? ` (${view.reason})` : ''} without a stored record, so it has no evidence. It blocks; run Recon again.`)
+  }
+  const conditions = record.verdict.conditions
+  const n8n = conditions.find((c) => c.name === 'n8n-workflows')
+  const cases = conditions.find((c) => c.name === 'cases')
+  const sandbox = record.sandbox ?? {}
+  const partial = [n8n, cases].some((c) => c?.coverage?.covered !== undefined && c.coverage.total !== undefined && c.coverage.covered < c.coverage.total)
+  const summary =
+    `Evidence of ${record.reconRunId ? `local Recon run ${record.reconRunId}` : 'the newest stored neat gate run'} (${view.verdict}${record.headSha ? `, head ${record.headSha.slice(0, 12)}` : ''}).` +
+    (partial ? " Some nodes or hosts aren't covered by the stub: a pass speaks only for what was covered, never for the rest." : '') +
+    (n8n || cases ? '' : ' This run had no n8n workflows and no cases.')
+  return formatToolResponse({
+    summary,
+    block: [...n8nBlock(n8n, sandbox['n8n-workflows'], input.workflow), '', ...casesBlock(cases, sandbox['cases'])].join('\n'),
+    confidence: 1,
+    provenance: EVIDENCE_PROVENANCE,
+  })
+}
+
+// ── recon_cases_propose (mcp-tools.md; recon-suite.md section 9c, cases) ───────────
+
+const CASE_REFUSAL_TEXT: Record<ReconCaseRefusalReason, string> = {
+  invalid: "isn't a case in .neat/qa.json's shape",
+  'destructive-get': 'its request is a destructive GET under the deny list',
+  header: 'it sends a header other than accept or content-type',
+  credential: 'it holds a credential-shaped value, which a committed file must not',
+  'overlapping-faults': 'two of its faults could match one request',
+  'unknown-workflow': "it names a workflow key the graph holds no n8n workflow export for",
+  listed: '.neat/qa.json already holds it',
+  'qa-cases-cap': 'it would take .neat/qa.json past 100 cases',
+}
+
+/** The n8n workflow keys among the proposed cases that the graph holds as an n8n workflow with an export. */
+async function knownWorkflowKeys(client: HttpClient, project: string | undefined, proposed: readonly unknown[]): Promise<string[]> {
+  const keys = new Set<string>()
+  for (const c of proposed) {
+    const key = (c as { workflow?: unknown } | null)?.workflow
+    if (typeof key === 'string' && key.length > 0) keys.add(key)
+  }
+  const known: string[] = []
+  for (const key of keys) {
+    try {
+      const { node } = await client.get<{ node: GraphNode }>(projectPath(project, `/graph/node/${encodeURIComponent(workflowId('n8n', key))}`))
+      const w = node as { type?: string; platform?: string; file?: string }
+      if (w.type === 'WorkflowNode' && w.platform === 'n8n' && w.file) known.push(key)
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 404) continue
+      throw err
+    }
+  }
+  return known
+}
+
+export interface ReconCasesProposeInput {
+  cases: unknown[]
+  apply?: boolean
+  dir?: string
+  project?: string
+  remote?: boolean
+}
+
+/** Propose cases through the suite's proposal path: core builds and checks the change; this carries its qa.json. */
+export async function reconCasesPropose(client: HttpClient, input: ReconCasesProposeInput, deps: SuiteFs = nodeSuiteFs): Promise<ToolResponse> {
+  if (input.remote && input.dir !== undefined) {
+    const { dir: _ignored, ...rest } = input
+    input = rest
+  }
+  if (input.dir !== undefined && !path.isAbsolute(input.dir)) {
+    return formatErrorResponse(`dir must be an absolute path inside your git working tree; got ${JSON.stringify(input.dir)}. Nothing was written.`)
+  }
+  let workflowKeys: string[]
+  try {
+    workflowKeys = await knownWorkflowKeys(client, input.project, input.cases)
+  } catch (err) {
+    return formatErrorResponse(`Could not check the workflow keys against the graph (${(err as Error).message}). Nothing was written.`)
+  }
+
+  let qaPath: string | null = null
+  let neatDir: string | null = null
+  let qaJson: string | null = null
+  let reconYml: string | null = null
+  if (input.dir !== undefined) {
+    let inProject: boolean | undefined
+    try {
+      inProject = (await client.get<ReconSuiteReadAnswer>(projectPath(input.project, `/recon/suite?dir=${encodeURIComponent(input.dir)}`))).dirInProject
+    } catch (err) {
+      return formatErrorResponse(`Could not check ${input.dir} against the daemon's project (${(err as Error).message}). Nothing was written.`)
+    }
+    if (inProject !== true) return formatErrorResponse(`${input.dir} is outside the daemon's project, so nothing was written. Pass a dir inside the project this daemon serves.`)
+    const root = await gitWorkingTreeRoot(input.dir, deps)
+    if (!root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+    neatDir = path.join(root, '.neat')
+    qaPath = path.join(neatDir, 'qa.json')
+    const reconPath = path.join(neatDir, 'recon.yml')
+    for (const p of [neatDir, qaPath, reconPath]) {
+      const st = await deps.lstat(p)
+      if (st?.isSymbolicLink()) return formatErrorResponse(`${p} is a symbolic link; not writing through it. Nothing was written.`)
+      if (p === neatDir && st && !st.isDirectory()) return formatErrorResponse(`${neatDir} exists and is not a directory. Nothing was written.`)
+    }
+    qaJson = (await deps.readFile(qaPath))?.toString('utf8') ?? null
+    reconYml = (await deps.readFile(reconPath))?.toString('utf8') ?? null
+  }
+
+  let built: ReturnType<typeof buildSuiteChange>
+  try {
+    built = buildSuiteChange({ reconYml, qaJson, cases: { proposed: input.cases, workflowKeys } })
+  } catch (err) {
+    if (err instanceof SuitePatchError) return formatErrorResponse(`${err.message}. Nothing was written.`)
+    throw err
+  }
+  const refusedLines = (built.refusedCases ?? []).map((r) => `  refused  case ${r.index}: ${CASE_REFUSAL_TEXT[r.reason]} [${r.reason}]`)
+  const provenance = 'core\'s suite proposal path (recon-suite.md section 9), checked against the graph'
+  if (!built.change) {
+    return formatToolResponse({
+      summary: `No case to propose: every one of the ${input.cases.length} was refused. Nothing was written.`,
+      block: refusedLines.join('\n'),
+      provenance,
+    })
+  }
+  const after = JSON.parse(built.change.files.qaJson!.text) as { cases?: Array<{ name: string; workflow?: string; service?: string }> }
+  const added = (after.cases ?? []).slice(-built.change.tightening.length)
+  const addedLines = added.map((c) => `  add      ${c.name}${c.workflow !== undefined ? ` [workflow ${c.workflow}]` : c.service === 'n8n' ? ' [n8n webhook]' : c.service ? ` [service ${c.service}]` : ' [app]'}`)
+  const block = [...addedLines, ...refusedLines].join('\n')
+  const head = `${added.length} case(s) to add, ${(built.refusedCases ?? []).length} refused. Each is named for its content (case:<12 hex>), never the name you gave it, because a case name reaches the verdict.`
+  const commitNote = 'Commit .neat/qa.json with your change: a case runs from the commit, and NEAT never commits for you. Base\'s cases govern, so a new case runs on this change\'s own Recon run and every later one.'
+  if (!input.apply) {
+    return formatToolResponse({
+      summary: `${head} Nothing was written. To add them, call recon_cases_propose again with apply (and dir, an absolute path in your checkout).`,
+      block,
+      provenance,
+    })
+  }
+  if (!neatDir || !qaPath) {
+    const why = input.remote ? 'This NEAT is reached over HTTP, so nothing was written on its machine' : 'No dir was given, so nothing was written'
+    return formatToolResponse({
+      summary: `${head} ${why}. Append these to the cases list in .neat/qa.json at the root of your git working tree; they weren't checked against the cases already there. ${commitNote}`,
+      block: [block, '', JSON.stringify(added, null, 2)].join('\n'),
+      provenance,
+    })
+  }
+  // The basis: qa.json must still be the file the change was built from.
+  const now = (await deps.readFile(qaPath))?.toString('utf8') ?? null
+  if (createHash('sha256').update(now ?? '').digest('hex') !== built.change.basis.qaJsonHash) {
+    return formatErrorResponse('.neat/qa.json changed while the cases were being checked. Nothing was written: call recon_cases_propose again.')
+  }
+  if (!(await deps.lstat(neatDir))) await deps.mkdir(neatDir)
+  const tmp = path.join(neatDir, `.qa.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    await deps.writeFile(tmp, built.change.files.qaJson!.text)
+    await deps.rename(tmp, qaPath)
+  } catch (err) {
+    await deps.unlink(tmp).catch(() => {})
+    return formatErrorResponse(`Could not write ${qaPath}: ${(err as Error).message}. Nothing was changed.`)
+  }
+  return formatToolResponse({
+    summary: `Added ${added.length} case(s) to ${qaPath}${refusedLines.length ? `; ${refusedLines.length} refused` : ''}. ${commitNote}`,
+    block,
+    provenance,
+  })
+}
+
 // ── recon_explore_* (recon-explore.md, neat-infra#502) ─────────────────────────
 
 // The explore pass's tools: a bounded session on the checkout's app in the local sandbox, one typed
@@ -632,6 +936,29 @@ export const reconTools = [
       project: projectField,
     },
     build: (ctx) => async (input) => reconSuitePropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+  }),
+  defineTool({
+    name: 'recon_evidence',
+    description:
+      "Read a Recon run's n8n and cases evidence: each workflow's outcome and why, its nodes (regressed, held, not judged because the stub can't serve them, or not run) with base and head item counts, each case with its target (app, service, n8n webhook or workflow) and outcome, and each check's coverage note. A pass speaks only for what the stub covered. Local runs only; a hosted run gives statuses only.",
+    schema: {
+      runId: z.string().optional().describe('The run to read. Omit for the newest run.'),
+      workflow: z.string().optional().describe("A workflow key: list every node of that workflow instead of only the ones that regressed or weren't judged."),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => (ctx.recon ? reconEvidence(ctx.client, ctx.recon, input) : notConfigured()),
+  }),
+  defineTool({
+    name: 'recon_cases_propose',
+    description:
+      "Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits.",
+    schema: {
+      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects? }.'),
+      apply: z.boolean().optional().describe('Write the accepted cases. Without dir, or over HTTP, they are returned instead.'),
+      dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => reconCasesPropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_explore_start',

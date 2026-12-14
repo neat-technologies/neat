@@ -54,7 +54,7 @@ export const TOOL_FAMILIES = {
   gate: ['gate_verdict', 'check_conditions'],
   // Recon (neat#1991): run Recon hosted or local, read a run and its directives, read the
   // suite, and propose mined flows. On by default and in `core`, like `gate`.
-  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
+  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_evidence', 'recon_cases_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],

@@ -48,6 +48,10 @@ export const MCP_TOOL_NAMES = [
   'recon_status',
   'recon_suite_get',
   'recon_suite_propose',
+  // The n8n and cases evidence of a run (sandbox-qa.md section 5), and cases an agent proposes
+  // through the suite proposal path (recon-suite.md section 9, qa.cases).
+  'recon_evidence',
+  'recon_cases_propose',
   // The QA agent explore pass, local path (recon-explore.md, neat-infra#502): a bounded sandboxed
   // session on the checkout app, one typed HTTP action at a time, ended with findings.
   'recon_explore_start',
