@@ -72,6 +72,7 @@ import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
 import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
 import { runReconHookCommand } from './recon-hook-cli.js'
+import { runReconWorkerCommand } from './recon-worker.js'
 import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
@@ -1145,6 +1146,12 @@ export async function main(): Promise<void> {
   // `neat recon`: run Recon for this commit and exit with its verdict, for CI (cli-surface.md,
   // `neat recon`; neat#1992). Not a query verb: it parses its own argv and owns its exit codes.
   // The local path runs the gate in-process, under the same scan guard.
+  // `neat recon worker`: the process inside a hosted Recon runner VM (recon-worker.md). It owns
+  // its argv and exit codes; the runner image's entrypoint calls it with the dispatch and token files.
+  if (cmd0 === 'recon' && argv[1] === 'worker') {
+    const code = await runReconWorkerCommand(argv.slice(2))
+    process.exit(code)
+  }
   if (cmd0 === 'recon') {
     const code = await runGuarded(argv, () => runReconCommand(argv.slice(1), { gate: (a, io) => runGateCommand(a, { ...io, post: postGateRun, observed: fetchObservedEdges }) }))
     if (code !== 0) process.exit(code)

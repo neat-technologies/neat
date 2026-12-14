@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest'
+import type { GateRunRecord } from '@neat.is/types'
+import { advisoryConditionNames } from '../src/pr-verdict.js'
+import { conditionsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+
+const HEAD = 'a'.repeat(40)
+const BASE = 'b'.repeat(40)
+const T0 = Date.parse('2026-12-14T12:00:00Z')
+
+function dispatch(over: Partial<ReconDispatch> = {}): ReconDispatch {
+  return {
+    runId: 'rcn_abc',
+    attempt: 1,
+    repo: { owner: 'acme', name: 'shop' },
+    commit: HEAD,
+    subjectDigest: 'sha256:dig',
+    baseCommit: BASE,
+    scope: 'full',
+    budgets: { deadlineAt: new Date(T0 + 30 * 60_000).toISOString() },
+    secrets: false,
+    testData: { database: 'none', url: 'https://cp.test/internal/recon/runs/rcn_abc/test-data' },
+    callbackUrl: 'https://cp.test/internal/recon/runs/rcn_abc',
+    revision: 3,
+    ...over,
+  }
+}
+
+function record(over: Partial<GateRunRecord> = {}): GateRunRecord {
+  return {
+    verdict: {
+      conditions: [
+        { name: 'blast-radius', status: 'pass', detail: 'x' },
+        { name: 'recon-errors', status: 'fail', detail: 'x' },
+        { name: 'visual', status: 'unknown', detail: 'x' },
+      ],
+      findings: [],
+      passed: false,
+    },
+    advisory: ['visual'],
+    sandbox: { requests: [{ path: '/x', header: 'Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789' }] },
+    ...over,
+  } as GateRunRecord
+}
+
+interface Call { url: string; method: string; headers: Record<string, string>; body: string }
+
+/** A fake control plane: records every request and answers from `answer`. */
+function fakeCp(answer: (c: Call, n: number) => { status: number; body?: unknown } = () => ({ status: 200, body: {} })) {
+  const calls: Call[] = []
+  let rev = 3
+  const doFetch = (async (url: string, init: RequestInit) => {
+    const c: Call = { url, method: String(init.method), headers: init.headers as Record<string, string>, body: init.body instanceof Buffer ? init.body.toString('utf8') : String(init.body ?? '') }
+    calls.push(c)
+    const a = answer(c, calls.length)
+    let body = a.body
+    if (url.endsWith('rcn_abc') && a.status === 200 && body && typeof body === 'object' && !('revision' in body)) body = { ...body, revision: ++rev }
+    return new Response(body === undefined ? null : JSON.stringify(body), { status: a.status })
+  }) as unknown as typeof fetch
+  return { calls, doFetch, callbacks: () => calls.filter((c) => c.url.endsWith('rcn_abc')).map((c) => JSON.parse(c.body)) }
+}
+
+function gitAndGate(gateOut: { code?: number; stdout?: string; timedOut?: boolean } | null, seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []): ExecFn {
+  return async (cmd, args, opts) => {
+    seen.push({ cmd, args, env: opts.env })
+    if (cmd === 'git') {
+      if (args[0] === 'show') return { code: 0, stdout: 'testData:\n  accounts: [shopper]\n', timedOut: false }
+      return { code: 0, stdout: '', timedOut: false }
+    }
+    if (!gateOut) return { code: null, stdout: '', timedOut: false }
+    return { code: gateOut.code ?? 1, stdout: gateOut.stdout ?? '', timedOut: gateOut.timedOut ?? false }
+  }
+}
+
+const subjectOk = async () => ({ owner: 'acme', name: 'shop', commit: HEAD, subjectDigest: 'sha256:dig' }) as never
+const base = { now: () => T0, cliEntry: '/neat/cli.cjs', readSubject: subjectOk, err: () => {} }
+
+describe('recon worker (recon-worker.md)', () => {
+  it('reports required conditions as oracle and advisory ones as agent (rule 6)', () => {
+    expect(conditionsOf(record())).toEqual([
+      { name: 'blast-radius', status: 'pass', source: 'oracle' },
+      { name: 'recon-errors', status: 'fail', source: 'oracle' },
+      { name: 'visual', status: 'unknown', source: 'agent' },
+    ])
+  })
+
+  it('runs the gate on base and head and completes with its conditions, revision chained (rules 5-7)', async () => {
+    const cp = fakeCp()
+    const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) + '\n' }, seen) })
+    expect(code).toBe(0)
+    const cbs = cp.callbacks()
+    expect(cbs.map((b) => b.phase ?? 'done')).toEqual(['plan', 'exercise', 'judge', 'done'])
+    expect(cbs[0].revision).toBe(3)
+    expect(cbs[1].revision).toBe(4)
+    expect(cbs.at(-1)).toMatchObject({ completed: true, conditions: [{ name: 'blast-radius' }, { name: 'recon-errors', source: 'oracle' }, { name: 'visual', source: 'agent' }] })
+    expect(cbs.at(-1)).not.toHaveProperty('verdict')
+    const gate = seen.find((s) => s.cmd === process.execPath)!
+    expect(gate.args).toEqual(['/neat/cli.cjs', 'gate', '--sandbox', '--base', BASE, '--head', HEAD, '--json'])
+    // The gate's environment carries no credential of the run.
+    expect(JSON.stringify(gate.env)).not.toContain('rcw_secret')
+    for (const c of cp.calls) expect(c.headers.Authorization).toBe('Bearer rcw_secret')
+  })
+
+  it('uploads the sandbox evidence scrubbed, as request-evidence (rule 8)', async () => {
+    const cp = fakeCp()
+    await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    const up = cp.calls.find((c) => c.url.endsWith('/artifacts'))!
+    expect(up.headers['x-neat-artifact-kind']).toBe('request-evidence')
+    expect(up.body).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789')
+  })
+
+  it('ends with budget when the gate runs past the deadline (rule 5)', async () => {
+    const cp = fakeCp()
+    const code = await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ timedOut: true }) })
+    expect(code).toBe(0)
+    expect(cp.callbacks().at(-1)).toEqual({ revision: expect.any(Number), completed: true, reason: 'budget' })
+  })
+
+  it('ends with budget at once when the deadline leaves no room', async () => {
+    const cp = fakeCp()
+    await runReconWorker(dispatch({ budgets: { deadlineAt: new Date(T0 + CALLBACK_RESERVE_MS - 1).toISOString() } }), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate(null) })
+    expect(cp.callbacks()).toEqual([{ revision: 3, completed: true, reason: 'budget' }])
+  })
+
+  it('ends with sandbox-unavailable when the gate prints no run record', async () => {
+    const cp = fakeCp()
+    await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: 'not json' }) })
+    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, reason: 'sandbox-unavailable' })
+  })
+
+  it('reports an unknown subject condition when the checkout is not the dispatched subject (rule 3)', async () => {
+    const cp = fakeCp()
+    const other = async () => ({ owner: 'acme', name: 'shop', commit: HEAD, subjectDigest: 'sha256:other' }) as never
+    await runReconWorker(dispatch(), 't', { ...base, readSubject: other, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    expect(cp.callbacks().at(-1)).toMatchObject({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle' }] })
+  })
+
+  it('retries a 409 once at the revision the control plane names (rule 7)', async () => {
+    const cp = fakeCp((c, n) => (n === 1 ? { status: 409, body: { revision: 9 } } : { status: 200, body: {} }))
+    await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    const cbs = cp.callbacks()
+    expect(cbs[0]).toEqual({ revision: 3, phase: 'plan' })
+    expect(cbs[1]).toEqual({ revision: 9, phase: 'plan' })
+  })
+
+  it('asks for test data only when the run may have it, with exactly base\'s names (rule 4)', async () => {
+    const none = fakeCp()
+    await runReconWorker(dispatch(), 't', { ...base, fetch: none.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    expect(none.calls.some((c) => c.url.endsWith('/test-data'))).toBe(false)
+
+    const yes = fakeCp()
+    await runReconWorker(dispatch({ secrets: true }), 't', { ...base, fetch: yes.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    const td = yes.calls.find((c) => c.url.endsWith('/test-data'))!
+    expect(JSON.parse(td.body)).toEqual({ names: ['shopper'], database: false })
+  })
+
+  it('sends nothing more after a 422 from the test-data route: the control plane ended the run (rule 4)', async () => {
+    const cp = fakeCp((c) => (c.url.endsWith('/test-data') ? { status: 422 } : { status: 200, body: {} }))
+    const code = await runReconWorker(dispatch({ secrets: true }), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    expect(code).toBe(0)
+    expect(cp.callbacks().map((b) => b.phase ?? 'done')).toEqual(['plan'])
+  })
+
+  it('reads the test-data ask from base\'s suite', () => {
+    expect(testDataAsk('testData:\n  accounts: [a]\n  seeds: [b, a]\n  database: branch\n')).toEqual({ names: ['a', 'b'], database: true })
+    expect(testDataAsk('testData:\n  database: seeded\n')).toEqual({ names: [], database: false })
+    expect(testDataAsk(null)).toEqual({ names: [], database: false })
+  })
+
+  it('exits 1 when the terminal callback is refused', async () => {
+    const cp = fakeCp((c) => (JSON.parse(c.body || '{}').completed ? { status: 500 } : { status: 200, body: {} }))
+    const code = await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    expect(code).toBe(1)
+  })
+
+  it('lists non-required added conditions as advisory, never a replaced built-in (no-regression-gate.md section 5)', () => {
+    const c = (name: string) => ({ name, status: 'unknown' as const, detail: 'x' })
+    expect(advisoryConditionNames([
+      { condition: c('visual'), required: false },
+      { condition: c('tests'), required: false },
+      { condition: c('recon-errors'), required: true },
+    ])).toEqual(['visual'])
+  })
+})
