@@ -152,6 +152,18 @@ export function mergeObservedVia(
 }
 
 /**
+ * Note that `via` reached a node it didn't mint (#2084, otel-ingest.md): only while the node is still
+ * runtime-only (`discoveredVia: 'otel'`). A static or merged node is left alone, since its OBSERVED
+ * edges already say which plane watched it. Writes nothing when the plane is already listed.
+ */
+export function addRuntimePlane(graph: NeatGraph, nodeId: string, via: ObservedVia): void {
+  if (!graph.hasNode(nodeId)) return
+  const attrs = graph.getNodeAttributes(nodeId) as { discoveredVia?: string; observedVia?: ObservedVia[] }
+  if (attrs.discoveredVia !== 'otel' || attrs.observedVia?.includes(via)) return
+  graph.mergeNodeAttributes(nodeId, { observedVia: mergeObservedVia(attrs.observedVia, [via]) } as never)
+}
+
+/**
  * What an observation carries beyond its endpoints (#1979 moved these out of
  * positional arguments). Every field is optional; an OTel span passes what it
  * has, a connector signal usually only `via`.
