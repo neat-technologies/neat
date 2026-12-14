@@ -19,6 +19,13 @@
 // Fail-closed: a gate that errors or can't be found reads as not passed. Never a pass.
 // NEAT_SHIP_GATE=0 turns the hook off entirely.
 //
+// RECON MODE (opt-in, neat#1991): turned on by `neat hooks --apply --recon` (a
+//   ~/.neat/hooks/ship-recon-enabled flag) or NEAT_SHIP_RECON=1, forced off by NEAT_SHIP_RECON=0.
+//   The hook then judges the ship by this change's Recon verdict, through
+//   `neat recon-hook <push|merge> --command <cmd>`: a pass on exactly this commit and working
+//   tree lets it through; otherwise it says why, and starts a run when the change has none. It
+//   never runs Docker itself, since a run can take 30 minutes and the hook has 600 seconds.
+//
 // The `neat` it runs: NEAT_GATE_CLI (a path to the CLI script), else the one
 // `neat skill --apply` recorded in ~/.neat/hooks/ship-gate.json, else `neat` on PATH.
 
@@ -30,6 +37,8 @@ import path from 'node:path'
 // A push or a merge anywhere in the command line, after a separator or at the start.
 const SHIP = /(?:^|[;&|(]\s*|\s)(git\s+push|gh\s+pr\s+merge)(?=\s|$|[;&|)])/
 const GATE_TIMEOUT_MS = 540_000
+// Recon mode asks the daemon a few bounded questions; it never waits out a run.
+const RECON_TIMEOUT_MS = 60_000
 const BLOCK_HINT_ON = 'To have NEAT block push and merge until the gate passes, run `neat skill --apply --block-ship` or set NEAT_SHIP_BLOCK=1.'
 
 function neatHome() {
@@ -47,6 +56,13 @@ function readStdin() {
     process.stdin.on('end', () => resolve(data))
     process.stdin.on('error', () => resolve(data))
   })
+}
+
+function reconMode() {
+  const env = process.env.NEAT_SHIP_RECON
+  if (env === '1') return true
+  if (env === '0') return false
+  return existsSync(path.join(neatHome(), 'hooks', 'ship-recon-enabled'))
 }
 
 function blockMode() {
@@ -89,8 +105,81 @@ if (!match) process.exit(0)
 const verb = match[1].startsWith('gh') ? 'merge' : 'push'
 
 const [cmd, args] = neatCommand()
+const hookCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd()
+
+// Set when Recon mode handed a hosted project back to the plain gate; it leads the gate's note.
+let leadNote = ''
+
+if (reconMode()) {
+  // Fixed arguments, no shell: the command text is handed over as one argument.
+  const rr = spawnSync(cmd, [...args, 'recon-hook', verb, '--command', command], {
+    cwd: hookCwd,
+    encoding: 'utf8',
+    timeout: RECON_TIMEOUT_MS,
+    env: process.env,
+  })
+  let d = null
+  try {
+    d = rr.status === 0 ? JSON.parse(rr.stdout) : null
+  } catch {
+    d = null
+  }
+  const scope = d && d.scope ? ` (scope ${d.scope})` : ''
+  if (d && d.decision === 'hosted') {
+    // Never a permanent deny: hosted Recon verdicts can't be read yet, so the plain gate runs below.
+    leadNote = "Hosted Recon verdicts aren't available yet, so this ran the local gate (`neat gate`) instead."
+  } else {
+    if (d && d.decision === 'passed') {
+      emit({ additionalContext: `NEAT Recon passed for exactly this change${scope}${d.runId ? `, run ${d.runId}` : ''}. Clear to ${verb}.` })
+    }
+    const out = []
+    if (d && d.decision === 'in-flight') {
+      out.push(`NEAT RECON IS STILL RUNNING. Do not ${verb} this change yet.`)
+      out.push('')
+      out.push(`Recon is checking this change${scope}${d.runId ? `, run ${d.runId}` : ''}. Wait for it: call recon_status until it says passed, then ${verb}.`)
+    } else if (d && d.decision === 'not-passed') {
+      out.push(`NEAT RECON HAS NOT PASSED for this change. Do not ${verb} this change.`)
+      out.push('')
+      out.push(`Recon's verdict for exactly this commit and working tree is ${d.verdict}${scope}${d.runId ? `, run ${d.runId}` : ''}.`)
+      const view = d.view
+      if (view && Array.isArray(view.conditions)) {
+        for (const c of view.conditions.filter((c) => c.status !== 'pass')) {
+          out.push(`  - ${c.name}: ${c.status === 'unknown' ? 'not run' : c.status}${c.reason ? ` (${c.reason})` : ''}`)
+        }
+      }
+      if (view && Array.isArray(view.directives) && view.directives.length > 0) {
+        out.push("For the user to fix on the repo's side:")
+        for (const dir of view.directives) out.push(`  - [${dir.code}] ${dir.nodes.join(', ')}${dir.locus ? ` (${dir.locus.file})` : ''}`)
+      }
+      out.push('')
+      out.push(`Fix what's failing, then call recon_run for the new change and ${verb} only once recon_status says passed. No run was started: this change already has its verdict.`)
+    } else if (d && (d.decision === 'started' || d.decision === 'busy')) {
+      out.push(`NEAT RECON HAS NOT PASSED for this change. Do not ${verb} this change.`)
+      out.push('')
+      out.push(
+        d.decision === 'started'
+          ? `This change had no Recon run, so one has started${scope}${d.view && d.view.runId ? `: run ${d.view.runId}` : ''}. Call recon_status until it finishes, and ${verb} only once it says passed.`
+          : `Another Recon run is in flight for a different state of this checkout, so none was started for this one. Wait for it, then call recon_run, and ${verb} only once recon_status says passed.`,
+      )
+    } else {
+      const why = (d && d.why) || (rr.error ? rr.error.message : (rr.stderr || '').split('\n').find((l) => l.trim())) || 'no answer came back'
+      out.push(`NEAT RECON COULD NOT RUN, so this change has not passed. Do not ${verb} it.`)
+      out.push('')
+      out.push(`The Recon check gave no verdict: ${String(why).trim()}`)
+    }
+    out.push('')
+    if (blockMode()) {
+      out.push(`NEAT blocked this ${verb} because ship blocking is on. To go back to a nudge, run \`neat skill --apply\` without --block-ship, or set NEAT_SHIP_BLOCK=0.`)
+      emit({ permissionDecision: 'deny', permissionDecisionReason: out.join('\n') })
+    }
+    out.push(`This is a nudge, so the command will still run. ${BLOCK_HINT_ON} To judge by \`neat gate\` instead of Recon, run \`neat hooks --apply --no-recon\`.`)
+    emit({ additionalContext: out.join('\n') })
+  }
+}
+const withLead = (text) => (leadNote ? `${leadNote}\n\n${text}` : text)
+
 const r = spawnSync(cmd, [...args, 'gate', '--json'], {
-  cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd(),
+  cwd: hookCwd,
   encoding: 'utf8',
   timeout: GATE_TIMEOUT_MS,
   env: process.env,
@@ -107,7 +196,7 @@ if (r.status === 0 || r.status === 1) {
 const verdict = run && run.verdict && Array.isArray(run.verdict.conditions) ? run.verdict : null
 
 if (r.status === 0 && verdict && verdict.passed === true) {
-  emit({ additionalContext: `NEAT gate passed for this change (base ${String(run.baseSha ?? '').slice(0, 7)}). Clear to ${verb}.` })
+  emit({ additionalContext: withLead(`NEAT gate passed for this change (base ${String(run.baseSha ?? '').slice(0, 7)}). Clear to ${verb}.`) })
 }
 
 const block = blockMode()
@@ -131,7 +220,7 @@ lines.push(`Fix what is failing, then run \`neat gate\` and ${verb} only when it
 lines.push('')
 if (block) {
   lines.push(`NEAT blocked this ${verb} because ship blocking is on. To go back to a nudge, run \`neat skill --apply\` without --block-ship, or set NEAT_SHIP_BLOCK=0.`)
-  emit({ permissionDecision: 'deny', permissionDecisionReason: lines.join('\n') })
+  emit({ permissionDecision: 'deny', permissionDecisionReason: withLead(lines.join('\n')) })
 }
 lines.push(`This is a nudge, so the command will still run. ${BLOCK_HINT_ON}`)
-emit({ additionalContext: lines.join('\n') })
+emit({ additionalContext: withLead(lines.join('\n')) })

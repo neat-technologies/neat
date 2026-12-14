@@ -42,6 +42,7 @@ import { addProject, ProjectNameCollisionError } from './registry.js'
 import { readDaemonRecord, resolveHost, type DaemonPorts } from './daemon.js'
 import { printBanner, commandPrefix } from './banner.js'
 import * as style from './style.js'
+import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
   planWarnings,
@@ -632,7 +633,7 @@ async function waitForDaemonReady(
 // `spawnDaemonDetached()` and surfaces the named port plus recovery commands
 // on collision, exiting with code 3 (environmental) per the CLI exit-code
 // surface.
-export const NEAT_PORTS = [8080, 4318] as const
+export { NEAT_PORTS } from './ports.js'
 
 // Probe `host` so the availability answer reflects the interface the daemon
 // will actually bind. The daemon binds 0.0.0.0 on the authenticated path

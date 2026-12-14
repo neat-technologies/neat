@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runReconCommand } from './recon-cli.js'
 import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
@@ -71,6 +72,7 @@ import { runUpCommand } from './up-cli.js'
 import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
 import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
+import { runReconHookCommand } from './recon-hook-cli.js'
 import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
@@ -141,8 +143,12 @@ export interface InitResult {
 
 export function usage(): void {
   const neat = commandPrefix()
-  console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
-  console.log('')
+  // Only an npx run needs telling how to prefix commands; a global or local
+  // install already has `neat` on PATH (#1975).
+  if (isNpxInvocation()) {
+    console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
+    console.log('')
+  }
   console.log(`usage: ${neat} <command> [args] [--project <name>]`)
   console.log('')
   console.log(`Run \`${neat}\` with no command from inside your project to go zero-to-graph in one step.`)
@@ -199,6 +205,7 @@ export function usage(): void {
   console.log('                 branch), --head <ref> (default: the working tree), --tests')
   console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
   console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
+  console.log('  recon          Run Recon for this commit and exit with its verdict (--wait in CI)')
   console.log('  attach go      Attach OpenTelemetry Go automatic instrumentation (eBPF) to a')
   console.log('                 running Go service, with no source edit. Linux, needs root.')
   console.log('                 Flags: --exe <path> | --pid <n>, --service <dir>.')
@@ -367,6 +374,43 @@ export function usage(): void {
   console.log('  NEAT_API_URL    base URL for the core REST API (default http://localhost:8080)')
   console.log('                  alias: NEAT_CORE_URL (the name the MCP server reads)')
   console.log('  NEAT_PROJECT    project name when --project isn\'t passed')
+}
+
+/**
+ * One verb's help: its block of the usage screen (`neat init --help`), under a
+ * `usage:` line for it. Read from usage() itself, so per-verb help and the full
+ * screen can never disagree. A verb with no block of its own gets the full screen
+ * (#1975).
+ */
+export function usageFor(verb: string): void {
+  const lines: string[] = []
+  const print = console.log
+  console.log = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')) }
+  try {
+    usage()
+  } finally {
+    console.log = print
+  }
+  const block = verbBlock(lines, verb)
+  if (!block) {
+    for (const line of lines) console.log(line)
+    return
+  }
+  console.log(`usage: ${commandPrefix()} ${block.join('\n').trimStart()}`)
+}
+
+// A verb's block in the usage screen: its own line (two-space indent, the verb,
+// then its arguments) and every deeper-indented line after it, up to the next
+// verb, heading or blank line. Null when the screen has no block for the verb.
+export function verbBlock(lines: readonly string[], verb: string): string[] | null {
+  const start = lines.findIndex((l) => l.startsWith(`  ${verb} `) || l === `  ${verb}`)
+  if (start === -1) return null
+  const block = [lines[start]!]
+  for (const l of lines.slice(start + 1)) {
+    if (!l.startsWith('   ')) break
+    block.push(l)
+  }
+  return block
 }
 
 // Tiny argv parser — pulls `--project <name>`, the v0.2.5 init flags, and
@@ -1105,6 +1149,15 @@ export async function main(): Promise<void> {
     return
   }
 
+  // `neat recon`: run Recon for this commit and exit with its verdict, for CI (cli-surface.md,
+  // `neat recon`; neat#1992). Not a query verb: it parses its own argv and owns its exit codes.
+  // The local path runs the gate in-process, under the same scan guard.
+  if (cmd0 === 'recon') {
+    const code = await runGuarded(argv, () => runReconCommand(argv.slice(1), { gate: (a, io) => runGateCommand(a, { ...io, post: postGateRun, observed: fetchObservedEdges }) }))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
   // `neat attach go`: attach eBPF instrumentation to a running Go service with no
   // source edit (cli-surface.md, ADR-290). Parses its own argv, like `gate`.
   if (cmd0 === 'attach') {
@@ -1129,7 +1182,9 @@ export async function main(): Promise<void> {
   // (WO-0.8 / Newdryve #3). Every command listed here parses -h/--help itself
   // before doing anything.
   if (argv.some((a) => a === '-h' || a === '--help') && !(typeof cmd0 === 'string' && OWN_HELP.has(cmd0))) {
-    usage()
+    // After a verb, that verb's block of the usage screen; on its own, the screen.
+    if (typeof cmd0 === 'string' && !cmd0.startsWith('-')) usageFor(cmd0)
+    else usage()
     process.exit(0)
   }
 
@@ -1266,6 +1321,14 @@ export async function main(): Promise<void> {
   // ~/.codex/config.toml plus the graph-first block in ./AGENTS.md. Like
   // `neat hooks`, a config command family, not a locked query verb, so it
   // parses its own argv.
+  // `neat recon-hook <push|merge> --command <cmd>`: the ship-gate hook's Recon mode asks
+  // through this (cli-surface.md, the ship gate; neat#1991). One JSON line; the hook decides.
+  if (cmd0 === 'recon-hook') {
+    const code = await runReconHookCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
   if (cmd0 === 'codex') {
     const code = await runCodexCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
@@ -1415,6 +1478,8 @@ export async function main(): Promise<void> {
       process.env.NEAT_STALE_EVENTS_PATH ??
         path.join(path.dirname(outPath), path.basename(projectPaths.staleEventsPath)),
     )
+    // The sequence ledger sits beside the others (recon-flows.md section 2).
+    const sessionsPath = path.join(path.dirname(outPath), path.basename(projectPaths.sessionsPath!))
 
     const embeddingsCachePath = process.env.NEAT_EMBEDDINGS_CACHE_PATH
       ? path.resolve(process.env.NEAT_EMBEDDINGS_CACHE_PATH)
@@ -1434,6 +1499,7 @@ export async function main(): Promise<void> {
       scanPath,
       outPath,
       errorsPath,
+      sessionsPath,
       staleEventsPath,
       project,
       // Resolve NEAT_HOME so a `neat watch` picks up connectors added to

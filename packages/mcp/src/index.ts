@@ -6,7 +6,7 @@ import { resolveServerTarget } from './base-url.js'
 import { createHttpClient, unresolvedClient } from './client.js'
 import { checkEndpointIsNeat, describeForeignEndpoint } from './endpoint-check.js'
 import { registerResources } from './resources.js'
-import { setBindingLine } from './format.js'
+import { setBindingLine, withMovedPortNote } from './format.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import { createConnectorDeps } from './connectors.js'
@@ -22,7 +22,7 @@ for (const n of target.notices) console.error(`neat-mcp: ${n}`)
 // tool result, every tool error and neat://status, so the agent always knows
 // which project and daemon answered. target.line is always set (including the
 // "nothing resolved" form), so this is unconditional.
-setBindingLine(target.line)
+setBindingLine(withMovedPortNote(target.line, target.url))
 const baseUrl = resolved.url
 // ADR-073 §3 + client-profiles.md §6 — the bearer comes from the same resolver
 // that picked the URL, so a hosted profile's token rides with its endpoint while
@@ -94,7 +94,14 @@ function buildServer(instructions: string, remote = false): {
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the resolved client / project resolver / connector deps.
   const hidden = hiddenTools(process.env, { remote })
-  const ctx: ToolContext = { client, projectFor, connectorDeps, ...(remote ? { remote: true } : {}) }
+  // The Recon tools decide hosted or local through core's recon-run (neat#1991): the env's
+  // control-plane credentials, the project's binding, and this server's daemon.
+  const recon = {
+    env: process.env,
+    ...(target.binding ? { binding: target.binding } : {}),
+    ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
+  }
+  const ctx: ToolContext = { client, projectFor, connectorDeps, recon, ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))

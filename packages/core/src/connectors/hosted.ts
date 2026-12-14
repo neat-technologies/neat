@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path'
 import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
+import { cpuHold } from '../cpu-hold.js'
 import { decodeRailwayTargetRef } from './railway/target-ref.js'
 import { PROVIDER_DISPATCH, getPushProviderDispatch, type PushProviderDispatch } from './registry.js'
 
@@ -589,7 +590,8 @@ export async function startHostedConnectors(input: StartHostedConnectorsInput): 
     if (stopped || inPass) return
     inPass = true
     try {
-      await runHostedConnectorsPass(input, startLoop, running)
+      // Asks the control plane on a timer, between requests (cpu-hold.ts).
+      await cpuHold.run('connector-list', () => runHostedConnectorsPass(input, startLoop, running))
     } finally {
       inPass = false
     }

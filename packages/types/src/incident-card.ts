@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import { ProvenanceSchema } from './edges.js'
+import { ProvenanceSchema, StagedItemSchema } from './edges.js'
 import { DeployContextSchema } from './nodes.js'
 import { ChangesSinceHealthySchema } from './results.js'
 import { RefBlockSchema } from './ref-view.js'
+import { EnvFieldsSchema } from './evidence-line.js'
 import type { ErrorEvent } from './events.js'
 
 // The incident card (ADR-221) — one self-sufficient work order composed on every
@@ -195,6 +196,9 @@ export const IncidentCardSchema = z.object({
   message: z.string().nullable(),
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
+  // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
+  // (ADR-310), listed apart from it. Absent when nothing is staged.
+  staged: z.array(StagedItemSchema).optional(),
   exceptionType: z.string().optional(),
   httpStatusCode: z.number().int().optional(),
   // Coalesced burst size (ErrorEvent.incidentCount).
@@ -221,6 +225,8 @@ export const IncidentCardSchema = z.object({
   grade: IncidentGradeSchema.optional(),
   // Present only on a card read from a ref view (ADR-278, ref-views.md §5.3).
   ref: RefBlockSchema.optional(),
+  // The environment a narrowed answer is for, and the runtime edges of others it left out (env-dimension.md §7).
+  ...EnvFieldsSchema,
 })
 export type IncidentCard = z.infer<typeof IncidentCardSchema>
 

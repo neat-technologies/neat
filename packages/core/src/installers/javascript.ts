@@ -119,7 +119,7 @@ interface NonBundledInstrumentation {
 export function getMajor(versionRange: string | undefined): number {
   if (!versionRange) return 0
   const match = versionRange.match(/(\d+)/)
-  return match ? parseInt(match[1], 10) : 0
+  return match ? parseInt(match[1]!, 10) : 0
 }
 
 export function detectNonBundledInstrumentations(

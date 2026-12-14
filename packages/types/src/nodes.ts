@@ -584,6 +584,12 @@ export const SymbolNodeSchema = z.object({
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.
   crmAccess: CrmAccessSchema.optional(),
+  // A `workflow-step` that calls out but whose host the export doesn't say literally
+  // (static-extraction.md, n8n): the URL is built by an expression or held by a
+  // credential. The reason only, never the value. Absent when the host is literal.
+  outbound: z
+    .object({ target: z.literal('unknown'), reason: z.enum(['expression', 'no-url']) })
+    .optional(),
   // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
 })

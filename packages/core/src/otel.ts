@@ -4,7 +4,8 @@ import zlib from 'node:zlib'
 import type { Transform } from 'node:stream'
 import Fastify, { type FastifyInstance } from 'fastify'
 import protobuf from 'protobufjs'
-import { mountBearerAuth } from './auth.js'
+import { mountBearerAuth, type PreviousToken } from './auth.js'
+import { cpuHold } from './cpu-hold.js'
 import { incidentRetry, UNRESOLVED_INCIDENT_PROJECT } from './incident-retry.js'
 import {
   reshapeGrpcRequest,
@@ -231,6 +232,8 @@ export interface BuildOtelReceiverOptions {
   // when unset; `NEAT_OTEL_TOKEN` overrides at the call site so the REST and
   // OTLP surfaces rotate on independent schedules.
   authToken?: string
+  // The ingest token being rotated out, accepted until its expiry (neat-infra#457).
+  previousAuthToken?: PreviousToken
   // Same shape as the REST middleware: skip the request-side check when an
   // upstream reverse proxy already authenticated.
   trustProxy?: boolean
@@ -849,6 +852,7 @@ export async function buildOtelReceiver(
   }
   mountBearerAuth(app, {
     token: opts.authToken,
+    previous: opts.previousAuthToken,
     trustProxy: opts.trustProxy,
     onReject: warnRejectedOtlp,
   })
@@ -884,8 +888,10 @@ export async function buildOtelReceiver(
     for (const s of spans) queue.push(s)
     // Schedule on the next tick so the 200 response is on the wire before any
     // mutation runs. Each call gets its own promise so flushPending() can wait
-    // on the latest drain cycle.
-    drainPromise = drainPromise.then(() => drain())
+    // on the latest drain cycle. The batch is applied after its request is over,
+    // so it is counted as work until the queue it joined has drained (cpu-hold.ts).
+    const applied = cpuHold.begin('telemetry')
+    drainPromise = drainPromise.then(() => drain()).finally(applied)
   }
 
   // Per-project queue is reusable across the project-scoped route — the
@@ -917,7 +923,8 @@ export async function buildOtelReceiver(
   const enqueueProject = (project: string, spans: ParsedSpan[]): void => {
     if (spans.length === 0) return
     for (const s of spans) projectQueue.push({ project, span: s })
-    projectDrainPromise = projectDrainPromise.then(() => drainProject())
+    const applied = cpuHold.begin('telemetry')
+    projectDrainPromise = projectDrainPromise.then(() => drainProject()).finally(applied)
   }
 
   // One-time-per-service-name deprecation warning for spans landing on the
