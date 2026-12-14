@@ -48,7 +48,10 @@ export function stubEntryPath(): string | null {
 export function caScript(hosts: readonly string[], certsDir = `${STUB_DIR}/certs`): string {
   // A hostname only: an IP literal can't be an alias (section 8), and nothing else reaches the shell.
   for (const h of hosts) if (!HOSTNAME.test(h) || /^[0-9.]+$/.test(h)) throw new Error('a stub host is not a hostname')
-  const san = hosts.map((h) => `DNS:${h}`).join(',')
+  // A run with no external host (an n8n case whose only service is the seeded database) still
+  // gets a stub for its log; openssl refuses an empty subjectAltName, so the leaf names the stub's
+  // own CN, which no service is ever reached by.
+  const san = hosts.length > 0 ? hosts.map((h) => `DNS:${h}`).join(',') : 'DNS:neat-stub'
   return [
     'set -eu',
     `cd ${certsDir}`,

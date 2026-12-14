@@ -62,6 +62,7 @@ export const GateUnknownReasonSchema = z.enum([
   'stub-missed-host',
   'stub-unread-body',
   'visual-unproven',
+  'test-data-unavailable',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -86,6 +87,7 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'stub-missed-host': 'neat',
   'stub-unread-body': 'neat',
   'visual-unproven': 'neat',
+  'test-data-unavailable': 'neat',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
