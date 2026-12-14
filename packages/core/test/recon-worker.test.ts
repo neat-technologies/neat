@@ -213,6 +213,8 @@ describe('recon worker (recon-worker.md)', () => {
     const fetch = seen.find((s) => s.args.includes('fetch'))!
     expect(fetch.args).toContain('https://github.com/acme/shop.git')
     expect(fetch.env?.GIT_CONFIG_KEY_0).toBe('http.extraHeader')
+    // Nothing writes a remote or config, so the token can't land in .git/config.
+    for (const s of seen.filter((x) => x.cmd === 'git')) expect(['remote', 'config', 'clone']).not.toContain(s.args.find((a) => !a.startsWith('-') && !a.includes('=')))
     // Only the fetch carries it: neither the gate nor any other git call does.
     for (const s of seen.filter((x) => x !== fetch)) expect(JSON.stringify(s.env ?? {})).not.toContain('Basic ')
   })
