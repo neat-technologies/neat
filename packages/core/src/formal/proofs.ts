@@ -215,6 +215,8 @@ export interface PolicyProofResult extends ProofResult {
   property: 'no-new-policy-violation'
   /** Policies whose rule type isn't encoded; the proof says nothing about them. */
   outside: string[]
+  /** The ids of the policies the proof held, so a read can tell which policy a stored proof covers. */
+  encoded: string[]
   counterexamples?: PolicyCounterexample[]
 }
 
@@ -249,6 +251,7 @@ export async function proveNoNewPolicyViolation(
   const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
     ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts, ran) as PolicyProofResult),
     outside,
+    encoded: encodable.map((p) => p.id),
   })
   if (!('unavailable' in check) && theoremProven(check, 'ok')) {
     return result('proven', `${PROOF_SCOPE}: the change creates no new violation of ${scope}`, outside.length ? `not encoded: ${outside.join(', ')}` : 'every policy encoded')
