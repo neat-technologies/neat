@@ -69,11 +69,11 @@ export interface PlanetscaleConnectorConfig {
 // from `ConnectorContext.credentials` at poll time, never logged, never
 // written into a node or edge (connectors.md §6).
 //
-// The hosted profile carries an OAuth access token instead (neat-infra's
-// PlanetScale connect driver, #1402): the Insights endpoint accepts one with the
-// read-only `read_databases` / `read_database` scopes, sent as a Bearer token
-// (planetscale.com/docs/api/reference/oauth, list_branch_queries). Local config
-// keeps the service-token pair; the registry still requires it there.
+// The hosted profile carries the customer's OAuth access token instead (ADR-314):
+// one read-only scope, organization `read_databases`, which the Insights endpoint
+// accepts, sent as a Bearer token (planetscale.com/docs/api/reference/oauth,
+// list_branch_queries). Local config keeps the service-token pair; the registry
+// still requires it there.
 export type PlanetscaleCredentials =
   | { serviceTokenId: string; serviceToken: string }
   | { accessToken: string }

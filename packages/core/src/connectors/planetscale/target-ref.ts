@@ -1,5 +1,5 @@
-// PlanetScale hosted target ref (docs/contracts/connectors.md §3) — the daemon's decode half of the composite ref
-// the control-plane picker produces, the same pattern as railway/target-ref.ts.
+// PlanetScale hosted target ref (docs/contracts/connectors.md §3b, ADR-314): the daemon's decode half of the composite
+// ref the control-plane picker produces, the same pattern as railway/target-ref.ts.
 //
 // A PlanetScale pull target is an (organization, database, branch) triple: the Insights path is
 // /organizations/{org}/databases/{db}/branches/{branch}/insights (client.ts). The hosted broker's project picker
@@ -31,8 +31,8 @@ export function encodePlanetscaleTargetRef(target: PlanetscaleTargetRef): string
 }
 
 /**
- * Decode a hosted PlanetScale `projectRef`. Returns null on anything malformed — not base64url, not JSON, or
- * missing any of the three names — so a foreign or corrupted ref drops honestly instead of crashing the hosted
+ * Decode a hosted PlanetScale `projectRef`. Returns null on anything malformed (not base64url, not JSON, or
+ * missing any of the three names), so a foreign or corrupted ref drops honestly instead of crashing the hosted
  * discovery loop (connectors.md §4).
  */
 export function decodePlanetscaleTargetRef(ref: string): PlanetscaleTargetRef | null {
