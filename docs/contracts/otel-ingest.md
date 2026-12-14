@@ -53,6 +53,17 @@ On main, the id is `databaseId(canonicalEngine(db.system), host)` (ADR-276), bui
 
 Auto-created nodes carry `discoveredVia: 'otel'` (schema growth governed by ADR-031: adds an optional field, snapshot regenerates).
 
+**The node names the plane that minted it (#2084).** `discoveredVia: 'otel'` means seen at runtime, not seen by a span. A connector poll creates its missing ServiceNode and call-site FileNode through the same `ensureServiceNode` and `ensureObservedFileNode` that span ingest uses, so the value is the same for both planes. Every reader that tests `'otel'` keeps reading it as "runtime-discovered", and the value doesn't change.
+
+What tells the planes apart is `observedVia` on the node. It uses the same typed vocabulary and the same sort, de-duplicate and merge rule as an OBSERVED edge's `observedVia` (§Connector-sourced OBSERVED edges): `otel` and/or `connector:<provider>`, and nothing else.
+- **At creation:** every runtime node mint sets it to the plane that created the node. That covers ServiceNode, FileNode, SymbolNode, DatabaseNode, RouteNode, GraphQLOperationNode, GrpcMethodNode and WebSocketChannelNode.
+- **On reuse:** `ensureServiceNode` and `ensureObservedFileNode` take the plane as `via`, defaulting to `otel`, and the connector pipeline passes `connector:<provider>`. When a second plane reaches a node that is still runtime-only (`discoveredVia: 'otel'`), its plane is merged into the list.
+- **Static nodes:** a static node a plane fuses onto gets no `observedVia`. Its OBSERVED edges already say which plane watched it.
+- **After a merge:** once static extraction merges a node (`'merged'`), the list it carried stays, like any runtime attribute.
+- **Legacy nodes:** a node minted before the field landed carries none, which means unknown, never either plane.
+
+Like the edge field, it is never a reason to treat the planes differently. Traversal, divergence, ref views and the candidate stage read `discoveredVia` exactly as before.
+
 When static extraction later finds the same id, attributes **merge** per ADR-028 §3. Static fields override OTel-derived fields where both exist (because static is more authoritative on declared intent: language, version, dependencies). `discoveredVia` becomes `'merged'` if both layers recorded the node independently. Issue #134.
 
 ## A differently-named observed service is reconciled to its extracted twin, or flagged (refs #1707)
