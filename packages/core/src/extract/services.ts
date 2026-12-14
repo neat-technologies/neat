@@ -461,7 +461,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   for (const service of fromDir) {
     let name = service.node.name
     if (seen.has(name)) {
-      const rel = service.node.repoPath.split(path.sep).join('/')
+      const rel = service.node.repoPath!.split(path.sep).join('/')
       if (!rel || seen.has(rel)) {
         console.warn(
           `[neat] duplicate package name "${name}": keeping ${path.relative(scanPath, seen.get(name)!) || '.'}, ignoring ${rel || '.'} (no name in its package.json)`,

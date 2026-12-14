@@ -1,6 +1,7 @@
 import type { NeatGraph } from './graph.js'
 import { advisoryDisclosureFor, goStdlibCallees, inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
 import { discoverServices } from './extract/services.js'
+import { cpuHold } from './cpu-hold.js'
 import { dropDependencyCode, extractDependencyCode, type DependencySymbolsResult } from './extract/dependency-symbols/index.js'
 import { isImportedDependency } from './security-card.js'
 import { isDependencyNodeId, isDependencySymbolId } from '@neat.is/types'
@@ -138,7 +139,8 @@ export function startDependencyCodeLoop(input: DependencyCodeLoopInput): () => v
     if (running || stopped) return
     running = true
     try {
-      const r = await runDependencyCodeTick(input, () => stopped)
+      // Runs on a timer, between requests (cpu-hold.ts).
+      const r = await cpuHold.run('dependency-code', () => runDependencyCodeTick(input, () => stopped))
       if (!stopped) input.onTick?.(r)
     } catch (err) {
       console.warn(`neatd: dependency code for project "${input.project}" failed: ${(err as Error).message}`)

@@ -46,6 +46,7 @@ import {
   serviceId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
+import { stagedTouching } from './staged.js'
 import { columnIsDeclared, columnIsObserved } from './columns.js'
 import { FLAG_STORE_KIND, flagFieldsChanged } from './flags.js'
 import {
@@ -1584,11 +1585,14 @@ export function computeDivergences(
     if ((attrs as GraphEdge).provenance === Provenance.OBSERVED) observedEdges++
   })
 
+  // Proposals touching a node a divergence names, beside them and never among them (ADR-310).
+  const staged = stagedTouching(graph, filtered.flatMap((d) => [d.source, d.target]))
   return DivergenceResultSchema.parse({
     divergences: filtered,
     totalAffected: filtered.length,
     computedAt: new Date().toISOString(),
     observedEdges,
+    ...(staged.length > 0 ? { staged } : {}),
   })
 }
 

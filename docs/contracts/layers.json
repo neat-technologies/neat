@@ -17,10 +17,10 @@
         "substrate": [
           "graph.ts", "ref-registry.ts", "runtime-env.ts", "project-environments.ts", "persist.ts", "events.ts", "projects.ts", "registry.ts", "registry-index.ts",
           "project-identity.ts", "project-resolve.ts", "ports.ts", "loopback.ts", "daemon-binding.ts", "identity/", "profiles.ts",
-          "compat.ts", "columns.ts", "spec-diff.ts", "credential-scrub.ts", "ledger-write.ts", "keychain.ts",
+          "compat.ts", "columns.ts", "spec-diff.ts", "credential-scrub.ts", "ledger-write.ts", "serial-queue.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
           "stacktrace.ts", "flags.ts", "connectors-config.ts", "process-log.ts", "gitignore.ts", "auth.ts",
-          "agent-directive.generated.ts", "debug-mode.ts"
+          "agent-directive.generated.ts", "debug-mode.ts", "cpu-hold.ts"
         ],
         "producers": [
           "extract/", "extract.ts", "ingest/", "ingest.ts", "sessions/", "connectors/", "advisories/", "flag-stores/",
@@ -30,8 +30,8 @@
         "queries": [
           "traverse.ts", "assess.ts", "divergences.ts", "config-drift.ts", "policy.ts", "formal/", "security/", "security-card.ts",
           "security-scan.ts", "security-diff.ts", "security-apply.ts", "security.ts", "search.ts", "ask.ts",
-          "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts",
-          "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts"
+          "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts", "recon-coverage.ts", "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts", "staged.ts", "recon-flows.ts", "recon-selection.ts", "recon-split.ts",
+          "production-edges.ts", "env-view.ts", "evidence-line.ts"
         ],
         "tooling": ["installers/", "extend/", "deploy/", "sandbox/"],
         "surfaces": [
@@ -40,7 +40,7 @@
           "login-cli.ts", "login-connect.ts", "login-sso.ts", "project-cli.ts", "project-clone.ts",
           "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts",
           "welcome.ts", "style.ts", "connector-health.ts", "daemon-probe.ts", "version-skew.ts",
-          "debug-cli.ts", "debug-recorder.ts"
+          "debug-cli.ts", "debug-recorder.ts", "cp-creds.ts", "recon-subject.ts", "recon-run.ts", "recon-cli.ts", "recon-local.ts", "recon-hook-cli.ts"
         ],
         "entry": [
           "cli.ts", "daemon.ts", "daemon-machine-plane.ts", "daemon-project-plane.ts", "neatd.ts", "watch.ts",

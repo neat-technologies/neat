@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/evidence-line.ts"
   - "packages/core/test/evidence-line*.test.ts"
 adr: [ADR-278, ADR-280, ADR-282]
-enforcement: [review]
+enforcement: [lint, review]
 ---
 
 # Evidence line contract
@@ -29,7 +29,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 ## 2. A production edge
 
 - **The definition.** A production edge is a live OBSERVED edge in the environment counted (`isRuntimeEdgeIn`) that is behaviour: a traffic edge (`isTrafficEdge`), or a CONTAINS edge to a served operation (a route, a GraphQL operation, a gRPC method or a websocket channel). STALE, INFERRED, FRONTIER and EXTRACTED edges never count. A call-site CONTAINS edge to a file or a symbol attributes a call that is already counted, so it doesn't count.
-- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They move there unchanged from `recon-coverage.ts` on `recon-wip`. After the next sync of main into `recon-wip`, `recon-coverage.ts` imports them, and [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one.
+- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They moved there unchanged from `recon-coverage.ts`, which now imports them and keeps no copy, so [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one. `recon-oracles.ts` reads it from here too.
 - **In a scope.** With a node set, an edge counts when its source or its target is in the set.
 
 ## 3. What is in scope, by view
@@ -53,4 +53,12 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 
 ## Evidence
 
-Pending, in the code PR: tests on the project graph, a branch view with a hidden runtime edge and an incomplete layer, an explicit environment, unlabelled edges beside production counted in `otherEnvEdges`, the refusal, a PR scope, a PR with no production environment (`evidenceAbsent`, never static-only), and static-only.
+`packages/core/test/evidence-line.test.ts`:
+- the production set (OBSERVED traffic and served operations, never INFERRED, FRONTIER or EXTRACTED);
+- the project graph in the default environment, and an explicit one;
+- unlabelled edges beside production, counted in `otherEnvEdges`;
+- a PR scope, and a named environment with no evidence (static-only);
+- a branch view composed by `composeView` with hidden runtime edges and an incomplete layer, taken from the view;
+- `prEvidence`: the production environment, the project's `productionEnv`, and `environment-required` when none resolves;
+- narrowing keeps every node and every static, EXTRACTED and FRONTIER edge;
+- the reads: `/graph` whole unless `env` is named, a derived read defaulting and saying what it left out, `/graph/evidence`, the 409, `productionEnv`, `/graph/edges/:id` ignoring `env`, and a repeated `env`.

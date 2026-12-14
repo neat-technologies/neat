@@ -2,7 +2,7 @@ import type { ErrorEvent } from '@neat.is/types'
 import { EdgeType } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { nodeContext, isBoundaryTimeoutSymptom, resolveHangHop } from './traverse.js'
-import { readErrorEvents, promoteFrontierEdges, stageFrontierEdge } from './ingest.js'
+import { cullProposals, readErrorEvents, promoteFrontierEdges, stageFrontierEdge } from './ingest.js'
 
 // How many recent incidents the reconciliation reads per tick. The newest sit at
 // the tail of the append-only ledger and are the only ones a live hang is in.
@@ -57,6 +57,8 @@ export async function reconcileFrontierSurfaces(
   errorsPath: string,
 ): Promise<void> {
   promoteFrontierEdges(graph)
+  // A Sniper or Recon proposal past its expiry leaves the graph (ADR-310).
+  cullProposals(graph, { now: Date.now() })
   let incidents: ErrorEvent[] = []
   try {
     incidents = await readErrorEvents(errorsPath, { limit: RECONCILE_INCIDENT_LIMIT })

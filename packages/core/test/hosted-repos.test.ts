@@ -85,7 +85,8 @@ describe('runRepoSyncPass — clone + extract + report', () => {
     // so the retire sweep stays inside it (ADR-233). The clone dir can't be that
     // token: it's mkdtemp'd per pass and removed afterwards, so by the next
     // pass's sweep it doesn't exist.
-    expect(extract).toHaveBeenCalledWith(graph, dir, { source: 'octo/app' })
+    // The sync clones the default branch, so its pass graduates proposals (ADR-310).
+    expect(extract).toHaveBeenCalledWith(graph, dir, { source: 'octo/app', defaultBranch: true })
     // reported syncing while it ran, then synced with a lastSyncAt from the injected clock (#1215)
     expect(statusPosts).toHaveLength(2)
     expect(statusPosts[0].body).toEqual({ syncStatus: 'syncing', detail: 'cloning' })

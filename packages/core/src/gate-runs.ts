@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs, closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import path from 'node:path'
 import { GateRunRecordSchema, type GateRunRecord } from '@neat.is/types'
+import { serialized } from './serial-queue.js'
 
 // The gate-runs ledger (persistence.md, gate-runs.ndjson; ADR-282 decision 8): one
 // row per `neat gate` run posted to the daemon, so GET /gate/verdict can serve the
@@ -27,23 +28,8 @@ export const GATE_RUNS_MAX_BYTES = 32 * 1024 * 1024
 
 // One queue per ledger path: appends and trims to a ledger run one at a time in this
 // process, so two concurrent POSTs can't both rewrite it and lose a row.
-const queues = new Map<string, Promise<unknown>>()
 // Rows per ledger, counted once on first use and kept in step with each append.
 const rowCounts = new Map<string, number>()
-
-function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = queues.get(key) ?? Promise.resolve()
-  const next = prev.then(fn, fn)
-  const settled = next.then(
-    () => undefined,
-    () => undefined,
-  )
-  queues.set(key, settled)
-  void settled.then(() => {
-    if (queues.get(key) === settled) queues.delete(key)
-  })
-  return next
-}
 
 async function countRows(ledgerPath: string): Promise<number> {
   try {
@@ -128,4 +114,30 @@ export function readLatestGateRun(ledgerPath: string): GateRunRecord | null {
   const last = lines[lines.length - 1]
   if (last === undefined) return null
   return GateRunRecordSchema.parse(JSON.parse(last))
+}
+
+/**
+ * Every run in the ledger, oldest first, for a lookup by subject (GET /recon/verdict). A row this
+ * schema rejects is skipped, so one bad row never hides the others; the ledger is capped
+ * (GATE_RUNS_MAX_ROWS, GATE_RUNS_MAX_BYTES), so a whole read is bounded.
+ */
+export async function readGateRuns(ledgerPath: string): Promise<GateRunRecord[]> {
+  let text: string
+  try {
+    text = await fs.readFile(ledgerPath, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw err
+  }
+  const out: GateRunRecord[] = []
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    try {
+      const parsed = GateRunRecordSchema.safeParse(JSON.parse(line))
+      if (parsed.success) out.push(parsed.data)
+    } catch {
+      // a torn or foreign line: skipped
+    }
+  }
+  return out
 }

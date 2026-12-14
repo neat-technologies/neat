@@ -39,6 +39,7 @@ import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import { CRM_OBJECT_KIND, linkN8nCrmSteps } from '../extract/n8n/crm.js'
 import type { ConnectorContext, CredentialSource, ObservedConnector, ObservedSignal } from './types.js'
 import { recordConnectorPoll, sanitizePollError } from './status.js'
+import { cpuHold } from '../cpu-hold.js'
 import { observeK8sPoll } from '../healthy-baseline.js'
 import { markNeatWrite, type NeatWriteRecordLike } from '../ingest/connector-write.js'
 import path from 'node:path'
@@ -474,7 +475,8 @@ export function startConnectorPollLoop(
 
   const tick = (): void => {
     if (stopped) return
-    void (async () => {
+    // A poll runs on a timer, between requests (cpu-hold.ts).
+    void cpuHold.run('connector-poll', async () => {
       const tickStartedAt = new Date().toISOString()
       try {
         // Hosted profile: renew the brokered credential before polling (a no-op refetch when the cached
@@ -505,7 +507,7 @@ export function startConnectorPollLoop(
           })
         }
       }
-    })()
+    })
   }
 
   // Poll once immediately, then on the interval — a freshly-added connector
