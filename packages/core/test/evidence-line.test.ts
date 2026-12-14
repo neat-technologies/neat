@@ -249,6 +249,18 @@ describe('the reads (rest-api.md, env-dimension.md §7)', () => {
     expect((await get('/graph/evidence')).body).toMatchObject({ env: 'staging', productionEdges: 1, otherEnvEdges: 1 })
   })
 
+  it("defaults to the host's NEAT_PRODUCTION_ENV over the project's file, read per request", async () => {
+    try {
+      const get = await api(noProduction(), 'staging')
+      vi.stubEnv('NEAT_PRODUCTION_ENV', 'QA')
+      expect((await get('/graph/evidence')).body).toMatchObject({ env: 'qa', productionEdges: 1, otherEnvEdges: 1 })
+      vi.stubEnv('NEAT_PRODUCTION_ENV', '')
+      expect((await get('/graph/evidence')).body).toMatchObject({ env: 'staging' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('GET /graph/edges/:id takes no env and answers every environment', async () => {
     const get = await api(project())
     const res = await get(`/graph/edges/${encodeURIComponent(ORDERS)}?env=staging`)
