@@ -82,8 +82,23 @@ describe('neat up', () => {
     const dir = await repo('alpha')
     const code = await run([], dir, { status: 'already-running', ports: PORTS })
     expect(code).toBe(0)
-    expect(out).toEqual(['neat up: alpha is already running — http://localhost:8081'])
+    expect(out).toEqual([
+      'neat up: alpha is already running — http://localhost:8081',
+      "neat up: 8080/4318 were in use, so alpha is on 8081/4319; the app's preload finds it through neat-out/daemon.json",
+    ])
     expect(err).toEqual([])
+  })
+
+  it('says nothing about ports when the daemon is on the defaults (#1975)', async () => {
+    const dir = await repo('alpha')
+    await run([], dir, { status: 'spawned', ports: { rest: 8080, otlp: 4318 }, brokenProjects: [] })
+    expect(out.join('\n')).not.toContain('were in use')
+  })
+
+  it('says the daemon moved when 8080/4318 were taken (#1975)', async () => {
+    const dir = await repo('alpha')
+    await run([], dir, { status: 'spawned', ports: PORTS, brokenProjects: [] })
+    expect(out).toContain("neat up: 8080/4318 were in use, so alpha is on 8081/4319; the app's preload finds it through neat-out/daemon.json")
   })
 
   it('takes --project from anywhere', async () => {

@@ -1,0 +1,47 @@
+{
+  "data": [
+    {
+      "id": "0990",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "success",
+      "finished": true,
+      "startedAt": "2026-11-20T09:00:00.000Z",
+      "stoppedAt": "2026-11-20T09:00:02.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Webhook": [
+              {
+                "startTime": 1795165200000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "nextCursor": "cursor-page-4"
+}

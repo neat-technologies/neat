@@ -80,8 +80,28 @@ export const SecurityReachabilitySchema = z.object({
   fixScope: z.enum(['fix-commit', 'release']).optional(),
   importers: z.array(SecurityImporterSchema),
   path: z
-    .array(z.object({ from: z.string(), to: z.string(), provenance: z.enum(['EXTRACTED', 'OBSERVED', 'INFERRED']) }))
+    .array(
+      z.object({
+        from: z.string(),
+        to: z.string(),
+        provenance: z.enum(['EXTRACTED', 'OBSERVED', 'INFERRED']),
+        // The function the hop's call reaches when its target holds no symbols of its
+        // own (the Go standard library): `path/filepath.Dir`.
+        callee: z.string().optional(),
+      }),
+    )
     .nullable(),
+  // The operating systems an advisory is limited to (OSV `goos`), and whether this
+  // service builds for one of them (security-card.md §2e). Absent when the advisory
+  // names no OS. `target` is the OS read from the service's Dockerfile image, absent
+  // when NEAT can't tell; `applies` is set only when `target` is.
+  platform: z
+    .object({
+      goos: z.array(z.string()),
+      target: z.object({ os: z.string(), image: z.string() }).optional(),
+      applies: z.boolean().optional(),
+    })
+    .optional(),
   observed: z.array(
     z.object({
       source: z.enum(['instrumentation-scope', 'stack-frame']),

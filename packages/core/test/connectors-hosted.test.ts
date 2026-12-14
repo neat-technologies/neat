@@ -147,6 +147,36 @@ describe('createHostedCredentialSource', () => {
     expect((fetchImpl as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalledOnce()
   })
 
+  it('maps a Cloudflare access token to apiToken, the key its connector reads', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        provider: 'cloudflare',
+        accessToken: 'cf_at',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        projectRef: 'acc_1',
+      }),
+    ) as unknown as typeof fetch
+    const source = createHostedCredentialSource('cloudflare', deps(fetchImpl))
+    expect(await source()).toEqual({ apiToken: 'cf_at' })
+    const [url] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string]
+    expect(url).toBe('https://cp.example/internal/projects/prj_1/connections/cloudflare/credential')
+  })
+
+  it('maps a delivered Neon observer connection string to connectionString, fetched once', async () => {
+    // The CP provisions a neat_observer role at the picker step and delivers its connection string with no
+    // expiry (neat-infra NeonConnectDriver); the Postgres-backed connector reads it as `connectionString`.
+    const uri = 'postgresql://neat_observer:pw@ep-x.neon.tech/neondb?sslmode=require'
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ provider: 'neon', accessToken: uri, expiresAt: null, projectRef: 'p-1' }),
+    ) as unknown as typeof fetch
+    const source = createHostedCredentialSource('neon', deps(fetchImpl))
+    expect(await source()).toEqual({ connectionString: uri })
+    await source()
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalledOnce()
+    const [url] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string]
+    expect(url).toBe('https://cp.example/internal/projects/prj_1/connections/neon/credential')
+  })
+
   it('maps a delivered PlanetScale OAuth token to accessToken (sent as Bearer, not id:token)', async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({
@@ -246,6 +276,84 @@ describe('startHostedConnectors — discovery + wiring', () => {
     // The valid ref decodes into runnable options and starts a loop; the malformed one drops honestly.
     expect(started).toEqual(['railway'])
     expect(skips).toContain('railway')
+    stop()
+  })
+
+  it('starts a Cloudflare loop for a picked account, and skips a connection with no account yet', async () => {
+    // A Cloudflare connection is bound to one account; its id arrives as projectRef and becomes the
+    // connector's accountId.
+    const started: Array<{ provider: string; accountId: unknown }> = []
+    const startLoop = ((connector) => {
+      started.push({
+        provider: connector.provider,
+        accountId: (connector as unknown as { config?: { accountId?: unknown } }).config?.accountId,
+      })
+      return () => {}
+    }) as typeof startConnectorPollLoop
+    const skips: Array<[string, string]> = []
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u.endsWith('/connections')) {
+        return jsonResponse([
+          { provider: 'cloudflare', projectRef: 'acc_1' },
+          { provider: 'cloudflare', needsProjectSelection: true },
+        ])
+      }
+      if (u.endsWith('/cloudflare/credential')) {
+        return jsonResponse({ provider: 'cloudflare', accessToken: 'cf_at', expiresAt: null, projectRef: 'acc_1' })
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    const stop = await startHostedConnectors({
+      deps: deps(fetchImpl),
+      graph: newGraph(),
+      projectDir: '/repo',
+      project: 'orders-api',
+      onSkip: (provider, reason) => skips.push([provider, reason]),
+      startLoop,
+    })
+
+    expect(started.map((s) => s.provider)).toEqual(['cloudflare'])
+    // The unpicked connection is the only skip, and for the right reason: the picked one had a mapping.
+    expect(skips).toEqual([['cloudflare', expect.stringMatching(/no project selected/)]])
+    stop()
+  })
+
+  it('starts a Neon loop for a picked project, and skips one still waiting on a pick', async () => {
+    const started: { provider: string; refreshCredentials?: () => Promise<Record<string, unknown>> }[] = []
+    const startLoop = ((connector, _ctx, _graph, _resolve, options) => {
+      started.push({ provider: connector.provider, refreshCredentials: options?.refreshCredentials })
+      return () => {}
+    }) as typeof startConnectorPollLoop
+    const skips: string[] = []
+    const uri = 'postgresql://neat_observer:pw@ep-x.neon.tech/neondb?sslmode=require'
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u.endsWith('/connections')) {
+        return jsonResponse([
+          { provider: 'neon', projectRef: 'p-1' },
+          { provider: 'neon', needsProjectSelection: true },
+        ])
+      }
+      if (u.endsWith('/neon/credential')) {
+        return jsonResponse({ provider: 'neon', accessToken: uri, expiresAt: null, projectRef: 'p-1' })
+      }
+      return new Response('not found', { status: 404 })
+    }) as unknown as typeof fetch
+
+    const stop = await startHostedConnectors({
+      deps: deps(fetchImpl),
+      graph: newGraph(),
+      projectDir: '/repo',
+      project: 'orders-api',
+      onSkip: (provider) => skips.push(provider),
+      startLoop,
+    })
+
+    expect(started.map((s) => s.provider)).toEqual(['neon'])
+    expect(skips).toContain('neon') // the one with no project picked yet
+    expect(await started[0]!.refreshCredentials!()).toEqual({ connectionString: uri })
     stop()
   })
 

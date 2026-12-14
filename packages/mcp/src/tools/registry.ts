@@ -9,6 +9,7 @@ import type { ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { MCPToolName } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import type { ConnectorDeps } from '../connectors.js'
+import type { ReconToolDeps } from './recon-deps.js'
 
 // What a tool's handler needs at registration time, assembled once per server.
 // The graph tools read `client`/`projectFor`; the hosted connector tools read
@@ -17,6 +18,11 @@ export interface ToolContext {
   client: HttpClient
   projectFor: (input: { project?: string }) => string | undefined
   connectorDeps: ConnectorDeps | null
+  // Served over HTTP (ADR-296): a tool that would write the caller's files
+  // returns the contents instead, since this server's disk isn't the caller's.
+  remote?: boolean
+  // The Recon tools' hosted-or-local inputs (neat#1991): the env, the binding and the daemon.
+  recon?: ReconToolDeps
 }
 
 // One registered tool, as data. `build` closes over the context to produce the

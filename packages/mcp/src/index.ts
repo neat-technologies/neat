@@ -6,10 +6,11 @@ import { resolveServerTarget } from './base-url.js'
 import { createHttpClient, unresolvedClient } from './client.js'
 import { checkEndpointIsNeat, describeForeignEndpoint } from './endpoint-check.js'
 import { registerResources } from './resources.js'
-import { setBindingLine } from './format.js'
+import { setBindingLine, withMovedPortNote } from './format.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import { createConnectorDeps } from './connectors.js'
+import { readHttpTransportConfig, startHttpTransport } from './http-transport.js'
 
 // ADR-273 — what this server talks to, resolved once at start: the project this
 // session is in (or NEAT_PROJECT / an env pin), routed by its binding. When nothing
@@ -21,7 +22,7 @@ for (const n of target.notices) console.error(`neat-mcp: ${n}`)
 // tool result, every tool error and neat://status, so the agent always knows
 // which project and daemon answered. target.line is always set (including the
 // "nothing resolved" form), so this is unconditional.
-setBindingLine(target.line)
+setBindingLine(withMovedPortNote(target.line, target.url))
 const baseUrl = resolved.url
 // ADR-073 §3 + client-profiles.md §6 — the bearer comes from the same resolver
 // that picked the URL, so a hosted profile's token rides with its endpoint while
@@ -29,6 +30,8 @@ const baseUrl = resolved.url
 // header off so a loopback dev core stays reachable.
 const bearerToken = resolved.authToken
 const client = target.error ? unresolvedClient(target.error) : createHttpClient(baseUrl, bearerToken)
+// The resource poll's own client, tagged so debug mode doesn't count it (#878).
+const pollClient = target.error ? client : createHttpClient(baseUrl, bearerToken, undefined, 'mcp-poll')
 
 // The hosted connector tools (ADR-228) talk to the CONTROL PLANE, not the daemon:
 // NEAT_CP_URL + the durable neat_pat_ (NEAT_API_KEY). Env is the interim source; the
@@ -71,7 +74,7 @@ const serverInstructions = [
 // session-start instructions can be composed from a guarded daemon read BEFORE
 // the server is built — a stdio MCP server is a fresh process per Claude Code
 // session, so "at construction" is "per connection" in practice.
-function buildServer(instructions: string): {
+function buildServer(instructions: string, remote = false): {
   server: McpServer
   resourceRegistration: ReturnType<typeof registerResources>
 } {
@@ -90,8 +93,15 @@ function buildServer(instructions: string): {
   // groups session-surface.ts names; every defineTool entry stays in source, so
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the resolved client / project resolver / connector deps.
-  const hidden = hiddenTools()
-  const ctx: ToolContext = { client, projectFor, connectorDeps }
+  const hidden = hiddenTools(process.env, { remote })
+  // The Recon tools decide hosted or local through core's recon-run (neat#1991): the env's
+  // control-plane credentials, the project's binding, and this server's daemon.
+  const recon = {
+    env: process.env,
+    ...(target.binding ? { binding: target.binding } : {}),
+    ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
+  }
+  const ctx: ToolContext = { client, projectFor, connectorDeps, recon, ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))
@@ -107,6 +117,7 @@ function buildServer(instructions: string): {
     ...(incidentsPollMs !== undefined ? { incidentsPollMs } : {}),
     ...(defaultProject ? { project: defaultProject } : {}),
     bindingLine: target.line,
+    pollClient,
   })
 
   return { server, resourceRegistration }
@@ -154,7 +165,27 @@ async function composeInstructions(): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  // ADR-296: NEAT_MCP_HTTP_PORT serves the same surface over streamable HTTP
+  // instead of stdio. A setting that can't work (no token, a bad port) stops the
+  // server here with the reason, before anything binds.
+  const httpConfig = readHttpTransportConfig()
   await guardEndpoint()
+
+  if (httpConfig) {
+    // One McpServer per MCP session, each with its own session-start lead.
+    const running = await startHttpTransport(httpConfig, async () => {
+      const { server, resourceRegistration } = buildServer(await composeInstructions(), true)
+      return { server, stop: () => resourceRegistration.stop() }
+    })
+    console.error(`neat-mcp: serving MCP over HTTP at ${running.url}`)
+    const shutdown = (): void => {
+      running.close().finally(() => process.exit(0))
+    }
+    process.on('SIGTERM', shutdown)
+    process.on('SIGINT', shutdown)
+    return
+  }
+
   const instructions = await composeInstructions()
   const { server, resourceRegistration } = buildServer(instructions)
   const stopPolling = (): void => {

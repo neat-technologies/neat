@@ -64,6 +64,16 @@ describe('check_conditions', () => {
     expect(text(out)).toContain("Preview over the daemon's graph")
   })
 
+  it('over HTTP, ignores dir and writes nothing on the server, returning the contents (ADR-296)', async () => {
+    const r = await repo()
+    const { client, posts } = clientWith(okResponse())
+    const out = await checkConditions(client, { ...input, dir: r, remote: true })
+    expect(posts[0]!.body).toEqual(input)
+    await expect(fs.stat(path.join(r, '.neat'))).rejects.toThrow()
+    expect(text(out)).toContain('reached over HTTP, so nothing was written on its machine')
+    expect(text(out)).toContain('"service:web"')
+  })
+
   it('writes a condition whose preview fails, since neat gate decides', async () => {
     const r = await repo()
     const failing = okResponse({ previews: [{ index: 0, condition: resolved[0]!, status: 'fails', detail: 'no such edge now', witness: { kind: 'missing-edge', edge: { from: 'service:web', to: 'service:api', edgeType: 'CALLS' } } }] })

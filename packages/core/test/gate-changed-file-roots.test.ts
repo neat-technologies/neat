@@ -56,7 +56,7 @@ describe('the gate counts a changed file only in its own service (#1854)', () =>
       deps: { scanDiff: async () => cleanDiff() },
     })
     const blast = verdict.conditions.find((c) => c.name === 'blast-radius')!
-    expect(blast.detail).toMatch(/^1 file\(s\), 1 service\(s\)/)
+    expect(blast.detail).toMatch(/^1 file\(s\) \(1 changed, 0 depend on them\), 1 service\(s\)/)
   })
 })
 

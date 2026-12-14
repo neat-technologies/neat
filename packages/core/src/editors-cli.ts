@@ -394,7 +394,7 @@ async function planMcp(
       const errors: jsonc.ParseError[] = []
       jsonc.parse(raw, errors, { allowTrailingComma: true })
       if (errors.length > 0) {
-        const first = errors[0]
+        const first = errors[0]!
         console.error(
           `neat ${client.id}: ${mcpPath} is not valid JSONC — ` +
             `${jsonc.printParseErrorCode(first.error)} at offset ${first.offset}. ` +

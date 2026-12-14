@@ -94,9 +94,10 @@ function goReleaseSemver(v: string): string | null {
   return m[4] ? `${base}-${m[4]}.${m[5]}` : base
 }
 
-// The first argument of a directive line, with a trailing `// comment` allowed.
+// The first argument of a directive line, with a trailing `// comment` allowed, with or
+// without a space before it.
 function directiveArg(source: string, directive: string): string | null {
-  const re = new RegExp(`^\\s*${directive}\\s+(\\S+)\\s*(?://.*)?$`, 'm')
+  const re = new RegExp(`^\\s*${directive}\\s+([^\\s/]+)\\s*(?://.*)?$`, 'm')
   return re.exec(source)?.[1] ?? null
 }
 

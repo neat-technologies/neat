@@ -1,0 +1,238 @@
+{
+  "data": [
+    {
+      "id": "1002",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "error",
+      "finished": false,
+      "startedAt": "2026-12-01T10:01:00.000Z",
+      "stoppedAt": "2026-12-01T10:01:03.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Webhook": [
+              {
+                "startTime": 1796119260000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Normalise": [
+              {
+                "startTime": 1796119260010,
+                "executionTime": 12,
+                "executionStatus": "success",
+                "source": [
+                  {
+                    "previousNode": "Webhook"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Lookup CRM": [
+              {
+                "startTime": 1796119260030,
+                "executionTime": 900,
+                "executionStatus": "error",
+                "source": [
+                  {
+                    "previousNode": "Normalise"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                },
+                "error": {
+                  "name": "NodeApiError",
+                  "message": "401 Unauthorized: Bearer sk-live-4f9b2c7d1e0a8b6c9d2e rejected for jordan.lead@example.org",
+                  "description": "Caller +1 415 555 0123 sent sk_live_9f8e7d6c5b4a39281706 in the body",
+                  "httpCode": "401"
+                }
+              }
+            ]
+          },
+          "error": {
+            "message": "Lookup CRM failed"
+          }
+        }
+      }
+    },
+    {
+      "id": "1001",
+      "workflowId": "wfLeadIntake01",
+      "mode": "webhook",
+      "status": "success",
+      "finished": true,
+      "startedAt": "2026-12-01T10:00:00.000Z",
+      "stoppedAt": "2026-12-01T10:00:02.000Z",
+      "retryOf": null,
+      "retrySuccessId": null,
+      "waitTill": null,
+      "data": {
+        "resultData": {
+          "runData": {
+            "Webhook": [
+              {
+                "startTime": 1796119200000,
+                "executionTime": 5,
+                "executionStatus": "success",
+                "source": [],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Normalise": [
+              {
+                "startTime": 1796119200010,
+                "executionTime": 12,
+                "executionStatus": "success",
+                "source": [
+                  {
+                    "previousNode": "Webhook"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Lookup CRM": [
+              {
+                "startTime": 1796119200030,
+                "executionTime": 400,
+                "executionStatus": "success",
+                "source": [
+                  {
+                    "previousNode": "Normalise"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "Notify": [
+              {
+                "startTime": 1796119200500,
+                "executionTime": 150,
+                "executionStatus": "success",
+                "source": [
+                  {
+                    "previousNode": "Lookup CRM"
+                  }
+                ],
+                "data": {
+                  "main": [
+                    [
+                      {
+                        "json": {
+                          "email": "jordan.lead@example.org",
+                          "phone": "+1 415 555 0123",
+                          "note": "item-marker-do-not-store",
+                          "headers": {
+                            "authorization": "Bearer sk-live-4f9b2c7d1e0a8b6c9d2e"
+                          }
+                        }
+                      }
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "nextCursor": "cursor-page-3"
+}

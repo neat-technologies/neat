@@ -407,7 +407,7 @@ async function connectorAdd(
   if (missingOpts.length > 0) {
     deps.err(
       `neat connector add: missing required option(s) for ${provider}: ${missingOpts.join(', ')}. ` +
-        `Pass e.g. \`--${missingOpts[0].replace(/([A-Z])/g, '-$1').toLowerCase()} <value>\`.`,
+        `Pass e.g. \`--${missingOpts[0]!.replace(/([A-Z])/g, '-$1').toLowerCase()} <value>\`.`,
     )
     return 2
   }

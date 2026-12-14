@@ -3,13 +3,21 @@
 // The enable check is read before any session file is opened, so a machine with
 // recording off is never read from (the ingest's read-time gate).
 
+import { readAuthEnv } from '../auth.js'
+
 export const DEFAULT_SESSION_RETENTION_DAYS = 30
 
 // True only when the user has explicitly enabled session recording. Fail-closed:
 // an unset flag, or any value other than the three accepted truthy spellings, is
 // off. This is the single gate the ingest reads before it touches ~/.claude or
 // ~/.codex.
+//
+// A public-read daemon (NEAT_PUBLIC_READ) never records, whatever the flag says:
+// it serves every GET to anonymous callers, so a session layer there would be
+// public. With recording off the layer is never built, so no read can serve it
+// (agent-sessions.md §6).
 export function sessionRecordingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (readAuthEnv(env).publicRead) return false
   const v = (env.NEAT_RECORD_SESSIONS ?? '').trim().toLowerCase()
   return v === '1' || v === 'true' || v === 'on'
 }

@@ -20,6 +20,9 @@ export interface AffectedPackage {
   // The import paths an entry names (OSV imports[].path), symbols or not: for the Go
   // stdlib, the packages a service must import for the advisory to concern it.
   importPaths?: string[]
+  // The operating systems the entry is limited to (OSV imports[].goos), when every
+  // import it names carries a list. Absent means every OS.
+  goos?: string[]
 }
 
 export interface Advisory {
@@ -57,7 +60,7 @@ export interface OsvRecord {
     package?: { ecosystem?: string; name?: string }
     ranges?: Array<{ type: string; events: AffectedRange['events'] }>
     versions?: string[]
-    ecosystem_specific?: { imports?: Array<{ path?: string; symbols?: string[] }> }
+    ecosystem_specific?: { imports?: Array<{ path?: string; symbols?: string[]; goos?: string[] }> }
   }>
   references?: Array<{ type?: string; url?: string }>
 }
@@ -105,6 +108,13 @@ export function normalizeOsv(rec: OsvRecord): Advisory {
           (imp.symbols ?? []).map((s) => (imp.path ? `${imp.path}.${s}` : s)),
         )
         const importPaths = [...new Set((a.ecosystem_specific?.imports ?? []).flatMap((imp) => (imp.path ? [imp.path] : [])))].sort()
+        // The entry is limited to some operating systems only when every import it
+        // names is (OSV imports[].goos); one import without a list applies everywhere.
+        const imports = a.ecosystem_specific?.imports ?? []
+        const goos =
+          imports.length > 0 && imports.every((imp) => (imp.goos?.length ?? 0) > 0)
+            ? [...new Set(imports.flatMap((imp) => imp.goos!))].sort()
+            : []
         return {
           ecosystem: a.package!.ecosystem!,
           name: a.package!.name!,
@@ -114,6 +124,7 @@ export function normalizeOsv(rec: OsvRecord): Advisory {
           ...(a.versions && a.versions.length > 0 ? { versions: a.versions } : {}),
           ...(symbols.length > 0 ? { symbols } : {}),
           ...(importPaths.length > 0 ? { importPaths } : {}),
+          ...(goos.length > 0 ? { goos } : {}),
         }
       }),
     fixRefs: (rec.references ?? []).filter((r) => r.type === 'FIX' && r.url).map((r) => r.url!),

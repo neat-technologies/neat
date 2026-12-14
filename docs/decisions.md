@@ -145,7 +145,7 @@ Two orchestrator-side refinements:
 1. **Auto-pause siblings on activation.** When the orchestrator activates a project (via `neat <path>` or `npx neat.is <path>`), every other `active` project in the registry transitions to `paused`. `broken` projects are not touched. Operators who want concurrent multi-project activation use the existing `neat resume <name>` verb explicitly.
 2. **Port-availability probe before daemon spawn.** The orchestrator probes `:8080`, `:4318`, and `:6328` for availability before spawning `neatd`. On collision, the orchestrator emits a clear message naming the held port plus the recovery commands (`neatd stop`, `lsof -i :<port>`), and exits non-zero. No silent process leak; no opaque exit-1.
 
-On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/orchestrator.ts:631`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
+On main, the probe covers REST and OTLP only (`NEAT_PORTS = [8080, 4318]`, `packages/core/src/ports.ts`, re-exported by `orchestrator.ts` and `project-resolve.ts`); `:6328` went with the local web UI (ADR-289). Ports are checked on both IP families (`isPortFree`, `orchestrator.ts:682`) across up to 8 stepped pairs (`allocatePorts`, `orchestrator.ts:748`), and the collision message fires only when every pair is held (`orchestrator.ts:1311`).
 
 ### Consequences
 
@@ -6843,6 +6843,70 @@ Measured on 2026-11-30:
 - A Go advisory can now be graded `reachable`, under the same never-guess bar. A call NEAT can't resolve to one symbol stays unresolved, and the card says so.
 - Stdlib findings depend on a version read from `go.mod`, not from the binary, and each one says so.
 
+## ADR-291: The gate says what it measures: dependency advisories, direct dependents, and runtime evidence as findings
+
+### Status
+
+Decided by Deniz on 2026-12-07 (relayed on #1862): he took 1(b), 2(b) and 3(b) and answered the coverage question. The contract text lands with this ADR; the code lands under the issue "Implement ADR-291 in the gate", as its own PR from main.
+
+### Contracts
+
+`no-regression-gate.md` (what each built-in condition measures, a new section), and `docs/contracts/cli-surface.md` for how `neat gate` prints them. It amends ADR-277's blast-radius and security conditions.
+
+### Context
+
+Five real agent-written commits went through `neat gate` (Onyx, Novu, Formbricks, GrowthBook, Langfuse; report at `Neat-box-runbook/results/gate-five-commits.md`). The independent check concluded the output could not carry an outreach message. Two of its findings are bugs, fixed in #1860 (a changed file matched other services' files by path suffix) and in #1855's PR (blast radius passed on a change NEAT had no node for). Three are about what the conditions claim:
+
+1. **`security` claims more than it measures.** It diffs dependency advisories between the base and head lockfiles. On Novu it printed "no known vulnerability introduced" on a commit that fixes an authorization vulnerability. No dependency changed, so the condition could not have said anything else.
+2. **`blast-radius` counts changed files, not reach.** It is the number of changed files NEAT has a node for, and their services. Nothing that depends on them is counted.
+3. **Runtime evidence never reaches the gate.** `gateFromCheckouts` builds both graphs from source and passes no OBSERVED evidence. The daemons that ran beside these services held runtime edges that appear nowhere in the verdict.
+
+### Options
+
+**1. The security condition.**
+- (a) Rename the condition (`security` becomes `dependency-advisories`). This is honest, but the name is on the wire: the `@neat.is/types` gate schema, neat-action, ADR-277, stored gate runs, and the Lean model's golden table all carry `security`.
+- (b) Keep the name and make what it measures explicit in every place it is shown. The detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", and the label the CLI and the action render reads "dependency advisories".
+- (c) Add a code-level security condition. NEAT has no such check today, so this is out of reach for this ADR.
+
+**2. Blast radius.**
+- (a) Keep changed files only, and rename the detail to "changed files".
+- (b) Count changed files plus their direct dependents: files with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or one of its symbols, one hop. The ceiling applies to that total, and the detail gives both numbers.
+- (c) A bounded transitive traversal (two or three hops) against the ceiling.
+
+**3. Runtime evidence.**
+- (a) None in the gate, as today.
+- (b) When the ref form can reach this project's daemon, query it for OBSERVED edges into the changed files and their services, and add them to `findings`. They don't affect any condition, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8; `pr-verdict.ts:464`).
+- (c) Make OBSERVED evidence a condition.
+
+### Decision
+
+Deniz (2026-12-07), verbatim:
+
+1. **Security condition:** "keep the name `security`, and everywhere it's shown, say 'dependency advisories only'." The wire name stays `security` (the `@neat.is/types` gate schema, neat-action, stored gate runs and `Golden.lean` keep it). Every place a person reads it says what it covers: the detail reads "no known-vulnerable dependency introduced (dependency advisories only; the change's own code is not analysed)", the CLI prints a "dependency advisories only" label beside the name (today it prints the bare wire name, `gate-cli.ts:387`), the action's label map says the same, and `neat gate --help` (`gate-cli.ts:39`) stops saying "no known vulnerability introduced".
+2. **Blast radius:** "changed files plus one hop of EXTRACTED dependents." A dependent is a file with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or into one of its symbols, the changed files excluded. OBSERVED edges don't count toward it. The file ceiling applies to changed files plus dependents, the service ceiling to their services, and the detail gives both numbers ("N changed, M depend on them").
+3. **Runtime evidence:** "OBSERVED edges show up as findings when a daemon is reachable. They inform the verdict but don't fail it on their own." When the ref form can reach this project's daemon (the one it already posts its run to), it asks for OBSERVED edges into the changed files and their services and adds them to `findings`. No condition reads them, the rule the gate already applies to observed-break findings (`@neat.is/types` `gate.ts`, lines 7-8, Deniz 2026-11-15; `pr-verdict.ts:464`). With no daemon reachable, the verdict is what it would be without them.
+4. **An unlinked workspace import:** "adds a coverage note ('N imports couldn't be linked; radius may be larger'). It doesn't make the blast radius `unknown`." When a changed service imports a workspace package NEAT didn't link, blast radius is judged on what NEAT could count, and the verdict's `coverage` carries that note. This is not the #1855 rule (a change NEAT has no node for), which stays `unknown`.
+
+### Evidence
+
+Read on `origin/main` at `cf65dd4e`:
+
+- `security` is `scanDiffGraphs` over the base and head graphs and reads "no known vulnerability introduced" whenever no dependency advisory is introduced (`packages/core/src/pr-verdict.ts:503-519`). On Novu `74271c76`, a commit fixing an authorization vulnerability with no dependency change, it printed that line (#1856).
+- `blast-radius` is `changedFiles.length` and their services against a 50-file, 10-service default (`pr-verdict.ts:380`, `:479`, `:632-633`). No dependent is counted.
+- `gateFromCheckouts` passes `observedBreaks: []` (`pr-verdict.ts:631`); the ref form already posts its run to the daemon (`gate-cli.ts:361-366`).
+- The name `security` is in `GateConditionNameSchema`, `Golden.lean` and the action's label map. The Lean gate model has statuses and no counts, so 2 changes nothing there.
+
+The dependent counts that #1856's five-commit run reported (and the ceiling headroom they suggest) were measured on Jed's PC from saved graphs and a script that aren't in the repo, so they aren't recorded here as evidence. The implementation issue measures 2's quantity exactly as defined above (EXTRACTED only, file or symbol targets) on a reproducible input, and the code PR records those numbers.
+
+Measured with the implementation (#1934, 2026-12-08). `blastReach` computes 2's quantity exactly. Over this repository's own `packages/mcp` at `main` (`79ce88a5`), for the MCP files two merged PRs changed: #1922 changed 5 files and 10 depend on them, 15 in all, 1 service; #1909 changed 3 and 17 depend on them, 20 in all, 1 service. Both sit within the default 50-file ceiling. Reproduce with `NEAT_MEASURE_GATE_REACH=1 npx vitest run test/gate-reach-measure.test.ts` from `packages/core`, which prints the counts and the dependent files.
+
+### Consequences
+
+- `security` stays on the wire, and every rendering says it covers dependency advisories only.
+- Blast radius can fail a change with many direct importers. The detail separates "changed" from "depends on it", so a reader can see which side tripped the ceiling. The Lean gate model is unchanged, because it models statuses, not counts.
+- The ref form makes one more best-effort request to the daemon it already posts to. Without a daemon, the verdict is the same as today.
+- A workspace import NEAT couldn't link can hide reach. The coverage note says so instead of failing closed, so a monorepo with unlinked packages still gets a verdict.
+
 ## ADR-292: A reachable fix is checked against the option guard it runs under
 
 ### Status
@@ -6863,6 +6927,14 @@ Proposed. Orchestrator relay of 2026-12-01: build tier 1 of #1840 as researched,
 2. **Record the options each call site passes.** A first-party call into a package records on its CALLS edge the options it passes, when they are readable. Which argument is the options comes from the called function in the installed package: its first parameter named like options (`options`, `opts`, `config`, ...), else its first destructured object parameter. A function that reads `arguments` or reassigns a parameter from another one has no such position. With the position known, only that argument counts: absent or `undefined` is no options; an object literal, or an identifier bound in its own scope (the nearest binding, not a shadowed outer one) to a `const` object that nothing else can reach, is read key by key. Nothing else can reach it when every other reference to it is the same kind of read, an argument of a call to the same function, so an alias, a place in another object or array, a property read or write, another call or an export (another module could write it) makes the site unreadable. A `const` array in an option value follows the same rule; anything else there (a parameter, a `let`, a call, a function) is unreadable. With no position known, the site is readable only when every argument is a literal, a function or such an object. A spread or a computed key makes the site unreadable.
 3. **Grade.** Over the service's resolved call sites that reach the fix-commit targets, a site meets the precondition when some hunk's guard holds with the site's options merged over the library's defaults. If every resolved site was read and none meets it, and every file that imports the package has a resolved call into it, the card is `precondition-unmet`. A file that imports the package with no resolved call (a function passed as a callback, a re-export) could use it in a way the extractor can't follow, so it keeps the card at `reachable-static` with "Precondition could not be checked" naming the file. On `precondition-unmet`, the path stays on the card, the headline says no call site sets the option, and `limits` names each site and the guard that fails there. If any site meets it, the card stays `reachable-static` and `limits` says where the guard holds. If no site meets it but one can't be read, the card stays `reachable-static` and `limits` says "Precondition could not be checked". An ungated fix, a fix-diff without `preconditions`, or a release-scoped fix leaves the card as it is today.
 4. **What the grade means.** `precondition-unmet` ranks below `reachable-release-change` and above `imported`. It is shown on every surface, is never recorded as a finding (finding-triggers.md), and never fails the no-regression gate or the action's security check.
+5. **Tier 2: guards through a local helper (#1840).** A condition is read as an OR of conjunctions rather than conjuncts alone, so an `||` of option tests is kept as alternatives instead of dropped. A call to a local one-expression helper (`const f = function (a) { return EXPR }`, `const f = (a) => EXPR`, or `function f(a) { return EXPR }`), when that is the nearest binding of the name (a nearer `let`, `var`, parameter, class, import, loop or catch variable blocks it), the file declares the name exactly once, and the helper is neither async nor a generator (either returns a truthy object whatever its body says), is read through `EXPR` with its parameters bound to the call's arguments, one level deep. Inside it, `(options.k || []).indexOf(x) > -1` (and `!== -1`, `>= 0`, `.includes(x)`, and their negations) reads as the new test `includes` / `notIncludes`. When `x` is a local, a sibling conjunct that compares it to a literal with `===` (`tag === 'textarea' || tag === 'xmp'`) pins it, one alternative per literal; a loose `==` and a string literal with an escape sequence pin nothing. A local is pinned only when it is declared in the changed row's own function, nothing writes, destructures into or rebinds it (a loop variable, a catch or function parameter, another declaration of the name) from the outermost condition guarding the row onwards, no function nested in the row's function names it (a closure could write it when called), and the row's function uses no `arguments`, `eval` or `with`; otherwise its comparisons read as true, so two pins on one local always mean the same binding. An `includes` test left with no pin is dropped. A hunk whose rows read differently is the union of their alternatives. Past 16 alternatives a condition reads as true. Defaults read a list of literals (`allowedTags: ['b', ...]`) as a list. At a call site a list option is judged member by member: it includes `x` when a member is `x`, doesn't when every member is a literal and none is, and can't be told otherwise. A `const` list is followed only under decision 2's rule, when nothing else can reach it. A dominating early return (`if (!tagAllowed(name)) { ...; return }`) is not read; that is a later step with its own note on false-unmet risk.
+
+**Amendment, 2026-12-07: when in doubt, not gated.** Deniz approved #1917's narrowing of decision 1 and #1875's extra rules for decision 5. A conjunct the reader can't be sure of counts as no guard at all, since a guard read wrongly could grade a site that does run the fixed code `precondition-unmet` and hide a real exposure. So, in both tiers:
+- a local destructured with a default (`const { k = true } = options`, `{ k: local = d }`) doesn't stand for `options.k`, because when the caller leaves `k` out the local holds the default; this narrows decision 1's "a local destructured or assigned from one";
+- a local bound more than once in its function no longer stands for its option (Jed's wording, restored on #1875 after a relay paraphrased it as "doesn't pin"; Deniz, 2026-12-08: confirmed). It can still pin;
+- a string literal with an escape sequence, and a number `Number()` can't parse (`1_000`), aren't literals;
+- loose `==` and `!=` are read only against null, where they mean exactly "null or undefined";
+- a strict `===` or `!==` against null or undefined isn't read, since a literal, `undefined` and an absent option all reach the call-site check as null.
 
 ### Evidence
 
@@ -6870,6 +6942,7 @@ Measured on 2026-12-01 (scratch research for #1840, not in the repository):
 
 These numbers come from local research for #1840, not from anything in the repository, and are not an end-to-end scan with this change. To reproduce: take the advisories' fix commits from OSV, fetch each commit's `.patch` from GitHub and the last affected and first fixed releases from npm, run `readFixPreconditions` (`advisories/option-guards.ts`) over them, and compare the guards with the call sites in each repository by hand.
 
+- **Tier 2 against the real releases.** The reader on apostrophe commit eae1fb2b (GHSA-jxwj-j7wr-gfrw) with sanitize-html 2.17.3 and 2.17.5 as the vulnerable release and 2.17.6 as the fixed one reads the textarea hunk as six alternatives: `allowedTags` is false, or includes "textarea", or includes "xmp", each with `disallowedTagsMode` "discard" or "completelyDiscard". That is the advisory's stated precondition. The defaults read as the 70-tag list without textarea, and "discard". The hunks that delete the foreign-content helper aren't in any release, so they are skipped as pure deletions. Repro: download the three tarballs from the npm registry and the commit's patch from GitHub, then call `readFixPreconditions` with `index.js` from each. g8qq, cv27, x3q4 and vccv are unchanged by this tier.
 - **The outreach set.** Verifier sessions checked every `reachable-static` finding NEAT main produced on Activepieces, Budibase and Botpress: 16 findings across 14 advisories, and in all 16 the advisory's precondition was not met at the call site. Reading the guard from the fix diff and the options at the call site decides 13 of the 16 (all 6 in Activepieces and Budibase, 7 of 10 in Botpress) once tier 2 (guards through library helpers, sanitize-html) and tier 3 (option values used without a branch, nodemailer) are built. Tier 1, this ADR, decides 2 of the 16 on its own, by the guards as read and the call sites as read by hand: qs GHSA-w7fw (guard `comma` set, default false) and csv-parse GHSA-8cw4 at Budibase's `server/api` site (guard as read reduces to `columns !== false`, default false, and the site doesn't set `columns`). Each still needs the call site's options to be readable under decision 2, which depends on the installed release naming its options parameter.
 - **Run against the real releases.** The reader in decision 1, run on the fix commits and npm tarballs: w7fw and 8cw4 read as above; qs x5fp and 6rw7, lodash xxjr and nodemailer vvjj read as ungated, so their cards are unchanged (a miss on x5fp, never a wrong downgrade); nanoid xwg4 places no hunk.
 - **The unbiased sample.** The 16 most recent reviewed npm and PyPI library advisories: 3 of 16 depend on an option or argument shape (effect, wcmatch, django-docutils), and 1 of those is readable at tier 1. The other 13 trigger on attacker input under default use, so this grade doesn't touch them.
@@ -6888,7 +6961,7 @@ An introduced `imported` card fails the gate and the action's check, but an intr
 
 ### Status
 
-Proposed. The evidence below is reproduced. Deniz answered every open question in the n8n scope (neat-infra#343 §7) on Jed's PC on 2026-12-06, through the Claude Code question prompt with the scope's suggestion offered first. His answers are quoted verbatim in each decision and recorded in full on neat #1910. The code lands piece by piece under #1910; each piece is its own PR from main.
+Proposed. The evidence below is reproduced. Deniz answered every open question in the n8n scope (neat-infra#343 §7) on Jed's PC on 2026-12-06, through the Claude Code question prompt with the scope's suggestion offered first. His answers are quoted verbatim in each decision and recorded in full on neat #1910. The code lands piece by piece under #1910; each piece is its own PR from main. ADR-304 adds a HubSpot step's `resource`, `operation` and trigger events to decision 7's allowlist.
 
 ### Contracts
 
@@ -7047,6 +7120,228 @@ From the spike on 2026-12-06 on Docker 28.3.2 (Docker Desktop, Windows), with `n
 - A run costs one image build plus one n8n boot per workflow on each side, since every `n8n execute` is a full boot. The layer cache shortens the build, not the boots.
 - `sandbox-qa.md` §1 gains one network shape. It stays internal with no route out, and no other rule moves.
 
+## ADR-295: Connectors may write, and every write passes `neat gate` through one seam
+
+### Status
+
+Proposed. Deniz ruled on the rule itself on 2026-12-06 (neat-infra#343, relayed on neat #1913), ruled on the n8n runtime source and its scrub the same day (#1910), and answered the two scope questions and the three questions this ADR first left open on Jed's PC the same day, through the Claude Code question prompt. His words are quoted verbatim below and recorded on #1913. The seam and its tests land with this ADR, in the same PR as the contract change. The n8n Cloud and HubSpot writers each land later as their own PR from main, plugged into the seam.
+
+### Contracts
+
+`connectors.md` (§2 rewritten: the read-only rule goes, the poll path stays passive; §3's least-privilege grant now covers declared writes; new §11, the gated write path, with the CRM `tests` condition, the graph mark and MCP proposals; new §12, scrubbed record values; Authority and Enforcement), `mcp-tools.md` (Authority: a write-proposing tool goes through the gate), and the connectors row in `contracts.md`. The graph mark is plain optional growth under `schema.md` (a new optional field, the ADR-167 precedent), so no `SCHEMA_VERSION` step. Builds on ADR-124 (the connectors plane, whose read-only clause this replaces), ADR-131 (the junction every outbound call goes through), ADR-277 and ADR-282 (the no-regression gate, its condition-provider seam and the public verdict), ADR-286 (the sandbox, which runs a change for real) and ADR-293 (a WorkflowNode carries a `platform`, and HubSpot automations reuse it).
+
+### Context
+
+`connectors.md` §2 said a connector "only reads telemetry the provider already emits on its own. It never issues a synthetic request, never probes an endpoint to see if it's alive, never writes to the provider on the read path." The index row in `contracts.md` restated it as "passive/ambient only, never forces provider traffic", and §3 held the hosted credential to "the narrowest read grant". The epic for the n8n and HubSpot connectors (neat-infra#343) carried the same rule forward: "Read-only. Never write to a customer's n8n or HubSpot."
+
+Deniz replaced that rule on 2026-12-06: "thats fine. remove the rule. also we can write for connectors. its the whole point of connectors. so we can fix the stuff on the crm just in case. we wont break the crm, its what the gate is for."
+
+So a connector may now change things on its provider, and the safety is the gate. The gate today judges a pull request: a base and a head, four built-in conditions (blast radius, tests, no new divergence, security), and condition providers that add more (`no-regression-gate.md` §5). Nothing in core stops a connector from sending a write today except the prose rule, so removing the rule without adding a door would leave writes ungated.
+
+### Decision
+
+1. **The read-only rule is removed.** Deniz: "remove the rule. also we can write for connectors. its the whole point of connectors." The sentence in `connectors.md` §2, the index row's "passive/ambient only" and §3's "narrowest read grant" are rewritten. A connector may write to its provider.
+2. **Every connector write is a proposed change that must pass `neat gate`, and is refused when it doesn't.** Deniz: "we wont break the crm, its what the gate is for." The verdict is the ordinary `NoRegressionGateVerdict`, built from the current state as the base and the proposed state as the head, with the existing condition providers. It fails closed exactly as a PR verdict does: a condition that comes back `unknown`, a verdict that doesn't pass, and a gate that throws all refuse the write.
+3. **One seam, so no write can go round the gate.** `packages/core/src/connectors/write.ts` is the only door:
+   - `proposeConnectorWrite(request, gate)` runs the gate for one `ConnectorWriteRequest { provider, connectorId, operation, target, summary, payload, nodes? }`. Only a passing verdict mints a `GatePass`. The pass is frozen and recorded in a module-private `WeakMap` against a sha256 fingerprint of the request (provider, connector, operation, target, payload), so an object built anywhere else is not a pass however it is shaped.
+   - `executeConnectorWrite` refuses, before any network call, a missing or foreign pass, a pass minted for a different request, a spent pass, a verdict that didn't pass, and a writer for another provider. Otherwise it spends the pass and calls the provider writer's `send(request, transport)`.
+   - A provider writer (`connectors/<provider>/write.ts`) never holds a credential or a fetch. The transport adds the auth headers and calls `junctionFetch` with one attempt, because the junction's retry on a 5xx could land a write twice. A provider write module never imports the junction or calls `fetch` itself, and the connector registry exposes no raw write.
+   - The pass and the transport are single use in fact, not only by convention. The request is copied and frozen before the gate runs: the gate judges that copy, the pass is bound to its fingerprint, and the writer is sent exactly it, so a request changed while the gate runs never rides on the verdict. The fingerprint takes the payload in its JSON wire form, so a `Date` or class instance is bound by the value it sends, and the writer is handed that frozen form. The transport reaches only the provider's origin, follows no redirect, and is revoked once `send` settles. A write is `written` only when every answer the writer got was 2xx.
+4. **Every write is recorded.** Written, refused and failed: `{ id, at, provider, connectorId, operation, target, summary, nodes, outcome, reason?, verdict: { passed, conditions: [{ name, status }] } | null }`. No payload and no credential, in the graph, the write log or a log line. `target`, `summary` and `reason` pass `redactSecretValues`, and `connectorWriteLedger` appends through `appendLedgerRecords`, which runs the ledger scrub again. The junction's own log line names method, host and path only.
+5. **Reads stay as they are.** Polls stay passive and their signals stay OBSERVED. The poll path is not the write seam, so it still never writes; a write from there would skip the gate. A write the provider later reports comes back through the poll like any other change.
+6. **Record values may be stored, after the full scrub.** Deniz, asked "HubSpot CRM records are full of personal data. What may the HubSpot connector store in the graph?", chose **"Scrubbed record values"** over "Schema and metadata only" and "Schema plus record ids". The full scrub, run where the mapping layer writes a value, is `redactSecretValues` (`credential-scrub.ts`, on main), then `redactEmails` (an email becomes `[email]`; added to `credential-scrub.ts` by the agent-session PR #1889, not yet on main), then `redactPhoneNumbers` (a phone number becomes `[phone]`; **does not exist anywhere yet and is needed**). Until both are on main, a CRM connector stores schema and metadata only.
+   - **n8n executions take the same scrub, on the read path.** Deniz ruled on #1910 (2026-12-06) that n8n runtime comes from the public API's executions endpoint, **"Executions API, OTel later"**, and, asked whether to keep redacted executions or fetch unredacted and scrub, chose **"Unredacted + scrub"**. The n8n Cloud connector fetches unredacted execution data (scope `execution:reveal`), and every value it keeps passes the same full scrub before anything is stored, the same rule as "Scrubbed record values". Unredacted executions carry full webhook headers and bodies, so this scrub is load-bearing: it is what keeps a caller's bearer token or a customer's email out of the graph. The same gate applies: until `redactEmails` and `redactPhoneNumbers` are on main, the connector stores no execution value, only ids, names, statuses and timings.
+7. **HubSpot read scope: all CRM objects, plus automations.** Deniz, asked "How far should the HubSpot read scope go in the first cut?", chose **"All CRM objects"**: every standard and custom object the token can see. Jed added afterwards: "also hubspot automations". Automations are read as `WorkflowNode`s with `platform: 'hubspot'`, which ADR-293 decision 1 already provides for ("other automation platforms (HubSpot workflows, later) reuse the type with their own platform token"; Deniz: "we can also treat things on hubspot etc as workflownodes like their native automations").
+
+8. **For a CRM write, `tests` is a sandbox replay of n8n.** Deniz, asked what the gate's `tests` condition should mean for a CRM write, chose **"Sandbox replay of n8n"**. The write's `tests` provider replays, in the sandbox, the n8n workflows that read the changed object, through ADR-294's stub path, once against the base value and once against the head value, and passes only when the head run holds up against the base run. It replaces the built-in `tests` condition through the existing provider seam (`no-regression-gate.md` §5). Until that provider exists, `tests` is `unknown` for a HubSpot write and the write is refused.
+9. **NEAT's own writes are marked in the graph.** Deniz, asked whether NEAT's own connector writes should be marked, chose **"Yes, mark them"**. Each write is linked to the nodes it changed, so a later divergence or incident can say NEAT made the change.
+   - A write request names the graph node ids it changes (`nodes`, from the provider's staging). Every write record carries its own `id` and those `nodes`. This part of the seam is built and tested now.
+   - When a write's outcome is `written`, each of those nodes gets an optional `neatWrite: { writeId, at, provider, operation }` attribute, replaced by a later write. It is set through the ingest pipeline's mutation authority (ADR-030), never by `write.ts`. It holds no payload and no credential, so it persists with the node.
+   - A divergence or incident whose node carries `neatWrite` names the write id, and the write log row with that id says what changed and on what verdict.
+   - The attribute is a new optional field, which `schema.md` treats as growth with no version step. It lands in `@neat.is/types`, with the ingest step that sets it and the query change that reads it, in the first writer's PR.
+10. **Agents can propose writes over MCP; the daemon authorizes.** Deniz, asked who may propose a connector write, chose **"Agents over MCP too"**. An agent can propose a write through an MCP tool, and it still has to pass the gate. The tool calls the daemon over REST like every MCP tool, and the daemon runs `runGatedConnectorWrite`. The MCP server never holds a pass, a credential or a writer. A proposal is only a proposal: under decision 11 neither a person nor an agent triggers a write, and the daemon (or the control plane) is what authorizes it. The tool lands with the first writer.
+11. **A connector write is handled like a pull request, and only the control plane or the daemon authorizes it.** Deniz (2026-12-07, INFRA-ADR-025 on neat-infra#356, relayed on #1913): "theyll write to the CRM in a way neat can make prs to a codebase. If a crm automation is broken, neat can see it, fix it, recon it, then merge or deploy or whatever. the endgoal will be for neat to connect to support tickets, and make its own automations. but yeah only the CP or daemon can authorise this." Asked which verdict authorizes a write: "refer to the previous question".
+   - A CRM or automation write follows a PR's path: NEAT detects the broken automation, makes the change, Recon QAs that change, and then the write is applied (merged or deployed).
+   - Only the control plane or the daemon authorizes a write. No person triggers one, from the console or the CLI, and an agent only proposes (decision 10).
+   - The verdict that authorizes a write is the gate and Recon result for that exact change, the way a PR's verdict is tied to its head commit. A pass on an earlier change never authorizes a later one: the pass is bound to the frozen request the gate judged (decision 3).
+   - The write log is both a JSON line to Cloud Logging and a row in `audit_events` on hosted (neat-infra#249), with no payloads; core's `connectorWriteLedger` is the local form.
+   - HubSpot write scopes are only the objects core's writer uses: contacts, companies, deals and tickets (`crm.objects.<object>.write`), plus `automation` only if a writer changes workflows. Reads stay "all CRM objects" (decision 7).
+   - The stated end goal is NEAT connecting to support tickets and making its own automations. That is direction, not scope here.
+12. **A gate pass expires after 10 minutes.** Proposed by the builder on #1921; Deniz, 2026-12-08: confirmed. The seam refuses a pass older than `GATE_PASS_TTL_MS` (10 minutes), so a write whose provider state may have moved since the gate ran is proposed and judged again.
+
+### Evidence
+
+Reproduced on 2026-12-06 in a worktree of `origin/main` at `67cb1276`.
+
+- **What enforced the old rule.** `grep -rn -iE "read.only|never writes?|passive|ambient|synthetic|default_transaction_read_only"` over `packages/core/src/connectors`, `packages/core/test` and `docs/contracts`, then reading each hit:
+  - Prose: `docs/contracts/connectors.md` §2 (line 39), §3 (line 48, "the narrowest read grant"), §8.1 (line 140, "The read-only discipline (§2)"), Enforcement (line 228); `docs/contracts.md` line 66. All rewritten here.
+  - Tests: none. The `Connectors plane contract (ADR-124)` block in `test/audits/contracts.test.ts` (lines 14094 to 14140) checks the interface shape, credentials kept off graph mutations, and that `connectors/index.ts` never mutates the graph. None of it checks that a connector never writes to a provider.
+  - Code that refuses a write: only the poll connections' read-only database sessions, `neon/client.ts:35` and `supabase/postgres-client.ts:88` (`SET default_transaction_read_only = on`), with `test/connectors-neon.test.ts:52` asserting it. These guard the poll path, which stays read-only under decision 5, so they stay. No code anywhere restricted a connector's HTTP method: `junctionFetch` passes any method through (`junction.ts:331`).
+  - Comments: the provider clients describe their own poll as one read-only query (`cloud-run/client.ts:5-7`, `cloudflare/client.ts:2-4` and `:56`, `eas/client.ts:2-4`, `gcp-lb/client.ts:6-7`, `kubernetes/client.ts:2-3`, `planetscale/client.ts:2-4`, `railway/client.ts:2-4`, `render/client.ts:2-4`, `supabase/client.ts:2-4`, `supabase/postgres-client.ts:2-4` and `:59-63`, `junction.ts:15-21`). Each still describes its poll truthfully, and the new §2 keeps the phrase they cite ("never writes to the provider on the read path").
+- **No email or phone scrub on main.** `grep -rn -i "email\|phone" packages/core/src packages/types/src` finds no redaction of either; `credential-scrub.ts` covers credentials and home paths only. `redactEmails` is in the open PR #1889's diff. No phone redaction exists in any open PR's diff.
+- **The seam holds.** `npx vitest run test/connectors-write.test.ts` from `packages/core`: 11 passed. The provider is a real local HTTP server that counts requests. A write the gate fails, a gate that throws, a forged pass claiming a passing verdict, a missing pass, a pass for a different payload, a writer for another provider and a second use of a spent pass each reach the server zero times. A passing write reaches it once, with the auth header the transport added. A 503 is recorded as failed after exactly one attempt. The write log holds no credential and no payload value. Each record carries a fresh id and the node ids the request named (decision 9).
+- **The seam holds after review (2026-12-07).** Sinan's PC's review of #1921 probed three gaps with real local servers: a verdict with no conditions or with an `unknown` condition minted a pass, a kept transport sent a second ungated request and carried the bearer to another host, and a swapped `Date` payload matched the minted fingerprint. Each is now a test in `connectors-write.test.ts`, as is a writer that ignores a 503. A second review found the gate ran before the request was fingerprinted, so a payload changed during the gate could ride on the pass; the request is now frozen first, with a test that changes it during the gate, and a pass past the 10-minute lifetime is refused (test). `npx vitest run test/connectors-write.test.ts`: 21 passed.
+- **HubSpot's API covers the scope.** From HubSpot's developer docs, read 2026-12-06: custom object schemas list at `GET /crm-object-schemas/v3/schemas`, properties per object type at `GET /crm/v3/properties/{objectTypeId}`, and workflows at `GET /automation/v4/flows` (Automation API v4, under the `automation` scope, marked beta). A workflow update is a `PUT` that must carry the flow's `revisionId`, which gives the writer optimistic concurrency for free. The exact token scopes are confirmed with the HubSpot connector, against a real portal.
+
+### Open for Deniz
+
+- **Step-grain signals for n8n.** This ADR doesn't touch `connectors.md` §1's `ObservedSignal`. The n8n Cloud connector will need an additive field so a signal's source can be a workflow step SymbolNode (#1910's research). That field, the execution poller and its fusion onto ADR-293's nodes are decided in the n8n Cloud connector's own ADR, step 2 of #1913, not here.
+
+### Consequences
+
+- A connector can fix things on its provider, and a write the gate refuses never reaches the provider. The refusal happens before any network call and is recorded.
+- A provider's write code can't skip the gate: it gets no credential and no fetch, only the transport the seam hands it, and a lint test holds every `connectors/<provider>/write*.ts` to that.
+- A HubSpot write can't run until the n8n sandbox replay provider exists (decision 8).
+- A divergence or incident on a node NEAT changed can say so, once the first writer lands the mark (decision 9).
+- An agent can propose a write over MCP and meets the same gate, and only the daemon or the control plane authorizes it (decisions 10 and 11).
+- A pass held more than 10 minutes is refused (decision 12), so a write whose provider state may have moved since the gate ran has to be judged again.
+- The hosted credential for a connector that writes is scoped to its reads plus its declared writes, and no wider.
+- A connector write is never retried by the junction, so a provider 5xx is a recorded failure, not a duplicate.
+- CRM record values and n8n execution values can enter the graph only after the credential, email and phone scrub, and the phone scrub has to be written first.
+
+## ADR-296: The MCP server also speaks streamable HTTP, so an agent on any laptop reaches a NEAT that runs elsewhere
+
+### Status
+
+Proposed. The evidence below is reproduced on Jed's PC on 2026-12-06 with the scripted end-to-end check in `scripts/e2e-mcp-hosted.mjs` and the tests in `packages/mcp/test/hosted-transport.test.ts`. It is the core half of #1919 item 5. The hosted endpoint and its per-project tokens are neat-infra#349 and are not decided here.
+
+### Contracts
+
+`mcp-tools.md` ("Stdio only" becomes "Transports"), with `client-profiles.md` and `project-identity.md` unchanged: the server resolves its daemon the same way in either transport. Builds on ADR-039 (the MCP surface), ADR-073 (bearer auth), ADR-102 (one profile seam), ADR-107 (hosted wraps, never forks), ADR-260 (the session-start lead, which asked for a per-request story before any HTTP transport) and ADR-273 (resolution and the binding line).
+
+### Context
+
+#1919 item 5 asks that an agent on any laptop can reach a hosted NEAT project, either through stdio `npx @neat.is/mcp` with a hosted login or token, or through a remote HTTP transport.
+
+The stdio half already works on main and needed no change. `neat login` writes a profile (`~/.neat/profiles.json`, mode 0600) holding the hosted endpoint and its bearer; `NEAT_PROFILE=<name>` makes the MCP server use it from any directory (project-identity.md level 1), and the env pin `NEAT_CORE_URL` + `NEAT_AUTH_TOKEN` does the same without a profile. The logged-in `active` profile alone does not route, by ADR-273, so the setup line names the profile.
+
+The HTTP half did not exist: `mcp-tools.md` said "Stdio only. HTTP / SSE / WebSocket transports remain post-MVP." A remote MCP endpoint is what lets a laptop with nothing installed reach hosted NEAT, and Claude Code and Codex both connect to one natively. If neat-infra had to build that endpoint without a core transport, it would reimplement the tool surface, which is the fork ADR-107 rules out.
+
+### Decision
+
+1. **`@neat.is/mcp` serves MCP streamable HTTP when `NEAT_MCP_HTTP_PORT` is set.** The endpoint is `/mcp` on `NEAT_MCP_HTTP_HOST` (default `127.0.0.1`; a container sets `0.0.0.0`). Unset, the server runs over stdio exactly as before. Same entry point, same tool registry, same resolution of the daemon and the same binding line.
+2. **The HTTP transport never runs without a bearer.** Every request must carry `Authorization: Bearer <NEAT_MCP_HTTP_TOKEN>`, compared in constant time; anything else gets `401` with a `WWW-Authenticate: Bearer` challenge. With `NEAT_MCP_HTTP_PORT` set and no token, the server refuses to start and says why.
+3. **The inbound token stops at the MCP server.** It is checked and dropped: never forwarded to the daemon, never logged, never written anywhere, and so never in the graph. The server reaches its daemon with its own resolved bearer (the profile's or `NEAT_AUTH_TOKEN`), the same way the stdio server does. The endpoint token and the daemon token are separate secrets.
+4. **One MCP session is one server.** A session opens on an `initialize` request, gets a fresh `McpServer` with its own session-start lead (ADR-260's per-request story), and closes on `DELETE`, on server shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream; any of those stops its incidents poll. The idle close is what reclaims most sessions, because an SDK client's `close()` sends no `DELETE` and a killed client can't. An `initialize` the transport refuses (a wrong `Accept`, say) gets no session, and the server built for it is stopped at once. Open sessions, counting ones still being built, are capped (`NEAT_MCP_HTTP_MAX_SESSIONS`, default 64); past the cap a new session gets `503`.
+5. **The extend tools are off by default over HTTP, and `check_conditions` writes nothing there.** They write the project's files on the server's disk, which over HTTP is not the caller's machine (client-profiles.md §5 keeps them local-only). The extend tools ride only when `NEAT_MCP_TOOLS` names them. `check_conditions` stays on, but over HTTP it ignores `dir` and returns the file's contents, as it does when no `dir` is given, for the agent to commit in its own working tree.
+6. **Setup is one line per agent.** Documented in `packages/mcp/README.md`: for stdio, `claude mcp add neat -e NEAT_PROFILE=hosted -- npx -y @neat.is/mcp` (and the Codex equivalent); for HTTP, `claude mcp add --transport http neat <url>/mcp --header "Authorization: Bearer <token>"` (and the Codex equivalent).
+
+### Evidence
+
+- `node scripts/e2e-mcp-hosted.mjs` on 2026-12-06 starts a real neat-core daemon (`packages/core/dist/server.cjs`) over the repo's demo with `NEAT_AUTH_TOKEN` set, then: the daemon refuses an unauthenticated `GET /graph` (401); `neat login --endpoint <url> --token-stdin` exits 0; the stdio server with `NEAT_PROFILE=hosted`, started from a directory with no NEAT project, answers `get_dependencies` for `service:service-a` and `ask`, and the binding line names the daemon's URL; the HTTP server refuses an `initialize` with no bearer (401), lists 26 tools without `neat_apply_extension`, and answers `get_dependencies` with text identical to the stdio answer; neither token appears in any process's output or in the daemon's snapshot. 11 of 11 steps pass.
+- Sinan's PC's review (2026-12-07) reproduced two gaps: closed SDK clients held their sessions until restart, so the cap locked the endpoint and each dead session kept polling the daemon, and `check_conditions` with `dir` wrote `.neat/conditions.json` on the server's disk. `hosted-transport.test.ts` now drives `startHttpTransport` with a real `McpServer` per session: a client that closes without `DELETE` frees the cap after the idle timeout and its session is stopped, and a refused `initialize` leaves nothing running and takes no slot. `check-conditions-tool.test.ts` checks that a remote call with `dir` writes nothing and returns the contents.
+- `packages/mcp/test/hosted-transport.test.ts` (12 tests, against a stand-in daemon that records every `Authorization` header it gets): the profile and env-pin routes send the daemon bearer; a refused token is not echoed; over HTTP every daemon request carries the daemon bearer and none carries the endpoint token; two sessions run side by side; no bearer, a wrong bearer, a non-initialize request without a session (400) and an unknown session (404) are refused; the settings parser refuses a missing token and a bad port.
+
+### Consequences
+
+- neat-infra can run `@neat.is/mcp` in HTTP mode in front of a tenant daemon and put its own routing in front of it, with no second implementation of the tools.
+- A self-hoster can expose their own daemon to agents elsewhere the same way.
+- One token per server. If hosted wants several live tokens per project (rotation, one per teammate), that is either a gateway in front or a later change here; it is an open question for neat-infra#349, not assumed.
+- TLS is the deployment's job (Cloud Run, a reverse proxy). The server speaks plain HTTP on the address it binds, which is loopback unless told otherwise.
+- The endpoint token is not scoped to a project. A caller's `project` argument passes through, so a token holder reaches every project the server's daemon bearer reaches. With one daemon per tenant project that can't cross tenants; a multi-project self-host or a shared daemon should not assume per-project isolation from this token.
+
+### Open questions for neat-infra#349
+
+1. Does hosted run this transport in front of each tenant daemon, or build a gateway that validates its own per-project tokens and forwards to it?
+2. Is the per-project MCP token the same secret as the tenant daemon's `NEAT_AUTH_TOKEN`, or separate (this ADR keeps them separate)?
+3. What URL does a project's MCP endpoint live at, so the setup line can be printed by `neat login` or the dashboard?
+4. Does `neat login --browser` keep writing a profile named `hosted`, so `NEAT_PROFILE=hosted` stays the stdio setup line?
+
+## ADR-297: Policies read OpenAPI specs and standing Lean conditions, and are evaluated wherever an agent reads them
+
+### Status
+
+Proposed. Deniz answered the eight design questions in the #1920 research on Jed's PC on 2026-12-06, through the Claude Code question prompt with the research's recommended option offered first. His answers are quoted verbatim in each decision and recorded in full on #1920. He answered the four questions this ADR first left open the same day, the same way; those answers are recorded on #1920 and quoted in decisions 1, 5 and 6. On 2026-12-07 he ruled on all eight items left after that (recorded on #1923), and those answers are quoted where they land: decisions 1, 3, 4, 5, 6 and 8. Two of them replace an earlier answer, and say so. The Evidence below is what `main` does today, read at `cf65dd4e`, each line checked by hand. No spike has run yet: no real repo with a spec has been extracted, so there are no operation counts, match rates or Lean timings here, and no decision rests on one. The ADR stays Proposed until the #1920 end-to-end run reproduces on the code: a real repo with an OpenAPI spec, a change that breaks the spec refused by the gate with a witness, the divergence in the graph and over MCP, and a fix that satisfies the policy passing. The code lands piece by piece under #1920, each piece its own PR from main.
+
+### Contracts
+
+`policy-schema.md` (the `openapi` and `condition` rule types, OpenAPI files as policy sources, reload), `policy-evaluation.md` (triggers in the daemon and on hosted, the two new evaluators, current violations), `policy-actions.md` (the gate holds every policy, and an unencodable `block` policy fails closed), `policy-tools.md` (current violations, `GET /policies/status`, the ledger as history), `divergence-query.md` (three new types, ten to thirteen), `formal-proofs.md` (standing conditions, `no-path-avoiding`, the OpenAPI route set, the policy conformance test), `sandbox-qa.md` (the `openapi` check), `otel-ingest.md` (status codes on the observed route edge), `daemon.md`, `rest-api.md` and `mcp-tools.md`. Amends the ADR-042 to ADR-045 contract text, ADR-060's locked divergence taxonomy (as ADR-215 and ADR-220 did), and ADR-281 (what `proven-policies` holds). Records the gate's action semantics under ADR-277. Builds on ADR-119 (route matching), ADR-123 (a contract file read as data), ADR-200 (nearest-service ownership), ADR-275 (observed-first routes), ADR-280 (policies per environment) and ADR-286 (the sandbox checks).
+
+### Context
+
+Policies are a system's declared contract. Hosted (the gate, Sniper, Recon, the dashboard) wants them for two jobs: finding where the code and the runtime break the contract, and holding an agent's change, or a Sniper fix, to it, proven where it can be rather than trusted.
+
+Today the policy system can't do either job well. Evaluation runs only under `neat watch`; the daemon bare `neat` starts evaluates nothing. `check_policies` with no argument reads an append-only ledger, which under bare `neat` is empty, so it tells the agent "No policy violations recorded" while violations exist. Hosted never reads a repo's `policy.json`. The gate's `proven-policies` encodes three of six rule types and lists the other three as outside the proof without failing. And NEAT has no idea what an API contract is: OpenAPI appears in the code only in comments. The research on #1920 sets all of this out with file and line; the Evidence section repeats the parts these decisions rest on.
+
+### Decision
+
+1. **OpenAPI is a policy format, read by the extractor.** Deniz (Q1): "Extract + policy opt-in". Deniz (Q2): "itll be a policy format not a node".
+   - **Discovery.** Extraction reads files named `openapi.yaml`, `openapi.yml` or `openapi.json`, and any `.yaml`, `.yml` or `.json` file whose top level has an `openapi` key starting `3.0` or `3.1`, as data, the way `extract/proto.ts` reads `.proto` files (ADR-123). A file with `swagger: "2.0"` is an extraction error that names the file and says only OpenAPI 3.0 and 3.1 are read. Local `$ref`s and relative-file `$ref`s inside the scan root resolve; a remote ref, or one that leaves the scan root, is an extraction error and the part it points at is skipped. Nothing is fetched.
+   - **Not a node.** There is no ApiOperationNode, no spec attribute on RouteNode, and nothing from a spec in the snapshot. A parsed spec is a **policy source**: a list of operations held in the project slot's state beside the loaded `policy.json`, rebuilt on every extraction pass and on change (decision 6).
+   - **Ownership.** A spec belongs to the nearest discovered service that contains its file (ADR-200), unless an `openapi` rule names a service for it.
+   - **An operation** is `(service, METHOD, template)` for each path item and each of `get`, `put`, `post`, `delete`, `options`, `head`, `patch` and `trace` on it. The template is the server path prefix joined to the path key. The prefix is the path of the `servers[].url` in force (operation-level over path-level over top-level), with server variables replaced by their `default`; a URL with no path, or `/`, adds none, and with several servers the operation matches under any of their prefixes. Each operation also keeps its `operationId`, its file and line, its declared response codes (exact codes, `1XX` to `5XX` ranges and `default`), and references to its parameter and schema objects for the sandbox check (decision 4). Full schemas stay in the file.
+   - **Only policy-named specs count.** Deniz (2026-12-07): "Only policy-named specs feed `get_divergences`, not every discovered spec. A spec counts once a policy names it, and then its violations can be gated." A discovered spec is read, but produces nothing (no divergence, no violation, no gate condition) until a `policy.json` rule of type `openapi` names it by its path. That rule opts the spec in: its divergences in `get_divergences`, its violations, its status and the gate. This narrows the 2026-12-06 answer ("Only opted-in specs"), under which a rule with no `spec` covered every spec its service owned.
+2. **Operations match routes the way spans already do.** An operation matches a RouteNode when the service is the same, the methods are equal or the route's method is `ALL`, and `normalizePathTemplate` gives the same key for both templates. That is the rule `findRouteNodeByHttpRoute` uses to fuse a SERVER span onto a declared route, and `{id}` is already a dynamic segment there. The runtime side comes through the RouteNode, not a second span matcher: a SERVER span fuses onto a declared route or mints an observed-first one (ADR-275), and lands an OBSERVED `CONTAINS` edge from the service to the route. An operation that matches several routes is implemented by each of them, and a route that matches operations in two specs matches both.
+3. **Three new divergence types.** Deniz (Q3): "New divergence types". This ADR is the successor ADR that grows the locked taxonomy from ten to thirteen.
+   - **`spec-unimplemented`**: an operation that no RouteNode, EXTRACTED or OBSERVED, matches. `source` and `target` are both the owning service. Confidence `0.8` when the service has at least one EXTRACTED RouteNode, so route extraction reached it; `0.3` when it has none, because then the framework may be one route extraction doesn't read and the absence says little.
+   - **`spec-undeclared`**: a RouteNode, in a service an `openapi` rule covers, that matches no operation. `source` is the service and `target` the route. Confidence `0.9` when the route has an OBSERVED edge, because runtime has shown it is served (an observed-first route included); `0.7` when it is EXTRACTED only.
+   - **`spec-violated`**: an OBSERVED route edge carrying a response status code that the matched operation doesn't declare by exact code, range or `default`. Codes of 500 and up are left to `observed-failing`, which already owns a dependency observed failing. `source` is the service and `target` the route. Confidence `0.9`: both sides are exact facts.
+   - All three are computed only for specs an `openapi` rule names (decision 1).
+   - Each carries the operation (method, template, `operationId` when present), the spec's file and line, and a provenance for each side: the spec side is `declared`, the route side `EXTRACTED` or `OBSERVED`. The computation stays pure: the caller passes the parsed operations in, as it passes incidents today, and with none passed the result is byte-identical.
+   - **The `openapi` rule** is `{ type: 'openapi', spec: string, service?: string, checks?: ('unimplemented' | 'undeclared' | 'violated')[] }`. `spec` is a repo-relative path and is required, because a spec counts only once a policy names it (decision 1); `service` defaults to the spec's owner; `checks` defaults to all three. Its evaluator turns the matching divergences into violations with id `${policyId}:${check}:${service}:${METHOD} ${normalised template}`.
+4. **Runtime meta, sandbox bodies.** Deniz (Q4): "Runtime meta, sandbox bodies".
+   - **At runtime, method, path and status code only.** Ingest records the response status codes it sees on the OBSERVED service-to-route `CONTAINS` edge as a bounded count, `statusCodes: { [code]: count }`, at most 16 distinct codes with any further ones counted under `other`. It is optional schema growth (ADR-031). Today a status code reaches an edge only on a failing span. No request or response body is ever captured at runtime.
+   - **In the gate's sandbox, body shapes.** `neat gate --sandbox` gains an `openapi` check: for each operation of an opted-in service it sends a request built from the spec's parameters and examples, filling the rest with stand-in values as `routes` does and calling only safe methods unless `routes.methods` names more, and validates the status and body against the declared response. It fails only on a regression, as `routes` does. Its evidence names the operation, the status and the schema path that failed, never body content.
+   - **The validator is a proven dependency.** Deniz (2026-12-07): "JSON Schema validator: a proven dependency with OpenAPI 3.0 and 3.1 support (Ajv or equivalent). Record why in the code PR." Core does not grow its own JSON Schema subset; the code PR that adds the check names the dependency and why.
+5. **The gate holds every policy, and fails closed on what Lean can't encode.** Deniz (Q5): "Every policy required". Deniz (Q6): "Fail closed".
+   - `proven-policies` stays one required condition, registered when the head has a `policy.json`, and holds every policy whatever its `onViolation`: `log`, `alert` and `block` alike. `policy-actions.md` stops implying that only `block` gates.
+   - Encoded in Lean: `structural`, `provenance` and `ownership` (as today), `condition` (decision 7), and the `unimplemented` and `undeclared` checks of an `openapi` rule. For those two, TypeScript does the matching of decision 2 and interns each side as a key set, and Lean decides that head has no divergence base didn't.
+   - A `block` policy that isn't encodable makes `proven-policies` `unknown`, so the gate fails. That is the rule for every rule type and check, with one exception below.
+   - **The `violated` check fails closed now, and needs Recon.** Deniz (open question 2): "Yes, fail closed". Deniz (2026-12-07): "A `block` openapi rule needs Recon, which is now the one sandbox system (neat#1932). Hosted PRs get a Recon run. A local gate run without the sandbox can't check the rule, so it fails it. It's never a silent pass." An `openapi` rule at `block` whose checks include `violated` is held by the sandbox `openapi` check, and the sandbox is Recon. A hosted pull request gets a Recon run. A local run without `--sandbox` has nothing that holds that check, so `proven-policies` is `unknown` and the gate fails. An author who doesn't want the sandbox in a local gate drops `violated` from the rule's checks or lowers the rule from `block`.
+   - **A grace period for `compatibility`, `blast-radius` and `field-guard`.** Deniz (open question 3): "Grace period". Deniz (2026-12-07): "Keep the old checker meanwhile. Until a rule type (compat, blast-radius, field-guard) is encoded in Lean, it's evaluated the current way, so nothing starts failing on the switch." This softens Q6 for those three rule types only. Until a rule type's Lean encoding lands, a `block` policy of that type is held by the TypeScript evaluator: `evaluateAllPolicies` on base and head, and the policy fails the gate when head has a violation base didn't, and passes otherwise. The condition's detail and evidence mark each such policy as held heuristically, not proven. Once that type's encoding lands it moves to the encoded set, and from then an unproven result fails closed like any other. Every other unencodable `block` policy or check, including `violated` and any rule type added later, fails closed from the start.
+   - A policy that isn't encodable and isn't `block` is listed as outside the proof, as today, and doesn't change the result.
+   - The semantics stay regression-only: a policy fails the gate when head has a violation base didn't.
+6. **Policies are evaluated wherever an agent reads them, and reload on change.**
+   - **The daemon.** `neatd` wires the policy trigger into its extraction, its staleness loop, both span paths, and the hosted repo sync. It watches `policy.json` and every discovered spec file; on a change it reloads, re-evaluates and appends any new violation to the ledger. `neat watch`'s `classifyChange` gains the same two cases.
+   - **Hosted.** The hosted repo sync reads `policy.json` and the specs from each clone before the clone directory is removed, and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one.
+   - **Several repos in one hosted project: union, strictest wins.** Deniz (2026-12-07): "Several repos in one hosted project: union, strictest wins. All repos' policies apply to the project, and on a conflict the stricter action wins." The project holds the union of every bound repo's policies. Two repos declaring a policy with the same id are a conflict: the project holds that id once, with the stricter `onViolation` (`block` over `alert` over `log`), and each repo's rule under it is evaluated. This replaces the 2026-12-06 answer ("Qualify by repo label"); ids are not qualified by repo.
+   - **Hosted pull requests are held to policies.** Deniz (2026-12-07): "Include policies on the hosted `POST /pr-verdict`. The hosted check is the CI gate now (neat-infra#370 and #372)." The hosted `POST /pr-verdict` runs the same policy providers as `neat gate`: `proven-policies` over the head's `policy.json`, with Lean on the tenant, and a Recon run for an `openapi` rule's `violated` check (decision 5).
+   - **Current violations.** `GET /policies/violations` returns the violations the live graph has now, computed with `evaluateAllPolicies` over every environment, cached on the graph's version and a hash of the policy sources. The ledger stays as history, at `?history=1`. `check_policies` with no argument returns current violations, so it can't call the code clean while violations exist. A `policy.json` or spec that fails to parse is reported as an error on every policy read, never as "no violations". The `neat://policies/violations` resource notifies when the current set changes, for `alert` and `block` violations only, as `policy-actions.md` already says.
+   - **Which engine.** Daemon reads use the TypeScript evaluator, which is fast and needs no toolchain. Lean runs at the gate, where failing closed matters. Every answer that carries a status says whether it was evaluated or proven.
+7. **Standing conditions in the `check_conditions` language.** Deniz (Q7): "check_conditions language".
+   - A new rule type, `condition`: `{ type: 'condition', condition: StatedCondition }`, where the condition has the same schema as a `check_conditions` entry or a `.neat/conditions.json` element, with nodes named by id. A repo's standing conditions and an agent's per-change conditions share one decider, one `holds_sound` and one witness builder.
+   - **`no-path-avoiding`** joins the language, for standing and stated conditions alike: `{ kind: 'no-path-avoiding', from, to, through: NodeRef[], edgeTypes? }`. It holds when every path from `from` to `to` over the edge types (default `CALLS`) visits a node in `through`; equivalently, no path remains once the `through` nodes are taken out, and it holds outright when `from` or `to` is in `through`. In `Conditions.lean` it is a fifth `Cond`, decided by `no_path` over the edges with neither endpoint in the `through` mask, with a closed-set certificate, and `holds_sound` covers it. Its witness is a shortest path that avoids `through`.
+   - **At the gate** a standing condition fails when base meets it and head doesn't. For `no-new-edge` and `no-new-node-of-type`, whose meaning is already about base and head, that is the condition itself.
+   - **On daemon reads** the state conditions (`no-path`, `no-path-avoiding`, `keeps-edge`) are evaluated on the live graph, and a violation's subject is the path or the missing edge. `no-new-edge` and `no-new-node-of-type` mean nothing without a base, so they report `gate-only` in status and raise no violation.
+   - **A conformance test** ties the Lean policy spec to `policy.ts`: generated graphs, `evaluateAllPolicies` against `Policy.lean`'s `spec*` for each encoded rule type and against `Conditions.lean` for `condition` rules, on the pattern of `formal-gate-conformance.test.ts`. The encoding carries agent-session nodes in a mask `Policy.lean` skips, as `policy.ts` skips them, so the two agree on session edges. The header of `Policy.lean` cites the contract that exists.
+8. **Surfaces for hosted.** Every route below is dual-mounted per ADR-026 and is what hosted's dashboard, Sniper and Recon read.
+   - REST: `GET /policies` lists the policy sources beside the parsed file; `GET /policies/violations` is current, with `?history=1` for the ledger; `GET /policies/status` has one row per policy (id, name, rule type, action, source, `pass`, `fail`, `gate-only` or `error`, the violation count, when it was evaluated, and the proof status from the latest stored gate run when there is one); `POST /policies/check` is unchanged; `GET /graph/divergences` carries the three new types.
+   - MCP: `check_policies` with no argument returns the current violations and one status line per policy; `applicableTo` is unchanged; `get_divergences` shows the new types with their provenance.
+   - **One policy tool.** Deniz (2026-12-07): "Fold `policy_read` into `check_policies`, so agents get one policy tool." `check_policies` also returns the authored policy set (`GET /policies`, the sources included) when asked for it, and `policy_read` is removed. This replaces the earlier call to keep both tools.
+9. **Deferred.** Deniz (Q8): "Defer auth". Auth properties wait until OpenAPI conformance ships: NEAT marks nothing as auth, a spec's `security` requirements are not read into any check, and `no-path-avoiding` takes node ids the author names. Bodies are never captured at runtime (decision 4). Also outside this ADR: Lean encodings for `blast-radius` and `field-guard`, the FRONTIER-graduation gate, policy injection through the agent hook, and applying `hypotheticalAction` in `POST /policies/check`.
+
+### Evidence
+
+Read on `origin/main` at `cf65dd4e`. Paths are under `packages/`.
+
+- **Rule types.** `PolicyRuleSchema` is a discriminated union of six rule types (`types/src/policy.ts:122`). A missing `onViolation` comes from severity, with `critical` giving `block` (`core/src/policy.ts:66-75`).
+- **The daemon evaluates nothing.** `neatd` calls `extractFromDirectory` with no policy hook (`core/src/daemon.ts:653`), starts the staleness loop with none (`:664-671`), and calls `handleSpan` with none (`:1369`, `:1402`). Its header lists policy reload as deferred (`:24-25`). Only `startWatch` loads `policy.json`, once (`core/src/watch.ts:474`), and wires `onPolicyTrigger` (`:486`). `classifyChange` (`:138-206`) has no `policy.json` case.
+- **`check_policies` reports the ledger.** With no `hypotheticalAction` it reads `GET /policies/violations` and, on an empty answer, says "No policy violations recorded." (`mcp/src/tools/policy.ts:79-98`). That route returns every ledger line (`core/src/api.ts:1607-1629`), and the ledger only grows (`core/src/policy.ts:810`, `:827`). `scope: 'unresolved'` behaves like `all` (`types/src/policy.ts:198-206`). `policy_read` is a second tool beside `check_policies` (`mcp/src/tools/policy.ts:214`, `:221`).
+- **The resource notifies on every action.** The MCP server sends `notifications/resources/updated` on any change to the ledger, whatever the violation's action (`mcp/src/resources.ts:332-350`).
+- **Hosted never reads a repo's policies.** The policy file is `${scanPath}/policy.json` (`core/src/api.ts:2069-2072`). The hosted repo sync clones into a `mkdtemp` directory (`core/src/connectors/hosted-repos.ts:264`), extracts it (`:277`) and removes it (`:312`). The hosted `POST /pr-verdict` path passes no gate providers (`docs/contracts/no-regression-gate.md` section 5).
+- **The gate's policy proof.** `proven-policies` is `required: true` (`core/src/formal/gate-providers.ts:36-47`) and is registered whenever the head has a `policy.json` (`:83`). Only `structural`, `provenance` and `ownership` are encodable (`core/src/formal/proofs.ts:186-188`); every other policy is listed as `outside` (`:224-225`) and the result is still `proven` (`:253`). Nothing filters by `onViolation`.
+- **Lean and `policy.ts` disagree on session edges.** `evaluateProvenance` skips agent-session endpoints (`core/src/policy.ts:183-185`). `specEdge` skips only the dependency mask (`core/lean/NeatProofs/Policy.lean:60-64`), and the encoding builds no session mask (`core/src/formal/encode.ts:79-100`). `Policy.lean:7` cites `docs/contracts/policies.md`, which doesn't exist. There is a conformance test for the gate model (`core/test/formal-gate-conformance.test.ts`) and none for the policy spec.
+- **The conditions language.** `Conditions.lean` has four conditions, `noPath`, `noNewEdge`, `keepsEdge` and `noNewNodeOfType` (`core/lean/NeatProofs/Conditions.lean:30-36`), and `holds_sound` (`:55`). `Graph.lean` has `Reach` (`:21`) and `no_path` (`:50`). The TypeScript schema is `StatedConditionSchema` (`types/src/conditions.ts:20`). The gate reads stated conditions only from `--conditions` (`core/src/gate-cli.ts:212`, `:223-229`).
+- **Route identity and matching.** A RouteNode id is `route:<service>:<METHOD> <pathTemplate>` (`types/src/identity.ts:190`), with the template canonicalised but kept as written (`core/src/identity/route.ts:11`). `normalizePathTemplate` turns every dynamic segment into `:param` (`:38`), and a `{`-segment counts as dynamic (`:25`). `findRouteNodeByHttpRoute` matches on service, method (or `ALL`) and the normalised template (`core/src/ingest/route.ts:43-60`). A SERVER span fuses through it (`:173`), mints an observed-first route when nothing matches (`:182`), and upserts an OBSERVED `CONTAINS` edge from the service to the route (`:186`).
+- **What runtime carries.** `RouteNodeSchema` has no status, auth or middleware field (`types/src/nodes.ts:389-401`). An edge gets a status code only on a failing span (`core/src/ingest.ts:356`, `core/src/ingest/edges.ts:121-127`). The sandbox `routes` check already boots the head app and calls every extracted route (`core/src/sandbox/routes-provider.ts:11-18`).
+- **OpenAPI today.** The only hits for `openapi` in `core/src` are the Supabase connector and the `{id}` comment in `identity/route.ts`. `extract/proto.ts` reads a contract file as data (`core/src/extract/proto.ts:18-25`). `yaml` and `chokidar` are already core dependencies (`core/package.json:106`, `:80`).
+- **The divergence taxonomy** has ten types (`types/src/divergence.ts:347-358`).
+
+### Open for Deniz
+
+Nothing. Deniz ruled on the last items on 2026-12-07: hosted `POST /pr-verdict` holds policies (decision 6) and the validator is a proven dependency (decision 4). The sequencing with #1919 is settled: ADR-298 (#1925) landed first and removed `neat prove`, and this ADR's edits to `formal-proofs.md` (sections 3, 4 and 7) sit beside its section 5.
+
+### Consequences
+
+- An agent asking `check_policies` gets the violations the graph has now, under bare `neat` and on hosted, instead of an empty ledger.
+- A repo that opts a service in with an `openapi` rule gets its spec checked against what the code declares and what production serves, at route grain, with no new node type. The checks are only as good as route extraction for the service's framework, which the `0.3` confidence of an unreached service says out loud.
+- The gate holds every policy in `policy.json` that it can encode or hold heuristically, whatever its action. A policy whose action is `log` can fail a merge, as it already can today, and a `block` rule NEAT can't prove now fails closed instead of passing silently. The exception is a `compatibility`, `blast-radius` or `field-guard` rule, which the TypeScript evaluator holds as a heuristic until its type's Lean encoding lands, so existing `critical` rules of those types don't start failing every gate run.
+- Standing conditions and an agent's stated conditions are one language with one Lean decider, so a rule a repo writes once holds every change, and `no-path-avoiding` is ready for auth once NEAT learns what auth is.
+- `DivergenceTypeSchema` grows by three values and the observed route edge by one optional field, schema growth per ADR-031. Whether the edge field steps `SCHEMA_VERSION` follows `persistence.md`; a spec itself is never in the snapshot, so nothing about it migrates.
+
+
+
+
 ## ADR-298: Proofs are a library called inside features, not a verb
 
 ### Status
@@ -7074,3 +7369,601 @@ ADR-281 shipped a hidden `neat prove` verb beside the gate's proof conditions. T
 
 - `neat prove no-path` was the only way to ask for a no-path proof outside a stated condition. A no-path question now goes through a stated `no-path` condition in the gate, which carries the same certificate.
 - ADR-281's evidence lines that time `neat prove gate` stay as the record of what was measured then.
+
+## ADR-299: The n8n Cloud connector: executions fuse onto workflow steps, and workflow updates go through the gate
+
+### Status
+
+Proposed. Step 1 of #1944. The rulings it builds on are Deniz's and are already recorded: the runtime source and its scrub on #1910 ("Executions API, OTel later", "Unredacted + scrub"), the gated write path in ADR-295, and the connection shape the control plane hands the daemon in Sinan's comment on #1913. ADR-295 left three things to this ADR: the step-grain signal source, the execution poller, and how executions fuse onto ADR-293's nodes. This ADR decides them and adds the n8n writer. ADR-304 adds what a HubSpot step's runs fuse onto: an OBSERVED edge to the HubSpot object it reads or writes.
+
+### Contracts
+
+`connectors.md` (new section 13, the n8n connector; section 1 notes the additive `sourceNodeId` on a resolved target; section 12 now says both scrubs are on main) and the connectors row in `contracts.md`. The `neatWrite` mark from ADR-295 decision 9 gets its type on `WorkflowNode` and `SymbolNode`, plain optional growth under `schema.md` with no version step. Builds on ADR-124 (the connectors plane), ADR-131 (the junction), ADR-136 (poll status), ADR-185 (incident-emitting connectors), ADR-293 (n8n workflows as WorkflowNode over step symbols) and ADR-295 (connector writes and the record scrub).
+
+### Context
+
+ADR-293 puts an n8n workflow in the graph from its export: a `WorkflowNode` keyed `workflow:n8n:<id>` when exactly one export in the scan carries that id, step `SymbolNode`s of kind `workflow-step` under the file, `workflow CONTAINS step`, and `step CALLS step` for each `main` connection. None of it is OBSERVED yet. The research on #1910 checked the public API against a live instance: `GET /api/v1/executions` is cursor-paged (100 by default, 250 at most) behind the `X-N8N-API-KEY` header; with `includeData=true` an execution carries `data.resultData.runData[<node name>][]`, each run holding `startTime`, `executionTime`, `executionStatus`, `error` and `source[].previousNode`; an export's `id` is the live execution's `workflowId`; unredacted data carries full webhook headers and bodies; and Cloud Starter keeps 2,500 executions or 7 days.
+
+The connectors pipeline mints an OBSERVED edge from a service node, or from a file once a call site resolves. A step-to-step run has neither: its source is a step symbol.
+
+### Decision
+
+1. **Provider `n8n`, one credential, one option.** The credential is `apiKey`, sent only as `X-N8N-API-KEY`. The option is `baseUrl`, the instance URL with no `/api/v1`. On hosted, the control plane's connection carries the base URL as `projectRef` and the API key as `accessToken` (Sinan, #1913), so `hosted.ts` maps them to those two fields and nothing else. Every call goes to `<baseUrl>/api/v1/...` through the junction.
+2. **The poller reads finished executions, unredacted, each in exactly one window.** A tick reads the window `(since, until]` on `stoppedAt`, where `since` is the last tick's start and `until` is this tick's start, handed to `poll()` as `ConnectorContext.until` (a one-shot caller reads to now). So an execution that stops while a tick is reading falls in the next window, never in both. Each tick lists executions with `includeData=true`, newest first, following `nextCursor`. Paging stops after the page that reaches an execution started more than an hour before `since`, at the end of the list, or at the page cap (30 pages of 100, enough for Cloud Starter's 2,500 executions). With no watermark, or one older than the lookback, the window opens 7 days back, Cloud Starter's retention.
+   - **Long runs.** An execution seen unfinished, or finished after `until`, is tracked and read by id (`GET /executions/{id}?includeData=true`) on later ticks until it has finished inside a window, however long it runs, then counted once. Tracking is in memory and capped at 500; one the instance has pruned, or one over the cap, is dropped and counted as lost. Two limits remain, stated rather than hidden: an execution already running for more than an hour when the connector first polls is never seen, and a restarted daemon starts tracking afresh.
+   - **The page cap is a backfill bound.** When the cap ends paging with more of the window left, the tick still succeeds and `since` advances, so executions further down that window are not read. The connector reports it: `lastReport.truncated` and a warning line, with the counts of pages read, tracked and lost executions, and nothing secret.
+   - The fetch never asks for redaction: the data is unredacted on the wire and scrubbed before anything is kept (decision 6).
+3. **Executions fuse as OBSERVED onto ADR-293's nodes, by name and never by guess.** An execution's `workflowId` resolves to `workflow:n8n:<id>` only when that WorkflowNode exists with `keyKind: 'platform-id'`. A run's node name resolves to the step that workflow CONTAINS with that `qualname`. Then:
+   - every run of a step is one call on an OBSERVED `workflow CONTAINS step` edge, the same OBSERVED CONTAINS a hit route gets from its service;
+   - every `source[].previousNode` of a run is one call on an OBSERVED `previous step CALLS step` edge, lining up with ADR-293's EXTRACTED `main` edge;
+   - a run with `executionStatus: 'error'` or an `error` counts as an error on both.
+   A path-keyed workflow, a workflow not in the scan, a step renamed live, and a step that feeds itself resolve to nothing and are counted as unresolved.
+4. **A step can be an edge's source, and a tick knows where its window ends.** `ConnectorContext` gains an optional `until`, which the poll loop sets to the tick's start (decision 2). Separately, `ResolvedConnectorTarget` gains an optional `sourceNodeId`. When `sourceNodeId` is set, the shared pipeline mints the edge from that node as it stands, with no service auto-create and no call-site fusion, and drops the signal honestly when the node isn't in the graph. `ObservedSignal` is unchanged: only resolution knows the source node. A `symbol:` source already counts as file grain in `upsertObservedEdge` (ADR-158).
+5. **Failures are incidents at step grain.** A run that errored gives an incident on its step, id `n8n:execution:<executionId>:<node name>`, so a re-read collapses to one. An execution that ended `error` or `crashed` with no step error in its run data gives one incident on the workflow, id `n8n:execution:<executionId>`. They use the incident-emitting shape of ADR-185 unchanged.
+6. **What is kept, and the scrub.** Kept: ids, names, statuses, timings, and for a failure the error's name, message, description and HTTP code. Item data, parameters, headers and bodies are never kept. Every kept string passes `redactSecretValues`, then `redactEmails`, then `redactPhoneNumbers` (ADR-295 section 12), and is clipped, in `connectors/n8n/scrub.ts`, the one place the mapper turns a value into something stored. The signal's packed target names hold workflow ids and step names for resolution only and are never stored.
+7. **Workflows are read, not minted.** The client lists workflows (the credential check behind `neat connector add` and `test`) and reads one by id (the base of a write, decision 8). A live workflow with no export in the scan gets no node here: ADR-293 decides what a WorkflowNode is, and it decides it from the export.
+8. **An n8n write updates one workflow, through the seam.** The operation is `update-workflow`, the target `n8n:workflow:<id>`, and the payload `{ workflowId, workflow }`, where `workflow` holds only what `PUT /api/v1/workflows/{id}` takes (`name`, `nodes`, `connections`, `settings`, `staticData`). Staging reads the current workflow as the base and names the nodes the write changes: the WorkflowNode and every step whose definition differs between base and head, when they are in the graph. The writer, `connectors/n8n/write.ts`, sends one PUT through the transport it is handed and holds no key or fetch. `runN8nWorkflowUpdate` runs it through `runGatedConnectorWrite` with the key as the transport's `X-N8N-API-KEY` header and the instance's origin as the only origin, and returns the write's record. Staging reads the graph; nothing in the n8n module writes it. The gate is supplied by the caller; this ADR ships none (see Open for Deniz).
+9. **A written write marks its nodes, from the plane.** The caller that ran the write hands its record to `markConnectorWrite` in `connectors/index.ts`, a provider-agnostic helper over the `ingest/` primitive `markNeatWrite`. When the outcome is `written`, it sets `neatWrite: { writeId, at, provider, operation }` on each node the record names that is in the graph, as ADR-295 decision 9 specifies. A provider module has no mutation authority (`connectors.md` section 4a, ADR-030), so the n8n module never calls it. The field is typed on `WorkflowNode` and `SymbolNode`, the two node kinds an n8n write names.
+
+### Evidence
+
+- The API shapes are the ones #1910 recorded against a live `n8nio/n8n:3.4.4`. The test fixtures in `packages/core/test/fixtures/n8n-cloud/` are written by hand in that shape, with every value made up. None was captured from a live instance on this box: the end-to-end run against a real n8n Cloud account is Sinan's step on staging (#1944).
+- `npx vitest run test/connectors-n8n.test.ts test/connectors-n8n-write.test.ts` (from `packages/core`) replays the fixtures through a real local HTTP server and checks: steps and calls fuse onto the extracted nodes as OBSERVED; an execution that stops between a tick's start and its list read is counted in the next tick only; a run of several hours is read by id once it finishes and never again; a capped read is reported; unmatched runs are counted, not minted; a step failure is an incident on the step; every string in the graph and the incident ledger is free of the planted credential, email and phone number; a write the gate refuses, a pass for a mutated request and a pass reused reach the server zero times; and a written update marks the workflow and the changed step.
+
+### Open for Deniz
+
+- **The `tests` condition for an n8n write.** The builder's proposal: ADR-294's sandbox QA of the workflow, base against head, through the provider seam, the same shape Deniz chose for a CRM write. ADR-294's runner isn't on main, so until it is, an n8n write has no `tests` provider, its gate can't pass, and every n8n write is refused. No gate ships with this ADR.
+- **Live-only workflows.** A workflow that runs on the instance but has no export in any scanned repo stays unfused (decision 7). Minting a node for it from the API would be a new identity rule for ADR-293.
+- **The rest of ADR-295 decisions 9 and 10.** The query change that lets a divergence or incident name a write, the REST route the daemon runs a write through, and the MCP tool that proposes one are not in this step. ADR-295 says they land with the first writer; this ADR treats the n8n writer as that writer only for the type and the ingest step.
+
+### Consequences
+
+- A workflow kit in a scanned repo whose workflows run on n8n Cloud shows what ran: which steps, along which connections, how often, and which failed, as OBSERVED beside ADR-293's EXTRACTED shape, so divergence and blast radius read both.
+- Only platform-id workflows fuse. An export without an `id`, or one shared by two files, stays static.
+- An n8n write can be proposed and judged today but can't pass until a `tests` provider exists.
+
+## ADR-300: `neat sync` replaces the synced project's static layer instead of merging into it
+
+### Status
+
+Proposed. The ruling is Deniz's, relayed by the orchestrator on #1930 on 2026-12-07 (ruling C): "`neat sync` replaces the static layer for the synced project instead of merging it." Amends ADR-074 §1 as `sync.md` states it.
+
+**Contracts:** amends [`sync.md`](contracts/sync.md) sections 1 and 3.
+
+### Context
+
+`neat sync` re-extracts the project and pushes the snapshot to the daemon's `POST /snapshot`, which ran it through `mergeSnapshot`. `mergeSnapshot` skips every node and edge the live graph already holds and retires nothing. So after a commit that changes a dependency pin or deletes a file, the running daemon kept declaring the old pin, kept the old dependency node and kept the deleted file until something called `POST /graph/scan`. #1930 found this end to end; `sync.md` called the push a merge.
+
+### Decision
+
+1. **The push replaces the static layer.** The static layer is the EXTRACTED edges and the nodes extraction mints (a node marked `discoveredVia: 'static'`, a dependency node, or a node a source declared with no runtime sighting). Within it, what the snapshot holds is written as the snapshot says, and what it no longer holds is retired.
+2. **Runtime evidence is never touched.** OBSERVED, INFERRED, STALE and FRONTIER edges stay. A node any edge still holds stays, so an OBSERVED edge whose static endpoint the sync no longer declares keeps that endpoint; the endpoint is retired by a later sync once nothing holds it.
+3. **A restated node keeps what runtime wrote on it.** Each field the snapshot sets replaces the live one whole (a manifest's new `dependencies` replaces the old map); a field the snapshot doesn't carry is kept, so `observedDeployContext`, `streaming` and a runtime sighting's `discoveredVia` survive (`'merged'` when runtime also saw it). The two attributes holding both sides on one node keep their OBSERVED side and take the snapshot's declared side: `columns` (ADR-157) and `flags` (ADR-242, as `foldDeclaredFlags` already does for an extraction pass).
+4. **Only the synced project's declarations are retired.** The push lands as the project's own source (ADR-233's `declaredBy`, the name the daemon's boot pass extracts under). An element another source also declares (a bound repo) stays and loses only this source's declaration; one only another source declares is never retired. On a hosted tenant, whose static layer comes from bound repos, a sync therefore adds and restates but retires none of the repos' facts.
+5. **Validation is unchanged.** Every node and edge is checked against the canonical schemas before anything is written, and one bad entry rejects the whole snapshot (#693). The agent-session layer never rides a push and is never retired by one.
+6. **The response says what changed.** `POST /snapshot` returns `nodesUpdated`, `edgesUpdated`, `nodesRemoved` and `edgesRemoved` beside `nodesAdded` and `edgesAdded`.
+
+### Evidence
+
+Reproduced on `main` at `6a62f0cf`, in-process: a graph extracted from a one-service tree under source `shop` (`service-b`, `pg` at `8.11.3`, an `old.js` that requires `index.js`), then `mergeSnapshot` of a sourceless extraction of the same tree after pinning `pg` to `7.4.0` and deleting `old.js`. The result was `{ nodesAdded: 1, edgesAdded: 2 }`; `service:service-b`'s `dependencies` still read `{"pg":"8.11.3"}`, both `dep:npm:pg@8.11.3` and `dep:npm:pg@7.4.0` were in the graph, and `file:service-b:old.js` was still there. `packages/core/test/sync-replaces-static.test.ts` keeps that as its first case and shows the replacing push landing `7.4.0`, leaving one dependency node and no `old.js`, through `replaceStaticLayer` and through `POST /projects/:project/snapshot`.
+
+### Consequences
+
+- `neat sync` catches the live graph up to the tree without `POST /graph/scan`.
+- A push is now authoritative for the project's static layer: pushing a partial snapshot retires what it leaves out, where the merge used to ignore the gap. `neat sync` always pushes a whole extraction, so this only matters to another caller of `/snapshot`.
+- A static field a later extraction stops emitting altogether stays on the node until the node is re-extracted by the daemon; a field that is emitted with a new value is replaced.
+- `mergeSnapshot` stays exported for its other test callers; the route no longer uses it.
+
+## ADR-301: A workflow read from its platform's API is a WorkflowNode owned by the account it lives in
+
+### Status
+
+Proposed. Deniz ruled on #1948 on 2026-12-08, relayed by the orchestrator: "HubSpot workflows become real graph nodes, as ADR-295 decision 7 says: `WorkflowNode`s, so blast radius, incidents and root cause run through them the same way they do for n8n workflows. Model them that way before step 3." This ADR decides how a workflow with no export file fits the `WorkflowNode` ADR-293 built for exports. Step 2 of #1944, landing with the HubSpot connector. Decision 8's edges are ADR-304.
+
+**Correction (2026-12-08): HubSpot renamed the scope.** HubSpot retired the `automation` scope for new apps; its granular-scopes migration maps `automation` to `workflows.all.read` (plus `.write`, `.delete`, `.publish` and `.trigger`), and NEAT's HubSpot app created that day offers only the new names. The reader takes either `workflows.all.read` or `automation` as the workflow read scope, so grants made before the rename keep working. Nothing decided here changes.
+
+### Contracts
+
+`identity.md` (the WorkflowNode row: a platform-sourced key), `file-awareness.md` (a platform-sourced workflow is owned by its account node, not a file), `divergence-query.md` §5d (a fourth exclusion from `missing-extracted`), `connectors.md` (§1: the additive `workflows` signal field; the HubSpot paragraph). `WorkflowNodeSchema` loosens `service` and `file` to optional and gains an optional `observedSpec`. Builds on ADR-293 (WorkflowNode), ADR-295 decision 7 (HubSpot automations are WorkflowNodes with platform `hubspot`), ADR-157 (column grain on the object nodes these workflows act on) and ADR-125 (an OBSERVED-only node is excluded from `missing-extracted`).
+
+### Context
+
+ADR-293 models an n8n workflow from its export: `workflow:n8n:<key>`, keyed by the platform's own id when exactly one export in the scan carries it (`keyKind: 'platform-id'`), owned by its file through `file CONTAINS workflow`, with its steps as `workflow-step` symbols under that file. `WorkflowNodeSchema` requires `service` and `file`, and `extract/retire.ts` drops a WorkflowNode once it has no edges.
+
+A HubSpot workflow has no export and no file. It lives in a portal and is read from `GET /automation/v4/flows`, whose list carries the flow's id, name, enabled flag, type, the object type it enrolls (`objectTypeId`) and its `revisionId`. HubSpot flow ids are unique within a portal. #1948 first listed these flows on the portal node instead, because minting a WorkflowNode would have meant inventing a `service` and `file`. Deniz ruled they are WorkflowNodes. The n8n Cloud connector (ADR-299, open on #1947) has the same gap for a live workflow with no export and leaves it open; this ADR's rule is written so it can use it.
+
+### Decision
+
+1. **A platform-sourced workflow is a WorkflowNode.** Its id is `workflowId(platform, key)`. Its `key` is the platform's own address for the workflow, qualified by the account when the platform's ids are unique only within one: for HubSpot, `<portalId>/<flowId>`, so `workflow:hubspot:123456/5001`. `keyKind` is `platform-id`. A platform-sourced workflow never collides with a path-keyed one, because a path key is `<service>/<relPath>` from a scan and a HubSpot flow is never in one.
+2. **`service` and `file` are optional on `WorkflowNodeSchema`.** An exported workflow (ADR-293) carries both, as it always has. A platform-sourced one carries neither, and their absence is what marks it as platform-sourced. Every persisted WorkflowNode already carries both, so the loosening needs no data migration and no `SCHEMA_VERSION` step. The node gains an optional `observedSpec`, the platform's own fields for the workflow (HubSpot: flow type, object type, `revisionId`, timestamps), on the InfraNode precedent. Every string in it passes the connector's record scrub.
+3. **The account owns it.** The platform-sourced twin of `file CONTAINS workflow` is `<account node> CONTAINS workflow`, OBSERVED, renewed on every read: for HubSpot, `infra:hubspot-portal:<portalId> CONTAINS workflow:hubspot:<portalId>/<flowId>`. The edge keeps the node held, so `extract/retire.ts`'s rule that an edgeless WorkflowNode goes stays as it is. Blast radius keeps CONTAINS inbound, so a changed workflow reaches its account.
+4. **A workflow depends on the object type it enrolls.** When the read names the workflow's object type and that type's node is in the graph, the workflow gets `workflow DEPENDS_ON <object node>`, OBSERVED: for HubSpot, `infra:hubspot-object:<portalId>/<objectType>`. So the blast radius of an object type, a NEAT write to contacts included, reaches the workflows that enroll its records. A dependency the read no longer names is dropped.
+5. **The reader retires what it minted.** A full read is the account's whole workflow list. A platform-sourced workflow of that platform that the account CONTAINS and the read no longer returns is dropped, node and edges. When the read couldn't run (HubSpot without a workflow read scope, `workflows.all.read` or the older `automation`), nothing is retired: the read says nothing about what exists. A node that carries a `file` is never written or retired by this path.
+6. **No `missing-extracted` from a platform-sourced workflow.** Its edges have no static producer, so an EXTRACTED twin can never exist. `computeDivergences` suppresses `missing-extracted` when the edge's source is a WorkflowNode with no `file`, beside the WebSocket channel exclusion (ADR-125). CONTAINS is already excluded.
+7. **Steps, runtime and incidents.** The flows list carries no actions, so a platform-sourced HubSpot workflow has no step symbols here. Incidents and root cause attach to the WorkflowNode the same way they attach to an n8n workflow once a runtime source for HubSpot workflows exists. None is read in this step.
+8. **The edges from n8n steps to HubSpot objects are #1944 step 3.** This ADR gives that step real nodes on both sides to land on.
+
+### Evidence
+
+Reproduced on 2026-12-08 in the `1944-hubspot-connector` worktree, from `packages/core`:
+
+- `npx vitest run test/connectors-hubspot.test.ts` replays the HubSpot fixtures through a real local HTTP server. Two flows become `workflow:hubspot:123456/5001` and `workflow:hubspot:123456/5002`, each held by an OBSERVED `CONTAINS` from the portal node, with `keyKind: 'platform-id'` and no `service` or `file`. The first depends on `infra:hubspot-object:123456/contacts` and the second on the custom object's node. A later read without the second flow drops it. A read without the `automation` scope keeps both. `getBlastRadius` from the contacts node reaches the first workflow and the portal. `computeDivergences` reports no `missing-extracted` for either workflow.
+- `npx vitest run test/audits/schema-snapshot.test.ts` after `UPDATE_SNAPSHOT=1`: the WorkflowNode entry shows `file` and `service` as optional and the new optional `observedSpec`.
+
+### Consequences
+
+- HubSpot workflows are nodes that blast radius, divergence and, once a runtime source exists, incidents read, with no invented file or service.
+- A reader of `WorkflowNode.file` or `.service` handles their absence. On main the only producer and readers are ADR-293's export path, which always sets them.
+- A live-only n8n workflow (ADR-299's open question) can use the same rule if Deniz chooses: key by the platform id, owned by the instance's node.
+
+## ADR-302: On a durable hosted tenant, a graph write is committed before it is acknowledged
+
+### Status
+
+Accepted. Deniz ruled option A of neat-infra #401 on 2026-12-08, relayed by the orchestrator: a graph write is acknowledged only after it's saved and the backup sidecar has committed it. A commit the fence refuses answers 503. During a revision overlap the old instance answers graph writes with 503. A2 (the daemon asking for a commit after each periodic save) is not taken. The infra half, the sidecar's `POST /graph-commit` and the template flag, is neat-infra's and ships first.
+
+**Contracts:** [`persistence.md`](contracts/persistence.md) §Durable hosted tenants, [`rest-api.md`](contracts/rest-api.md) §Write-side endpoints, [`sync.md`](contracts/sync.md) §3.
+
+### Context
+
+A hosted tenant's graph reaches its archive through two buffers. The daemon writes `graph.json` every 60 seconds and on SIGTERM. The snapshot sidecar backs `/data` up every 60 seconds and on SIGTERM. Cloud Run sends the old instance SIGTERM only after the new revision is ready, and by then the new sidecar has claimed the archive, so the old one's last push is refused. On staging, 55 nodes a `neat sync --to` push had been acknowledged for were in the old daemon's memory when the new revision claimed, and the new revision restored none of them (neat-infra #396; `test/backup/revision-handoff.test.ts` in #401 replays it). Runtime incidents already avoid this: core commits each through the sidecar's `/incident-append` before acknowledging it (`durable-incident.ts`).
+
+### Decision
+
+1. **The signal.** A daemon is on a durable tenant when `NEAT_GRAPH_DURABLE=1`. The tenant template sets it only where the sidecar serves `/graph-commit`, so a daemon never calls an endpoint its sidecar lacks. Without it, nothing in this ADR applies and a local or self-hosted daemon behaves as before.
+2. **Commit before acknowledge.** With the flag set, `POST /snapshot` and `POST /graph/scan` apply the write, then do three things before they answer:
+   - save the project's `graph.json`;
+   - call the sidecar's `POST http://127.0.0.1:8081/graph-commit` with the revision-local `NEAT_INCIDENT_DURABLE_TOKEN` as the bearer and `{ project }` as the body;
+   - wait for the sidecar's 204.
+3. **Anything else is a 503, not an acknowledgement.** That covers a sidecar answer other than 204 (503 when the fence refuses or the write fails, 409 when there's no graph file), an unreachable sidecar, a failed save, or the flag set without a token of at least 32 bytes. Each answers 503 with `Retry-After: 5` and the reason. The write stays applied in the daemon's memory, and a retry restates it: both routes are idempotent.
+4. **The old instance refuses during an overlap.** Once the new revision has claimed the archive, every commit the old sidecar attempts is refused by the fence, so every graph write to the old instance answers 503 until traffic moves. The client's retry lands on the new revision.
+5. **One save at a time.** Saves to the same path are serialized, so the persist loop and a graph write never interleave into the `.tmp` file that is renamed into place.
+6. **Clients retry.** `neat sync --to` retries a 503 up to five attempts in all. It waits the `Retry-After` it is given, or 1, 2, 4 and 8 seconds without one, with each wait capped at 15 seconds. Then it fails as before.
+7. **Derived state keeps a window.** Graph state the daemon derives on its own (OBSERVED edges from spans, staleness) still reaches the archive on the periodic cycle, so up to one cycle of it can be lost to a crash or a revision change, and re-observing rebuilds it. A2 would have narrowed that and is not taken. Graph writes other than the two routes (the hosted repo sync, connector polls) are derived or re-runnable and stay on the periodic cycle.
+
+### Evidence
+
+- neat-infra #401's `revision-handoff.test.ts` pins the fence against the backup fakes. A graph on the old disk but not committed restores 0 of 55 nodes. A commit before the claim is restored. A commit between the read and the claim makes the claim retry and is restored. A commit after the claim is refused and the old instance stays fenced. #401 records `npx vitest run test/backup` at 37 passed.
+- Read on neat `main` at `ec322827`: `POST /snapshot` and `POST /graph/scan` answered without saving (`api.ts`); `startPersistLoop` saves every 60 seconds (`persist.ts`); `saveGraphToDisk` writes `<outPath>.tmp` then renames, with nothing stopping two saves running at once.
+- `packages/core/test/durable-graph-write.test.ts` covers this side:
+  - the sidecar is called only after `graph.json` holds the write, and the route answers only after the 204;
+  - a refused commit is a 503 with `Retry-After` and no acknowledgement body;
+  - without the flag nothing is saved or called;
+  - two concurrent saves don't interleave;
+  - `pushSnapshotToRemote` retries a 503 and stops at the cap.
+
+### Consequences
+
+- Every graph write on a durable tenant waits for a save, a KMS encrypt and a GCS write.
+- A revision change costs clients a few retries, under 14 s on staging, instead of an acknowledged write that is then lost.
+- A durable tenant with the flag but no sidecar token refuses every graph write. That fails closed, matching the incident path.
+
+## ADR-303: A CRM write's `tests` is a replay of the n8n workflows that read the changed object, against a stub that serves the record before and after
+
+### Status
+
+Proposed. Step 4 of #1944. The ruling is Deniz's and already recorded in ADR-295 decision 8 ("Sandbox replay of n8n"), restated on #1944: "The gate's `tests` condition for a CRM write: sandbox replay of the n8n workflows that read the changed object (ADR-294's stub path). Until that replay exists, HubSpot writes stay refused." This ADR decides how that replay is built for a HubSpot record update. It changes nothing ADR-294 or ADR-295 decided.
+
+### Contracts
+
+`connectors.md` (new section 14; the HubSpot paragraph) and the connectors row in `contracts.md`. No schema change. Builds on ADR-293 (n8n exports in the graph), ADR-294 (the stub path and its verdict rules), ADR-295 (the write seam and decision 8), ADR-299 (the n8n connector) and ADR-301 (HubSpot).
+
+### Context
+
+ADR-295 decision 8 says the write's `tests` provider replays, in the sandbox, the n8n workflows that read the changed object, "once against the base value and once against the head value, and passes only when the head run holds up against the base run". #1948 shipped the HubSpot gate with `tests` hard-wired to `unknown`.
+
+Three things the ruling depends on are not on main:
+
+- **ADR-294's runner.** The n8n container, its stub container and the internal network are #1911, still open. Nothing on main runs n8n.
+- **Step-to-object edges.** Which n8n step reads which HubSpot object is #1944 step 3, in progress beside this.
+- **Parameters in the graph.** ADR-293's parse schema drops every step's `parameters`, so the graph knows a step is a HubSpot node (`stepType`) but not which object or operation it uses. The exports on disk still have them.
+
+The other three gate conditions for a CRM write (blast radius, no new divergence, security) are not ruled. #1948 flagged them. Nothing in the decision log or on #1944 rules them since.
+
+### Decision
+
+1. **The replay is one module, `connectors/hubspot/replay.ts`, called only by the HubSpot gate.** `createHubspotWriteGate({ replay })` takes the condition from `replayHubspotWrite`. `tests` never comes from a caller's check. With no replay handed in, `tests` stays `unknown` with the existing detail.
+2. **Who is replayed: the workflows with an enabled step that reads the changed object type.** The reader lookup on main reads the n8n exports the graph extracted, from `<scan root>/<service repoPath>/<file>`, and counts:
+   - a HubSpot node (`n8n-nodes-base.hubspot`) whose resource is the object and whose operation reads: `get`, `getAll`, `search`, `searchByDomain`, `getRecentlyCreated`, `getRecentlyModified`, `getRecentlyCreatedUpdated`;
+   - a HubSpot node whose resource or operation is unset or an n8n expression, since it may read the object and replaying one workflow too many costs only time;
+   - a HubSpot trigger whose events name the object (`contact.propertyChange`), or that names no events;
+   - an HTTP Request whose literal URL is `api.hubapi.com/crm/v3/objects/<object>`, read by GET, or POST to `/search` or `/batch/read`. An expression URL is not counted.
+   A disabled step never counts. The lookup is the `HubspotReaderLookup` function type, so step 3's edges can replace it without touching the replay.
+3. **The base is the record's current values for the changed properties, and only those.** It is read with one GET (`/crm/v3/objects/{type}/{id}?properties=`), held in memory, and handed to the stub. The head is the base with the frozen request's payload applied. Properties the write doesn't change are absent on both sides, so any difference between the runs comes from the change alone.
+4. **The stub, one per workflow per side.** It answers HubSpot's v3 CRM reads of the changed record (by id, the object's list, search and batch read, under the object's name or type id) with the record, and every other request with ADR-294's status 200 and fixed body. It counts the answers that carried the record. It is a value, not a server: the runner serves it under ADR-294's aliases (`api.hubapi.com`).
+5. **The runner is ADR-294's container run, handed in.** `N8nReplayRunner.run({ workflow, side, stub })` returns ADR-294 decision 6's reading: completed, errored or not started, and per node whether it ran and its item count, plus any nodes it knows the stub can't serve. A runner that throws means the replay couldn't run. The replay module opens no socket, calls no fetch and imports no HTTP client or the HubSpot read client; a lint in `contracts.test.ts` holds it to that.
+6. **The verdict is ADR-294 decision 7, per workflow.**
+   - **Regressed:** completed on base and errored on head, or a step that ran on base doesn't run on head, or returns a different item count.
+   - **Unknown, counted, never a fail:** n8n couldn't start it, or it never read the changed record from the stub on one side or both. A node the runner says the stub can't serve is skipped.
+   - `tests` **fails** when any covered workflow regressed, **passes** when at least one workflow was covered and none regressed, and is **unknown** when no workflow in the scan reads the object, the workflows or the base can't be read, the runner can't run, or nothing was covered.
+7. **A verdict carries no record value.** The detail names workflows and steps (scrubbed and clipped), outcomes and counts, as `sandbox-qa.md` section 2 says. A property value, a record body or a credential never appears in it, in the write log, or in the graph.
+8. **The other three CRM conditions stay `unknown`.** Blast radius, no new divergence and security are not ruled for a CRM write, so the gate keeps them `unknown` unless a caller supplies a check, as #1948 left it. A HubSpot write whose replay passes is still refused. That is the state on main until Deniz rules on them.
+
+### Evidence
+
+Reproduced on 2026-12-08 in the `1944-crm-sandbox-replay` worktree from `origin/main` at `cc594240`, from `packages/core`.
+
+- `npx vitest run test/connectors-hubspot-replay.test.ts`: 10 passed. The fixtures in `test/fixtures/n8n-hubspot-replay/` are four hand-written exports, extracted through `extractFromDirectory`. The HubSpot API is a real local HTTP server that counts every request, and `globalThis.fetch` is watched.
+  - The lookup finds the two workflows that read contacts (a HubSpot `get`, and an HTTP Request to the v3 contacts URL), and skips a deals-only workflow, a contact upsert, a disabled contact step and an expression URL.
+  - The stub serves the record on v3 reads and counts three, and answers another record, another object, a PATCH and a legacy v1 path with the fixed body without counting them.
+  - A write that moves the contact off `customer` stops a step running on head: `tests` fails, the write is refused, all four runs happened, the API got zero requests and `fetch` was never called. The detail names the workflow and step and no value.
+  - A write from `subscriber` to `lead` holds: `tests` passes, and the write is still refused, with blast radius, no new divergence and security `unknown`. Zero requests, no `fetch`.
+  - With the three unruled conditions stood in by the test, the gate mints a pass; the replay ran the frozen head value; the same request with its payload swapped after the pass is refused with zero requests.
+  - A runner that throws, a runner that never reads the record, an unreadable base, unreadable workflows and no reading workflow are each `unknown` with their own detail. A head that errors where base completed fails.
+  - The base reader sends one GET naming only the changed properties and returns null on a 404.
+- The existing HubSpot and seam suites still pass unchanged (`connectors-hubspot.test.ts`, `connectors-write.test.ts`), and `test/audits/contracts.test.ts` holds the replay module to no network.
+- **Not measured here:** a real n8n run. Nothing on main runs n8n, and this box runs no Docker for this work. Which HubSpot endpoints n8n's HubSpot node calls for each operation is the first thing the runner's acceptance run should record: where it uses HubSpot's older v1 and v2 endpoints, the stub serves the fixed body, the workflow never reads the record from the stub, and it counts as unknown under decision 6, never as a pass.
+
+### Open for Deniz
+
+- **Blast radius, no new divergence and security for a CRM write.** Unruled since #1948. Until they are, every HubSpot write is refused even when its replay passes. The builder's proposal: blast radius from the object type's node in the graph (ADR-301 already links the HubSpot workflows that enroll it); no new divergence as the graph's divergences on that node before and after; security as the write-scope check plus the record scrub. That is a proposal, not built.
+- **An object no workflow reads.** `tests` is `unknown` when no n8n workflow in the scan reads the changed object, following the `steps` check's "nothing to run" precedent. That refuses every write to such an object. Should it pass instead, since no automation can break?
+- **A changed branch is a fail.** Under ADR-294 decision 7, a write that sends a workflow down a different IF branch (a step that ran on base doesn't on head) fails `tests`, even when that is the point of the write. ADR-294 already asks whether item counts should fail; the same question applies here more sharply.
+
+### Consequences
+
+- A HubSpot write's `tests` can pass, from a replay of the workflows its change can reach, the day a runner exists. Until then, and until the other three conditions are ruled, HubSpot writes stay refused.
+- Record values for the changed properties are read once per proposed write and live only in the stub's memory for the replay.
+- Step 3's edges replace one function. The replay, the stub and the verdict stay as they are.
+
+## ADR-304: An n8n step that reads or writes a HubSpot object has an edge to it
+
+### Status
+
+Proposed. Step 3 of #1944, queue item 1 in Deniz's comment of 2026-12-08: "Edges from n8n steps to HubSpot objects (read or write, OBSERVED where runtime proves them and EXTRACTED where the workflow export declares them), so blast radius, divergences and incidents run across code, n8n and HubSpot." ADR-301 decision 8 left these edges to this step. Extends ADR-293 decision 7 (the parameter allowlist) and ADR-299 decision 3 (what an execution fuses onto). Numbered 304 because ADR-302 landed on main with #1954 and ADR-303 is held for step 4.
+
+### Contracts
+
+`static-extraction.md` (the n8n section: the allowlist gains a HubSpot step's resource, operation and trigger events; the new edge), `connectors.md` (new section 15; section 13 points to it; the connectors row in `contracts.md`), `divergence-query.md` §5d (the symbol-endpoint exclusion lets a CRM step's call through). `SymbolNodeSchema` gains an optional `crmAccess`, plain optional growth under `schema.md` with no version step. Builds on ADR-157 (column grain on the object nodes), ADR-293 (steps as `workflow-step` symbols), ADR-295 (the CRM write's `tests` condition replays the n8n workflows that read the changed object), ADR-299 (executions fuse onto steps) and ADR-301 (HubSpot object and workflow nodes).
+
+### Context
+
+ADR-293 makes each n8n node a `workflow-step` SymbolNode and drops its `parameters` at parse time. ADR-301 makes each HubSpot object type an InfraNode, `infra:hubspot-object:<portalId>/<objectType>`, owned by the portal node `infra:hubspot-portal:<portalId>`. Nothing joins the two, so a change to contacts reaches the HubSpot workflows that enroll contacts and stops there, and step 4's replay has no way to find the n8n workflows that read the changed object.
+
+n8n's HubSpot node (`n8n-nodes-base.hubspot`) picks what it touches with two parameters, `resource` (`contact`, `company`, `deal`, `ticket`, `engagement`, `contactList`, `form`) and `operation`. Its trigger (`n8n-nodes-base.hubspotTrigger`) subscribes to events named `<object>.<event>` under `eventsUi.eventValues[].name`. An export leaves out a parameter that equals its default, and the defaults differ by node version: `resource` defaults to `deal` at typeVersion 1 and to `contact` at 2 to 2.3. The export names the credential (`{ type, id }`) but never the portal: nothing in it says which HubSpot account the step talks to.
+
+### Decision
+
+1. **The allowlist grows by three HubSpot parameters.** For a step of type `n8n-nodes-base.hubspot`, the producer reads `resource` and `operation`; for `n8n-nodes-base.hubspotTrigger`, each `eventsUi.eventValues[].name`. Only a literal string is read. No other step's parameters are read, and nothing else of a HubSpot step's.
+2. **A closed table says what a step touches.** `extract/n8n/crm.ts` maps `contact`, `company`, `deal` and `ticket` to the object types `contacts`, `companies`, `deals` and `tickets`, and each operation the node offers at typeVersion 1 to 2.3 to `read` (`get`, `getAll`, `search`, `searchByDomain`, `getRecentlyCreated`, `getRecentlyModified`, `getRecentlyCreatedUpdated`) or `write` (`create`, `update`, `upsert`, `delete`). A trigger event on contacts, companies, deals or tickets is a `read`. An omitted `resource` or `operation` takes the node's own default for that typeVersion, from the same table; a typeVersion not in it gets no default.
+3. **The step records it.** A HubSpot step gets `crmAccess: { platform: 'hubspot', access, operation, objectTypes }`. When it can't be read (an expression, a resource with no object type such as `engagement` or `contactList`, an operation or version outside the table) the step gets `crmAccess` with no `objectTypes` and an `unknown` reason, and no edge. The value of an expression is never kept.
+4. **The edge.** `step ──CALLS──▶ infra:hubspot-object:<portalId>/<objectType>`, read or write alike, the way code reaches a table it queries or writes. Whether it reads or writes is on the step's `crmAccess`, so step 4 finds the readers of an object by its inbound CALLS from steps whose access is `read`. Blast radius walks inbound, so the object's radius reaches the step, its workflow, its file and the steps before it.
+5. **The portal: the one the project has, or none.** The export can't say which portal a step's credential reaches. A step resolves only when the graph holds exactly one `hubspot-portal` node, and then only to an object node that portal's read already put in the graph. With no portal, or two or more, nothing resolves. The edge never mints a node.
+6. **EXTRACTED where the export declares it.** `linkN8nCrmSteps` in `extract/n8n/crm.ts` mints the EXTRACTED edge for every resolvable step in the graph, with the export as `evidence.file` and the step's line, and drops any EXTRACTED step-to-HubSpot-object edge no step resolves to any more. It runs at the end of the n8n phase, and again in two places where the object nodes or the steps can change without an extraction pass: after a connector poll that stamped a HubSpot object node, and after `POST /snapshot` replaces the static layer (the CLI extracts without the daemon's HubSpot nodes, so its snapshot never holds these edges). The edges are recomputed from the graph each time, so they never depend on which pass ran first.
+7. **OBSERVED where an execution proves it.** Each run of a step whose `crmAccess` names object types is one call on an OBSERVED `step ──CALLS──▶ object` edge for each of them, counted as an error when the run failed. It resolves through the same rule (decision 5) and is counted unresolved when the object node isn't there. With the EXTRACTED twin, divergence reads both sides: a declared HubSpot step that never runs is `missing-observed`. `computeDivergences` drops every bucket with a symbol endpoint (`divergence-query.md` §5d), because a static call between symbols has no observed twin. A step's call to a CRM object has one, so a bucket whose source is a `workflow-step` carrying `crmAccess` and whose target isn't a symbol is compared. Step-to-step edges stay excluded.
+8. **Incidents.** A failed HubSpot step's incident stays on the step (ADR-299 decision 5). The new edge puts it in the object's blast radius and the object in the step's dependencies.
+
+### Evidence
+
+- The parameter names, the resource and operation options and the defaults by version were read from n8n's own source on 2026-12-08: `packages/nodes-base/nodes/Hubspot/` (`Hubspot.node.ts` maps typeVersion 1 to `V1` and 2 to 2.3 to `V2`; `V1/HubspotV1.node.ts` and `V2/HubspotV2.node.ts` for `resource`; each version's `ContactDescription.ts`, `CompanyDescription.ts`, `DealDescription.ts` and `TicketDescription.ts` for `operation`; `HubspotTrigger.node.ts` for the events).
+- `npx vitest run test/n8n-hubspot-edges.test.ts` (from `packages/core`) builds a scanned export and a HubSpot read over real local HTTP servers and checks: a write step and a read step get EXTRACTED edges to the object nodes the HubSpot read made, defaults included; an expression, an `engagement` step and a second portal give no edge; the edges come back when the HubSpot read lands after extraction and after a snapshot replace; a changed operation re-points the edge; an n8n execution gives the OBSERVED twin with its error count; the contacts node's blast radius reaches the n8n step and its workflow; and divergence reports a declared step that never ran.
+
+### Open for Deniz
+
+- **Which portal a step reaches.** Decision 5 resolves only with one portal in the project. A project with two portals gets no edges until a step's credential can be bound to a portal. The builder's proposal, if it's wanted: a `portalId` per n8n credential id in the n8n connection's options.
+- **HTTP Request steps aimed at `api.hubapi.com`.** A step that calls HubSpot's API by URL is a host-grain frontier edge under ADR-293 decision 4 and isn't resolved to an object here.
+
+### Consequences
+
+- The blast radius of a HubSpot object type, a NEAT write to it included, reaches the n8n steps and workflows that read or write it, and through them anything that calls those workflows.
+- Step 4's replay can name the n8n workflows that read the changed object from the graph alone.
+- A HubSpot step in a project with more than one portal, or none, stays unjoined, and says why through its unresolved count.
+
+## ADR-306: A failing call carries the dependency it was reaching, and root cause takes that dependency as evidence
+
+### Status
+
+Accepted. Option C on #1969, ruled by Deniz on 2026-12-11: "c makes sense because a stopped service could be the fault of anything, even external to the service itself. neat should just enrich the story so the agent or the card provider can give all the evidence as to the culprit. test this a couple times, too. before u merge your pr. see if it works". Amends ADR-114 (the cross-service walk gains a final dependency hop) and ADR-223 (a node kind NEAT never watches emit telemetry is not classified `unreachable` from its silence). Numbered 306 because ADR-305 is held by open PR #1962.
+
+### Contracts
+
+`otel-ingest.md` (an incident gains `dependencyNode`; the message chain names a failed database call and, on a calling span, the peer that answered), `get-root-cause.md` (new section: the dependency a failure was reaching is the final hop), `rest-api.md` (`/incidents/:nodeId` membership), `incident-card.md` (the card's default incident uses the same membership). `ErrorEventSchema` gains an optional `dependencyNode` and `NodeContextSchema` an optional `unobservedKind`, plain optional growth under `schema.md`.
+
+### Context
+
+A two-service shop: service-a's `/data` calls service-b's `/query`, which queries Postgres. With Postgres stopped, pg's client span sets only an ERROR status, so every incident read "unknown error". Each incident is attributed to the caller (otel-ingest.md: a failing response is attributed to the source), so the three incidents landed on `file:service-b:index.js`, root cause from either service stopped at that file, `get_incident_history` on the database was empty, and service-a's client incident read "500 on GET /query", service-b's route, as if service-a served it. The graph already held the evidence: an OBSERVED `CONNECTS_TO` from `file:service-b:index.js` to `database:postgresql:localhost` with three errors in three calls. Nothing joined the incident to it.
+
+Moving `affectedNode` to the database would make NEAT say the database is broken, and a stopped dependency can be the fault of anything: the database, the network, the caller's configuration, something outside the system. The ruling keeps the caller as the place the failure was recorded and adds the dependency as evidence.
+
+### Decision
+
+1. An incident recorded from a calling span (CLIENT, PRODUCER or unkinded) carries `dependencyNode`, the id of the node that span's OBSERVED edge targets. It is resolved by the functions the edge is minted with: `databaseTarget` for a database span (one owner for the edge and the stamp), the datastore engine for an OpenTracing datastore span, the gRPC method id, the peer-host service lookup. A loopback or unplaceable host and a serving span leave it off. `affectedNode` is unchanged.
+2. A node's incident history, the card's default incident and `ask` list an incident when it was recorded at the node or when its `dependencyNode` is the node (`incidentConcernsNode`). A node's own error signal keeps reading only incidents recorded there (`incidentMatchesNode`), so a database never counts its callers' failures as errors it emitted.
+3. Root cause takes one more hop when the localizing incident carries a `dependencyNode` and the failing side holds an OBSERVED edge to it with errors. This applies at the end of the cross-service CALLS chain and in the in-process case. The dependency becomes `rootCauseNode` and the edge the last entry of `traversalPath`.
+4. The hop is worded as evidence: the failing calls, the edge's error count and last error, the file:line where it surfaced, and that NEAT has not observed the dependency itself. `fixRecommendation` asks whether the dependency is running and reachable, then points at the file:line.
+5. A database, infrastructure or config node is never classified `unreachable` for producing no telemetry of its own: that is how such a node always looks.
+6. A failed database call with no exception names its `db.system`, `db.name` and peer ("postgresql call failed (shop at localhost)"). A calling span's HTTP line names the peer that answered ("500 from service-b on GET /query"). A route node's incidents are its service's incidents served on that `http.route` and method.
+
+### Evidence
+
+`packages/core/test/incident-dependency-failure.test.ts` drives the shop through `parseOtlpRequest` and `handleSpan`. On main: messages "unknown error" and "500 on GET /query", root cause `file:service-b:index.js` for both services, nothing for the route, empty history on the database. On this change: the incidents stay on `file:service-b:index.js` and `file:service-a:index.js` and carry `database:postgresql:localhost` and `service:service-b`; root cause from either service ends at the database through the file with the evidence wording; the REST history on the database lists the three failing calls; the database's card leads with them; `ask` names the database. Three stop/start rounds stamp exactly the outage calls, and a healthy database records no incident and no root cause. A handler that throws with a clean database call names the file and stamps nothing.
+
+### Consequences
+
+- An agent reading a card for a stopped database sees which caller failed, where, how often, and that the database itself was not observed, and decides the culprit from evidence.
+- Incidents recorded before this change carry no `dependencyNode` and read as before.
+
+## ADR-307: Blast-radius confidence leaves out cleanliness
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12 on #1976 item 4, option A, as relayed by the orchestrator: "Blast radius drops the cleanliness factor, because errors on an edge are evidence that the dependent exists. Root cause and every other traversal keep the full formula." Amends the confidence cascade in `traversal.md` for `getBlastRadius` only.
+
+### Contracts
+
+`traversal.md` (Confidence cascading), `get-blast-radius.md` (the `confidence` field).
+
+### Context
+
+Per-edge confidence is provenance x volume x recency x cleanliness, and `cleanlinessWeight` floors an edge at 0.3 once half its calls fail. On the #1961 shop with Postgres stopped, every call on `file:service-b:index.js -> database:postgresql:localhost` failed, so `get_blast_radius` on the database reported its callers at about 0.3 and 0.09 over an all-OBSERVED chain (0.25 in the dogfood run). The question blast radius answers is whether a node depends on the origin. A failing call answers yes as firmly as a clean one.
+
+### Decision
+
+1. `getBlastRadius` computes each affected node's confidence with the cleanliness factor switched off: provenance x volume x recency per hop, multiplied along the path.
+2. It uses the shared `confidenceForEdge` / `confidenceFromMix` with an option, not a second formula.
+3. Root cause, relate, transitive dependencies, divergence and every other caller keep cleanliness.
+
+### Consequences
+
+- A failing dependency's blast radius reads at the confidence of the evidence that reaches it, so an agent sizing a fix around a down database sees its callers as certain dependents.
+- A root-cause chain over failing edges still reads lower than a clean one.
+
+## ADR-308: A root cause that has recovered still answers and says it recovered
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-12, as relayed by the orchestrator: "say it recovered. Root cause still answers after a recovery, but says the cause has recovered, for example 'last failing 4 min ago; calls since are healthy'. Base that on the edge's existing lastObserved and error signal. Don't add a new tracker. The history stays visible." Amends ADR-306's dependency hop and ADR-114's cross-service result.
+
+### Contracts
+
+`get-root-cause.md` (the dependency-hop section).
+
+### Context
+
+On the #1961 shop's end-to-end run (three rounds of Postgres stopped and started), root cause on service-a after Postgres came back still named the failure with no word that it had stopped, so an agent read a resolved outage as live.
+
+### Decision
+
+1. Root cause keeps answering from the recorded failures after a recovery.
+2. When the edge carrying the evidence (the dependency hop's edge, or the cross-service chain's last failing call) was observed after its last failure, the reason ends: "It has since recovered: the last failing call was N min ago, and the calls observed since are healthy."
+3. The last failure is the edge's `signal.lastError.at`. A failure with no detail writes no exemplar, so for such an edge (pg's connect span carries only an ERROR status) it is the newest incident stamped with the dependency the edge reaches. Deniz ruled this on 2026-12-12, as relayed by the orchestrator: "the incidents own the last-failure time." ADR-236 is unchanged: the exemplar still records only a failure that carries detail. Both times are on the span clock `lastObserved` uses. Nothing new is tracked.
+
+### Evidence
+
+`packages/core/test/otel-node-shop.test.ts` replays real `@neat.is/otel-node` spans captured from the shop, with Postgres down and then up, over three rounds. Each recovered phase, and each later healthy phase, names the database and ends with the recovery sentence; no failing phase does.
+
+### Consequences
+
+- An agent asking after an outage sees what failed and that it is over, and can tell a live failure from a past one.
+
+## ADR-309: The daemon holds a request to itself while it works between requests
+
+### Status
+
+Accepted. Sinan asked for it on 2026-12-13 as option B of neat-infra #519 ("do the real fix and just merge into main"), and it merges under Deniz's standing authorisation on neat-infra #422 (2026-12-08). Deniz has not ruled on it himself; a ruling from him replaces this status. The hosting half, the tenant template's switch and the sidecar's side of it, is neat-infra #540 (INFRA-ADR-038).
+
+### Contracts
+
+`daemon.md` (§Work between requests), `rest-api.md` (the write-side table).
+
+### Context
+
+A hosted tenant runs on Cloud Run with CPU allocated around the clock, and is billed around the clock whether or not anything is happening (neat-infra #519). Cloud Run's other mode allocates and bills CPU only while a request is open, at about 1.54 times the rate. The daemon could not use it, because much of what it does happens after a request has been answered or with no request at all.
+
+Two measurements say how far from usable it was. On a probe service on 12 December (neat-infra #519), 1.6 CPU-seconds of work started after the response took 3 to 9 minutes to finish, and a one-second timer fired on 41% of its ticks, with gaps of up to 5.6 seconds. On 13 December this daemon ran as a hosted staging tenant with CPU only while a request is open and nothing else changed. It took 178 seconds to load its project, and got there only because a trace arrived. The spans in that trace were applied 5 minutes 14 seconds after the trace was accepted, when the next trace arrived. The hosted connection list timed out four times, the sidecar's upload of the graph timed out twice, and nothing either trace changed reached the archive in the 10 minutes the tenant was watched after the first.
+
+The same probe showed the way out and the trap. While a request the service had sent to itself was open, a 1.6 second job ran in 1.6 seconds and a 30 second job in 29.5, and the host charged for those seconds and no others. A request the caller hung up on left the host charging 60 seconds a minute until the service was deleted.
+
+### Decision
+
+1. **The daemon holds its own CPU.** With `NEAT_CPU_HOLD_URL` set to the address its host routes to it, the daemon keeps one `POST /cpu-hold` to that address open for as long as it has work between requests. The request comes back in on its own listener and is held with headers sent and no body. The daemon ends the response when the work is done. It never hangs up from the calling side.
+2. **Off unless configured.** Without the variable there is no request and every call into the hold is a no-op, so a local or self-hosted daemon is unchanged. The core names no host: the variable is an address and nothing else.
+3. **Work counts itself in and out, and one request covers all of it.** The request opens with the first piece of work and ends 250 ms after the last. Work that must not start starved waits for the request to arrive back, at most 5 seconds, then starts either way.
+4. **What holds.** A telemetry batch until its queue drains; a periodic save that has something to save; findings from trigger to the end of evaluation; a connector poll; the hosted connector listing; a repository sync pass; a dependency-code tick; an incident-commit retry; project loading at boot.
+5. **What does not.** A save tick on an unchanged graph, which can tell from memory there is nothing to do. The staleness loop, the ref sweep, the machine plane and the session recorder, which only read and mark memory and run the next time the process has CPU.
+6. **Never in the way.** A hold that can't be had never stops the work. The daemon says so once, carries on, retries with a backoff of 1 to 30 seconds, and says once when it is back.
+7. **Bounded.** A request is replaced after 240 seconds, the new one arriving before the old one ends, so it stays under a host's request timeout. One piece of work holds for at most 15 minutes, 30 for boot and a repository sync pass, then is let go with a warning.
+8. **The door answers only its own process.** `POST /cpu-hold` sits outside the graph token and answers only the key the process made at start (32 random bytes, constant-time compare), which leaves the process only in its own request. Anything else gets the 404 of a path that does not exist. The route reads and writes no graph.
+9. **A helper on the same instance can ask.** `POST /cpu-hold/helper`, gated by the token the daemon already shares with its sidecar, holds CPU for as long as the caller keeps the request open, up to 5 minutes, and answers 200 once the CPU is held. The hosted snapshot sidecar uses it for its periodic backup. Who commits the archive and when is unchanged: A2 of ADR-302 stays not taken.
+
+### Evidence
+
+Measured on 2026-12-13 with this branch's daemon as one hosted staging tenant: 1 vCPU and 2 GiB, a 0.25 vCPU sidecar beside it, one instance. Three revisions of the same service ran for 12 minutes each, and each was sent one trace after two minutes and another five minutes later.
+
+| | CPU around the clock | CPU only while a request is open, hold off | the same, hold on |
+|---|---|---|---|
+| Project loaded, after the listener was up | 1.6 s | 178 s | 8.8 s |
+| Spans applied, after the trace was accepted | 83 ms | 5 min 14 s | 52 ms |
+| Archive changed, after each trace | 114 s, 109 s | not in the 10 minutes watched | 109 s, 106 s |
+| Timeouts logged | none | 4 connection lists, 2 archive uploads | none |
+| Instance seconds billed, over the ten minutes of the two traces | 600 | 3.5 | 17.2 |
+
+With the hold on, the host's request log and the daemon's own `cpu held` lines agree on what was held: 0.45 to 0.5 seconds once a minute for the hosted connection list, 0.25 seconds for a trace, 0.95 and 1.15 seconds for the save after each trace, and 1.9 to 2.9 seconds for each of the sidecar's three backups. The 3.5 seconds billed with the hold off are what starving costs: almost nothing, because almost nothing was done. The 8.8 seconds to load are the rollout. The new instance's first hold request reached the outgoing revision and was answered 404, and the hold arrived 7 seconds after the listener was up, once traffic had moved.
+
+`packages/core/test/cpu-hold.test.ts` holds the behaviour in 24 tests: one request for any number of overlapping pieces of work, ended by the daemon and never by hanging up; the replacement of a request that has grown old, with no gap; the cap on one piece of work; work going ahead when nothing answers, when the answer is slow and when it is not a 200, and the recovery from each; a new request when the host cuts the one it had; the 404 and 410 of the door; the helper door and its token; both routes through a real daemon's listener without the graph token; and a persist loop that takes no hold while the graph is unchanged.
+
+### Consequences
+
+- A daemon on a host that gives CPU only while a request is open does its work between requests at full speed, and the host charges for the seconds it works. What that comes to for a hosted tenant is in neat-infra INFRA-ADR-038.
+- Work the daemon does on a timer under a hold is a request to its host. A hosted daemon lists its connections once a minute, so it never goes a minute without a request and its host never scales it to zero. Polling less often when nothing is connected is the next saving, and is not taken here.
+- New work between requests has to count itself in. Work that does not is starved on such a host, the way the daemon without the hold was above, and no check catches it. The lists in `daemon.md` of what holds and what does not are what a review reads it against.
+- The hold assumes one instance behind the address. With more, a hold request can reach another instance, which answers 404 because the key is its process's own, and the work runs unheld until a request lands at home. On a rollout this happens once, as measured.
+- A daemon that cannot reach its own address says so once and runs as it would have without the hold.
+- The host's request log gains one `POST /cpu-hold` line per hold, and each is a request the host counts.
+- The loops that take no hold run late on an idle instance. They act when the process next has CPU, which on a hosted daemon is within the minute.
+
+## ADR-310: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, every recommended option on the D7 scope accepted ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159); scope: [neat#1988](https://github.com/NEAT-Technologies/neat/issues/1988#issuecomment-7663053342)). Amends ADR-094 and ADR-226 for the future face of FRONTIER, and candidate-assessment.md §5 for persistence.
+
+### Contracts
+
+- `provenance.md`: the FRONTIER section, proposals from Sniper and Recon.
+- `lifecycle.md`: the proposal exits table.
+- `candidate-assessment.md` §5: persisted staging.
+- `incident-card.md` §5, `get-blast-radius.md`, `divergence-query.md`, `no-regression-gate.md` §3 and `sandbox-qa.md` §2: the `staged` list, and the verdict's `stagedCount`.
+
+### Context
+
+FRONTIER (ADR-094, ADR-226) has a future face, "a PR's would-be edges", and three exits: graduate, refused and culled. On main:
+- **On copies only.** That face is staged only on in-memory copies inside `neat assess` (`extract/candidate-stage.ts`).
+- **No proposal context, no cull.** A staged edge carries no proposal context, and nothing culls one (provenance.md, "On main").
+
+Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic, neat-infra#509). Agents and the gate need to see those proposals next to what is settled, without either one being mistaken for the other.
+
+### Decision
+
+1. **Persisted.** A Sniper fix's added edges, and the edges a Recon run observed on that fix that production lacks, are staged as FRONTIER in the project graph through `stageFrontierEdge`.
+2. **Proposal context.** Each carries a `proposal` object, set only on FRONTIER: proposer (`sniper` or `recon`), run id, candidate id, commit, the PR when there is one, staged time, and an expiry of 14 days after staging. A hang-sensor FRONTIER edge carries none and keeps its own lifecycle.
+3. **No plain nodes.** An edge to a node the project graph doesn't hold isn't staged; the run's evidence lists it.
+4. **Graduation.** A proposal graduates:
+   - to EXTRACTED when extraction of a default-branch commit writes its twin. Only the hosted sync's default-branch extraction graduates today. If proposals ever reach a local graph, graduation there requires a clean working tree at the tip of the remote default branch, so an uncommitted or unpushed change never graduates a proposal.
+   - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
+
+   A passing Recon run alone graduates nothing.
+5. **Refusal.** A Recon run on the candidate that fails, an `unknown` with a repo-side reason, or a policy `block`, drops the candidate's staged edges. An `unknown` with a NEAT-side reason (`allowance`, `sandbox-unavailable`, `superseded` and the rest) refuses nothing: NEAT's outage says nothing about the change, so the proposal stays staged until a later run decides it or it expires. An `unknown` with no reason refuses nothing either (orchestrator, 2026-12-13): a proposal that isn't graduated stays staged until it expires, so nothing unproven lands and the fail-closed rule still holds. `refusesCandidate` in `ingest/frontier.ts` is the one place this is decided.
+6. **Cull.** The PR closing unmerged, or the expiry passing, drops the edge in the existing sweep.
+7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain an optional `staged` list next to the settled answer. The gate verdict reports only its candidate's `stagedCount`, never a run id or PR reference, because a verdict may be public. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+8. **Schema growth.** `proposal` on `GraphEdge`, `staged` on the three reads and `stagedCount` on the verdict are optional growth under ADR-031. `SCHEMA_VERSION` doesn't move and nothing is migrated, as with `lastError` (ADR-236).
+9. **Both graduations are ungated.** They follow settled facts: the merge's extraction, and production traffic. lifecycle.md's "does not graduate until the policy gate passes" governs FRONTIER without a proposal.
+
+### Evidence
+
+Light and local, on real `@neat.is/otel-node` spans (the #1961 shop's captured OTLP, neat#2008):
+- **Settled answers unchanged.** With two proposal edges staged through `stageFrontierEdge` on the live graph, root cause, blast radius, transitive dependencies and divergences answered exactly as without them. The only differing field was `lastObservedAgeMs`, which is read from the wall clock between the two calls.
+- **Graduation on production traffic.** A run-observed edge (`file:service-b:index.js` CONNECTS_TO the database) staged on a static graph graduated when the captured production spans arrived: `promoteFrontierEdges` returned 1, and no FRONTIER edge was left.
+- **The EXTRACTED mapping exists.** `promoteCandidate` already maps a staged edge to its EXTRACTED twin.
+
+Pending: graduation to EXTRACTED on a real merge, refusal and cull on the control plane's run and PR events (neat-infra K1, K2), and the same flow on `neat-is-stg`.
+
+### Consequences
+
+- Sniper's and Recon's proposals are visible to every agent, labelled as staged, and never change a settled answer.
+- A proposal that never lands leaves nothing behind once its PR closes or 14 days pass.
+
+## ADR-311: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D5, every recommended option, with the auto-merge set his own pick: "auto-merge on a green Recon is limited to a dependency bump the deterministic applier wrote that clears an advisory. It is a closed set in core that `recon.yml` can only narrow" (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1986.
+
+### Contracts
+
+- `no-regression-gate.md` section 6 (new): change classes and merge eligibility.
+- `sandbox-qa.md` section 5 (Flakes) and section 1 (the image kept for the re-run).
+- `policy-actions.md` (block scope: merge eligibility is the third gating point).
+- `formal-proofs.md` section 5 (a Sniper fix states its conditions).
+
+### Context
+
+Recon blocks a change until it passes, and Sniper writes fixes. Neither could merge on its own: Sniper's output is an artifact, a draft or a ready pull request (neat-infra `sniper-execution.md` rule 8), and the action's `merge-on-pass` is a repo owner's opt-in for their own pull requests. `policy-actions.md` allows a new block point only with an ADR. Nothing in either repo knew what kind of change a pull request is, or what to do with a check that fails and then passes.
+
+### Decision
+
+1. **A merge NEAT starts on its own is gated by merge eligibility.** That covers a Sniper fix, or a change Recon passed, merged with no person asking. It is eligible only when all of these hold:
+   - the gate passed;
+   - Recon passed for the same subject;
+   - every policy is proven, and not held heuristically;
+   - for a Sniper fix, at least one stated condition is proven;
+   - its change class is in core's set and in the repo's `recon.yml`.
+
+   One function (`mergeEligibility`) decides it, for the action and the control plane alike. A repo owner's `merge-on-pass` is not changed.
+2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. A repo turns a class on by listing it in `recon.yml`, a reviewed change, and can list only classes in core's set. Auto-merge is off until it does (Deniz, 2026-12-13, ruled on #2023, recorded on neat#1989).
+3. **A failing required check is re-run once,** against the same subject and image. Failing twice is `fail`. Failing and then passing is `unknown` with reason `quarantined`. It blocks, it is recorded and shown, and an owner can move it to `warn` in a reviewed `recon.yml` change, for any check but `tests`.
+
+### Evidence
+
+Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (axios `^1.7.0`), with a hand-written advisory card for axios fixed in 1.7.4 and the lockfile regeneration stubbed, because the class never compares lockfile bytes.
+
+- **The applier's manifest edit is reproducible.** Two runs of `applyFixAction` wrote byte-equal manifests (`^1.7.0` to `^1.7.4`), so "byte-equal to the applier's edit" is a test a gate can run.
+- **The predicate holds on six cases.** It accepted the applier's own edit and rejected five other changes:
+  - a bump past the fixed version (`^1.8.0`);
+  - the fixed bump plus an unrelated dependency bump;
+  - the fixed bump plus a code change;
+  - a changed range operator (`~1.7.4`);
+  - the same edit, reformatted.
+- **Already covered elsewhere.** `security-apply.test.ts` covers the applier's edits (direct, operator kept, transitive override) and its re-verification by `scan_diff`.
+
+**Pending, not claimed.**
+
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. Pending the hosted runner (K3, neat-infra#499): it isn't run on a laptop (ruled by the orchestrator for Deniz, 2026-12-13). It would show how often one re-run hides a real failure.
+- **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
+
+### Consequences
+
+- Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
+- A flaky check stays visible, and it never turns a run green by passing on a second try.
+- Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
+
+## ADR-312: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D9, every recommended option (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1990.
+
+### Contracts
+
+`incident-card.md` section 7 (new).
+
+### Context
+
+Recon finds failures, and Sniper fixes code. A failure whose cause is the user's own (a stopped database, a workload that can't pull its image, a host that doesn't resolve) is not code Sniper can fix: sending it there burns attempts and still leaves the user without the one thing they must do. The card already says where a failure surfaced (`locus`, null when unknown), what caused it (`rootCause`), and since ADR-306, which dependency a failing call was reaching. neat-infra's `recon-runs.md` rule 11 already fixes what a directive looks like: `{ code, graph ids, locus }` from a closed set of codes.
+
+### Decision
+
+1. **A fix needs a locus in the repo and a code root cause** (D9 decision 1). Everything else is a directive.
+2. **A user-owned root cause is a directive first.** A database, infra, config or frontier node is checked before the locus, so a caller's file never pulls a user-owned cause into Sniper. A failing call to an unobserved dependency is the directive `dependency-unreachable` (ADR-306), unless a `version-mismatch`, `compat-violation` or `observed-symbol-mismatch` divergence implicates the caller's code (D9 decision 2).
+3. **No new node kinds.** Directive codes fire on signals the graph already holds: a deploy fault, a connector incident, `ENOTFOUND`, a 401, 402 or 403 from a dependency the repo doesn't own, a `config-mismatch` divergence (D9 decision 3). A code joins the closed set with its signal, never before it.
+4. **Core owns the codes** in `@neat.is/types`, and the control plane renders a template per code (D9 decision 4).
+5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a booted service that isn't up is the repo's, under that service's own reason (`service-exited`, `build-failed` or `capacity`). A failing call to a host that is neither stubbed nor booted (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive, reported as `unknown` with `stub-missed-host`. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
+
+### Evidence
+
+Checked locally on 2026-12-13 with a draft of the rule in a throwaway test. It composed incident cards with `buildIncidentCard` and classified each against a known cause:
+
+- **The stopped-database shop** (the #1961 two-service shop), on the real `@neat.is/otel-node` spans in `fixtures/otel-node-shop`, healthy then failing. All four distinct incidents were directives: `dependency-unreachable` on `database:postgresql:localhost`. They were service-a's two 500s, service-b's `connection to localhost:5433 failed`, and `postgresql call failed`. The true cause was the stopped database. Every card's root cause was the database, through the chain ADR-306 built.
+  - A first draft treated any divergence as implicating the caller. It sent three of the four to `no-locus`, because the cards carried `missing-extracted` divergences, which say what static analysis missed and nothing about the failure. That's why decision 2 names the three implicating types.
+- **A code fault.** The shop's real healthy spans, with one service-a SERVER span turned into a `TypeError` by hand (semi-synthetic). It came out as a fix in `service-a/index.js`, with the locus INFERRED at file grain.
+- **Three k8s deploy faults** (`image-pull`, `scaled-to-zero`, `crash-loop`), from the connector's fixtures. These are mock list shapes that mirror the bench's faults, not a capture. All three were `deploy-fault` directives on the workload's service.
+
+Eight of eight went the way the true cause says.
+
+**Not exercised:**
+- step 0 (injected faults, booted services that aren't up, hosts neither stubbed nor booted), which needs the stub and the compose boot (neat#2015);
+- steps 3 and 4 (`dns`, `auth`, `billing`), for want of a fixture with those failures;
+- the SREGym pass-0 set, whose cards aren't stored anywhere I found. Re-running it needs a k8s cluster, which waits for neat-is-stg.
+
+### Consequences
+
+- Sniper gets only failures it can act on, and the user gets each one NEAT can't fix as a code, the graph ids and a locus.
+- A code bug that surfaces at a dependency (a query the database rejects) goes to the user, until the driver's error class reaches the span.
+- `secret-missing` waits on the k8s connector classifying a container blocked by a missing secret.
+
+## ADR-313: Recon QAs programmatic flows first: n8n fixtures, two triggers, vendor answer packs and a seeded Postgres
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-13, through the orchestrator, on the scope neat-15 posted for programmatic flows (neat-infra#509, neat#1911). It settles ADR-294's open point on repo-supplied fixtures.
+
+### Contracts
+
+`sandbox-qa.md` (§6 not built, §10 programmatic flows). Builds on ADR-294 (n8n in the sandbox against a stub), ADR-293 (n8n in the graph) and sandbox-qa §8 and §9 (the stub, and cases).
+
+### Context
+
+Many repos ship QA automations rather than pages: n8n workflows, webhooks and API-to-API jobs, often with many vendor nodes and a database. What exists: ADR-294's contract for `n8n-workflows` (not built), the shared stub with faults and recipient counts, and the `cases` check. The stub answers every request no fixture matches with `{}` (ADR-294 decision 3). A vendor node that reads fields from its reply is likely to error on that, on base and head alike, which is never a fail but gives no coverage either; this is expected, not yet measured, and the packs' first PR measures it. Postgres isn't HTTP, so the stub can't stand in for it.
+
+### Decision
+
+1. **R1, fixtures.** n8n runs read the repo's answers from the same `.neat/stubs.json` apps use, from base only, so a change can't rewrite the answers it is tested against.
+2. **R2, triggers.** Both are built together. A webhook trigger runs n8n as a server (`n8n start`) on the run's internal network, and a case sends its request to `/webhook/<path>` like any case. In server mode only webhook-triggered workflows are activated, so a schedule, cron or polling trigger never fires on its own during a run. A case may name a workflow instead of a request (`workflow: <key>`), run with `n8n execute`, for schedule, polling and manual triggers.
+3. **R3, vendor answer packs.** NEAT keeps small, versioned answer packs for common vendor hosts (for example Google with its OAuth token endpoint, Slack and Stripe). They stay honest: a pack answer is NEAT's stand-in shape, never production data; the coverage note names the hosts and nodes a pack answered; and a pass that rests on pack answers is never presented as tested against the real vendor. A repo fixture (R1) always wins over a pack.
+4. **R4, Postgres.** Postgres is a real container in the sandbox, seeded from the repo's test data (neat#1989), with cases like any other service. No production data enters.
+
+### Consequences
+
+- The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
+- Electron and the other UI work stay live and resume after this.
+- A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.

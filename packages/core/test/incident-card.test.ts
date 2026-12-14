@@ -364,3 +364,36 @@ describe('monitor: incident → line', () => {
     expect(incidentJson(card)).toBe(JSON.stringify(card))
   })
 })
+
+// #1936 (Deniz, on #1930): an incident on a file carries the policies of the service
+// that owns it. A compatibility rule's subject is the service, whose manifest declares
+// the driver, so without this a file card read "no policies" and the grade's policy gate
+// read clear.
+describe('buildIncidentCard: a file inherits its service\'s policies', () => {
+  const FILE = 'file:service-b:index.js'
+  const policies = [
+    { id: 'driver-compat', name: 'drivers must speak the engine', severity: 'error' as const, onViolation: 'block' as const, rule: { type: 'compatibility' as const, kind: 'driver-engine' as const } },
+  ]
+  function shop(): NeatGraph {
+    const g = graphWithNode('service:service-b', { type: 'ServiceNode', name: 'service-b', language: 'javascript', dependencies: { pg: '7.4.0' } })
+    g.addNode(FILE, { id: FILE, type: 'FileNode', service: 'service-b', path: 'index.js', language: 'javascript' } as unknown as GraphNode)
+    g.addEdgeWithKey('CONTAINS:service:service-b->' + FILE, 'service:service-b', FILE, {
+      id: 'CONTAINS:service:service-b->' + FILE, source: 'service:service-b', target: FILE, type: 'CONTAINS', provenance: Provenance.EXTRACTED,
+    } as unknown as GraphEdge)
+    return g
+  }
+  const event = (affectedNode: string) => baseEvent({ service: 'service-b', affectedNode, attributes: { 'code.filepath': 'index.js', 'code.lineno': 18 } })
+
+  it('lists the owning service\'s compatibility policy on a file card, once, naming the service', () => {
+    const card = buildIncidentCard(shop(), event(FILE), [event(FILE)], policies)
+    expect(card.policies?.map((p) => p.policyName)).toEqual(['drivers must speak the engine'])
+    expect(card.policies?.[0]?.message).toContain('governs service:service-b, which owns this file')
+    expect(card.policies?.[0]?.onViolation).toBe('block')
+  })
+
+  it('leaves a service card as it was', () => {
+    const card = buildIncidentCard(shop(), event('service:service-b'), [event('service:service-b')], policies)
+    expect(card.policies).toHaveLength(1)
+    expect(card.policies?.[0]?.message).not.toContain('which owns this')
+  })
+})

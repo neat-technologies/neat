@@ -71,10 +71,11 @@ export const EdgeEvidenceSchema = z.object({
   // `specifier` is the import string as written (`lodash/template`,
   // `jinja2.filters`); `bindings` the names it binds locally. Present only on a
   // `file ──IMPORTS──▶ dep:` edge. One edge stands for every import of the package in
-  // the file: `specifier` is the earliest, and `specifiers` lists them all, sorted,
-  // when there is more than one (`crypto/x509` and `net/http` into the Go stdlib).
+  // the file: `specifier` is the earliest, and `importSites` lists each import, sorted
+  // by specifier, with its own line and bindings, when there is more than one
+  // (`crypto/x509` and `net/http` into the Go stdlib).
   specifier: z.string().optional(),
-  specifiers: z.array(z.string()).optional(),
+  importSites: z.array(z.object({ specifier: z.string(), line: z.number(), bindings: z.array(z.string()) })).optional(),
   bindings: z.array(z.string()).optional(),
   // What an agent session did to a file (ADR-287, agent-sessions.md): the
   // per-action breakdown on a `session ──TOUCHED──▶ file` edge, which of read /
@@ -208,8 +209,56 @@ export const CallOptionsSchema = z.object({
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 
+// A Sniper or Recon proposal staged as FRONTIER in the project graph (ADR-310,
+// provenance.md): what proposed it, the run and candidate, the commit it came from,
+// the PR when there is one, and when it expires. Only ever on a FRONTIER edge; a
+// hang-sensor FRONTIER edge carries none. Optional growth (ADR-031).
+export const FrontierProposalSchema = z
+  .object({
+    proposer: z.enum(['sniper', 'recon']),
+    runId: z.string().min(1),
+    candidateId: z.string().min(1),
+    commit: z.string().min(1),
+    pr: z.object({ repo: z.string().min(1), number: z.number().int().positive() }).strict().optional(),
+    stagedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict()
+export type FrontierProposal = z.infer<typeof FrontierProposalSchema>
+
+/** At most this many edges in one staging request (rest-api.md, the proposal routes). */
+export const PROPOSAL_EDGES_LIMIT = 500
+
+// The proposal routes' bodies (rest-api.md, ADR-310): ids and the proposal context only.
+export const StageProposalRequestSchema = FrontierProposalSchema.omit({ stagedAt: true, expiresAt: true })
+  .extend({
+    edges: z
+      .array(z.object({ source: z.string().min(1), target: z.string().min(1), type: EdgeTypeSchema }).strict())
+      .min(1)
+      .max(PROPOSAL_EDGES_LIMIT),
+  })
+  .strict()
+export type StageProposalRequest = z.infer<typeof StageProposalRequestSchema>
+export const RefuseProposalRequestSchema = FrontierProposalSchema.pick({ candidateId: true }).strict()
+export const CullProposalsRequestSchema = z.object({ pr: FrontierProposalSchema.shape.pr.unwrap() }).strict()
+
+// One staged proposal as a read lists it beside a settled answer (ADR-310): never
+// part of the answer itself.
+export const StagedItemSchema = z.object({
+  edge: z.string(),
+  type: z.string(),
+  source: z.string(),
+  target: z.string(),
+  proposer: z.enum(['sniper', 'recon']),
+  runId: z.string(),
+  candidateId: z.string(),
+  pr: z.object({ repo: z.string(), number: z.number().int().positive() }).optional(),
+})
+export type StagedItem = z.infer<typeof StagedItemSchema>
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
+  proposal: FrontierProposalSchema.optional(),
   id: z.string(),
   source: z.string(),
   target: z.string(),
@@ -247,5 +296,12 @@ export const GraphEdgeSchema = z.object({
   // On a first-party ──CALLS──▶ dependency-symbol edge: the options each call site
   // passed, one entry per call site, capped (#1840, ADR-292).
   callOptions: z.array(CallOptionsSchema).optional(),
+  // On a workflow step ──CALLS──▶ step edge (ADR-293): the source step's output
+  // index for a `main` connection (an `if` node's true branch is 0, false is 1;
+  // the meaning is not modelled), the connection type for an `ai_*` connection,
+  // and `disabled` when either end is a disabled step.
+  outputIndex: z.number().int().nonnegative().optional(),
+  connectionType: z.string().optional(),
+  disabled: z.boolean().optional(),
 })
 export type GraphEdge = z.infer<typeof GraphEdgeSchema>

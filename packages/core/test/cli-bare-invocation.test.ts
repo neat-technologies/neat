@@ -65,8 +65,9 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
     await expect(main()).rejects.toThrow('__exit__:0')
 
     expect(runOrchestrator).not.toHaveBeenCalled()
+    // The full screen's section heading: the npx line only shows in an npx run (#1975).
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
-    expect(printed).toContain('Prefix commands with')
+    expect(printed).toContain('lifecycle commands:')
   })
 
   it('`--help` → prints usage, never touches the orchestrator', async () => {
@@ -86,8 +87,13 @@ describe('bare `npx neat.is` invocation (issue #483)', () => {
     const { main } = await import('../src/cli.js')
     await expect(main()).rejects.toThrow('__exit__:0')
 
+    // Only init's own block of the usage screen (#1975): its usage line and its
+    // flags, not the other verbs or the section headings.
     const printed = logSpy.mock.calls.map((c) => String(c[0] ?? '')).join('\n')
-    expect(printed).toContain('Prefix commands with')
+    expect(printed).toMatch(/^usage: (npx neat\.is|neat) init <path>/)
+    expect(printed).toContain('--apply')
+    expect(printed).not.toContain('lifecycle commands:')
+    expect(printed).not.toContain('watch <path>')
   })
 
   it('a command with its own usage answers --help with it, not the global screen (WO-0.8 #3)', async () => {
@@ -140,6 +146,23 @@ describe('usage() command-prefix awareness (issue #483)', () => {
     const out = lines()
     expect(out).toContain('npx neat.is root-cause')
     expect(out).toContain('Prefix commands with `npx neat.is`')
+  })
+
+  it('says nothing about npx outside an npx run (#1975)', async () => {
+    // A global or `npm install --prefix` install has `neat` on PATH already; the
+    // "Installed via npx?" line is only for an npx run.
+    delete process.env.npm_command
+    delete process.env.npm_execpath
+    process.argv = ['/usr/local/bin/node', '/opt/shop/node_modules/.bin/neat', '--help']
+    const { usage } = await import('../src/cli.js')
+    usage()
+    expect(lines()).not.toContain('Installed via npx?')
+  })
+
+  it('a verb with no block of its own gets the whole screen (#1975)', async () => {
+    const { usageFor } = await import('../src/cli.js')
+    usageFor('no-such-verb')
+    expect(lines()).toContain('lifecycle commands:')
   })
 
   it('renders the bare `neat` prefix for a global install', async () => {

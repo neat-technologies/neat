@@ -34,6 +34,8 @@ import type {
   ErrorEvent,
   GraphEdge,
   GraphNode,
+  NodeTypeValue,
+  ProvenanceValue,
   RootCauseCandidate,
 } from '@neat.is/types'
 import { AskResultSchema, NodeType, Provenance, serviceId } from '@neat.is/types'
@@ -47,6 +49,7 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentConcernsNode,
 } from './traverse.js'
 
 export interface AskOptions {
@@ -191,7 +194,7 @@ interface Scored {
   score: number
 }
 
-const TYPE_NOUNS: ReadonlyArray<{ nouns: readonly string[]; type: NodeType }> = [
+const TYPE_NOUNS: ReadonlyArray<{ nouns: readonly string[]; type: NodeTypeValue }> = [
   { nouns: ['database', 'db', 'table'], type: NodeType.DatabaseNode },
   { nouns: ['service', 'api', 'backend'], type: NodeType.ServiceNode },
   { nouns: ['route', 'endpoint'], type: NodeType.RouteNode },
@@ -304,7 +307,7 @@ async function resolveEntities(
       }
       if (ids.length === 1) {
         const id = ids[0]!
-        return { matched: [{ nodeId: id, label: nodeName(graph.getNodeAttributes(id) as GraphNode), via: 'type', score: 0.6 }].slice(0, maxNodes) }
+        return { matched: [{ nodeId: id, label: nodeName(graph.getNodeAttributes(id) as GraphNode), via: 'type' as const, score: 0.6 }].slice(0, maxNodes) }
       }
       return { matched: [] }
     }
@@ -341,8 +344,7 @@ async function resolveEntities(
 
 function incidentsForNode(nodeId: string, incidents: ErrorEvent[] | undefined): ErrorEvent[] {
   if (!incidents || incidents.length === 0) return []
-  const svc = nodeId.replace(/^service:/, '')
-  return incidents.filter((e) => e.affectedNode === nodeId || e.service === svc)
+  return incidents.filter((e) => incidentConcernsNode(e, nodeId))
 }
 
 function edgeSignalNote(e: GraphEdge): string {
@@ -696,14 +698,14 @@ function buildOverviewSections(
     if (node.type === NodeType.ServiceNode) services.push(node.id)
   })
 
-  const edgeByProv = new Map<Provenance, number>()
+  const edgeByProv = new Map<ProvenanceValue, number>()
   graph.forEachEdge((_id, attrs) => {
     const p = (attrs as GraphEdge).provenance
     edgeByProv.set(p, (edgeByProv.get(p) ?? 0) + 1)
   })
 
   const sections: AskSection[] = []
-  const count = (t: NodeType): number => nodeByType.get(t) ?? 0
+  const count = (t: NodeTypeValue): number => nodeByType.get(t) ?? 0
 
   // System shape: node + edge counts, each provenance tally tagged with its own
   // provenance so the footer reflects how much of the graph is OBSERVED.
@@ -997,7 +999,7 @@ export async function askGraph(
   }
 
   const answer = summarize(question, intent, matched, primary, sections, scope, resolution.ambiguousType)
-  const provSet = new Set<Provenance>()
+  const provSet = new Set<ProvenanceValue>()
   for (const s of sections) for (const f of s.facts) if (f.provenance) provSet.add(f.provenance)
   const confidence = sections[0]?.facts[0]?.confidence
 

@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/healthy-baseline.ts"
   - "packages/core/src/extraction-ledger.ts"
   - "packages/core/src/gate-runs.ts"
-adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280]
+adr: [ADR-041, ADR-017, ADR-019, ADR-026, ADR-031, ADR-068, ADR-074, ADR-270, ADR-280, ADR-302]
 enforcement: [lint, review]
 ---
 
@@ -26,7 +26,7 @@ On main, a named project's snapshot is `<name>.json` in the same `neat-out/` dir
 
 `SCHEMA_VERSION = 11` today. Migration chain:
 
-On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`).
+On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12 adds `AgentSessionNode` and the optional `agentActions` on a session→file `TOUCHED` edge (ADR-287), a version-only bump (`migrateV11ToV12`, `persist.ts:520-540`). It is now 13: v12 → v13 adds `WorkflowNode` and the `workflow-step` symbol kind (ADR-293), also a version-only bump (`migrateV12ToV13`).
 
 - **v1 → v2** removed `pgDriverVersion` from ServiceNode (ADR-019); compat traversal reads `dependencies[driver]` instead.
 - **v2 → v3** narrowed the provenance enum to four settled values (ADR-068); any edge still carrying the pre-v0.3.5 `FRONTIER` provenance literal is rewritten to OBSERVED on load and re-keyed to the OBSERVED edge-id wire format.
@@ -45,7 +45,7 @@ On main, `SCHEMA_VERSION` is 12 (`packages/core/src/persist.ts:20`): v11 → v12
 
 Old snapshots load cleanly into the new schema. New snapshots cannot be loaded by old code: intentional.
 
-That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and merged; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
+That holds at both entry points, through one function: `migrateSnapshot` runs the chain for a snapshot read off disk (`loadGraphFromDisk`) and for one pushed over `POST /snapshot` by `neat sync --to`. A push from an older CLI is brought forward and applied; a push newer than the daemon is refused with its version named, since there is nothing to migrate down to. The push route used to compare versions for exact equality, so every bump made every already-published CLI's `sync --to` answer 400 until the user upgraded (#1307).
 
 ## Credential scrub on load
 
@@ -56,9 +56,24 @@ The free text an edge carries, `evidence.snippet` (a source line) and `signal.la
 - **Loaded once at startup.** `loadGraphFromDisk` runs in `server.ts` / `watch.ts` boot.
 
   On main, `daemon.ts` also loads each project slot's snapshot (`packages/core/src/daemon.ts:637`).
-- **Persisted on interval + shutdown.** `startPersistLoop` writes every 60s (configurable) and on `SIGTERM` / `SIGINT`.
+- **Persisted on interval + shutdown.** `startPersistLoop` ticks every 60s (configurable) and saves on `SIGTERM` / `SIGINT`.
+- **A tick writes only what changed (#2011).** It saves when the graph has changed since the last save to that path, or when the file that save left is no longer the one on disk (removed, or rewritten by another process such as `neat init`). Otherwise it writes nothing. "Changed" is the graph's mutation count (`mutationCount`, [ref-views.md](./ref-views.md) §5.2), read in the same synchronous step as the export, so a change made while a save is being written is saved on the next tick. Any save to the path counts, including a durable graph write. The first tick after a start always saves, a failed save is tried again on the next tick, and the signal handler and the daemon's shutdown flush save unconditionally. One tick runs at a time: a tick that fires while the last is still saving does nothing, and a tick waits for a save already under way to the path before it decides.
 
 Nothing else reads `graph.json` per Rule 6.
+
+## Durable hosted tenants (ADR-302)
+
+On a durable hosted tenant (`NEAT_GRAPH_DURABLE=1`, set by the tenant template only where the snapshot sidecar serves `/graph-commit`), a graph write is committed before it is acknowledged:
+- `POST /snapshot` and `POST /graph/scan` save `graph.json` and ask the sidecar to commit it (`durable-graph.ts`), and they answer only on its 204.
+- A refused commit, an unreachable sidecar, a failed save or a missing sidecar token answers 503 with `Retry-After`, never an acknowledgement. After a new revision has claimed the archive, that is every graph write the old instance takes.
+- Saves to one path run one at a time, so the periodic save and a graph write never interleave in `<outPath>.tmp`.
+- State the daemon derives on its own stays on the periodic cycle and can lose up to one cycle.
+
+Without the flag nothing changes.
+
+## The agent-session file (ADR-287)
+
+The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent-sessions.md) §6). `saveGraphToDisk` splits it off (`splitAgentSessionLayer`) and writes it to its own file beside the snapshot, `<snapshot>.agent-sessions.json` (`graph.agent-sessions.json` for the default project), atomically and with owner-only permissions. A graph that never held the layer leaves an existing file alone, so a fresh extract or a CLI run does not wipe it. `loadGraphFromDisk` reads it back only when the caller passes `agentSessions: true`, which the daemon does only with recording on; it takes back only AgentSessionNodes and their TOUCHED edges, and an edge whose file is no longer in the graph is dropped. Like `env-hash.key`, it is not a sidecar and nothing syncs it. A `graph.json` written before the split has its session nodes dropped on load and is saved back without them. Not a shape change; `SCHEMA_VERSION` is unchanged.
 
 ## Append-only ndjson sidecars
 
@@ -68,8 +83,9 @@ Nothing else reads `graph.json` per Rule 6.
 - `findings.ndjson`: the first time a qualifying finding is present at a commit, and when it clears (ADR-279, [`finding-triggers.md`](./finding-triggers.md)). Bounded: at 16 MiB or 10,000 rows the rows of the oldest commits are dropped.
 - `extractions.ndjson`: one row per extraction pass, `{ at, project, fileCount, nodesAdded, edgesAdded, nodesRemoved, edgesRemoved }`, written by the daemon slot from its project's `extraction-complete` events (`extraction-ledger.ts`), so the project feed (`GET /feed`) has pass history on a cold load. Counts only. Bounded: past 1,000 rows the oldest are dropped, through a temp file and a rename. A reader refuses a ledger over 1 MiB or with a row the schema rejects.
 - `gate-runs.ndjson`: one `GateRunRecord` per `neat gate` run posted to the daemon (`POST /gate/runs`, ADR-282 decision 8), so `GET /gate/verdict` can serve the latest (`gate-runs.ts`). A row holds the verdict, the base and head shas, when it ran, and the gate providers' evidence. Bounded: a row past 256 KiB is refused. Appends to one ledger are serialized in the daemon, and an append never re-reads the ledger. Once the ledger is past 1,000 rows plus 100 rows of slack, or past 32 MiB, it is trimmed to the newest rows within both bounds. The latest row is read from the ledger's tail.
+- `sessions.ndjson`: the Recon sequence ledger ([`recon-flows.md`](./recon-flows.md) §2), one row per served request carrying an OTel `session.id` whose path matched a route: `{ session, method, route, statusClass, time, env }`, the session as a salted hash (`ingest/session-sequence.ts`). Bounded by that contract's caps (7 days, 200 rows a session, 10,000 sessions an environment, the ones held longest kept): the reconciliation sweep rewrites the file within them, never the ingest path. Its salt is not beside it: it lives in NEAT home at `salts/sessions.<project>.salt` (§1), 32 random bytes as hex, mode 0600, made once, so a copy of `neat-out/` never carries the salt with the hashes. Nothing syncs it.
 
-Every sidecar is written append-only: a writer adds rows and never edits one in place. Most are never trimmed: `errors.ndjson`, `stale-events.ndjson` and `policy-violations.ndjson` have no rewrite, deletion or rotation. Three are bounded, and drop their oldest rows when past the bound, always through a temp file and a rename so a crash leaves the previous ledger whole: `findings.ndjson`, `gate-runs.ndjson` and `extractions.ndjson`, each as its entry above describes. External archival is fine.
+Every sidecar is written append-only: a writer adds rows and never edits one in place. Most are never trimmed: `errors.ndjson`, `stale-events.ndjson` and `policy-violations.ndjson` have no rewrite, deletion or rotation. Four are bounded, and drop their oldest rows when past the bound, always through a temp file and a rename so a crash leaves the previous ledger whole: `findings.ndjson`, `gate-runs.ndjson`, `extractions.ndjson` and `sessions.ndjson`, each as its entry above describes. External archival is fine.
 
 ## Healthy baselines (ADR-270)
 

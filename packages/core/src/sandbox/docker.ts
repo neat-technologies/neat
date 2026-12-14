@@ -16,12 +16,14 @@ export interface ExecResult {
   durationMs: number
 }
 
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number }) => Promise<ExecResult>
+// `input`, when given, is written to the process's stdin and then closed: how a value that must never
+// sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -43,16 +45,21 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
     // Its own process group, so that ending it ends what it started too. `docker build` hands
     // the work to a separate plugin process, which outlives a client killed on its own and
     // goes on to tag the image.
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    const child = spawn(cmd, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: true })
     watchChild(child)
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => undefined)
+      child.stdin.end(input)
+    }
     const timer = setTimeout(() => {
       timedOut = true
       killGroup(child)
     }, timeoutMs)
-    child.stdout.on('data', (chunk: Buffer) => {
+    // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
+    child.stdout!.on('data', (chunk: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
     })
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
     })
     child.on('error', () => finish(null))
@@ -93,9 +100,10 @@ export const SANDBOX_LABEL = 'neat-sandbox'
 /**
  * The Dockerfile with a LABEL line after each FROM. The `--label` flag alone is not enough:
  * the older builder applies it only at the end, so the layers and the build container of a
- * build that never finished would carry nothing. A LABEL line changes no later layer, so it
- * costs the layer cache nothing. Lines inside a continued instruction or a here-document are
- * left alone.
+ * build that never finished would carry nothing. Under BuildKit a LABEL line changes no
+ * later layer's cache key; the older builder misses the cache for the steps after it. Lines
+ * inside a continued instruction or a here-document are left alone. Only call this on a
+ * Dockerfile `stageLabelsAreSafe` accepts; `labelStagesIfSafe` does both.
  */
 export function labelStages(dockerfile: string, id: string): string {
   const out: string[] = []
@@ -129,6 +137,42 @@ export function labelStages(dockerfile: string, id: string): string {
     }
   }
   return out.join('\n')
+}
+
+// Shapes the LABEL writer can't follow for certain (#1890, #1891): an escape directive (a
+// backtick continuation), any here-document or `<<` at all (two on one line, `<<<word`,
+// `$((x<<N))`), and a backslash continuation that runs into a blank line, a comment or the
+// end of the file. A Dockerfile with any of them is built exactly as written.
+function stageLabelsAreSafe(dockerfile: string): boolean {
+  const lines = dockerfile.split('\n').map((l) => l.replace(/\r$/, ''))
+  for (const line of lines) {
+    if (!/^\s*#/.test(line)) break
+    if (/^\s*#\s*escape\s*=/i.test(line)) return false
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i]!
+    if (/^\s*#/.test(text)) continue
+    if (text.includes('<<')) return false
+    if (/\\\s*$/.test(text)) {
+      const next = lines[i + 1]
+      if (next === undefined || next.trim() === '' || /^\s*#/.test(next)) return false
+    }
+  }
+  return true
+}
+
+/** The note a check's detail carries when the Dockerfile was built without stage labels. */
+export const STAGES_NOT_LABELLED = 'stages not labelled: NEAT could not parse the Dockerfile safely, so it was built as written'
+
+/**
+ * Label each stage when the Dockerfile is one `labelStages` reads for certain, and leave it
+ * exactly as written otherwise (Deniz, 2026-12-07, #1890 and #1891). An unlabelled build is
+ * still found by `--label` once it finishes and by name, and the caller says "stages not
+ * labelled" in its report.
+ */
+export function labelStagesIfSafe(dockerfile: string, id: string): { dockerfile: string; labelled: boolean } {
+  if (!stageLabelsAreSafe(dockerfile)) return { dockerfile, labelled: false }
+  return { dockerfile: labelStages(dockerfile, id), labelled: true }
 }
 
 export function buildImage(

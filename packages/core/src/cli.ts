@@ -2,6 +2,8 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runReconCommand } from './recon-cli.js'
+import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
@@ -69,13 +71,15 @@ import { runUpCommand } from './up-cli.js'
 import { runLoginCommand, runLogoutCommand } from './login-cli.js'
 import { runWelcome, shouldShowWelcome } from './welcome.js'
 import { runHooksCommand, applyHooks, applyShipGate } from './hooks-cli.js'
+import { runReconHookCommand } from './recon-hook-cli.js'
 import { runClaudeCommand, applyDirective, claudeMdPath } from './claude-cli.js'
 import { runCodexCommand } from './codex-cli.js'
 import { runEditorCommand, type EditorClientId } from './editors-cli.js'
 import { runMonitor } from './monitor.js'
+import { runDebugCommand, type DebugDaemonTarget } from './debug-cli.js'
 import * as style from './style.js'
 import { runSync } from './cli-verbs.js'
-import { DivergenceTypeSchema, type DivergenceType, type GateRunRecord } from '@neat.is/types'
+import { DivergenceTypeSchema, Provenance, type DivergenceType, type GateRunRecord, type GraphEdge } from '@neat.is/types'
 import {
   createHttpClient,
   exitCodeForError,
@@ -138,8 +142,12 @@ export interface InitResult {
 
 export function usage(): void {
   const neat = commandPrefix()
-  console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
-  console.log('')
+  // Only an npx run needs telling how to prefix commands; a global or local
+  // install already has `neat` on PATH (#1975).
+  if (isNpxInvocation()) {
+    console.log('Installed via npx? Prefix commands with `npx neat.is`, or install once: `npm i -g neat.is`.')
+    console.log('')
+  }
   console.log(`usage: ${neat} <command> [args] [--project <name>]`)
   console.log('')
   console.log(`Run \`${neat}\` with no command from inside your project to go zero-to-graph in one step.`)
@@ -174,6 +182,10 @@ export function usage(): void {
   console.log('                 Flags:')
   console.log('                   --project <name>   watch a registered project by name')
   console.log('                   --json             emit one JSON object per line')
+  console.log('  debug          Pilot-testing switch: `debug on|off|status` records each graph')
+  console.log('                 query and steered search to ~/.neat/debug/; `debug watch` shows')
+  console.log('                 graph size, spans, query rates and blast-radius severity live;')
+  console.log('                 `debug report` says how the agent used NEAT and where it fell short.')
   console.log('  list           The projects on this machine by binding, with orphans, stale rows and')
   console.log('                 MCP servers with no client (alias: ps). --reap stops those servers.')
   console.log('  ps             Alias of list.')
@@ -192,6 +204,7 @@ export function usage(): void {
   console.log('                 branch), --head <ref> (default: the working tree), --tests')
   console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
   console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
+  console.log('  recon          Run Recon for this commit and exit with its verdict (--wait in CI)')
   console.log('  attach go      Attach OpenTelemetry Go automatic instrumentation (eBPF) to a')
   console.log('                 running Go service, with no source edit. Linux, needs root.')
   console.log('                 Flags: --exe <path> | --pid <n>, --service <dir>.')
@@ -360,6 +373,43 @@ export function usage(): void {
   console.log('  NEAT_API_URL    base URL for the core REST API (default http://localhost:8080)')
   console.log('                  alias: NEAT_CORE_URL (the name the MCP server reads)')
   console.log('  NEAT_PROJECT    project name when --project isn\'t passed')
+}
+
+/**
+ * One verb's help: its block of the usage screen (`neat init --help`), under a
+ * `usage:` line for it. Read from usage() itself, so per-verb help and the full
+ * screen can never disagree. A verb with no block of its own gets the full screen
+ * (#1975).
+ */
+export function usageFor(verb: string): void {
+  const lines: string[] = []
+  const print = console.log
+  console.log = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')) }
+  try {
+    usage()
+  } finally {
+    console.log = print
+  }
+  const block = verbBlock(lines, verb)
+  if (!block) {
+    for (const line of lines) console.log(line)
+    return
+  }
+  console.log(`usage: ${commandPrefix()} ${block.join('\n').trimStart()}`)
+}
+
+// A verb's block in the usage screen: its own line (two-space indent, the verb,
+// then its arguments) and every deeper-indented line after it, up to the next
+// verb, heading or blank line. Null when the screen has no block for the verb.
+export function verbBlock(lines: readonly string[], verb: string): string[] | null {
+  const start = lines.findIndex((l) => l.startsWith(`  ${verb} `) || l === `  ${verb}`)
+  if (start === -1) return null
+  const block = [lines[start]!]
+  for (const l of lines.slice(start + 1)) {
+    if (!l.startsWith('   ')) break
+    block.push(l)
+  }
+  return block
 }
 
 // Tiny argv parser — pulls `--project <name>`, the v0.2.5 init flags, and
@@ -1050,6 +1100,7 @@ const OWN_HELP: ReadonlySet<string> = new Set([
   'login',
   'logout',
   'hooks',
+  'debug',
   'claude',
   'codex',
   'cursor',
@@ -1086,7 +1137,16 @@ export async function main(): Promise<void> {
   if (cmd0 === 'gate') {
     // Under the scan guard (scan-supervisor.ts): a worker process that survives a
     // native parser crash by skipping the file, inside a time budget.
-    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun }))
+    const code = await runGuarded(argv, () => runGateCommand(argv.slice(1), { post: postGateRun, observed: fetchObservedEdges }))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
+  // `neat recon`: run Recon for this commit and exit with its verdict, for CI (cli-surface.md,
+  // `neat recon`; neat#1992). Not a query verb: it parses its own argv and owns its exit codes.
+  // The local path runs the gate in-process, under the same scan guard.
+  if (cmd0 === 'recon') {
+    const code = await runGuarded(argv, () => runReconCommand(argv.slice(1), { gate: (a, io) => runGateCommand(a, { ...io, post: postGateRun, observed: fetchObservedEdges }) }))
     if (code !== 0) process.exit(code)
     return
   }
@@ -1115,7 +1175,9 @@ export async function main(): Promise<void> {
   // (WO-0.8 / Newdryve #3). Every command listed here parses -h/--help itself
   // before doing anything.
   if (argv.some((a) => a === '-h' || a === '--help') && !(typeof cmd0 === 'string' && OWN_HELP.has(cmd0))) {
-    usage()
+    // After a verb, that verb's block of the usage screen; on its own, the screen.
+    if (typeof cmd0 === 'string' && !cmd0.startsWith('-')) usageFor(cmd0)
+    else usage()
     process.exit(0)
   }
 
@@ -1238,11 +1300,28 @@ export async function main(): Promise<void> {
     return
   }
 
+  // `neat debug <on|off|status|watch|report>`: the pilot-testing switch (#878).
+  // A config command family off the locked query allowlist; it parses its own
+  // argv. `watch` reads the daemon resolved the way `monitor` resolves it.
+  if (cmd0 === 'debug') {
+    const code = await runDebugCommand(argv.slice(1), { resolveDaemon: resolveDebugDaemon })
+    if (code !== 0) process.exit(code)
+    return
+  }
+
   // `neat codex <--apply|--print-*>` — one-command install of NEAT into the
   // OpenAI Codex CLI (ADR-163): an `[mcp_servers.neat]` table in
   // ~/.codex/config.toml plus the graph-first block in ./AGENTS.md. Like
   // `neat hooks`, a config command family, not a locked query verb, so it
   // parses its own argv.
+  // `neat recon-hook <push|merge> --command <cmd>`: the ship-gate hook's Recon mode asks
+  // through this (cli-surface.md, the ship gate; neat#1991). One JSON line; the hook decides.
+  if (cmd0 === 'recon-hook') {
+    const code = await runReconHookCommand(argv.slice(1))
+    if (code !== 0) process.exit(code)
+    return
+  }
+
   if (cmd0 === 'codex') {
     const code = await runCodexCommand(argv.slice(1))
     if (code !== 0) process.exit(code)
@@ -1392,6 +1471,8 @@ export async function main(): Promise<void> {
       process.env.NEAT_STALE_EVENTS_PATH ??
         path.join(path.dirname(outPath), path.basename(projectPaths.staleEventsPath)),
     )
+    // The sequence ledger sits beside the others (recon-flows.md section 2).
+    const sessionsPath = path.join(path.dirname(outPath), path.basename(projectPaths.sessionsPath!))
 
     const embeddingsCachePath = process.env.NEAT_EMBEDDINGS_CACHE_PATH
       ? path.resolve(process.env.NEAT_EMBEDDINGS_CACHE_PATH)
@@ -1411,6 +1492,7 @@ export async function main(): Promise<void> {
       scanPath,
       outPath,
       errorsPath,
+      sessionsPath,
       staleEventsPath,
       project,
       // Resolve NEAT_HOME so a `neat watch` picks up connectors added to
@@ -2091,6 +2173,39 @@ async function postGateRun(run: GateRunRecord, cwd: string): Promise<{ stored: b
   }
 }
 
+// The OBSERVED edges the daemon this directory resolves to holds into the given nodes,
+// (ADR-291 ruling 3): one GET /graph/edges/:id per node, at most 40 nodes, each bounded.
+// Best-effort: a node the daemon doesn't have, or a daemon that doesn't answer, adds
+// nothing.
+async function fetchObservedEdges(nodeIds: string[], cwd: string): Promise<ObservedEdgeEvidence[]> {
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({ cwd })
+  } catch {
+    return []
+  }
+  const project = target.daemonProject
+  const root = `${target.endpoint.replace(/\/$/, '')}${project ? `/projects/${encodeURIComponent(project)}` : ''}`
+  const headers = target.authToken ? { authorization: `Bearer ${target.authToken}` } : undefined
+  const seen = new Map<string, ObservedEdgeEvidence>()
+  await Promise.all(
+    nodeIds.slice(0, 40).map(async (node) => {
+      try {
+        const res = await fetch(`${root}/graph/edges/${encodeURIComponent(node)}`, { headers, signal: AbortSignal.timeout(3000) })
+        if (!res.ok) return
+        // Edges into the node only (ADR-291 ruling 3).
+        const body = (await res.json()) as { inbound?: GraphEdge[] }
+        for (const e of body.inbound ?? []) {
+          if (e.provenance === Provenance.OBSERVED && typeof e.id === 'string' && !seen.has(e.id)) seen.set(e.id, { id: e.id, node })
+        }
+      } catch {
+        // Unreachable or slow: no runtime evidence for this node.
+      }
+    }),
+  )
+  return [...seen.values()]
+}
+
 export async function resolveDaemonUrl(project?: string, profile?: string): Promise<string> {
   return (await resolveClientTarget({ project, profile })).endpoint
 }
@@ -2410,6 +2525,44 @@ export async function runMonitorVerb(parsed: ParsedArgs): Promise<number> {
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
+  }
+}
+
+// `neat debug watch` reads the daemon the monitor would: the same profile, cwd
+// project and registry resolution. A daemon it cannot reach is reported in the
+// view rather than ending it, since the log half of the view still works.
+async function resolveDebugDaemon(opts: { project?: string; profile?: string }): Promise<DebugDaemonTarget | { error: string }> {
+  const parsed = parseArgs([
+    ...(opts.project ? ['--project', opts.project] : []),
+    ...(opts.profile ? ['--profile', opts.profile] : []),
+  ])
+  const requestedProject = resolveProjectFlag(parsed)
+  const cwdProject = requestedProject ? undefined : await projectForCwd()
+  let target: ClientTarget
+  try {
+    target = await resolveClientTarget({
+      ...(requestedProject ? { project: requestedProject } : {}),
+      ...(cwdProject ? { cwdProject } : {}),
+      profile: parsed.profile ?? undefined,
+    })
+  } catch (err) {
+    if (err instanceof UnknownProfileError || err instanceof TargetResolutionError) return { error: err.message }
+    throw err
+  }
+  const client = createHttpClient(target.endpoint, target.authToken)
+  try {
+    const project = await resolveProjectForVerb(
+      client,
+      parsed,
+      target.daemonProject ?? (cwdProjectApplies(target.source) ? cwdProject : undefined),
+    )
+    return {
+      endpoint: target.endpoint,
+      ...(target.authToken ? { authToken: target.authToken } : {}),
+      ...(project ? { project } : {}),
+    }
+  } catch (err) {
+    return { error: (err as Error).message }
   }
 }
 

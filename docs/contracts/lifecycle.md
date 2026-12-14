@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/traverse.ts"
   - "packages/core/src/api.ts"
   - "packages/mcp/src/**"
-adr: [ADR-030, ADR-024, ADR-023, ADR-093, ADR-094, ADR-158, ADR-233]
+adr: [ADR-030, ADR-024, ADR-023, ADR-093, ADR-094, ADR-158, ADR-233, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -72,7 +72,7 @@ FrontierNode promotion is **atomic per node**: a FrontierNode never persists in 
 
 ## Transition rules (binding)
 
-- **A pass that found no source retires nothing (#1291).** Ghost cleanup reads a file's absence under the pass's scan root as the file being gone. That inference holds only when the root is where the graph's source lives, so a full extraction pass that discovers no service under its root runs no ghost sweep at all: every EXTRACTED edge and FileNode already in the graph stays. The case it exists for is a graph loaded from a snapshot and then booted against a root whose source hasn't arrived: a hosted tenant before its bound repos are synced, a checkout not yet mounted. The next pass over a root that does hold source sweeps as usual and retires what is really gone, including files deleted while nothing was watching. The cost is accepted: emptying a project's source directory entirely no longer clears its EXTRACTED layer on the next pass.
+- **A pass that found no source retires nothing (#1291).** Ghost cleanup reads a file's absence under the pass's scan root as the file being gone. That inference holds only when the root is where the graph's source lives, so a full extraction pass that discovers no service under its root runs no ghost sweep at all: every EXTRACTED edge and FileNode already in the graph stays. The case it exists for is a graph loaded from a snapshot and then booted against a root whose source hasn't arrived: a hosted tenant before its bound repos are synced, a checkout not yet mounted. The next pass over a root that does hold source sweeps as usual and retires what is really gone, including files deleted while nothing was watching. The cost is accepted: emptying a project's source directory entirely no longer clears its EXTRACTED layer on the next pass. A scan root that owns n8n workflow exports itself (no manifest anywhere, ADR-293 decision 3) counts as source: the pass sweeps as usual.
 
 - **STALE → OBSERVED is implicit.** No explicit "resurrect" function exists. A new span hitting a STALE edge re-runs `upsertObservedEdge`, which overwrites `provenance` to `OBSERVED` and `confidence` to `1.0` because the OBSERVED id and the post-STALE id are the same string.
 
@@ -100,6 +100,19 @@ On top of the authority table above, the kernel routes a mutation by its incomin
 
 - **Settled provenance (OBSERVED / EXTRACTED / INFERRED / STALE) → record-and-flag.** The write lands unconditionally through its owner (`ingest.ts` / `extract/*`); policies evaluate *after* (the flag path). No blocking check enters the high-volume ingest path: a settled fact is real on arrival (ADR-093).
 - **FRONTIER provenance → gate.** A FRONTIER edge (ADR-094, written only by the kernel's proposal path) does **not** graduate until the policy gate evaluates the proposed state `real ∪ delta` and passes ([`policy-evaluation.md`](./policy-evaluation.md) gate path, ADR-105). On pass, the existing **FRONTIER → OBSERVED** promotion path graduates it; on a `block` it is **refused** (never lands); on an expired observation window it is **culled** (retired). Graduation, refusal, and culling are the three FRONTIER exits.
+
+**Sniper and Recon proposals (ADR-310).** A FRONTIER edge carrying `proposal` ([`provenance.md`](./provenance.md)) has these exits, owned by producers:
+
+| Exit | Owner | Trigger |
+|---|---|---|
+| FRONTIER → EXTRACTED (dropped for its twin) | `extract/*` | extraction of a default-branch commit writes the EXTRACTED twin |
+| FRONTIER → OBSERVED (dropped for its twin) | `ingest/frontier.ts` `promoteFrontierEdges` | production's OBSERVED twin arrives |
+| Refused | `ingest/frontier.ts` | the candidate's Recon run doesn't pass, or the policy gate blocks |
+| Culled | `ingest/frontier.ts`, in the existing sweep | the PR closes unmerged, or `expiresAt` passes |
+
+Staging is only through `stageFrontierEdge`, and the staging writers are Sniper and Recon, through `ingest/`. The PR or Recon verdict before merge is the gate for a proposal.
+
+**Both of a proposal's graduations are ungated.** The EXTRACTED exit follows the merged commit's extraction, and the OBSERVED exit follows production traffic from deployed code. Both are settled facts, and a settled fact is not blockable (ADR-226). The paragraph above, "does not graduate until the policy gate evaluates the proposed state", governs FRONTIER edges that carry no `proposal`. A refusal is decided before merge (the Recon verdict, or a policy `block`), never at graduation. An `unknown` on NEAT's side refuses nothing ([`provenance.md`](./provenance.md)), and neither does an `unknown` with no reason: a proposal that isn't graduated stays staged until it expires, so the fail-closed rule still holds (`refusesCandidate`). Graduation to EXTRACTED runs only in a pass over the default branch, the hosted bound-repo sync (`defaultBranch` on the extraction); today a PR branch, a ref view or a local working tree never graduates a proposal. If proposals ever reach a local graph, graduation there requires a clean working tree at the tip of the remote default branch, so an uncommitted or unpushed change never graduates a proposal ([`provenance.md`](./provenance.md), ADR-310 decision 4).
 
 This adds a gate *before* the `FRONTIER → OBSERVED` transition already in the edge table; it does not change any settled transition. Mutation authority stays locked to `ingest.ts` and `extract/*`: the proposal channel writes FRONTIER through `ingest.ts` (`upsertFrontierEdge`), and the gate is a read-only evaluation over the proposed graph before promotion.
 

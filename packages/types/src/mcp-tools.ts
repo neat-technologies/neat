@@ -42,6 +42,12 @@ export const MCP_TOOL_NAMES = [
   // The conditions an agent states its change keeps true (ADR-281 target 4): resolved
   // and previewed by the daemon, then written to .neat/conditions.json for neat gate.
   'check_conditions',
+  // Four Recon tools (neat#1991, mcp-tools.md the Recon tools): start a run hosted or local, read
+  // a run with its directives, read the suite, and propose (and apply) mined flows.
+  'recon_run',
+  'recon_status',
+  'recon_suite_get',
+  'recon_suite_propose',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',
@@ -66,6 +72,12 @@ export const MCP_TOOL_NAMES = [
   'get_edges',
   'connector_health',
   'policy_read',
+  // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
+  // `sessions` family: a read-only tool for which recorded sessions touched a file,
+  // and a submit tool through which an agent hands the daemon its own session (the
+  // daemon scrubs and ingests it; the MCP server calls no graph mutation itself).
+  'get_file_sessions',
+  'submit_session',
 ] as const
 
 export type MCPToolName = (typeof MCP_TOOL_NAMES)[number]

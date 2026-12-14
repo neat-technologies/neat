@@ -160,6 +160,14 @@ test('a precondition-unmet card is listed but never fails the gate (ADR-292)', (
   assert.equal(securityGateFails(r, 'fail'), false)
 })
 
+test("a card limited to an OS the service doesn't build for is listed but never fails the gate", () => {
+  const elsewhere = card({ reachability: { level: 'reachable-static', platform: { goos: ['windows'], target: { os: 'linux', image: 'golang:1.22' }, applies: false } } })
+  const r = renderSecurity(diff({ introduced: [entry(null, elsewhere)] }))
+  assert.match(r.body, /windows only, not counted: this service builds for linux/)
+  assert.equal(r.introduced, 0)
+  assert.equal(securityGateFails(r, 'fail'), false)
+})
+
 // ── the scan runner: engine diff, then engine scan, then the connected host ──
 
 const { runSecurityScan } = await import('../src/main.mjs')

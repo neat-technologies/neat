@@ -9,7 +9,8 @@ import {
   DEFAULT_LIMITS,
   buildImage,
   dockerAvailable,
-  labelStages,
+  labelStagesIfSafe,
+  STAGES_NOT_LABELLED,
   removeBuild,
   runInSandbox,
   spawnExec,
@@ -75,90 +76,98 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     required: true,
     section: 'sandbox',
     async run(ctx) {
-      const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
-      if (!(await dockerAvailable(exec))) {
-        return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
-      }
-      const planned = await planTests(ctx.headDir, { installScripts: options.installScripts })
-      if (!planned.ok) {
-        return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'no-plan' })
-      }
-      const { plan } = planned
-      const id = randomBytes(6).toString('hex')
-      const tag = `neat-sandbox-${id}`
-      // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
-      // the build reads a filtered copy of the checkout, never the checkout (context.ts).
-      const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
-      // The image and the test container share the tag as their name.
-      const release = holdResources({ containers: [tag], networks: [], images: [tag], labels: [id], dirs: [scratch] })
-      try {
-        const dockerfile = path.join(scratch, 'Dockerfile')
-        await fs.writeFile(dockerfile, labelStages(plan.dockerfile, id))
-        const contextDir = path.join(scratch, 'context')
+      const notes = new Set<string>()
+      const out = await (async (): Promise<GateProviderResult> => {
+        const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
+        if (!(await dockerAvailable(exec))) {
+          return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
+        }
+        const planned = await planTests(ctx.headDir, { installScripts: options.installScripts })
+        if (!planned.ok) {
+          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'no-plan' })
+        }
+        const { plan } = planned
+        const id = randomBytes(6).toString('hex')
+        const tag = `neat-sandbox-${id}`
+        // The Dockerfile lives outside the checkout, so the gate still writes nothing to it, and
+        // the build reads a filtered copy of the checkout, never the checkout (context.ts).
+        const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sandbox-'))
+        // The image and the test container share the tag as their name.
+        const release = holdResources({ containers: [tag], networks: [], images: [tag], labels: [id], dirs: [scratch] })
         try {
-          await copyBuildContext(ctx.headDir, contextDir)
-        } catch (err) {
-          if (!(err instanceof BuildContextError)) throw err
-          return result('unknown', `the tests could not run: ${err.message}`, {
-            runtime: plan.runtime,
-            exitCode: null,
-            buildMs: null,
-            runMs: null,
-            outcome: 'context-failed',
-          })
-        }
+          const dockerfile = path.join(scratch, 'Dockerfile')
+          const labelled = labelStagesIfSafe(plan.dockerfile, id)
+          if (!labelled.labelled) notes.add(STAGES_NOT_LABELLED)
+          await fs.writeFile(dockerfile, labelled.dockerfile)
+          const contextDir = path.join(scratch, 'context')
+          try {
+            await copyBuildContext(ctx.headDir, contextDir)
+          } catch (err) {
+            if (!(err instanceof BuildContextError)) throw err
+            return result('unknown', `the tests could not run: ${err.message}`, {
+              runtime: plan.runtime,
+              exitCode: null,
+              buildMs: null,
+              runMs: null,
+              outcome: 'context-failed',
+            })
+          }
 
-        const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
-        const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
-        if (build.timedOut) {
-          return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {
-            ...built,
-            outcome: 'build-timed-out',
-          })
-        }
-        if (build.code !== 0) {
-          return result('unknown', 'the sandbox image did not build, so the tests could not run', {
-            ...built,
-            outcome: 'build-failed',
-          })
-        }
+          const build = await buildImage(exec, { contextDir, dockerfile, tag, id, timeoutMs: limits.buildTimeoutMs })
+          const built = { runtime: plan.runtime, exitCode: null, buildMs: build.durationMs, runMs: null }
+          if (build.timedOut) {
+            return result('unknown', `the sandbox image did not build within ${seconds(limits.buildTimeoutMs)}`, {
+              ...built,
+              outcome: 'build-timed-out',
+            })
+          }
+          if (build.code !== 0) {
+            return result('unknown', 'the sandbox image did not build, so the tests could not run', {
+              ...built,
+              outcome: 'build-failed',
+            })
+          }
 
-        const run = await runInSandbox(exec, { image: tag, name: tag, command: plan.testCommand, limits })
-        const ran = { ...built, exitCode: run.code, runMs: run.durationMs }
-        if (run.timedOut) {
-          return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
+          const run = await runInSandbox(exec, { image: tag, name: tag, command: plan.testCommand, limits })
+          const ran = { ...built, exitCode: run.code, runMs: run.durationMs }
+          if (run.timedOut) {
+            return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
+              ...ran,
+              exitCode: null,
+              outcome: 'timed-out',
+            })
+          }
+          if (run.outOfMemory) {
+            return result('unknown', `the tests were killed at the ${limits.memoryMb} MB memory cap`, {
+              ...ran,
+              outcome: 'out-of-memory',
+            })
+          }
+          if (run.code === 0) {
+            return result('pass', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)})`, {
+              ...ran,
+              outcome: 'passed',
+            })
+          }
+          if (run.code === null) {
+            return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
+          }
+          if (plan.runtime === 'python' && run.code === PYTHON_NO_TESTS_EXIT) {
+            return result('unknown', 'the test runner found no tests to run', { ...ran, outcome: 'no-tests-ran' })
+          }
+          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code})`, {
             ...ran,
-            exitCode: null,
-            outcome: 'timed-out',
+            outcome: 'failed',
           })
+        } finally {
+          await removeBuild(exec, tag, id)
+          await fs.rm(scratch, { recursive: true, force: true })
+          release()
         }
-        if (run.outOfMemory) {
-          return result('unknown', `the tests were killed at the ${limits.memoryMb} MB memory cap`, {
-            ...ran,
-            outcome: 'out-of-memory',
-          })
-        }
-        if (run.code === 0) {
-          return result('pass', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)})`, {
-            ...ran,
-            outcome: 'passed',
-          })
-        }
-        if (run.code === null) {
-          return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
-        }
-        if (plan.runtime === 'python' && run.code === PYTHON_NO_TESTS_EXIT) {
-          return result('unknown', 'the test runner found no tests to run', { ...ran, outcome: 'no-tests-ran' })
-        }
-        return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code})`, {
-          ...ran,
-          outcome: 'failed',
-        })
-      } finally {
-        await removeBuild(exec, tag, id)
-        await fs.rm(scratch, { recursive: true, force: true })
-        release()
-      }
+      })()
+      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+      // without stage labels).
+      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }

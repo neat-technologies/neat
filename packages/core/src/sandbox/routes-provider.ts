@@ -2,7 +2,9 @@ import { NodeType, type RouteNode } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { servesPage } from './page-answer.js'
 
 // The gate's `routes` condition (#1777): boot the head checkout's app in the sandbox and call
 // every route NEAT extracted from it. A route that answers 5xx, or does not answer, is an
@@ -25,6 +27,15 @@ export interface SandboxRoutesOptions {
   installScripts?: boolean
   // Upper-case HTTP methods to call. Defaults to GET and HEAD.
   methods?: readonly string[]
+  // Destructive-GET words added to core's list (a suite's `flows.deny`, recon-suite.md).
+  denyWords?: readonly string[]
+}
+
+/** A route the check left uncalled, and why (sandbox-qa.md section 5, recon-flows.md section 4). */
+export interface SkippedRoute {
+  method: string
+  pathTemplate: string
+  reason: 'destructive-get'
 }
 
 export interface RouteCall extends AppRequest {
@@ -52,12 +63,23 @@ export interface SandboxRoutesEvidence {
   errored: ErroredRoute[]
   // How many routes error on head and on base alike.
   alreadyErroring: number
+  // Routes never called because their template is on the destructive-GET list. Capped like
+  // `errored`; `skippedCount` is the full count.
+  skipped: SkippedRoute[]
+  skippedCount: number
   bootMs: number | null
   // Why base could not be booted, when that is the outcome.
   baseFailure?: BootFailure
+  // GET templates that answered 2xx with a `text/html` media type on head: the route pages a UI
+  // run may visit (recon-ui.md section 3), sorted and capped at 200. `pageTemplateCount` is
+  // the full count. Absent when head's calls weren't made.
+  pageTemplates?: string[]
+  pageTemplateCount?: number
 }
 
 const ERRORED_CAP = 50
+// Enough for every page a UI run plans (25 per platform and engine) with room to count past it.
+const PAGE_TEMPLATE_CAP = 200
 
 // Stand-in values for path parameters, across the template styles the extractors emit:
 // `:id`, `{id}`, `[id]`, `<int:id>` and `*`.
@@ -71,27 +93,48 @@ export function fillPathTemplate(template: string): string {
 const withLeadingSlash = (template: string): string => (template.startsWith('/') ? template : `/${template}`)
 
 /** Whether a graph has any route the check would call. With none, the check does not apply. */
-export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): boolean {
-  return routeCalls(graph, methods).length > 0
+export function routesApplicable(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = []): boolean {
+  return routeCalls(graph, methods, denyWords).length > 0
 }
 
 /** The calls to make for a graph: one per distinct method and path, for the allowed methods. */
-export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS): RouteCall[] {
+export function routeCalls(graph: NeatGraph, methods: readonly string[] = SAFE_METHODS, denyWords: readonly string[] = []): RouteCall[] {
+  return routePlan(graph, methods, denyWords).calls
+}
+
+/**
+ * The calls to make, and the routes left out because their template is on the
+ * destructive-GET list (`isDestructiveGet`, core's words plus `denyWords`). A skipped route
+ * is never called, whatever its method.
+ */
+export function routePlan(
+  graph: NeatGraph,
+  methods: readonly string[] = SAFE_METHODS,
+  denyWords: readonly string[] = [],
+): { calls: RouteCall[]; skipped: SkippedRoute[] } {
   const allowed = new Set(methods.map((m) => m.toUpperCase()))
   const seen = new Set<string>()
   const calls: RouteCall[] = []
+  const skipped: SkippedRoute[] = []
   graph.forEachNode((_id, attrs) => {
     if (attrs.type !== NodeType.RouteNode) return
     const route = attrs as RouteNode
     const method = route.method.toUpperCase()
     if (!allowed.has(method)) return
-    const path = fillPathTemplate(route.pathTemplate)
-    const key = `${method} ${path}`
+    const key = `${method} ${route.pathTemplate}`
     if (seen.has(key)) return
     seen.add(key)
+    if (isDestructiveGet(route.pathTemplate, denyWords)) {
+      skipped.push({ method, pathTemplate: route.pathTemplate, reason: 'destructive-get' })
+      return
+    }
+    const path = fillPathTemplate(route.pathTemplate)
+    if (calls.some((c) => c.method === method && c.path === path)) return
     calls.push({ method, path, pathTemplate: route.pathTemplate, standIn: path !== withLeadingSlash(route.pathTemplate) })
   })
-  return calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  calls.sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)))
+  skipped.sort((a, b) => a.pathTemplate.localeCompare(b.pathTemplate) || a.method.localeCompare(b.method))
+  return { calls, skipped }
 }
 
 export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateConditionProvider {
@@ -108,84 +151,111 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     required: true,
     section: 'sandbox',
     async run(ctx) {
-      const calls = routeCalls(ctx.headGraph, options.methods)
-      const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null }
-      if (calls.length === 0) {
-        // Nothing to call is not a failure: a library has no server. The contract has no
-        // "not applicable" status yet, so this is a pass that says so in its detail.
-        return result('pass', 'none extracted, not applicable', { ...none, outcome: 'no-routes' })
-      }
-      const appOptions = { exec, limits, installScripts: options.installScripts }
-      const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
-      const isError = (status: number | null): boolean => status === null || status >= 500
+      const notes = new Set<string>()
+      const out = await (async (): Promise<GateProviderResult> => {
+        const plan = routePlan(ctx.headGraph, options.methods, options.denyWords)
+        const calls = plan.calls
+        const skips = { skipped: plan.skipped.slice(0, ERRORED_CAP), skippedCount: plan.skipped.length }
+        const none = { called: 0, calledWithStandIns: 0, errored: [], alreadyErroring: 0, bootMs: null, ...skips }
+        if (calls.length === 0) {
+          // Nothing to call is not a failure: a library has no server. The contract has no
+          // "not applicable" status yet, so this is a pass that says so in its detail.
+          const why = plan.skipped.length > 0 ? `${plan.skipped.length} skipped as destructive GETs, none left to call` : 'none extracted, not applicable'
+          return result('pass', why, { ...none, outcome: 'no-routes' })
+        }
+        const appOptions = { exec, limits, installScripts: options.installScripts }
+        const wire = (list: RouteCall[]): AppRequest[] => list.map(({ method, path }) => ({ method, path }))
+        const isError = (status: number | null): boolean => status === null || status >= 500
 
-      const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
-        statuses: await app.call(wire(calls)),
-        bootMs: app.bootMs,
-      }))
-      if (!ran.ok) {
-        return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
-      }
-      const { statuses, bootMs } = ran.value
-      if (statuses === null) {
-        return result('unknown', 'the app booted, but the route calls could not be made', {
-          ...none,
+        const ran = await withSandboxedApp(ctx.headDir, appOptions, async (app) => ({
+          responses: await app.send(wire(calls)),
+          bootMs: app.bootMs,
+        }))
+        for (const n of ran.notes) notes.add(n)
+        if (!ran.ok) {
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+        }
+        const { responses, bootMs } = ran.value
+        if (responses === null) {
+          return result('unknown', 'the app booted, but the route calls could not be made', {
+            ...none,
+            bootMs,
+            outcome: 'calls-failed',
+          })
+        }
+        const statuses = responses.map((r) => r.status)
+        const pages = [
+          ...new Set(
+            calls
+              .map((call, i) => ({ call, response: responses[i] }))
+              .filter(({ call, response }) => call.method === 'GET' && response !== undefined && servesPage({ template: call.pathTemplate, status: response.status, contentType: response.contentType ?? undefined }))
+              .map(({ call }) => call.pathTemplate),
+          ),
+        ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        const counts = {
+          called: calls.length,
+          calledWithStandIns: calls.filter((c) => c.standIn).length,
           bootMs,
-          outcome: 'calls-failed',
-        })
-      }
-      const counts = { called: calls.length, calledWithStandIns: calls.filter((c) => c.standIn).length, bootMs }
-      const noun = calls.length === 1 ? 'route' : 'routes'
-      const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
-      if (onHead.length === 0) {
-        return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'passed',
-        })
-      }
+          ...skips,
+          pageTemplates: pages.slice(0, PAGE_TEMPLATE_CAP),
+          pageTemplateCount: pages.length,
+        }
+        const noun = calls.length === 1 ? 'route' : 'routes'
+        const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
+        if (onHead.length === 0) {
+          return result('pass', `called ${calls.length} ${noun} in the sandbox, none errored`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'passed',
+          })
+        }
 
-      // Something errors on head. Ask base the same calls to see which of them are new.
-      const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => app.call(wire(onHead.map((r) => r.call))))
-      if (!base.ok) {
-        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'base-not-bootable',
-          baseFailure: base.failure,
-        })
-      }
-      const baseStatuses = base.value
-      if (baseStatuses === null) {
-        return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
-          ...counts,
-          errored: [],
-          alreadyErroring: 0,
-          outcome: 'base-calls-failed',
-        })
-      }
-      const compared = onHead.map(({ call, status }, i) => ({
-        method: call.method,
-        pathTemplate: call.pathTemplate,
-        status,
-        baseStatus: baseStatuses[i] ?? null,
-        standIn: call.standIn,
-      }))
-      const errored = compared.filter((r) => !isError(r.baseStatus))
-      const alreadyErroring = compared.length - errored.length
-      const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
-      if (errored.length === 0) {
-        return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+        // Something errors on head. Ask base the same calls to see which of them are new.
+        const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => app.call(wire(onHead.map((r) => r.call))))
+        for (const n of base.notes) notes.add(n)
+        if (!base.ok) {
+          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and base could not be booted to compare`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'base-not-bootable',
+            baseFailure: base.failure,
+          })
+        }
+        const baseStatuses = base.value
+        if (baseStatuses === null) {
+          return result('unknown', `${onHead.length} of ${calls.length} routes error on head, and the calls to base could not be made`, {
+            ...counts,
+            errored: [],
+            alreadyErroring: 0,
+            outcome: 'base-calls-failed',
+          })
+        }
+        const compared = onHead.map(({ call, status }, i) => ({
+          method: call.method,
+          pathTemplate: call.pathTemplate,
+          status,
+          baseStatus: baseStatuses[i] ?? null,
+          standIn: call.standIn,
+        }))
+        const errored = compared.filter((r) => !isError(r.baseStatus))
+        const alreadyErroring = compared.length - errored.length
+        const evidence = { ...counts, errored: errored.slice(0, ERRORED_CAP), alreadyErroring }
+        if (errored.length === 0) {
+          return result('pass', `called ${calls.length} ${noun} in the sandbox, ${alreadyErroring} error on base and head alike, none newly`, {
+            ...evidence,
+            outcome: 'passed',
+          })
+        }
+        return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`, {
           ...evidence,
-          outcome: 'passed',
+          outcome: 'failed',
         })
-      }
-      return result('fail', `${errored.length} of ${calls.length} routes error on head and did not on base (5xx or no answer)`, {
-        ...evidence,
-        outcome: 'failed',
-      })
+      })()
+      // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
+      // without stage labels).
+      return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
 }
