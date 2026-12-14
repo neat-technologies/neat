@@ -206,6 +206,8 @@ export async function runConnectorPoll(
   resolveTarget: ResolveConnectorTarget,
 ): Promise<ConnectorPollResult> {
   const signals = await connector.poll(ctx)
+  // The plane this poll observes on (#1979, #2084), on every edge and node it mints.
+  const via: ObservedVia = `connector:${connector.provider}`
   let edgesCreated = 0
   let edgesUpdated = 0
   let unresolved = 0
@@ -249,7 +251,7 @@ export async function runConnectorPoll(
     // workload, healthy included, so the declared-vs-observed compare catches a
     // stuck rollout that fires no incident.
     if (signal.deployState) {
-      ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+      ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
       mergeObservedDeployState(graph, resolved.targetNodeId, signal.deployState)
       continue
     }
@@ -290,7 +292,7 @@ export async function runConnectorPoll(
     }
 
     if (signal.incident) {
-      ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+      ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
       if (!ctx.errorsPath || !graph.hasNode(resolved.targetNodeId)) {
         unresolved++
         continue
@@ -330,7 +332,7 @@ export async function runConnectorPoll(
     // edge goes from that node as it stands, with no service auto-create and no
     // call-site fusion, and only when both ends are already in the graph.
     if (resolved.sourceNodeId !== undefined) {
-      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, `connector:${connector.provider}`)
+      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, via)
       if (minted === 'skip') continue
       if (minted === 'missing') unresolved++
       else if (minted === 'created') edgesCreated++
@@ -349,7 +351,7 @@ export async function runConnectorPoll(
     // minimal ServiceNode the first time this service is seen so the edge
     // upsert below always has a source endpoint, even for a service the
     // static extractor hasn't reached (or never will, in an OTel-less setup).
-    const serviceNodeId = ensureServiceNode(graph, resolved.serviceName, NO_ENV)
+    const serviceNodeId = ensureServiceNode(graph, resolved.serviceName, NO_ENV, via)
 
     // File-grain fusion when the signal carries a call site, through the
     // same reconcileObservedRelPath path OTel ingest uses (file-awareness.md
@@ -359,7 +361,7 @@ export async function runConnectorPoll(
       : routeCallSiteFor(graph, resolved.targetNodeId) ??
         staticCallSiteFor(graph, resolved.serviceName, resolved.targetNodeId)
     const sourceId = callSite
-      ? ensureObservedFileNode(graph, resolved.serviceName, serviceNodeId, callSite)
+      ? ensureObservedFileNode(graph, resolved.serviceName, serviceNodeId, callSite, via)
       : serviceNodeId
     const evidence = callSite
       ? {
@@ -394,7 +396,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        { evidence, via: `connector:${connector.provider}` },
+        { evidence, via },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md

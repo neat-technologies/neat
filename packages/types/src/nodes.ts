@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { NodeType } from './constants.js'
-import { DeclaredBySchema, ProvenanceSchema } from './edges.js'
+import { DeclaredBySchema, ObservedViaSchema, ProvenanceSchema } from './edges.js'
 
 // A faulted k8s workload's deploy/process/config context (ADR-237/239, fused onto
 // the workload node by ADR-243): the fault, the container's waiting/terminated
@@ -76,6 +76,11 @@ export const ServiceNodeSchema = z.object({
   // `project_id` (ADR-138). Optional growth (ADR-031); absent elsewhere.
   platformName: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // The planes that minted this runtime node, or reached it while it was still
+  // runtime-only (#2084, otel-ingest.md): `otel` and/or `connector:<provider>`, the
+  // same vocabulary and merge rule as an OBSERVED edge's `observedVia`. Absent on a
+  // static node and on one minted before the field landed (unknown). Optional growth.
+  observedVia: z.array(ObservedViaSchema).max(16).optional(),
   version: z.string().optional(),
   dbConnectionTarget: z.string().optional(),
   // Declared k8s deploy state, read from a workload manifest (the k8s substrate
@@ -180,6 +185,7 @@ export const DatabaseNodeSchema = z.object({
   host: z.string().optional(),
   port: z.number().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type DatabaseNode = z.infer<typeof DatabaseNodeSchema>
 
@@ -348,6 +354,7 @@ export const FileNodeSchema = z.object({
   path: z.string(),
   language: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // The raw compiled `dist/...js` frame an OBSERVED call site was captured on,
   // preserved for diagnostic when ingest resolved it through a source map to
   // this original `src/...ts` (file-awareness.md §4 / `code.original_filepath`).
@@ -405,6 +412,7 @@ export const RouteNodeSchema = z.object({
   line: z.number().int().nonnegative().optional(),
   framework: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type RouteNode = z.infer<typeof RouteNodeSchema>
 
@@ -433,6 +441,7 @@ export const GraphQLOperationNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type GraphQLOperationNode = z.infer<typeof GraphQLOperationNodeSchema>
 
@@ -463,6 +472,7 @@ export const GrpcMethodNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // True when the method streams (ADR-272): its `.proto` declares `stream` on the
   // request or the response, or one of its spans showed a stream (more than one
   // message each way, or a lifetime past the stream ceiling). A streaming call's
@@ -498,6 +508,7 @@ export const WebSocketChannelNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type WebSocketChannelNode = z.infer<typeof WebSocketChannelNodeSchema>
 
@@ -574,6 +585,7 @@ export const SymbolNodeSchema = z.object({
   service: z.string(),
   relPath: z.string(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // A `workflow-step` symbol's platform node type and its version
   // (`n8n-nodes-base.httpRequest`, 4.2), and whether the step is disabled in the
   // export (ADR-293). Absent on every other kind.

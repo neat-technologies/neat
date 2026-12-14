@@ -57,7 +57,7 @@ Auto-created nodes carry `discoveredVia: 'otel'` (schema growth governed by ADR-
 
 What tells the planes apart is `observedVia` on the node. It uses the same typed vocabulary and the same sort, de-duplicate and merge rule as an OBSERVED edge's `observedVia` (§Connector-sourced OBSERVED edges): `otel` and/or `connector:<provider>`, and nothing else.
 - **At creation:** every runtime node mint sets it to the plane that created the node. That covers ServiceNode, FileNode, SymbolNode, DatabaseNode, RouteNode, GraphQLOperationNode, GrpcMethodNode and WebSocketChannelNode.
-- **On reuse:** `ensureServiceNode` and `ensureObservedFileNode` take the plane as `via`, defaulting to `otel`, and the connector pipeline passes `connector:<provider>`. When a second plane reaches a node that is still runtime-only (`discoveredVia: 'otel'`), its plane is merged into the list.
+- **On reuse:** `ensureServiceNode`, `ensureObservedFileNode` and the observed-symbol landing under it (`landObservedSymbol`, `ensureObservedSymbolNode`) take the plane as `via`, defaulting to `otel`, and the connector pipeline passes `connector:<provider>`. When a second plane reaches a node that is still runtime-only (`discoveredVia: 'otel'`), its plane is merged into the list.
 - **Static nodes:** a static node a plane fuses onto gets no `observedVia`. Its OBSERVED edges already say which plane watched it.
 - **After a merge:** once static extraction merges a node (`'merged'`), the list it carried stays, like any runtime attribute.
 - **Legacy nodes:** a node minted before the field landed carries none, which means unknown, never either plane.
