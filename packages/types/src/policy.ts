@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { ProvenanceSchema, EdgeTypeSchema } from './edges.js'
 import { NodeTypeSchema } from './constants.js'
+import { StatedConditionSchema } from './conditions.js'
 
 // Policy schema (ADR-042). Lives at <projectRoot>/policy.json. Loaded at
-// startup and reloaded on file change. Six rule types, discriminated by
+// startup and reloaded on file change. Seven rule types, discriminated by
 // `rule.type`. Adding a new rule type requires an ADR amendment plus a
 // corresponding evaluator in the engine (ADR-043).
 
@@ -119,6 +120,17 @@ export const FieldGuardRuleSchema = z.object({
 })
 export type FieldGuardRule = z.infer<typeof FieldGuardRuleSchema>
 
+// rule.type === 'condition' (ADR-297 decision 7): a standing condition in the
+// check_conditions language, the same schema as a `.neat/conditions.json` element, with
+// nodes named by id. The daemon evaluates the state kinds (no-path, no-path-avoiding,
+// keeps-edge) on the live graph; no-new-edge and no-new-node-of-type need a base, so only
+// the gate holds them (formal-proofs.md section 7).
+export const ConditionRuleSchema = z.object({
+  type: z.literal('condition'),
+  condition: StatedConditionSchema,
+})
+export type ConditionRule = z.infer<typeof ConditionRuleSchema>
+
 export const PolicyRuleSchema = z.discriminatedUnion('type', [
   StructuralRuleSchema,
   CompatibilityRuleSchema,
@@ -126,8 +138,17 @@ export const PolicyRuleSchema = z.discriminatedUnion('type', [
   OwnershipRuleSchema,
   BlastRadiusRuleSchema,
   FieldGuardRuleSchema,
+  ConditionRuleSchema,
 ])
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>
+
+// Every rule type, read off the union so the schemas below follow it rather than
+// repeating the list (policy-schema.md).
+const POLICY_RULE_TYPES = PolicyRuleSchema.options.map((o) => o.shape.type.value) as [
+  PolicyRule['type'],
+  ...PolicyRule['type'][],
+]
+export const PolicyRuleTypeSchema = z.enum(POLICY_RULE_TYPES)
 
 export const PolicySchema = z.object({
   // Unique within the file. Duplicates fail PolicyFileSchema.parse.
@@ -227,7 +248,7 @@ export const ApplicablePolicySchema = z.object({
   // from policy.onViolation or the severity default. Shown for awareness only;
   // the soft guardrail never acts on it.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   match: z.enum(['subject', 'region']),
   // Human-readable reason the policy applies here — rides into agent context.
   reason: z.string().min(1),
@@ -251,7 +272,7 @@ export const PolicyViolationSchema = z.object({
   // Resolved at evaluation time — either the explicit policy.onViolation or
   // the severity-derived default per ADR-044.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   subject: z
     .object({
       nodeId: z.string().optional(),

@@ -71,9 +71,21 @@ function edgeOf(graph: NeatGraph, key: string): ConditionWitnessEdge {
   }
 }
 
-/** The shortest directed path from `from` to `to` over edges of `types`, as edge keys, or null. */
-function shortestPath(graph: NeatGraph, from: string, to: string, types: ReadonlySet<string>): string[] | null {
+/**
+ * The shortest directed path from `from` to `to` over edges of `types` that visits no node
+ * in `avoid`, as edge keys, or null. A path can't start or end at an avoided node, and a
+ * node the graph doesn't have has no path to or from it.
+ */
+function shortestPath(
+  graph: NeatGraph,
+  from: string,
+  to: string,
+  types: ReadonlySet<string>,
+  avoid: ReadonlySet<string> = new Set(),
+): string[] | null {
+  if (avoid.has(from) || avoid.has(to)) return null
   if (from === to) return []
+  if (!graph.hasNode(from) || !graph.hasNode(to)) return null
   const via = new Map<string, string>()
   const seen = new Set<string>([from])
   let frontier = [from]
@@ -83,7 +95,7 @@ function shortestPath(graph: NeatGraph, from: string, to: string, types: Readonl
       for (const key of graph.outboundEdges(node).slice().sort()) {
         if (!types.has((graph.getEdgeAttributes(key) as GraphEdge).type)) continue
         const target = graph.target(key)
-        if (seen.has(target)) continue
+        if (seen.has(target) || avoid.has(target)) continue
         seen.add(target)
         via.set(target, key)
         if (target === to) {
@@ -99,7 +111,12 @@ function shortestPath(graph: NeatGraph, from: string, to: string, types: Readonl
   return null
 }
 
-function preview(graph: NeatGraph, c: StatedConditionInput, index: number): ConditionPreview {
+/**
+ * One condition decided over one graph, without Lean: `check_conditions`' preview, and the
+ * `condition` policy evaluator on daemon reads (policy-evaluation.md). The state kinds hold
+ * or fail, with the witness `neat gate` would show; the base-relative kinds are `gate`.
+ */
+export function previewCondition(graph: NeatGraph, c: StatedConditionInput, index: number): ConditionPreview {
   switch (c.kind) {
     case 'no-path': {
       const types = c.edgeTypes ?? ['CALLS']
@@ -110,6 +127,21 @@ function preview(graph: NeatGraph, c: StatedConditionInput, index: number): Cond
         condition: c,
         status: 'fails',
         detail: `a ${types.join('|')} path runs from ${c.from} to ${c.to} (${keys.length} hop${keys.length === 1 ? '' : 's'}). Break it by removing or rerouting one of these calls.`,
+        witness: { kind: 'path', edges: keys.map((k) => edgeOf(graph, k)) },
+      }
+    }
+    case 'no-path-avoiding': {
+      const types = c.edgeTypes ?? ['CALLS']
+      const through = c.through.join(', ')
+      const keys = shortestPath(graph, c.from, c.to, new Set(types), new Set(c.through))
+      if (!keys) {
+        return { index, condition: c, status: 'holds', detail: `every ${types.join('|')} path from ${c.from} to ${c.to} visits one of ${through} in the graph now` }
+      }
+      return {
+        index,
+        condition: c,
+        status: 'fails',
+        detail: `a ${types.join('|')} path runs from ${c.from} to ${c.to} avoiding ${through} (${keys.length} hop${keys.length === 1 ? '' : 's'}). Route this path through one of the named nodes, or remove a call on it.`,
         witness: { kind: 'path', edges: keys.map((k) => edgeOf(graph, k)) },
       }
     }
@@ -172,20 +204,22 @@ export function checkConditions(graph: NeatGraph, raw: unknown[]): ConditionsChe
     }
     const c = { ...parsed.data } as Record<string, unknown>
     let ok = true
+    const resolve = (ref: string, field: string): string => {
+      const r = resolveNodeRef(graph, ref)
+      if ('id' in r) return r.id
+      ok = false
+      problems.push({ index, field, message: r.problem, ...(r.candidates.length > 0 ? { candidates: r.candidates } : {}) })
+      return ref
+    }
     for (const field of ['from', 'to'] as const) {
       const ref = c[field]
-      if (typeof ref !== 'string') continue
-      const r = resolveNodeRef(graph, ref)
-      if ('id' in r) c[field] = r.id
-      else {
-        ok = false
-        problems.push({ index, field, message: r.problem, ...(r.candidates.length > 0 ? { candidates: r.candidates } : {}) })
-      }
+      if (typeof ref === 'string') c[field] = resolve(ref, field)
     }
+    if (Array.isArray(c.through)) c.through = (c.through as string[]).map((ref, k) => resolve(ref, `through.${k}`))
     if (!ok) return
     const condition = c as StatedConditionInput
     resolved.push(condition)
-    previews.push(preview(graph, condition, index))
+    previews.push(previewCondition(graph, condition, index))
   })
   return { ...(problems.length === 0 ? { resolved } : {}), previews, problems }
 }

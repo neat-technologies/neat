@@ -27,7 +27,7 @@ evaluateAllPolicies(
 
 Pure function. Walks the policy list, dispatches each by `policy.rule.type` to a per-type evaluator, accumulates violations.
 
-On main, the third parameter is named `ctx` and `scope` is typed `PolicyEnvironmentScope`, default `'all'` (packages/core/src/policy.ts:493).
+On main, the third parameter is named `ctx` and `scope` is typed `PolicyEnvironmentScope`, default `'all'` (packages/core/src/policy.ts:521).
 
 **Per environment (ADR-280 decision 7).** One set of policies, checked against each environment separately. On a graph with runtime evidence in a named environment, each policy is evaluated on the graph with no runtime edges and on the graph with only one environment's runtime edges (in-memory copies; the live graph is not written). A violation the static evaluation and every evaluated environment produce identically is static structure: it is reported once, with no `env`. Any other violation carries `env`. `scope: 'all'` evaluates every environment present (the violations ledger, watch, the graduation gate); `{ env }` answers for one (REST `POST /policies/check`, which resolves the project's default environment, see [`env-dimension.md`](./env-dimension.md) §7). A graph whose runtime evidence is all `unknown`, or that has none, is evaluated exactly as before.
 
@@ -47,7 +47,7 @@ Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the sa
 
 **Current violations on read (ADR-297).** `GET /policies/violations`, and so `check_policies` with no argument, returns `evaluateAllPolicies(liveGraph, policies, ctx, 'all')` with the loaded policy sources, cached on the graph's version and a hash of the policy sources. `policy-violations.ndjson` is the history of what was ever raised, served at `?history=1`; it is never read as the current state. Daemon reads use this TypeScript evaluator; Lean runs at the gate ([`formal-proofs.md`](./formal-proofs.md)), and every answer that carries a status says whether it was evaluated or proven.
 
-On main, MCP `check_policies` reads the ledger through `GET /policies/violations` unless it is given a `hypotheticalAction` (packages/mcp/src/tools/policy.ts:79). `canPromoteFrontier` and `assess.ts` also call `evaluateAllPolicies` (packages/core/src/policy.ts:452, packages/core/src/assess.ts:150).
+On main, MCP `check_policies` reads the ledger through `GET /policies/violations` unless it is given a `hypotheticalAction` (packages/mcp/src/tools/policy.ts:79). `canPromoteFrontier` and `assess.ts` also call `evaluateAllPolicies` (packages/core/src/policy.ts:473, packages/core/src/assess.ts:150).
 
 ## `PolicyViolation` shape
 
@@ -70,7 +70,7 @@ On main, MCP `check_policies` reads the ledger through `GET /policies/violations
 
 Same graph + same policies → same violation ids. A violation from one environment's evidence keeps its id when the graph holds one environment (an edge subject already names a named environment through the edge id, `OBSERVED@<env>`). When the graph holds more than one, a node or path subject's id is qualified with the environment, `${policy.id}:${context}@${env}`, so two environments never share an id; an edge subject is already distinct through its edge id. Append-only `policy-violations.ndjson` keys on `id`; duplicates skipped at write time.
 
-On main, an id is qualified with `@<env>` unless it already contains `@<env>:` (packages/core/src/policy.ts:531). Dedup is an in-memory id set in `PolicyViolationsLog.append`, hydrated from the file on first append (packages/core/src/policy.ts:810).
+On main, an id is qualified with `@<env>` unless it already contains `@<env>:` (packages/core/src/policy.ts:559). Dedup is an in-memory id set in `PolicyViolationsLog.append`, hydrated from the file on first append (packages/core/src/policy.ts:864).
 
 ## Per-type dispatch
 
@@ -91,7 +91,9 @@ Adding a rule type means one new entry plus the schema entry from `policy-schema
 
 **`condition` (ADR-297).** A state condition (`no-path`, `no-path-avoiding`, `keeps-edge`) is evaluated on the graph it is given: a path that exists, or an edge that is missing, is one violation whose subject is that path or edge. `no-new-edge` and `no-new-node-of-type` mean something only over a base and a head, so on a single graph they raise nothing and report `gate-only` in `GET /policies/status`; the gate holds them ([`formal-proofs.md`](./formal-proofs.md) section 7).
 
-On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility` and `evaluateFieldGuard` (packages/core/src/policy.ts:422).
+On main, `evaluateCondition` (packages/core/src/policy.ts:431) decides with `previewCondition` (packages/core/src/formal/conditions-check.ts:119), the decider `check_conditions` previews with. The id is `${policyId}:${kind}:${from} -> ${to}`, and for `keeps-edge` `${policyId}:keeps-edge:${from} -${edgeType}-> ${to}`; the subject is `path`, the path's nodes or the missing edge's two ends. There is no `GET /policies/status` on main, so `gate-only` is reported nowhere yet.
+
+On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility`, `evaluateFieldGuard` and `evaluateCondition` (packages/core/src/policy.ts:449).
 
 `compatibility`'s driver-engine check walks every `CONNECTS_TO` out of the ServiceNode and out of each FileNode it `CONTAINS` (Deniz, 2026-12-07, #1935; `divergence-query.md` §5l), whatever the edge's provenance, so a file-first database edge is checked like a service-level one. A violation's subject is still the service, with the edge that reached the database, one per (driver, engine) pair.
 

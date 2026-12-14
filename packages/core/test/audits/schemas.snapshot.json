@@ -7224,6 +7224,203 @@
                           "_literal": "field-guard"
                         }
                       }
+                    },
+                    "condition": {
+                      "_object": {
+                        "condition": {
+                          "_discriminated": {
+                            "discriminator": "kind",
+                            "options": {
+                              "no-path": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-path-avoiding": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path-avoiding"
+                                  },
+                                  "through": {
+                                    "_array": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_optional": {
+                                      "_enum": [
+                                        "CALLS",
+                                        "CONFIGURED_BY",
+                                        "CONNECTS_TO",
+                                        "CONSUMES_FROM",
+                                        "CONTAINS",
+                                        "DEPENDS_ON",
+                                        "IMPLEMENTS",
+                                        "IMPORTS",
+                                        "INHERITS",
+                                        "PUBLISHES_TO",
+                                        "REFERENCES",
+                                        "RUNS_ON",
+                                        "TOUCHED"
+                                      ]
+                                    }
+                                  },
+                                  "from": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "kind": {
+                                    "_literal": "no-new-edge"
+                                  },
+                                  "to": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "keeps-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_enum": [
+                                      "CALLS",
+                                      "CONFIGURED_BY",
+                                      "CONNECTS_TO",
+                                      "CONSUMES_FROM",
+                                      "CONTAINS",
+                                      "DEPENDS_ON",
+                                      "IMPLEMENTS",
+                                      "IMPORTS",
+                                      "INHERITS",
+                                      "PUBLISHES_TO",
+                                      "REFERENCES",
+                                      "RUNS_ON",
+                                      "TOUCHED"
+                                    ]
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "keeps-edge"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-node-of-type": {
+                                "_object": {
+                                  "kind": {
+                                    "_literal": "no-new-node-of-type"
+                                  },
+                                  "nodeType": {
+                                    "_enum": [
+                                      "AgentSessionNode",
+                                      "ConfigNode",
+                                      "DatabaseNode",
+                                      "DependencyNode",
+                                      "FileNode",
+                                      "FrontierNode",
+                                      "GraphQLOperationNode",
+                                      "GrpcMethodNode",
+                                      "InfraNode",
+                                      "RouteNode",
+                                      "ServerActionNode",
+                                      "ServiceNode",
+                                      "SymbolNode",
+                                      "WebSocketChannelNode",
+                                      "WorkflowNode"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "type": {
+                          "_literal": "condition"
+                        }
+                      }
                     }
                   }
                 }
@@ -7286,6 +7483,7 @@
         "_enum": [
           "blast-radius",
           "compatibility",
+          "condition",
           "field-guard",
           "ownership",
           "provenance",

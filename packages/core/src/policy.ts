@@ -35,6 +35,7 @@ import {
   packageConflicts,
 } from './compat.js'
 import { emitNeatEvent } from './events.js'
+import { previewCondition } from './formal/conditions-check.js'
 import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
 
 // Policy evaluation engine (ADR-043). The entry point evaluateAllPolicies is
@@ -422,6 +423,29 @@ function resolveFieldGuardSubject(
   }
 }
 
+// A standing condition (ADR-297 decision 7), decided by the same decider as
+// check_conditions' preview. A state condition that fails is one violation whose subject
+// is the path that exists or the edge that is missing. no-new-edge and
+// no-new-node-of-type mean nothing without a base: they raise nothing here, and the gate
+// holds them (formal-proofs.md section 7).
+const evaluateCondition: RuleEvaluator<Extract<PolicyRule, { type: 'condition' }>> = ({
+  graph,
+  policy,
+  rule,
+  ctx,
+}) => {
+  const c = rule.condition
+  if (c.kind === 'no-new-edge' || c.kind === 'no-new-node-of-type') return []
+  const p = previewCondition(graph, c, 0)
+  if (p.status !== 'fails' || !p.witness) return []
+  const subject =
+    p.witness.kind === 'path'
+      ? { path: [c.from, ...p.witness.edges.map((e) => e.to)] }
+      : { path: [c.from, c.to] }
+  const context = c.kind === 'keeps-edge' ? `${c.kind}:${c.from} -${c.edgeType}-> ${c.to}` : `${c.kind}:${c.from} -> ${c.to}`
+  return [makeViolation(policy, rule, context, p.detail, subject, ctx)]
+}
+
 const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<PolicyRule, { type: K }>> } = {
   structural: evaluateStructural,
   ownership: evaluateOwnership,
@@ -429,6 +453,7 @@ const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<Polic
   'blast-radius': evaluateBlastRadius,
   compatibility: evaluateCompatibility,
   'field-guard': evaluateFieldGuard,
+  condition: evaluateCondition,
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -765,6 +790,32 @@ function matchPolicyToNode(
         return {
           match: 'subject',
           reason: `every ${rule.subjectSet} on this ${rule.nodeType}${kindLabel} must appear in ${rule.guardSet}`,
+        }
+      }
+      return null
+    }
+    case 'condition': {
+      // The nodes the condition names are its subject. A no-path-avoiding condition's
+      // `through` nodes are its region: removing one can open a path that avoids the rest.
+      const c = rule.condition
+      if (c.kind === 'no-new-node-of-type') {
+        return node.type === c.nodeType ? { match: 'subject', reason: `no new ${c.nodeType} node may be added` } : null
+      }
+      if (nodeId === c.from || nodeId === c.to) {
+        const reason =
+          c.kind === 'no-path'
+            ? `no ${(c.edgeTypes ?? ['CALLS']).join('|')} path may run from ${c.from} to ${c.to}`
+            : c.kind === 'no-path-avoiding'
+              ? `every ${(c.edgeTypes ?? ['CALLS']).join('|')} path from ${c.from} to ${c.to} must visit one of ${c.through.join(', ')}`
+              : c.kind === 'keeps-edge'
+                ? `the ${c.edgeType} edge ${c.from} -> ${c.to} must stay`
+                : `no new ${c.edgeType ?? 'any-type'} edge from ${c.from ?? 'anywhere'} to ${c.to ?? 'anywhere'}`
+        return { match: 'subject', reason }
+      }
+      if (c.kind === 'no-path-avoiding' && c.through.includes(nodeId)) {
+        return {
+          match: 'region',
+          reason: `every ${(c.edgeTypes ?? ['CALLS']).join('|')} path from ${c.from} to ${c.to} must visit one of ${c.through.join(', ')}, this node among them`,
         }
       }
       return null
