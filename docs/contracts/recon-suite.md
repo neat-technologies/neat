@@ -140,6 +140,7 @@ The resolved suite's names, counts and choices may appear in a verdict, a check 
 - `basis`: sha256 of each file as read, of the empty string when absent. A consumer applies nothing unless the files it is about to replace still hash to these. This is stronger than `FlowProposal.basis` (a step count), because a finding adds steps whose names must not already be there.
 - `tightening`: at least one entry, from the closed set below. Ids, names and counts only.
 - `refused`: each finding left out, as `{ finding, reason }`.
+- `refusedCases`: each proposed case left out, as `{ index, reason }`, its 0-based place in what the agent proposed (9c, cases). Present only when cases were proposed.
 
 There is no change with nothing in it: with no tightening, `buildSuiteChange` returns `change: null` with the refusals.
 
@@ -153,6 +154,9 @@ An agent may propose these four, and nothing else (recon-agents rule 18):
 | `qa.steps` | a backed-up finding's steps appended to `qa.json` (9c) | `recon-repro`'s evidence and the pass it judged (recon-findings.md) |
 | `platforms` | a platform name appended to `platforms` | the caller (J4's planner) |
 | `checks.block` | a condition set to `block`, where base has it `warn` or leaves `visual` to warn | the caller |
+| `qa.cases` | a case appended to `qa.json` `cases` (9c, cases) | the agent, through `recon_cases_propose` (mcp-tools.md) |
+
+**(chosen) Cases join the set** (neat-infra Phase 2, "propose cases and workflow cases through `recon_suite_propose`'s path"). A case only adds what a run must hold, and base's cases always run (sandbox-qa.md §4), so appending one tightens. The alternative, leaving cases to a person's hand edit, keeps the agent from writing the webhook and workflow cases n8n coverage depends on (sandbox-qa.md §10).
 
 **(chosen) The set is an allowlist, not a denylist of loosenings.** Section 5 lets a head lower a budget or remove an auto-merge class, which also tighten, but rule 18 doesn't list them, so an agent can't propose them: a person makes those changes. The alternative is to allow every section 5 tightening; it would let an agent cut a run's minutes below what the suite needs, which fails runs on time rather than on behaviour.
 
@@ -171,12 +175,27 @@ The steps keep their `service`, `request` and `expect` exactly. **(chosen) Their
 
 **Known limit.** `recon-repro` sends a finding's steps from an empty app. In `qa.json` they run after every earlier step, against the state those wrote (sandbox-qa.md §5). A step can pass or fail differently there. The suite pull request's own Recon run (recon-agents rule 19) is where that shows.
 
+### 9c, cases. From a proposed case to `qa.json` cases
+
+`proposeCases` (`recon-suite-change.ts`) takes the cases the agent wrote, the current `qa.json`, the suite's deny words and the n8n workflow keys the graph holds, and returns the cases to append and each one refused, by its 0-based index. A case is appended only when every point holds; the first that fails is its refusal reason:
+
+1. **A case** (`invalid`): it parses as `QaCaseSchema` (sandbox-qa.md §4). Nothing of the rejected value is echoed.
+2. **Safe** (`destructive-get`): its request, when it has one, is not a destructive GET under the deny list (`isDeniedStep`).
+3. **No credentials** (`header`, `credential`): 9c point 4's rule, applied to the whole case, effects' recipient values included: only `accept` and `content-type` headers, and nothing `redactSecretValues` would redact.
+4. **Faults that don't overlap** (`overlapping-faults`): `overlappingFaults` finds no pair (sandbox-qa.md §9). A case that overlaps would make the whole `cases` check `unknown`.
+5. **A workflow the graph knows** (`unknown-workflow`): a workflow case names the key of an n8n `WorkflowNode` with an export. The consumer passes the keys it checked against the graph. Whether that workflow can be started by `n8n execute` (sandbox-qa.md §10) is not checked here: the export isn't in the graph, so the suite pull request's own Recon run is where a webhook-started workflow named by a workflow case shows, as a malformed case.
+6. **Not there already** (`listed`): no case in `qa.json` has its name, or equals it apart from its name.
+7. **Fits** (`qa-cases-cap`): `qa.json` stays within its 100 cases, filled in the order given.
+
+**(chosen) A case's name is replaced** with `case:<12 hex> <METHOD>`, or `case:<12 hex> workflow` for a workflow case: the first 12 hex of the sha256 of the case as canonical JSON without its name, then its method. The agent wrote the name, and a case name reaches a verdict (sandbox-qa.md §2), so this is 9c's rule for finding steps. The path never goes in the name, since a webhook case's path is the endpoint's guard (sandbox-qa.md §10). The alternative, keeping the agent's name, would put agent text in a public verdict.
+
 ### 9d. The tightening check
 
 `checkSuiteTightening(before, after)` compares two pairs of file texts and answers `{ ok: true, tightening }` or `{ ok: false, reasons }`. Each reason names the file, the key path and a code, never a value, as section 7's reasons do. It refuses:
 - either `recon.yml` malformed (section 7), or either `qa.json` not a valid QA file (sandbox-qa.md §4);
 - in `recon.yml`, any change to `version`, `budgets`, `personas`, `flows.skip`, `flows.deny`, `testData` or `autoMerge`; a platform or `flows.add` ref removed; a check removed, set to `warn`, or moved from `block`;
-- in `qa.json`, any change outside `steps`, or any change to an existing step (the existing steps must be the new file's first steps, unchanged and in order);
+- in `qa.json`, any change outside `steps` and `cases`, or any change to an existing step or case (the existing ones must be the new file's first, unchanged and in order);
+- an appended case not named `case:<12 hex> ...` for its own content (9c, cases);
 - an appended step not named for a flow ref newly in `flows.add` or for a finding, or a flow or finding whose appended steps don't give each of `1/k` to `k/k` exactly once;
 - a ref newly in `flows.add` with no appended steps.
 
@@ -186,6 +205,7 @@ The steps keep their `service`, `request` and `expect` exactly. **(chosen) Their
 
 Core's function runs where its inputs are, and every consumer takes `ReconSuiteChange` and nothing else:
 - **Locally**, `recon_suite_propose` (mcp-tools.md) can build one from the daemon's flow proposal. It keeps its own path until a code PR moves it over.
+- **Locally**, `recon_cases_propose` (mcp-tools.md) builds one from the cases an agent wrote, with `buildSuiteChange`'s `cases` input, and applies its `qa.json` under `recon_suite_propose`'s guards and a basis check on the file's sha256. It never commits.
 - **Hosted** (neat-infra#506): the Recon worker, which holds the pass, the replay's evidence and the checkout, builds the change at the end of a run whose `recon-repro` failed, and posts it to the control plane on the run's credential. Flows reach the worker in its dispatch, from the tenant daemon's `GET /recon/flows/proposal`, once that hand-off is built. **(chosen)** The alternative, a daemon route that builds the change, would need the control plane to forward a pass's steps to the daemon, and recon-runs rule 10 keeps request bodies out of the control plane's hands except in transit to the repository.
 
 ## Evidence
