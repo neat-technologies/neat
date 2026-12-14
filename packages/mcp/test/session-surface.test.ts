@@ -16,10 +16,16 @@ describe('lean session switches', () => {
     expect([...hiddenTools({ NEAT_MCP_TOOLS: '' })].sort()).toEqual([...def].sort())
   })
 
-  it('core exposes the read families and hides extend, connectors, and the opt-in ops and sessions', () => {
+  it('core exposes the read families and hides extend, connectors, attach, and the opt-in ops and sessions', () => {
     const hidden = hiddenTools({ NEAT_MCP_TOOLS: 'core' })
     expect([...hidden].sort()).toEqual(
-      [...TOOL_GROUPS.extend, ...TOOL_GROUPS.connectors, ...TOOL_FAMILIES.ops, ...TOOL_FAMILIES.sessions].sort(),
+      [
+        ...TOOL_GROUPS.extend,
+        ...TOOL_GROUPS.connectors,
+        ...TOOL_FAMILIES.ops,
+        ...TOOL_FAMILIES.sessions,
+        ...TOOL_FAMILIES.attach,
+      ].sort(),
     )
     for (const name of hidden) expect(MCP_TOOL_NAMES).toContain(name)
     for (const kept of ['ask', 'investigate', 'get_incident_card', 'get_root_cause', 'policy_read']) {
@@ -44,6 +50,17 @@ describe('lean session switches', () => {
       expect(MCP_TOOL_NAMES, `${t} is a family member but not in the manifest`).toContain(t)
       expect(n, `${t} is in ${n} families`).toBe(1)
     }
+  })
+
+  it('the attach family is on by default over stdio and never registered over HTTP (ADR-305)', () => {
+    for (const t of TOOL_FAMILIES.attach) expect(hiddenTools({}).has(t)).toBe(false)
+    // Over HTTP no switch turns it on: not the default, not `all`, not naming it.
+    for (const value of [undefined, 'all', 'attach', 'attach,extend']) {
+      const hidden = hiddenTools(value === undefined ? {} : { NEAT_MCP_TOOLS: value }, { remote: true })
+      for (const t of TOOL_FAMILIES.attach) expect(hidden.has(t), `${t} over HTTP with NEAT_MCP_TOOLS=${value}`).toBe(true)
+    }
+    // Extend keeps its own rule: off over HTTP unless named.
+    expect(hiddenTools({ NEAT_MCP_TOOLS: 'extend' }, { remote: true }).has('neat_apply_extension')).toBe(false)
   })
 
   it('NEAT_MCP_TOOLS names the families to expose; everything else is hidden', () => {

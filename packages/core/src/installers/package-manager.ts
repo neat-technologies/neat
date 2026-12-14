@@ -70,6 +70,17 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+// The lockfiles present in `dir`, by basename, in priority order. Detection
+// only: the attach record (ADR-305) notes which existed before an apply, so a
+// rollback knows whether re-running the manager restores the lockfile.
+export async function lockfilesIn(dir: string): Promise<string[]> {
+  const found: string[] = []
+  for (const candidate of LOCKFILE_PRIORITY) {
+    if (await exists(path.join(dir, candidate.lockfile))) found.push(candidate.lockfile)
+  }
+  return found
+}
+
 // Resolve the package-manager command for a service directory. Walks up from
 // `serviceDir` looking for a lockfile — the first ancestor that has one
 // owns the install. Monorepos (npm/pnpm/yarn workspaces, Bun workspaces)

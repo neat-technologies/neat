@@ -1,0 +1,306 @@
+/**
+ * The SDK-install apply over a discovered service list (ADR-047, ADR-232,
+ * ADR-186): plan each service with its installer, apply it, then run the
+ * JavaScript package manager once per lockfile root and name the native
+ * install for the other ecosystems.
+ *
+ * The orchestrator (`neat <path>`) and `neat sync` call it, and so do the MCP
+ * attach tools through `installers/attach.ts` (ADR-305). It lives in the
+ * tooling layer so a surface can import it without importing an entry point.
+ */
+
+import path from 'node:path'
+import type { DiscoveredService } from '../extract/shared.js'
+import { isEmptyPlan, pickInstaller } from './index.js'
+import type { InstallPlan } from './shared.js'
+import { appFrameworkDependencies, uninstrumentedLibraries } from './javascript.js'
+import { goAttachMessage } from './go.js'
+import {
+  detectPackageManager,
+  runPackageManagerInstall,
+  type PackageManager,
+  type PackageManagerInvocation,
+} from './package-manager.js'
+
+export interface ApplyLogger {
+  info(message: string): void
+  warn(message: string): void
+  error(message: string): void
+}
+
+// Resolved at call time, so a test that spies on console sees the calls.
+const consoleLogger: ApplyLogger = {
+  info: (message) => console.log(message),
+  warn: (message) => console.warn(message),
+  error: (message) => console.error(message),
+}
+
+// SDK-install apply over a discovered service list. Returns the same shape
+// the orchestrator's result.steps.apply uses so callers (orchestrator + sync)
+// share the rollup logic. v0.4.1 / refs #339: `project` is threaded through
+// to the installer so the per-package `.env.neat` carries
+// `OTEL_SERVICE_NAME=<project>`, matching the daemon's routing key.
+export interface ApplyInstallersTally {
+  instrumented: number
+  alreadyInstrumented: number
+  libOnly: number
+  browserBundle: number
+  reactNative: number
+  // Issues #389 #390: BYO-OTel out-of-scope runtime counters.
+  bun: number
+  deno: number
+  cloudflareWorkers: number
+  electron: number
+  // ADR-290: Go services ready for `neat attach go`.
+  goAttach: number
+  // Issue #381: package-manager invocations the orchestrator ran after
+  // apply() mutated package.json. One entry per distinct lockfile-owning
+  // directory (monorepos share a single install run regardless of how
+  // many sub-packages got instrumented). Empty when nothing was added to
+  // any package.json.
+  packageManagerInstalls: PackageManagerInvocation[]
+  // ADR-186: native dependency-install commands the operator must run for
+  // non-JS services (Ruby → `bundle install`, PHP → `composer install`,
+  // Go → `go mod download`). One entry per service dir whose manifest edits
+  // NEAT staged but does not resolve itself: the JS package manager only runs
+  // for a `package.json` edit, so a Gemfile / composer.json / go.mod edit
+  // surfaces the native command here instead of spawning npm. Empty on a
+  // JS-only run.
+  dependencyInstructions: Array<{ dir: string; command: string }>
+}
+
+// Knobs the test surface uses to swap the real spawn for a no-op. Default
+// uses the real installer; the contract suite passes a stub so the wiring
+// can be asserted without spawning npm against an unreliable registry.
+export interface ApplyInstallersOptions {
+  runInstall?: (cmd: { pm: PackageManager; cwd: string; args: string[] }) => Promise<PackageManagerInvocation>
+  resolveManager?: (serviceDir: string) => Promise<{ pm: PackageManager; cwd: string; args: string[] }>
+  // ADR-232: pass through to each installer's plan; `true` selects source-edit
+  // injection, default is attachment.
+  sourceEdit?: boolean
+  // Where the per-service notes go. Default is the console, which is what the
+  // CLI wants; the MCP attach tools (ADR-305) collect them into the answer,
+  // because stdout is the MCP protocol channel on stdio.
+  log?: ApplyLogger
+}
+
+export async function applyInstallersOver(
+  services: DiscoveredService[],
+  project: string,
+  options: ApplyInstallersOptions = {},
+): Promise<ApplyInstallersTally> {
+  const resolveManager = options.resolveManager ?? detectPackageManager
+  const runInstall = options.runInstall ?? runPackageManagerInstall
+  const log = options.log ?? consoleLogger
+  let instrumented = 0
+  let already = 0
+  let libOnly = 0
+  let browserBundle = 0
+  let reactNative = 0
+  let bun = 0
+  let deno = 0
+  let cloudflareWorkers = 0
+  let electron = 0
+  let goAttach = 0
+  const goAttachPrinted = new Set<string>()
+  // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
+  // multiple instrumented sub-packages still runs install exactly once at
+  // its workspace root. The first plan that landed a dep edit for a given
+  // root wins; later sub-packages skip the re-run.
+  const installPlans = new Map<string, { pm: PackageManager; cwd: string; args: string[] }>()
+  // ADR-186: native install commands to surface for non-JS services, keyed by
+  // service dir so a re-detected service doesn't print twice.
+  const dependencyInstructions = new Map<string, string>()
+  for (const svc of services) {
+    const installer = await pickInstaller(svc.dir)
+    if (!installer) continue
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
+    if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
+      already++
+      continue
+    }
+    const outcome = await installer.apply(plan)
+    if (outcome.outcome === 'instrumented') {
+      instrumented++
+      // Schedule an install whenever apply() actually added deps. The
+      // generated otel-init file lives under the service dir but the
+      // packages the user must resolve at runtime (`@opentelemetry/sdk-node`,
+      // `@prisma/instrumentation`) live in package.json: without the
+      // install, the next `npm run dev` throws `Cannot find module ...`
+      // before any of NEAT's code even loads.
+      if (plan.dependencyEdits.length > 0) {
+        // Language-aware dispatch (ADR-186). Only a package.json edit gets the
+        // JS package manager. A Gemfile / composer.json / go.mod edit belongs to
+        // an ecosystem NEAT doesn't drive: running npm there would install the
+        // wrong deps (npm walks up to any ancestor package.json) and leave the
+        // real Gemfile/composer/go deps unresolved. Surface the native command
+        // the installer reported instead of spawning anything.
+        const manifest = path.basename(plan.dependencyEdits[0]!.file)
+        if (manifest === 'package.json') {
+          const cmd = await resolveManager(svc.dir)
+          const key = `${cmd.pm}:${cmd.cwd}`
+          if (!installPlans.has(key)) installPlans.set(key, cmd)
+        } else if (outcome.followUpInstall) {
+          dependencyInstructions.set(svc.dir, outcome.followUpInstall)
+        }
+      }
+    } else if (outcome.outcome === 'already-instrumented') already++
+    else if (outcome.outcome === 'lib-only') {
+      libOnly++
+      // Issue #545 / #570: a lib-only package that carries a web-framework or
+      // background-worker dependency is almost certainly a runnable app whose
+      // entry the installer couldn't find, not a true library. Left in the
+      // `lib-only N` tally it's silent; the runtime layer never engages and the
+      // user has no idea why. Name the dependency we found and the recovery path
+      // loudly. A genuine library with no app signal stays quiet: there's
+      // nothing for its runtime layer to engage.
+      const appDeps = svc.pkg ? appFrameworkDependencies(svc.pkg) : []
+      if (appDeps.length > 0) {
+        const svcName = path.basename(svc.dir)
+        const list = appDeps.join(', ')
+        log.warn(
+          `neat: runtime layer won't engage for ${svcName}: no entry point found.\n` +
+            `  ${svc.dir} depends on ${list}, a runnable app, but neat couldn't resolve an entry to instrument.\n` +
+            `  Add a "start" script to package.json, or point neat at the entry file directly.`,
+        )
+      }
+    }
+    else if (outcome.outcome === 'browser-bundle') {
+      browserBundle++
+      log.info(`skipping ${svc.dir}: browser bundle; browser-OTel support lands in a future release.`)
+    } else if (outcome.outcome === 'react-native') {
+      reactNative++
+      const svcName = path.basename(svc.dir)
+      log.info(
+        `neat: ${svc.dir} detected as React Native / Expo\n` +
+          `  The installer doesn't cover this runtime deterministically.\n` +
+          `  Configure your OTel binding to send spans to:\n` +
+          `    http://localhost:4318/projects/${project}/v1/traces\n` +
+          `  Set OTEL_SERVICE_NAME=${svcName}\n` +
+          `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
+      )
+    } else if (outcome.outcome === 'bun') {
+      bun++
+      const svcName = path.basename(svc.dir)
+      log.info(
+        `neat: ${svc.dir} detected as Bun\n` +
+          `  The installer doesn't cover this runtime deterministically.\n` +
+          `  Configure your OTel binding to send spans to:\n` +
+          `    http://localhost:4318/projects/${project}/v1/traces\n` +
+          `  Set OTEL_SERVICE_NAME=${svcName}\n` +
+          `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
+      )
+    } else if (outcome.outcome === 'deno') {
+      deno++
+      const svcName = path.basename(svc.dir)
+      log.info(
+        `neat: ${svc.dir} detected as Deno\n` +
+          `  The installer doesn't cover this runtime deterministically.\n` +
+          `  Configure your OTel binding to send spans to:\n` +
+          `    http://localhost:4318/projects/${project}/v1/traces\n` +
+          `  Set OTEL_SERVICE_NAME=${svcName}\n` +
+          `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
+      )
+    } else if (outcome.outcome === 'cloudflare-workers') {
+      cloudflareWorkers++
+      const svcName = path.basename(svc.dir)
+      log.info(
+        `neat: ${svc.dir} detected as Cloudflare Workers\n` +
+          `  The installer doesn't cover this runtime deterministically.\n` +
+          `  Configure your OTel binding to send spans to:\n` +
+          `    http://localhost:4318/projects/${project}/v1/traces\n` +
+          `  Set OTEL_SERVICE_NAME=${svcName}\n` +
+          `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
+      )
+    } else if (outcome.outcome === 'electron') {
+      electron++
+      const svcName = path.basename(svc.dir)
+      log.info(
+        `neat: ${svc.dir} detected as Electron\n` +
+          `  The installer doesn't cover this runtime deterministically.\n` +
+          `  Configure your OTel binding to send spans to:\n` +
+          `    http://localhost:4318/projects/${project}/v1/traces\n` +
+          `  Set OTEL_SERVICE_NAME=${svcName}\n` +
+          `  See docs/installer-scope.md → "Manual setup for out-of-scope runtimes"`,
+      )
+    } else if (outcome.outcome === 'go-attach') {
+      goAttach++
+      // ADR-290: the Go default is eBPF attach, which edits no source and needs root
+      // on Linux. Every binary service of one module shares its directory, so the
+      // command is printed once per module, one line per binary it runs as.
+      if (!goAttachPrinted.has(svc.dir)) {
+        goAttachPrinted.add(svc.dir)
+        log.info(goAttachMessage(svc.dir, plan.attachDirs ?? [svc.dir]))
+      }
+    }
+
+    // Issue #546: a service can be fully instrumented and still produce an
+    // empty OBSERVED layer when it leans on a library the default
+    // auto-instrumentation set doesn't cover (sqlite3 is the motivating case:
+    // an in-process driver whose calls never cross an instrumented wire). The
+    // differentiator goes silently empty. Name the libraries and point at the
+    // extend path so the user knows why and what to do. Skip the lib-only and
+    // out-of-scope buckets: there's no OBSERVED layer for them to be missing
+    // from yet.
+    if (svc.pkg && (outcome.outcome === 'instrumented' || outcome.outcome === 'already-instrumented')) {
+      const gaps = uninstrumentedLibraries(svc.pkg)
+      if (gaps.length > 0) {
+        const svcName = path.basename(svc.dir)
+        const list = gaps.join(', ')
+        const subject = gaps.length === 1 ? 'this library' : 'these libraries'
+        const aux = gaps.length === 1 ? "isn't" : "aren't"
+        log.warn(
+          `neat: calls to ${list} won't be observed by default in ${svcName}.\n` +
+            `  ${subject} ${aux} in the default instrumentation set, so they produce no OBSERVED edges.\n` +
+            `  Run \`neat list-uninstrumented\` to review them, then \`neat extend\` to capture them.`,
+        )
+      }
+    }
+  }
+
+  // Run each distinct install command serially. Parallelism would race the
+  // lockfile in the rare monorepo-of-monorepos case and most package
+  // managers serialise themselves internally anyway: the time saving is
+  // tiny next to the operator-trust cost of a corrupted lockfile.
+  const packageManagerInstalls: PackageManagerInvocation[] = []
+  for (const cmd of installPlans.values()) {
+    log.info(`running \`${cmd.pm} ${cmd.args.join(' ')}\` in ${cmd.cwd}`)
+    const result = await runInstall(cmd)
+    packageManagerInstalls.push(result)
+    if (result.exitCode !== 0) {
+      log.error(
+        `neat: ${cmd.pm} install failed in ${cmd.cwd} (exit ${result.exitCode}); run it manually to surface the error.`,
+      )
+      if (result.stderr.length > 0) {
+        for (const line of result.stderr.split(/\r?\n/).slice(0, 20)) {
+          log.error(`  ${line}`)
+        }
+      }
+    }
+  }
+
+  // Surface the native install command for each non-JS service. NEAT stages the
+  // manifest edit but does not run bundler / composer / the Go toolchain: it
+  // can't guarantee they're on PATH, and running the wrong package manager is
+  // worse than instructing the operator (ADR-186).
+  for (const [dir, command] of dependencyInstructions) {
+    log.info(
+      `neat: dependencies staged in ${dir}; run \`${command}\` to install them; NEAT does not run it for you.`,
+    )
+  }
+
+  return {
+    instrumented,
+    alreadyInstrumented: already,
+    libOnly,
+    browserBundle,
+    reactNative,
+    bun,
+    deno,
+    cloudflareWorkers,
+    electron,
+    goAttach,
+    packageManagerInstalls,
+    dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
+  }
+}
