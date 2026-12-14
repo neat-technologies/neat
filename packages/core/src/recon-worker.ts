@@ -56,19 +56,49 @@ export interface WorkerDeps {
   err?: (s: string) => void
 }
 
+/** The control plane's `ident()` for a condition name (neat-infra `src/recon/schema.ts`). */
+export const CONDITION_NAME = /^[A-Za-z0-9._:@/+-]{1,128}$/
+/** The control plane's cap on a callback's conditions. */
+export const MAX_CONDITIONS = 200
+/** Stands in for conditions the control plane couldn't take, so leaving them out never reads as a pass. */
+export const CONDITIONS_DROPPED = 'worker:conditions-dropped'
+
 /**
  * The gate's conditions as callback conditions. A condition the gate ran as required is an
  * `oracle` condition and a non-required one an `agent` one, so the control plane's rule 7 reads
- * the same verdict the gate computed (no-regression-gate.md section 5). Names the control plane
- * would refuse are dropped; the count of what was dropped never turns a run into a pass, since
- * an empty oracle set is `unknown` there.
+ * the same verdict the gate computed (no-regression-gate.md section 5). A condition whose name the
+ * control plane would refuse, or one past its cap, can't be sent; when any is left out, an
+ * `unknown` oracle condition takes the last place, so the run can't derive `passed` from the
+ * conditions that remained (recon-worker.md rule 6).
  */
 export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
-  return record.verdict.conditions
-    .filter((c) => /^[a-z0-9][a-z0-9._:-]{0,127}$/.test(c.name))
-    .slice(0, 200)
-    .map((c) => ({ name: c.name, status: c.status, source: advisory.has(c.name) ? ('agent' as const) : ('oracle' as const) }))
+  const all = record.verdict.conditions
+  const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
+  const mapped = sendable.map((c) => ({ name: c.name, status: c.status, source: advisory.has(c.name) ? ('agent' as const) : ('oracle' as const) }))
+  if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
+  return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' }]
+}
+
+/** A directive's nodes the control plane's `name()` takes: 1 to 256 characters, no control characters. */
+function sendableNode(n: string): boolean {
+  return n.length >= 1 && n.length <= 256 && ![...n].some((ch) => {
+    const c = ch.charCodeAt(0)
+    return c < 0x20 || c === 0x7f
+  })
+}
+
+/**
+ * A clone URL's inline credential moved into an `http.extraHeader`, so the token is never on a
+ * command line (where `ps` reads it) and never in `.git/config`. Null credential for a public URL.
+ */
+export function splitCloneUrl(cloneUrl: string): { url: string; header: string | null } {
+  const u = new URL(cloneUrl)
+  if (!u.username && !u.password) return { url: cloneUrl, header: null }
+  const basic = Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`, 'utf8').toString('base64')
+  u.username = ''
+  u.password = ''
+  return { url: u.toString(), header: `Authorization: Basic ${basic}` }
 }
 
 /** The test-data names base's suite asks for, and whether it asks for a database the control plane provides. */
@@ -173,10 +203,15 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const git = (args: string[], timeoutMs = Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS))) => exec('git', args, { cwd: repo, timeoutMs, env: gitEnv() })
     await fs.mkdir(repo, { recursive: true })
     const wants = dispatch.baseCommit ? [dispatch.commit, dispatch.baseCommit] : [dispatch.commit]
+    const source = splitCloneUrl(cloneUrl)
+    // The credential reaches this one fetch through the environment, never argv or the repo's config.
+    const fetchEnv = { ...gitEnv(), ...(source.header ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: source.header } : {}) }
     const cloned =
       (await git(['init', '--quiet'])).code === 0 &&
-      (await git(['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${dispatch.baseCommit ? 1 : 2}`, cloneUrl, ...wants])).code === 0 &&
+      (await exec('git', ['-c', 'protocol.version=2', 'fetch', '--quiet', '--no-tags', `--depth=${dispatch.baseCommit ? 1 : 2}`, source.url, ...wants], { cwd: repo, timeoutMs: Math.min(300_000, Math.max(1, left() - CALLBACK_RESERVE_MS)), env: fetchEnv })).code === 0 &&
       (await git(['checkout', '--quiet', '--detach', dispatch.commit])).code === 0
+    // FETCH_HEAD names the remote it came from; nothing of the fetch stays in the checkout the gate reads.
+    await fs.rm(path.join(repo, '.git', 'FETCH_HEAD'), { force: true }).catch(() => undefined)
     if (!cloned) {
       err('neat recon worker: the repository could not be cloned at the dispatched commits\n')
       return finish({ completed: true, reason: left() <= CALLBACK_RESERVE_MS ? 'budget' : 'sandbox-unavailable' })
@@ -232,7 +267,10 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
 
     await phase('judge')
     await uploadEvidence(dispatch, auth, parsed, doFetch, err)
-    const directives = (parsed.directives ?? []).slice(0, 200).map((d) => ({ code: d.code, nodes: d.nodes.slice(0, 50) }))
+    const directives = (parsed.directives ?? [])
+      .map((d) => ({ code: d.code, nodes: d.nodes.filter(sendableNode).slice(0, 50) }))
+      .filter((d) => d.nodes.length > 0)
+      .slice(0, 200)
     return finish({ completed: true, conditions: conditionsOf(parsed), ...(directives.length ? { directives } : {}) })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)

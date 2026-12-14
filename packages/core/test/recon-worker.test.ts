@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
-import { conditionsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -180,5 +180,40 @@ describe('recon worker (recon-worker.md)', () => {
       { condition: c('tests'), required: false },
       { condition: c('recon-errors'), required: true },
     ])).toEqual(['visual'])
+  })
+
+  it('never lets a condition it cannot send leave a pass behind (rule 6)', () => {
+    const c = (name: string, status: 'pass' | 'fail' = 'pass') => ({ name, status, detail: 'x' })
+    // A failing condition with a name the control plane would refuse: an unknown oracle condition takes its place.
+    const refused = conditionsOf(record({ advisory: [], verdict: { conditions: [c('blast-radius'), c('bad name\n', 'fail')], findings: [], passed: false } as never }))
+    expect(refused).toEqual([
+      { name: 'blast-radius', status: 'pass', source: 'oracle' },
+      { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' },
+    ])
+    // Past the cap: 199 kept and the stand-in last, so the cut-off ones can't read as passing.
+    const many = Array.from({ length: 205 }, (_, i) => c(`check-${i}`, i === 204 ? 'fail' : 'pass'))
+    const capped = conditionsOf(record({ advisory: [], verdict: { conditions: many, findings: [], passed: false } as never }))
+    expect(capped).toHaveLength(200)
+    expect(capped.at(-1)).toEqual({ name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' })
+    // The control plane's ident() takes these names as they are.
+    expect(conditionsOf(record({ advisory: [], verdict: { conditions: [c('Recon/UI@web+1:a.b-c')], findings: [], passed: true } as never }))).toHaveLength(1)
+  })
+
+  it('keeps the clone token off the command line, in an extraHeader for the fetch only (rule 2)', async () => {
+    expect(splitCloneUrl('https://x-access-token:ghs_abc@github.com/acme/shop.git')).toEqual({
+      url: 'https://github.com/acme/shop.git',
+      header: `Authorization: Basic ${Buffer.from('x-access-token:ghs_abc').toString('base64')}`,
+    })
+    expect(splitCloneUrl('https://github.com/acme/shop.git')).toEqual({ url: 'https://github.com/acme/shop.git', header: null })
+
+    const cp = fakeCp((c) => (c.url.endsWith('/clone') ? { status: 200, body: { cloneUrl: 'https://x-access-token:ghs_abc@github.com/acme/shop.git' } } : { status: 200, body: {} }))
+    const seen: Array<{ cmd: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+    await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }, seen) })
+    for (const s of seen) expect(JSON.stringify(s.args)).not.toContain('ghs_abc')
+    const fetch = seen.find((s) => s.args.includes('fetch'))!
+    expect(fetch.args).toContain('https://github.com/acme/shop.git')
+    expect(fetch.env?.GIT_CONFIG_KEY_0).toBe('http.extraHeader')
+    // Only the fetch carries it: neither the gate nor any other git call does.
+    for (const s of seen.filter((x) => x !== fetch)) expect(JSON.stringify(s.env ?? {})).not.toContain('Basic ')
   })
 })
