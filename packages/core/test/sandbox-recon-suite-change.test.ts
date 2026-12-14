@@ -197,3 +197,74 @@ describe('buildSuiteChange', () => {
     expect(() => buildSuiteChange({ reconYml, qaJson, block: ['Not A Condition'] })).toThrow(/not tightening only/)
   })
 })
+
+describe('proposed cases (recon-suite.md section 9c, cases)', () => {
+  const vendorCase = {
+    name: 'the agent says: retries on 429',
+    request: { method: 'POST', path: '/orders', headers: { 'content-type': 'application/json' }, body: { sku: 'a' } },
+    expect: { status: 201 },
+    faults: [{ host: 'api.vendor.test', method: 'POST', path: '/v1/send', fault: '429' }],
+    effects: [{ host: 'api.vendor.test', method: 'POST', path: '/v1/send', exactly: 1 }],
+  }
+  const workflowCase = { name: 'nightly sync', workflow: 'wf-sync' }
+
+  it('appends checked cases under names core gives them, and says which it refused by index', () => {
+    const { change, refusedCases } = buildSuiteChange({
+      reconYml: null,
+      qaJson,
+      cases: {
+        proposed: [
+          vendorCase,
+          workflowCase,
+          { name: 'bad', workflow: 'wf-unknown' },
+          { name: 'secret', request: { path: '/x', headers: { authorization: 'Bearer abc' } } },
+          { name: 'overlap', request: { path: '/x' }, faults: [{ host: 'h.test', fault: '500' }, { host: 'h.test', fault: '429' }] },
+          { name: 'nonsense', request: { path: 'no-slash' } },
+          { name: 'reset', request: { method: 'GET', path: '/reset' } },
+          { ...vendorCase, name: 'same again' },
+        ],
+        workflowKeys: ['wf-sync'],
+      },
+    })
+    expect(ReconSuiteChangeSchema.parse(change)).toBeTruthy()
+    expect(refusedCases).toEqual([
+      { index: 2, reason: 'unknown-workflow' },
+      { index: 3, reason: 'header' },
+      { index: 4, reason: 'overlapping-faults' },
+      { index: 5, reason: 'invalid' },
+      { index: 6, reason: 'destructive-get' },
+      { index: 7, reason: 'listed' },
+    ])
+    expect(change!.files.reconYml).toBeUndefined()
+    const qa = JSON.parse(change!.files.qaJson!.text) as { steps: QaStep[]; cases: { name: string }[] }
+    expect(qa.steps).toHaveLength(1)
+    expect(qa.cases.map((c) => c.name)).toEqual([expect.stringMatching(/^case:[0-9a-f]{12} POST$/), expect.stringMatching(/^case:[0-9a-f]{12} workflow$/)])
+    expect(change!.files.qaJson!.text).not.toContain('the agent says')
+    expect(change!.tightening.map((t) => t.kind)).toEqual(['qa.cases', 'qa.cases'])
+    expect(change!.basis.qaJsonHash).toBe(sha(qaJson))
+  })
+
+  it('proposes nothing a second time once the case is committed', () => {
+    const first = buildSuiteChange({ reconYml: null, qaJson, cases: { proposed: [vendorCase], workflowKeys: [] } })
+    const again = buildSuiteChange({ reconYml: null, qaJson: first.change!.files.qaJson!.text, cases: { proposed: [vendorCase], workflowKeys: [] } })
+    expect(again.change).toBeNull()
+    expect(again.refusedCases).toEqual([{ index: 0, reason: 'listed' }])
+  })
+
+  it('leaves a qa.json with no steps key without one', () => {
+    const { change } = buildSuiteChange({ reconYml: null, qaJson: '{}\n', cases: { proposed: [workflowCase], workflowKeys: ['wf-sync'] } })
+    expect(Object.keys(JSON.parse(change!.files.qaJson!.text) as object)).toEqual(['cases'])
+  })
+
+  it('refuses a case that was changed, removed, or appended under a name not its own', () => {
+    const { change } = buildSuiteChange({ reconYml: null, qaJson, cases: { proposed: [vendorCase], workflowKeys: [] } })
+    const withCase = change!.files.qaJson!.text
+    const parsed = JSON.parse(withCase) as { cases: Record<string, unknown>[] }
+    const renamed = JSON.stringify({ ...parsed, cases: [{ ...parsed.cases[0], name: 'my own name' }] })
+    expect(checkSuiteTightening({ reconYml: null, qaJson }, { reconYml: null, qaJson: renamed })).toMatchObject({ ok: false, reasons: ['.neat/qa.json: cases: not-a-proposal'] })
+    const loosened = JSON.stringify({ ...parsed, cases: [{ ...parsed.cases[0], effects: undefined }] })
+    expect(checkSuiteTightening({ reconYml: null, qaJson: withCase }, { reconYml: null, qaJson: loosened })).toMatchObject({ ok: false })
+    const removed = JSON.stringify({ ...parsed, cases: [] })
+    expect(checkSuiteTightening({ reconYml: null, qaJson: withCase }, { reconYml: null, qaJson: removed })).toMatchObject({ ok: false, reasons: ['.neat/qa.json: cases: changed'] })
+  })
+})

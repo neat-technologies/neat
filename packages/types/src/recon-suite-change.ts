@@ -18,6 +18,7 @@ export const RECON_SUITE_FILE_LIMIT = 1_000_000
  * - `qa.steps`: a backed-up finding's steps committed to qa.json;
  * - `platforms`: a platform added;
  * - `checks.block`: a condition moved from `warn` to `block` (or named `block` where it would warn).
+ * - `qa.cases`: a case the agent proposed appended to qa.json `cases`, under a name core gives it.
  * Nothing else is a tightening an agent may propose.
  */
 export const ReconSuiteTighteningSchema = z.discriminatedUnion('kind', [
@@ -25,6 +26,7 @@ export const ReconSuiteTighteningSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('qa.steps'), finding: ReconFindingIdSchema, steps: z.number().int().min(1).max(RECON_FINDING_STEPS_LIMIT) }).strict(),
   z.object({ kind: z.literal('platforms'), name: ReconNameSchema }).strict(),
   z.object({ kind: z.literal('checks.block'), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/) }).strict(),
+  z.object({ kind: z.literal('qa.cases'), case: z.string().regex(/^case:[0-9a-f]{12}$/) }).strict(),
 ])
 export type ReconSuiteTightening = z.infer<typeof ReconSuiteTighteningSchema>
 
@@ -51,6 +53,29 @@ export const ReconFindingRefusalReasonSchema = z.enum([
 ])
 export type ReconFindingRefusalReason = z.infer<typeof ReconFindingRefusalReasonSchema>
 
+/**
+ * Why a proposed case was not appended (recon-suite.md section 9c, cases):
+ * - `invalid`: it isn't a case in `.neat/qa.json`'s shape;
+ * - `destructive-get`: its request is a destructive GET under the suite's deny list;
+ * - `header`: it sends a header other than `accept` or `content-type`;
+ * - `credential`: it holds a credential-shaped value;
+ * - `overlapping-faults`: two of its faults could match one request;
+ * - `unknown-workflow`: a workflow case names a key the graph holds no n8n workflow export for;
+ * - `listed`: qa.json already holds it, by name or by content;
+ * - `qa-cases-cap`: it would take qa.json past its 100 cases.
+ */
+export const ReconCaseRefusalReasonSchema = z.enum([
+  'invalid',
+  'destructive-get',
+  'header',
+  'credential',
+  'overlapping-faults',
+  'unknown-workflow',
+  'listed',
+  'qa-cases-cap',
+])
+export type ReconCaseRefusalReason = z.infer<typeof ReconCaseRefusalReasonSchema>
+
 const FileHashes = z.object({ qaJsonHash: Sha256Hex, reconFileHash: Sha256Hex }).strict()
 const NewFile = z.object({ text: z.string().min(1).max(RECON_SUITE_FILE_LIMIT), hash: Sha256Hex }).strict()
 
@@ -63,6 +88,7 @@ const NewFile = z.object({ text: z.string().min(1).max(RECON_SUITE_FILE_LIMIT), 
  *   files it is about to replace still hash to these.
  * - `tightening`: what the change does, at least one entry, all from the closed set. Source-free: ids, names, counts.
  * - `refused`: findings left out and why. Ids and reasons only.
+ * - `refusedCases`: proposed cases left out and why, by index.
  */
 export const ReconSuiteChangeSchema = z
   .object({
@@ -74,6 +100,8 @@ export const ReconSuiteChangeSchema = z
     basis: FileHashes,
     tightening: z.array(ReconSuiteTighteningSchema).min(1).max(200),
     refused: z.array(z.object({ finding: ReconFindingIdSchema, reason: ReconFindingRefusalReasonSchema }).strict()).max(100),
+    // Proposed cases left out, by their 0-based place in what was proposed. Present only when cases were proposed.
+    refusedCases: z.array(z.object({ index: z.number().int().nonnegative(), reason: ReconCaseRefusalReasonSchema }).strict()).max(100).optional(),
   })
   .strict()
 export type ReconSuiteChange = z.infer<typeof ReconSuiteChangeSchema>
