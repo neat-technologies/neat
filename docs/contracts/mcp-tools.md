@@ -80,7 +80,7 @@ The opt-in `sessions` family, off the default surface, for the recorded agent-se
 
 `check_conditions` is the agent's one call for stating what its change keeps true. It is the other tool in the `gate` family. It states the conditions, checks them now, and writes them where `neat gate` reads them ([`formal-proofs.md`](./formal-proofs.md) section 6).
 
-- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to` and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
+- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to`, each `through` entry and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
 - **Resolution.** It goes through `POST /gate/conditions/check` on the daemon. An id resolves to itself. A name resolves only when exactly one node has it. A name that matches none, or several, is an error for that condition, listing up to five candidates with id, type and file. It never guesses.
 - **Preview.** This is a check over the daemon's current graph, without Lean, so it answers in one round trip.
   - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show. `no-path-avoiding` (ADR-297, [`formal-proofs.md`](./formal-proofs.md) section 7) previews the same way once it lands.
