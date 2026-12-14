@@ -52,9 +52,17 @@ export const TOOL_FAMILIES = {
   // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
   // the conditions an agent states its change keeps true (ADR-281 target 4).
   gate: ['gate_verdict', 'check_conditions'],
+  // Recon (neat#1991): run Recon hosted or local, read a run and its directives, read the
+  // suite, and propose mined flows. On by default and in `core`, like `gate`.
+  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],
+  // Opt-in agent-session tools (ADR-287): read which sessions touched a file, and
+  // submit this agent's own session. Left out of DEFAULT_FAMILIES like `ops`, so a
+  // session that records (NEAT_RECORD_SESSIONS) opts the tools in with
+  // NEAT_MCP_TOOLS=...,sessions (or =all) and the default surface stays flat.
+  sessions: ['get_file_sessions', 'submit_session'],
   extend: TOOL_GROUPS.extend,
   connectors: TOOL_GROUPS.connectors,
 } as const satisfies Record<string, readonly MCPToolName[]>
@@ -71,13 +79,14 @@ const DEFAULT_FAMILIES: readonly Family[] = [
   'policy',
   'security',
   'gate',
+  'recon',
   'extend',
   'connectors',
 ]
 
 // `core` keeps its meaning: the graph-read families, without the operative extend
 // group and the hosted connector group.
-const CORE_FAMILIES: readonly Family[] = ['investigation', 'navigation', 'policy', 'security', 'gate']
+const CORE_FAMILIES: readonly Family[] = ['investigation', 'navigation', 'policy', 'security', 'gate', 'recon']
 
 type Env = Record<string, string | undefined>
 
@@ -104,9 +113,15 @@ function selectedFamilies(raw: string | undefined): readonly Family[] {
  * a comma-list exposes exactly the named families); every tool outside the
  * selected families is hidden.
  */
-export function hiddenTools(env: Env = process.env): ReadonlySet<MCPToolName> {
+export function hiddenTools(env: Env = process.env, opts: { remote?: boolean } = {}): ReadonlySet<MCPToolName> {
+  // Over the HTTP transport (ADR-296) the server's disk is not the caller's, so
+  // the extend tools, which write the project's files, are off unless named.
+  const families =
+    opts.remote && !env.NEAT_MCP_TOOLS?.trim()
+      ? DEFAULT_FAMILIES.filter((f) => f !== 'extend')
+      : selectedFamilies(env.NEAT_MCP_TOOLS)
   const shown = new Set<MCPToolName>()
-  for (const family of selectedFamilies(env.NEAT_MCP_TOOLS)) {
+  for (const family of families) {
     for (const tool of TOOL_FAMILIES[family]) shown.add(tool)
   }
   const hidden = new Set<MCPToolName>()

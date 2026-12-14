@@ -18,6 +18,9 @@ import {
   Provenance,
   EdgeType,
   NodeType,
+  GateConditionSchema,
+  GateUnknownReasonSchema,
+  GATE_UNKNOWN_REASON_SIDE,
 } from '../src/index.js'
 
 describe('runtime constants', () => {
@@ -34,7 +37,7 @@ describe('runtime constants', () => {
     // one session→file edge per file a session read, edited or wrote.
     expect(Object.values(EdgeType)).toHaveLength(13)
   })
-  it('NodeType has 14 values', () => {
+  it('NodeType has 15 values', () => {
     // FileNode joined the set with the file-first graph (ADR-089); RouteNode
     // joined with server-route extraction (ADR-119); GraphQLOperationNode joined
     // with operation-grain GraphQL observation (ADR-122); GrpcMethodNode joined
@@ -47,8 +50,9 @@ describe('runtime constants', () => {
     // "use server" directive; DependencyNode joined with lockfile inventory
     // (ADR-274), one node per resolved third-party package version;
     // AgentSessionNode joined with agent coding sessions as a graph source
-    // (ADR-287), one node per recorded session.
-    expect(Object.values(NodeType)).toHaveLength(14)
+    // (ADR-287), one node per recorded session; WorkflowNode joined with n8n
+    // workflow extraction (ADR-293), one node per automation workflow.
+    expect(Object.values(NodeType)).toHaveLength(15)
   })
 })
 
@@ -331,5 +335,38 @@ describe('BlastRadiusResultSchema', () => {
       totalAffected: 2,
     }
     expect(BlastRadiusResultSchema.parse(b)).toEqual(b)
+  })
+})
+
+describe('GateConditionSchema reason and coverage (no-regression-gate.md section 5)', () => {
+  it('takes a reason on an unknown condition only', () => {
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'unknown', detail: 'x', reason: 'quarantined' }).success).toBe(true)
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'fail', detail: 'x', reason: 'quarantined' }).success).toBe(false)
+    expect(GateConditionSchema.safeParse({ name: 'tests', status: 'unknown', detail: 'x', reason: 'made-up' }).success).toBe(false)
+  })
+
+  it('takes a coverage note on any status, with counts that add up', () => {
+    const c = (coverage: unknown) => GateConditionSchema.safeParse({ name: 'routes', status: 'pass', detail: 'x', coverage }).success
+    expect(c({ note: 'none extracted, not applicable' })).toBe(true)
+    expect(c({ note: 'production edges exercised', covered: 37, total: 40 })).toBe(true)
+    expect(c({ note: '' })).toBe(false)
+    expect(c({ note: 'x', covered: 41, total: 40 })).toBe(false)
+    expect(c({ note: 'x', covered: -1 })).toBe(false)
+    expect(c('a bare string')).toBe(false)
+  })
+
+  it('gives every reason a side', () => {
+    for (const r of GateUnknownReasonSchema.options) expect(['repo', 'neat']).toContain(GATE_UNKNOWN_REASON_SIDE[r])
+  })
+
+  it("puts Recon's run-check reasons on the side that decides the check run", () => {
+    expect(GATE_UNKNOWN_REASON_SIDE.capacity).toBe('repo')
+    expect(GATE_UNKNOWN_REASON_SIDE['service-exited']).toBe('repo')
+    expect(GATE_UNKNOWN_REASON_SIDE['no-run-spans']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['sink-truncated']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['fault-unproven']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['stub-missed-host']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['stub-unread-body']).toBe('neat')
+    expect(GATE_UNKNOWN_REASON_SIDE['visual-unproven']).toBe('neat')
   })
 })

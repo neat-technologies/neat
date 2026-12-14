@@ -65,7 +65,7 @@ ADR-279, ruled by Deniz on 2026-11-16 (neat-infra #293): a finding's newness is 
 - The same finding at a new commit is recorded once more.
 - No `ready` baseline: nothing is recorded, and it is recorded once the baseline is ready.
 - A vulnerability at `imported` is not recorded, and is recorded when it becomes `reachable-release-change` or `reachable-static`.
-- A vulnerability at `precondition-unmet` (security-card.md §2d) is not recorded.
+- A vulnerability at `precondition-unmet` (security-card.md §2d) is not recorded, and neither is one whose advisory is limited to an OS the service doesn't build for (`platform.applies` false, §2e).
 - The gate's `findingId` for a divergence equals the ledger's for the same divergence.
 - A row carries only the listed fields.
 - The stream replays after a cursor, refuses an unknown one, and never carries an incident.

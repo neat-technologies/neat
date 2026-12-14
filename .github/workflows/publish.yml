@@ -95,6 +95,10 @@ jobs:
               return 0
             fi
 
+            # Not before the registry serves what this package depends on: a
+            # published version is `latest` at once (#1974).
+            bash scripts/wait-for-deps.sh "$pkg_dir"
+
             # The `npm view` check above answers from the registry's read side,
             # which does not know about a version npm is still processing. npm
             # now routinely says "Your package is being processed" and takes

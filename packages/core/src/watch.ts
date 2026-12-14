@@ -8,6 +8,7 @@ import { buildApi } from './api.js'
 import { assertBindAuthority, readAuthEnv } from './auth.js'
 import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
+import { isComposeFileName } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
@@ -23,6 +24,7 @@ import { addRoutes } from './extract/routes.js'
 import { addCallEdges } from './extract/calls/index.js'
 import { addInfra } from './extract/infra/index.js'
 import { retireEdgesByFile } from './extract/retire.js'
+import { addN8nWorkflows } from './extract/n8n/index.js'
 import { countGraphDrops } from './extract/drop-count.js'
 import {
   makeErrorSpanWriter,
@@ -31,6 +33,7 @@ import {
   startStalenessLoop,
 } from './ingest.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
+import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import {
   evaluateAllPolicies,
   loadPolicyFile,
@@ -67,6 +70,7 @@ export type ExtractPhase =
   | 'configs'
   | 'flags'
   | 'routes'
+  | 'n8n'
   | 'calls'
   | 'infra'
   | 'dependencies'
@@ -86,6 +90,7 @@ const ALL_PHASES: ExtractPhase[] = [
   'configs',
   'flags',
   'routes',
+  'n8n',
   'calls',
   'infra',
   'dependencies',
@@ -120,6 +125,9 @@ const ALL_PHASES: ExtractPhase[] = [
 //   *.yaml / *.yml that isn't compose → databases + configs (ORM yaml fallbacks)
 //   *.json / any source file → flags (ADR-242: a flag file's definitions, and a
 //     source edit can add or drop a literal that reads a flag key)
+//   *.json but manifests and tool configs → n8n (ADR-293: any of them can be a
+//     workflow export. Retiring the edit's edges by file orphans the workflow
+//     and its steps, so the phase re-mints them from the file as it is now)
 // The manifests and lockfiles the dependency inventory resolves from
 // (extract/dependencies/index.ts). A change to one re-runs that phase.
 const DEPENDENCY_INVENTORY_FILES = new Set([
@@ -166,7 +174,7 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
 
   if (
     base === 'dockerfile' ||
-    /^docker-compose.*\.ya?ml$/.test(base) ||
+    isComposeFileName(base) ||
     base.endsWith('.tf') ||
     segments.includes('k8s') ||
     segments.includes('kustomize') ||
@@ -194,7 +202,11 @@ export function classifyChange(relPath: string): Set<ExtractPhase> {
     phases.add('flags')
   }
 
-  if (/\.ya?ml$/.test(base) && !/^docker-compose.*\.ya?ml$/.test(base)) {
+  // Any of the same `.json` files can be an n8n workflow export (ADR-293);
+  // manifests and tool configs never are.
+  if (isFlagFileCandidate) phases.add('n8n')
+
+  if (/\.ya?ml$/.test(base) && !isComposeFileName(base)) {
     // Generic yaml — could be an ORM file, k8s manifest, or random config.
     // Cheap to run databases + configs; if it was infra, the dir-name check
     // above already added that phase.
@@ -291,6 +303,13 @@ export async function runExtractPhases(
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
   }
+  // n8n workflow exports (ADR-293), after routes and before calls as in
+  // extractFromDirectory.
+  if (phases.has('n8n')) {
+    const r = await addN8nWorkflows(graph, services, scanPath)
+    nodesAdded += r.nodesAdded
+    edgesAdded += r.edgesAdded
+  }
   if (phases.has('calls')) {
     const r = await addCallEdges(graph, services)
     nodesAdded += r.nodesAdded
@@ -325,6 +344,8 @@ export interface WatchOptions {
   scanPath: string
   outPath: string
   errorsPath: string
+  // The sequence ledger (recon-flows.md section 2). Absent: nothing recorded.
+  sessionsPath?: string
   staleEventsPath: string
   embeddingsCachePath?: string
   // Project name this watch instance owns. Defaults to `default` for the
@@ -515,7 +536,11 @@ export async function startWatch(
     onPolicyTrigger,
     // Graduate FRONTIER surfaces whose twin arrived + stage surfaces for current
     // hangs (ADR-226), each post-ingest tick.
-    onReconcile: (g) => reconcileFrontierSurfaces(g, opts.errorsPath),
+    onReconcile: async (g) => {
+      await reconcileFrontierSurfaces(g, opts.errorsPath)
+      // The sequence ledger's trim runs here, off the ingest path (recon-flows.md section 2).
+      if (opts.sessionsPath) await trimSessionLedger(opts.sessionsPath).catch((err: unknown) => console.warn(`neat watch: session ledger trim: ${(err as Error).message}`))
+    },
   })
 
   // Connectors plane (docs/contracts/connectors.md, ADR-124; on-ramp ADR-130) —
@@ -620,6 +645,8 @@ export async function startWatch(
   const onSpan = makeSpanHandler({
     graph,
     errorsPath: opts.errorsPath,
+    ...(opts.sessionsPath ? { sessionsPath: opts.sessionsPath } : {}),
+    ...(opts.sessionsPath && opts.neatHome ? { sessionSaltPath: sessionSaltPath(opts.neatHome, projectName) } : {}),
     scanPath: opts.scanPath,
     project: projectName,
     writeErrorEventInline: false,

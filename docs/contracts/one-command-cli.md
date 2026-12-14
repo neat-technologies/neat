@@ -153,12 +153,12 @@ NEAT does **not** codegen a second `.env.neat` for prod. NEAT does **not** edit 
 
 ## 6. `neat-out/` is appended to `<path>/.gitignore` automatically
 
-When the orchestrator (or `neat init`) writes the snapshot under `<projectDir>/neat-out/`, it also ensures `.gitignore` at the project root contains a `neat-out/` line.
+When the orchestrator (or `neat init`) writes the snapshot under `<projectDir>/neat-out/`, it also ensures `.gitignore` at the project root contains a `neat-out/` line and a `neat.patch` line. `neat.patch` is the SDK install plan a plain `neat init` writes at the project root for review. Ignored, it never lands in a commit by accident, and nothing in the user's repo is deleted to get there (#1975).
 
 Rules:
 
-- **Idempotent.** If the line already exists (exact match against `neat-out/` or `neat-out`, ignoring surrounding whitespace), no write occurs.
-- **Created when absent.** If `.gitignore` is missing, it is created with the single line.
+- **Idempotent, per line.** A line counts as present on an exact match, ignoring surrounding whitespace: `neat-out/` or `neat-out`, and `neat.patch` or `/neat.patch`. Only the missing lines are written, under the NEAT comment header. When both are present, no write occurs.
+- **Created when absent.** If `.gitignore` is missing, it is created with both lines.
 - **One file outside `neat-out/` itself** that the init flow may modify without an `--apply` opt-in: an un-ignored `neat-out/` leaks the snapshot into git history within one commit, which is a foot-gun no operator wants.
 - **Surfaced in dry-run.** `neat init --dry-run` lists the planned `.gitignore` write in the summary alongside the other planned writes.
 

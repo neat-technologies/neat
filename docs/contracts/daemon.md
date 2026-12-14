@@ -8,7 +8,8 @@ governs:
   - "packages/core/src/ingest.ts"
   - "packages/core/src/extract/index.ts"
   - "packages/core/src/persist.ts"
-adr: [ADR-049, ADR-063, ADR-112, ADR-048, ADR-026, ADR-027, ADR-071, ADR-072, ADR-130]
+  - "packages/core/src/cpu-hold.ts"
+adr: [ADR-049, ADR-063, ADR-112, ADR-048, ADR-026, ADR-027, ADR-071, ADR-072, ADR-130, ADR-297, ADR-309]
 enforcement: [lint, review]
 ---
 
@@ -45,6 +46,8 @@ Per project, daemon watches:
 - **`policy.json` mtime** — reload policies per [policy-schema.md](./policy-schema.md).
 
   On main, `policy.json` is not watched; the policy routes read it on each request (`packages/core/src/api.ts:1576`).
+
+  Under ADR-297 the daemon also watches every discovered OpenAPI file, and on either change reloads the policy sources and re-evaluates. Its extraction, staleness loop, span paths and hosted repo sync run the policy triggers of [policy-evaluation.md](./policy-evaluation.md), and the hosted repo sync reads `policy.json` and the specs from each clone before removing it. On main, the daemon wires no policy trigger (`packages/core/src/daemon.ts:653`, `packages/core/src/daemon.ts:664`).
 - **`compat.json` mtime** in NEAT's install dir — reload matrix; re-evaluate compatibility policies.
 
   On main, `compat.json` is imported into the build and not watched (`packages/core/src/compat.ts:5`).
@@ -122,6 +125,24 @@ An `uncaughtException` is a different class of fault and stays fatal. A synchron
 ## Crash safety and self-description reconciliation
 
 PID at `~/.neat/neatd.pid` for external supervisors. The daemon does not respawn itself; supervision is the supervisor's job. It does, however, reconcile its own self-description on exit — graceful *or* otherwise. A daemon that goes down for any reason marks its `neat-out/daemon.json` `status: 'stopped'` and clears its machine-wide discovery copy synchronously on process exit, so a dead daemon never leaves a `running` record pointing clients at a port nothing is listening on. The graceful `stop()` path does this first; the process-exit handler is the backstop for the unsupervised case (ADR-112).
+
+## Work between requests (ADR-309)
+
+The daemon does a good deal that no request is waiting on. It applies spans after the exporter has its 200, saves the graph on a timer, evaluates findings, polls connectors, syncs bound repositories and reads dependency code. Some hosts give a process CPU only while it has a request open. On such a host that work stalls, and anything in it with a deadline fails.
+
+1. **The daemon holds its own CPU.** When `NEAT_CPU_HOLD_URL` names the address the host routes to this daemon, the daemon keeps one request to itself open for as long as it has work between requests. The request is `POST /cpu-hold` to that address. It comes back in on the daemon's own listener and is held there, with its headers sent and no body. The daemon ends the response when the work is done; it never hangs up from the calling side, which would leave the host waiting on an answer.
+2. **Off unless configured.** Without `NEAT_CPU_HOLD_URL` the daemon makes no request to itself and nothing in this section applies. A local or self-hosted daemon never sets it. A value that is not an http or https URL is refused with a warning and leaves the hold off.
+3. **Work is counted, and one request covers all of it.** Each piece of work counts itself in and out. The request opens with the first and ends 250 ms after the last, so work that follows work shares one request. Work that must not start starved (`run`) waits for the request to arrive back, for at most 5 seconds, and then starts either way.
+4. **What takes a hold.** Applying a telemetry batch, until its queue has drained. A periodic save that has something to save. Findings, from the trigger to the end of the evaluation. A connector poll, the hosted connector listing, a repository sync pass, a dependency-code tick, an incident-commit retry, and project loading at boot.
+5. **What takes none.** A periodic check that can tell from memory that there is nothing to do, which is the save tick on an unchanged graph. Loops that only read and mark what is in memory, which are the staleness loop, the ref sweep, the machine plane and the session recorder: they run the next time the process has CPU, and nothing waits on them. A request the daemon is answering has CPU already.
+6. **Never in the way.** A hold that can't be had never stops the work. If the request can't be opened, is refused, or closes before the daemon ended it, the daemon says so once (`cpu hold unavailable`), carries on with whatever CPU the host leaves, and tries again with a backoff from 1 to 30 seconds. It says once when the hold is back.
+7. **Bounded.** A request older than 240 seconds is replaced by a fresh one while work goes on, so it stays under a host's request timeout; the new one has arrived before the old one ends. One piece of work keeps the CPU for at most 15 minutes, 30 for boot and for a repository sync pass, and is then let go with a warning.
+8. **The door answers only its own process.** `POST /cpu-hold` is outside the graph token, because the daemon calling itself has no user's token. It answers only a request carrying the key this process made at start, 32 random bytes compared in constant time, and that key leaves the process only in the daemon's own request. Anything else gets the same 404 as a path that doesn't exist. A request that carries the key but names no open hold gets 410. The route does nothing but stay open: it reads no graph and writes nothing.
+9. **A helper beside the daemon can ask.** `POST /cpu-hold/helper` holds CPU for as long as its caller keeps the request open, for at most 5 minutes. It answers 200 once the CPU is held, so the caller can wait for that before it starts. It takes the bearer the daemon already shares with a sidecar on the same instance (`NEAT_INCIDENT_DURABLE_TOKEN`, 32 bytes or more), and is a 404 without it or with the hold off. It is for a process that has work of its own between requests and no routed port to hold a request on.
+
+`NEAT_CPU_HOLD_LOG=1` logs each request's length and what it covered.
+
+Authority: `packages/core/src/cpu-hold.ts`. The two routes are in `api.ts`. Pinned by `packages/core/test/cpu-hold.test.ts`.
 
 ## Self-hosting gate stays closed
 

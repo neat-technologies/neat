@@ -32,7 +32,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {
@@ -62,6 +73,39 @@
                   "min"
                 ]
               }
+            }
+          }
+        }
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
             }
           }
         }
@@ -174,6 +218,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -198,6 +245,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -243,6 +293,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -265,11 +328,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -288,6 +346,68 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -464,6 +584,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -488,6 +611,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -533,6 +659,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -555,11 +694,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -578,6 +712,68 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -790,6 +986,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -814,6 +1013,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -859,6 +1061,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -881,11 +1096,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -904,6 +1114,68 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -1141,6 +1413,9 @@
                           ]
                         }
                       },
+                      "connectionType": {
+                        "_optional": "_string"
+                      },
                       "declaredBy": {
                         "_optional": {
                           "_array": {
@@ -1165,6 +1440,9 @@
                             }
                           }
                         }
+                      },
+                      "disabled": {
+                        "_optional": "_boolean"
                       },
                       "env": {
                         "_optional": "_string"
@@ -1210,6 +1488,19 @@
                                 ]
                               }
                             },
+                            "importSites": {
+                              "_optional": {
+                                "_array": {
+                                  "_object": {
+                                    "bindings": {
+                                      "_array": "_string"
+                                    },
+                                    "line": "_number",
+                                    "specifier": "_string"
+                                  }
+                                }
+                              }
+                            },
                             "line": {
                               "_optional": {
                                 "_number": [
@@ -1232,11 +1523,6 @@
                             },
                             "specifier": {
                               "_optional": "_string"
-                            },
-                            "specifiers": {
-                              "_optional": {
-                                "_array": "_string"
-                              }
                             }
                           }
                         }
@@ -1255,6 +1541,68 @@
                           "_string": [
                             "datetime"
                           ]
+                        }
+                      },
+                      "outputIndex": {
+                        "_optional": {
+                          "_number": [
+                            "int",
+                            "min"
+                          ]
+                        }
+                      },
+                      "proposal": {
+                        "_optional": {
+                          "_object": {
+                            "candidateId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "commit": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "expiresAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            },
+                            "pr": {
+                              "_optional": {
+                                "_object": {
+                                  "number": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  },
+                                  "repo": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            "proposer": {
+                              "_enum": [
+                                "recon",
+                                "sniper"
+                              ]
+                            },
+                            "runId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "stagedAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            }
+                          }
                         }
                       },
                       "provenance": {
@@ -1599,6 +1947,9 @@
                             ]
                           }
                         },
+                        "connectionType": {
+                          "_optional": "_string"
+                        },
                         "declaredBy": {
                           "_optional": {
                             "_array": {
@@ -1623,6 +1974,9 @@
                               }
                             }
                           }
+                        },
+                        "disabled": {
+                          "_optional": "_boolean"
                         },
                         "env": {
                           "_optional": "_string"
@@ -1668,6 +2022,19 @@
                                   ]
                                 }
                               },
+                              "importSites": {
+                                "_optional": {
+                                  "_array": {
+                                    "_object": {
+                                      "bindings": {
+                                        "_array": "_string"
+                                      },
+                                      "line": "_number",
+                                      "specifier": "_string"
+                                    }
+                                  }
+                                }
+                              },
                               "line": {
                                 "_optional": {
                                   "_number": [
@@ -1690,11 +2057,6 @@
                               },
                               "specifier": {
                                 "_optional": "_string"
-                              },
-                              "specifiers": {
-                                "_optional": {
-                                  "_array": "_string"
-                                }
                               }
                             }
                           }
@@ -1713,6 +2075,68 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "outputIndex": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
                           }
                         },
                         "provenance": {
@@ -1973,7 +2397,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "observedEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
+      "otherEnvEdges": {
         "_optional": {
           "_number": [
             "int",
@@ -2010,6 +2445,39 @@
                   "min"
                 ]
               }
+            }
+          }
+        }
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
             }
           }
         }
@@ -2114,6 +2582,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2138,6 +2609,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2183,6 +2657,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2205,11 +2692,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -2228,6 +2710,68 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -2404,6 +2948,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2428,6 +2975,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2473,6 +3023,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2495,11 +3058,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -2518,6 +3076,68 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -2730,6 +3350,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -2754,6 +3377,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -2799,6 +3425,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -2821,11 +3460,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -2844,6 +3478,68 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -3081,6 +3777,9 @@
                     ]
                   }
                 },
+                "connectionType": {
+                  "_optional": "_string"
+                },
                 "declaredBy": {
                   "_optional": {
                     "_array": {
@@ -3105,6 +3804,9 @@
                       }
                     }
                   }
+                },
+                "disabled": {
+                  "_optional": "_boolean"
                 },
                 "env": {
                   "_optional": "_string"
@@ -3150,6 +3852,19 @@
                           ]
                         }
                       },
+                      "importSites": {
+                        "_optional": {
+                          "_array": {
+                            "_object": {
+                              "bindings": {
+                                "_array": "_string"
+                              },
+                              "line": "_number",
+                              "specifier": "_string"
+                            }
+                          }
+                        }
+                      },
                       "line": {
                         "_optional": {
                           "_number": [
@@ -3172,11 +3887,6 @@
                       },
                       "specifier": {
                         "_optional": "_string"
-                      },
-                      "specifiers": {
-                        "_optional": {
-                          "_array": "_string"
-                        }
                       }
                     }
                   }
@@ -3195,6 +3905,68 @@
                     "_string": [
                       "datetime"
                     ]
+                  }
+                },
+                "outputIndex": {
+                  "_optional": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  }
+                },
+                "proposal": {
+                  "_optional": {
+                    "_object": {
+                      "candidateId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "commit": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "expiresAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      },
+                      "pr": {
+                        "_optional": {
+                          "_object": {
+                            "number": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            },
+                            "repo": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "proposer": {
+                        "_enum": [
+                          "recon",
+                          "sniper"
+                        ]
+                      },
+                      "runId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "stagedAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      }
+                    }
                   }
                 },
                 "provenance": {
@@ -3539,6 +4311,9 @@
                       ]
                     }
                   },
+                  "connectionType": {
+                    "_optional": "_string"
+                  },
                   "declaredBy": {
                     "_optional": {
                       "_array": {
@@ -3563,6 +4338,9 @@
                         }
                       }
                     }
+                  },
+                  "disabled": {
+                    "_optional": "_boolean"
                   },
                   "env": {
                     "_optional": "_string"
@@ -3608,6 +4386,19 @@
                             ]
                           }
                         },
+                        "importSites": {
+                          "_optional": {
+                            "_array": {
+                              "_object": {
+                                "bindings": {
+                                  "_array": "_string"
+                                },
+                                "line": "_number",
+                                "specifier": "_string"
+                              }
+                            }
+                          }
+                        },
                         "line": {
                           "_optional": {
                             "_number": [
@@ -3630,11 +4421,6 @@
                         },
                         "specifier": {
                           "_optional": "_string"
-                        },
-                        "specifiers": {
-                          "_optional": {
-                            "_array": "_string"
-                          }
                         }
                       }
                     }
@@ -3653,6 +4439,68 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "outputIndex": {
+                    "_optional": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
                     }
                   },
                   "provenance": {
@@ -3955,6 +4803,9 @@
           }
         }
       },
+      "dependencyNode": {
+        "_optional": "_string"
+      },
       "env": {
         "_optional": "_string"
       },
@@ -4065,6 +4916,9 @@
           ]
         }
       },
+      "connectionType": {
+        "_optional": "_string"
+      },
       "declaredBy": {
         "_optional": {
           "_array": {
@@ -4089,6 +4943,9 @@
             }
           }
         }
+      },
+      "disabled": {
+        "_optional": "_boolean"
       },
       "env": {
         "_optional": "_string"
@@ -4134,6 +4991,19 @@
                 ]
               }
             },
+            "importSites": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "bindings": {
+                      "_array": "_string"
+                    },
+                    "line": "_number",
+                    "specifier": "_string"
+                  }
+                }
+              }
+            },
             "line": {
               "_optional": {
                 "_number": [
@@ -4156,11 +5026,6 @@
             },
             "specifier": {
               "_optional": "_string"
-            },
-            "specifiers": {
-              "_optional": {
-                "_array": "_string"
-              }
             }
           }
         }
@@ -4179,6 +5044,68 @@
           "_string": [
             "datetime"
           ]
+        }
+      },
+      "outputIndex": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
+      "proposal": {
+        "_optional": {
+          "_object": {
+            "candidateId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "commit": {
+              "_string": [
+                "min"
+              ]
+            },
+            "expiresAt": {
+              "_string": [
+                "datetime"
+              ]
+            },
+            "pr": {
+              "_optional": {
+                "_object": {
+                  "number": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "repo": {
+                    "_string": [
+                      "min"
+                    ]
+                  }
+                }
+              }
+            },
+            "proposer": {
+              "_enum": [
+                "recon",
+                "sniper"
+              ]
+            },
+            "runId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "stagedAt": {
+              "_string": [
+                "datetime"
+              ]
+            }
+          }
         }
       },
       "provenance": {
@@ -4716,6 +5643,16 @@
             "namespace": {
               "_optional": "_string"
             },
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
             "observedSpec": {
               "_optional": {
                 "_record": "_unknown"
@@ -4979,6 +5916,30 @@
         },
         "SymbolNode": {
           "_object": {
+            "crmAccess": {
+              "_optional": {
+                "_object": {
+                  "access": {
+                    "_optional": {
+                      "_enum": [
+                        "read",
+                        "write"
+                      ]
+                    }
+                  },
+                  "objectTypes": {
+                    "_array": "_string"
+                  },
+                  "operation": {
+                    "_optional": "_string"
+                  },
+                  "platform": "_string",
+                  "unknown": {
+                    "_optional": "_string"
+                  }
+                }
+              }
+            },
             "declaredBy": {
               "_optional": {
                 "_array": {
@@ -4987,6 +5948,9 @@
                   ]
                 }
               }
+            },
+            "disabled": {
+              "_optional": "_boolean"
             },
             "discoveredVia": {
               "_optional": {
@@ -5003,8 +5967,34 @@
                 "class",
                 "constructor",
                 "function",
-                "method"
+                "method",
+                "workflow-step"
               ]
+            },
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
+            "outbound": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "expression",
+                      "no-url"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
             },
             "qualname": "_string",
             "relPath": "_string",
@@ -5043,8 +6033,14 @@
                 }
               }
             },
+            "stepType": {
+              "_optional": "_string"
+            },
             "type": {
               "_literal": "SymbolNode"
+            },
+            "typeVersion": {
+              "_optional": "_number"
             }
           }
         },
@@ -5169,6 +6165,65 @@
             },
             "type": {
               "_literal": "AgentSessionNode"
+            }
+          }
+        },
+        "WorkflowNode": {
+          "_object": {
+            "active": {
+              "_optional": "_boolean"
+            },
+            "declaredBy": {
+              "_optional": {
+                "_array": {
+                  "_string": [
+                    "min"
+                  ]
+                }
+              }
+            },
+            "discoveredVia": {
+              "_optional": {
+                "_enum": [
+                  "merged",
+                  "otel",
+                  "static"
+                ]
+              }
+            },
+            "file": {
+              "_optional": "_string"
+            },
+            "id": "_string",
+            "key": "_string",
+            "keyKind": {
+              "_enum": [
+                "path",
+                "platform-id"
+              ]
+            },
+            "name": "_string",
+            "neatWrite": {
+              "_optional": {
+                "_object": {
+                  "at": "_string",
+                  "operation": "_string",
+                  "provider": "_string",
+                  "writeId": "_string"
+                }
+              }
+            },
+            "observedSpec": {
+              "_optional": {
+                "_record": "_unknown"
+              }
+            },
+            "platform": "_string",
+            "service": {
+              "_optional": "_string"
+            },
+            "type": {
+              "_literal": "WorkflowNode"
             }
           }
         }
@@ -5354,6 +6409,9 @@
             }
           }
         }
+      },
+      "env": {
+        "_optional": "_string"
       },
       "exceptionType": {
         "_optional": "_string"
@@ -5696,6 +6754,14 @@
           }
         }
       },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "policies": {
         "_optional": {
           "_array": {
@@ -5828,6 +6894,39 @@
       "spanId": {
         "_optional": "_string"
       },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
+            }
+          }
+        }
+      },
       "traceId": {
         "_optional": "_string"
       },
@@ -5856,7 +6955,8 @@
       "ServerActionNode",
       "ServiceNode",
       "SymbolNode",
-      "WebSocketChannelNode"
+      "WebSocketChannelNode",
+      "WorkflowNode"
     ]
   },
   "PolicyFileSchema": {
@@ -5925,7 +7025,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "toNodeType": {
@@ -5943,7 +7044,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6039,7 +7141,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6078,7 +7181,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "type": {
@@ -6107,7 +7211,8 @@
                             "ServerActionNode",
                             "ServiceNode",
                             "SymbolNode",
-                            "WebSocketChannelNode"
+                            "WebSocketChannelNode",
+                            "WorkflowNode"
                           ]
                         },
                         "subjectSet": {
@@ -6299,7 +7404,10 @@
                       ]
                     }
                   },
-                  "stale": "_boolean"
+                  "stale": "_boolean",
+                  "unobservedKind": {
+                    "_optional": "_boolean"
+                  }
                 }
               },
               "node": "_string",
@@ -6336,8 +7444,19 @@
           ]
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "fixRecommendation": {
         "_optional": "_string"
+      },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
       },
       "ref": {
         "_optional": {
@@ -6426,7 +7545,18 @@
           "min"
         ]
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {

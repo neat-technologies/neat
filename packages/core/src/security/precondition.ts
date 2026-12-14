@@ -53,6 +53,10 @@ function describe(g: OptionGuard): string {
       return `\`${g.key}\` is ${JSON.stringify(g.test.value)}`
     case 'notEquals':
       return `\`${g.key}\` is not ${JSON.stringify(g.test.value)}`
+    case 'includes':
+      return `\`${g.key}\` includes ${JSON.stringify(g.test.value)}`
+    case 'notIncludes':
+      return `\`${g.key}\` does not include ${JSON.stringify(g.test.value)}`
   }
 }
 
@@ -62,36 +66,57 @@ export function describeGuards(pre: FixPreconditions): string {
 }
 
 // An option's effective value at a call site: what the site passed, else the
-// library's default, else undefined (null here). 'unknown' when it can't be told.
-type Effective = OptionLiteral | 'truthy-object' | 'unknown'
+// library's default, else undefined (null here). A list keeps its members (a member
+// that isn't a literal stays as it is). 'unknown' when it can't be told.
+type Effective = OptionLiteral | { list: CallOptionValue[] } | 'truthy-object' | 'unknown'
 
 function effective(key: string, values: Record<string, CallOptionValue>, defaults: FixPreconditions['defaults']): Effective {
   if (Object.prototype.hasOwnProperty.call(values, key)) {
     const v = values[key]!
     if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v
-    if (Array.isArray(v)) return 'truthy-object'
+    if (Array.isArray(v)) return { list: v }
     return v.nonLiteral === 'function' ? 'truthy-object' : 'unknown'
   }
   if (Object.prototype.hasOwnProperty.call(defaults, key)) {
     const d = defaults[key]!
+    if (Array.isArray(d)) return { list: d }
     return d === '?' ? 'unknown' : d
   }
   return null
 }
 
+// Whether a list option holds `x`: null when a member that isn't a literal could be it,
+// or the value isn't a list a library would read as one (`(options.k || [])` makes an
+// unset or falsy value an empty list).
+function includes(v: Effective, x: OptionLiteral): boolean | null {
+  if (v === 'unknown' || v === 'truthy-object') return null
+  if (typeof v === 'object' && v !== null) {
+    if (v.list.some((m) => m === x)) return true
+    return v.list.every((m) => m === null || typeof m !== 'object') ? false : null
+  }
+  return v ? null : false
+}
+
 // true / false, or null when the value can't be told.
 function holds(g: OptionGuard, v: Effective): boolean | null {
   if (v === 'unknown') return null
-  const truthy = v === 'truthy-object' || !!v
+  const isList = typeof v === 'object' && v !== null
+  const truthy = v === 'truthy-object' || isList || !!v
   switch (g.test.kind) {
     case 'truthy':
       return truthy
     case 'falsy':
       return !truthy
     case 'equals':
-      return v === 'truthy-object' ? false : v === g.test.value
+      return v === 'truthy-object' || isList ? false : v === g.test.value
     case 'notEquals':
-      return v === 'truthy-object' ? true : v !== g.test.value
+      return v === 'truthy-object' || isList ? true : v !== g.test.value
+    case 'includes':
+      return includes(v, g.test.value)
+    case 'notIncludes': {
+      const h = includes(v, g.test.value)
+      return h === null ? null : !h
+    }
   }
 }
 

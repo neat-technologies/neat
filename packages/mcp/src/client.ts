@@ -115,13 +115,17 @@ export function createHttpClient(
   baseUrl: string,
   bearerToken?: string,
   timeoutMs?: number,
+  // `x-neat-client` names this caller to the daemon's debug recorder (#878), so
+  // `neat debug report` can tell the agent's queries from a person's. The
+  // resource poll sends `mcp-poll`, which the recorder leaves out.
+  clientTag: 'mcp' | 'mcp-poll' = 'mcp',
 ): HttpClient {
   const root = baseUrl.replace(/\/$/, '')
   const deadline = resolveTimeoutMs(timeoutMs)
-  const authHeader: Record<string, string> =
-    bearerToken && bearerToken.length > 0
-      ? { authorization: `Bearer ${bearerToken}` }
-      : {}
+  const authHeader: Record<string, string> = {
+    'x-neat-client': clientTag,
+    ...(bearerToken && bearerToken.length > 0 ? { authorization: `Bearer ${bearerToken}` } : {}),
+  }
   return {
     async get<T>(path: string): Promise<T> {
       const res = await fetchWithTimeout(

@@ -24,7 +24,8 @@ interface DockerfileFacts {
 // Read the runtime-shaping instructions out of a Dockerfile in one pass:
 //
 //   - FROM   → the runtime image. Multi-stage builds report the *runtime* image
-//              (the last FROM that isn't `scratch` / a stage alias).
+//              (the last FROM that isn't `scratch`). A FROM that names an earlier
+//              stage (`FROM base AS final`) is that stage's image, not the alias.
 //   - EXPOSE → the ports the container listens on (`EXPOSE 8080 9090`,
 //              `EXPOSE 8080/tcp`).
 //   - CMD / ENTRYPOINT → the process the container runs. ENTRYPOINT wins when
@@ -34,11 +35,18 @@ function readDockerfile(content: string): DockerfileFacts {
   const ports: number[] = []
   let cmd: string | null = null
   let entrypoint: string | null = null
+  // Stage name (lowercased, as Docker matches it) → the image that stage starts from.
+  const stages = new Map<string, string>()
   for (const raw of content.split('\n')) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
     if (/^from\s+/i.test(line)) {
-      const candidate = line.split(/\s+/)[1]
+      const words = line.split(/\s+/)
+      const named = words[1]
+      const candidate = named ? (stages.get(named.toLowerCase()) ?? named) : undefined
+      const as = words.findIndex((w, i) => i > 1 && w.toLowerCase() === 'as')
+      const stage = as > 0 ? words[as + 1] : undefined
+      if (candidate && stage) stages.set(stage.toLowerCase(), candidate)
       if (candidate && candidate.toLowerCase() !== 'scratch') image = candidate
     } else if (/^expose\s+/i.test(line)) {
       for (const token of line.split(/\s+/).slice(1)) {

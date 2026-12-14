@@ -43,6 +43,8 @@ describe('gate_verdict', () => {
     expect(paths).toEqual(['/projects/shop/gate/verdict'])
     expect(text).toMatch(/last neat gate run passed \(base abcdef1, head the working tree, at 2026-11-30T12:00:00.000Z\)/)
     expect(text).toContain('attested by the caller')
+    // ADR-291: the wire name stays `security`; what the agent reads says its scope.
+    expect(text).toContain('security (dependency advisories only): no known vulnerability introduced')
   })
 
   it('leads with not shipping when the run did not pass, and lists conditions not run', async () => {
@@ -72,5 +74,20 @@ describe('gate_verdict', () => {
     const res = await gateVerdict(client, {})
     expect(res.isError).toBeFalsy()
     expect(res.content[0]!.text).toMatch(/No gate has run for this project yet/)
+  })
+})
+
+describe('gate_verdict and staged proposals (ADR-310)', () => {
+  it('names only the count of staged edges, never a run or a PR', async () => {
+    const r = run()
+    const { client } = clientFor({ '/gate/verdict': { ...r, verdict: { ...r.verdict, stagedCount: 3 } } })
+    const text = (await gateVerdict(client, {})).content[0]!.text
+    expect(text).toContain('3 edge(s) this change proposed are staged, not settled')
+    expect(text).not.toMatch(/run_|#\d/)
+  })
+
+  it('says nothing about staging when the verdict has no count', async () => {
+    const { client } = clientFor({ '/gate/verdict': run() })
+    expect((await gateVerdict(client, {})).content[0]!.text).not.toContain('staged')
   })
 })

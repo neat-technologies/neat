@@ -35,7 +35,7 @@ import {
   packageConflicts,
 } from './compat.js'
 import { emitNeatEvent } from './events.js'
-import { getBlastRadius } from './traverse.js'
+import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
 
 // Policy evaluation engine (ADR-043). The entry point evaluateAllPolicies is
 // pure: same graph + same policies → same violations. Per-rule-type dispatch
@@ -250,12 +250,13 @@ const evaluateCompatibility: RuleEvaluator<Extract<PolicyRule, { type: 'compatib
     const deps = svc.dependencies ?? {}
 
     if (wantsKind('driver-engine')) {
-      // Walk every CONNECTS_TO edge from this service to a DatabaseNode,
-      // then run the driver-engine compat for each (driver, declared, engine,
-      // engineVersion) tuple.
-      for (const edgeId of graph.outboundEdges(svcId)) {
+      // Walk every CONNECTS_TO edge from this service, and from each file it
+      // CONTAINS (a database edge is usually file-first, divergence-query.md
+      // §5l), to a DatabaseNode, then run the driver-engine compat for each
+      // (driver, declared, engine, engineVersion) tuple. One violation per tuple.
+      const checked = new Set<string>()
+      for (const edgeId of serviceConnectsToEdges(graph, svcId)) {
         const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-        if (e.type !== EdgeType.CONNECTS_TO) continue
         const dbAttrs = graph.getNodeAttributes(e.target) as GraphNode
         // FrontierNodes are unresolved peers (ADR-068) — skip; compat
         // checking needs a typed DatabaseNode.
@@ -267,12 +268,14 @@ const evaluateCompatibility: RuleEvaluator<Extract<PolicyRule, { type: 'compatib
           const declared = deps[pair.driver]
           if (!declared) continue
           const result = checkCompatibility(pair.driver, declared, db.engine, db.engineVersion)
-          if (!result.compatible && result.reason) {
+          const key = `${svcId}:driver-engine:${pair.driver}@${declared}:${db.engine}@${db.engineVersion}`
+          if (!result.compatible && result.reason && !checked.has(key)) {
+            checked.add(key)
             violations.push(
               makeViolation(
                 policy,
                 rule,
-                `${svcId}:driver-engine:${pair.driver}@${declared}:${db.engine}@${db.engineVersion}`,
+                key,
                 result.reason,
                 { nodeId: svcId, edgeId },
                 ctx,

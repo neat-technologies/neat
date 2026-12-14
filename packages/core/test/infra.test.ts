@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resetGraph, getGraph } from '../src/graph.js'
@@ -37,20 +39,24 @@ describe('knownDatastoreEngine + classifyImage (one engine list, #1415)', () => 
 describe('infrastructure extraction', () => {
   beforeEach(() => resetGraph())
 
-  it('docker-compose: emits InfraNodes for non-service entries + DEPENDS_ON edges', async () => {
+  it('docker-compose: a database image is its DatabaseNode, + DEPENDS_ON edges (#2017)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, path.join(FIXTURES, 'compose'))
 
     expect(graph.hasNode('service:fixture-web')).toBe(true)
-    expect(graph.hasNode('infra:postgres:postgres')).toBe(true)
-    expect(graph.hasNode('infra:redis:cache')).toBe(true)
+    // A compose service whose image is a recognised database engine is that
+    // database's one node, keyed as the database extractors and ingest key it.
+    expect(graph.hasNode('database:postgresql:postgres')).toBe(true)
+    expect(graph.hasNode('database:redis:cache')).toBe(true)
+    expect(graph.hasNode('infra:postgres:postgres')).toBe(false)
+    expect(graph.hasNode('infra:redis:cache')).toBe(false)
 
-    const postgres = graph.getNodeAttributes('infra:postgres:postgres') as InfraNode
-    expect(postgres.kind).toBe('postgres')
-    expect(postgres.provider).toBe('self')
+    const postgres = graph.getNodeAttributes('database:postgresql:postgres') as { type: string; engine: string }
+    expect(postgres.type).toBe('DatabaseNode')
+    expect(postgres.engine).toBe('postgresql')
 
-    const dependsPg = 'DEPENDS_ON:service:fixture-web->infra:postgres:postgres'
-    const dependsRedis = 'DEPENDS_ON:service:fixture-web->infra:redis:cache'
+    const dependsPg = 'DEPENDS_ON:service:fixture-web->database:postgresql:postgres'
+    const dependsRedis = 'DEPENDS_ON:service:fixture-web->database:redis:cache'
     expect(graph.hasEdge(dependsPg)).toBe(true)
     expect(graph.hasEdge(dependsRedis)).toBe(true)
   })
@@ -72,6 +78,25 @@ describe('infrastructure extraction', () => {
     expect(edge.type).toBe('RUNS_ON')
     // CMD line rides along as evidence so the entrypoint is queryable.
     expect(edge.evidence?.snippet).toContain('node')
+  })
+
+  it('Dockerfile: a final stage that names an earlier one runs on that stage\'s image', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-dockerfile-alias-'))
+    try {
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'alias-svc', version: '1.0.0' }))
+      await fs.writeFile(
+        path.join(dir, 'Dockerfile'),
+        'FROM mcr.microsoft.com/windows/nanoserver:ltsc2022 AS base\nFROM node:20 AS Build\nRUN npm ci\nFROM BASE AS final\nCOPY --from=build /app /app\n',
+      )
+      const graph = getGraph()
+      await extractFromDirectory(graph, dir)
+      const fileNodeId = 'file:alias-svc:Dockerfile'
+      expect(graph.hasEdge(`RUNS_ON:${fileNodeId}->infra:container-image:mcr.microsoft.com/windows/nanoserver:ltsc2022`)).toBe(true)
+      expect(graph.hasNode('infra:container-image:BASE')).toBe(false)
+      expect(graph.hasNode('infra:container-image:base')).toBe(false)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('Dockerfile: EXPOSE emits a port InfraNode + CONNECTS_TO edge', async () => {

@@ -46,6 +46,7 @@ import {
   serviceId,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
+import { stagedTouching } from './staged.js'
 import { columnIsDeclared, columnIsObserved } from './columns.js'
 import { FLAG_STORE_KIND, flagFieldsChanged } from './flags.js'
 import {
@@ -54,7 +55,7 @@ import {
   compatPairs,
   deprecatedApis,
 } from './compat.js'
-import { confidenceForEdge } from './traverse.js'
+import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
 
@@ -162,6 +163,16 @@ function nodeIsFrontier(graph: NeatGraph, nodeId: string): boolean {
 // `missing-extracted`. Suppressing it where the target is a channel node is
 // signal-preserving — there is no static edge that "should" exist — not
 // signal-hiding. See docs/contracts/divergence-query.md.
+// A workflow read from its platform's API with no export file (a HubSpot workflow,
+// ADR-301). Its edges have no static producer, so an EXTRACTED twin can never
+// exist: a source-keyed exclusion from missing-extracted, beside the WebSocket
+// channel target exclusion. See docs/contracts/divergence-query.md section 5d.
+function nodeIsPlatformWorkflow(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  return attrs.type === NodeType.WorkflowNode && attrs.file === undefined
+}
+
 function nodeIsWebsocketChannel(graph: NeatGraph, nodeId: string): boolean {
   if (!graph.hasNode(nodeId)) return false
   const attrs = graph.getNodeAttributes(nodeId) as GraphNode
@@ -198,6 +209,14 @@ function nodeIsSymbol(graph: NeatGraph, nodeId: string): boolean {
   if (!graph.hasNode(nodeId)) return false
   const attrs = graph.getNodeAttributes(nodeId) as GraphNode
   return attrs.type === NodeType.SymbolNode
+}
+
+// A `workflow-step` that reads or writes a CRM object (ADR-304). Its edge to that
+// object leaves the workflow, and the n8n connector observes it per run.
+function isCrmStep(graph: NeatGraph, nodeId: string): boolean {
+  if (!graph.hasNode(nodeId)) return false
+  const attrs = graph.getNodeAttributes(nodeId) as GraphNode
+  return attrs.type === NodeType.SymbolNode && attrs.kind === 'workflow-step' && (attrs.crmAccess?.objectTypes.length ?? 0) > 0
 }
 
 function clampConfidence(n: number): number {
@@ -277,7 +296,10 @@ function detectMissingDivergences(
 
   // Symbol-grained buckets (heritage, symbol→symbol CALLS) are out of scope for
   // the file/service-grain divergence surface — see nodeIsSymbol.
-  if (nodeIsSymbol(graph, bucket.source) || nodeIsSymbol(graph, bucket.target)) return out
+  // One symbol source is compared: a workflow step's call to the CRM object it reads or
+  // writes, which n8n executions observe (ADR-304), so its OBSERVED twin can exist.
+  const crmStepCall = isCrmStep(graph, bucket.source) && !nodeIsSymbol(graph, bucket.target)
+  if (!crmStepCall && (nodeIsSymbol(graph, bucket.source) || nodeIsSymbol(graph, bucket.target))) return out
 
   if (bucket.extracted && !bucket.observed && OBSERVABLE_EDGE_TYPES.has(bucket.type)) {
     // Skip when the would-be target is a FrontierNode — those represent
@@ -335,7 +357,12 @@ function detectMissingDivergences(
     }
   }
 
-  if (bucket.observed && !bucket.extracted && !nodeIsWebsocketChannel(graph, bucket.target)) {
+  if (
+    bucket.observed &&
+    !bucket.extracted &&
+    !nodeIsWebsocketChannel(graph, bucket.target) &&
+    !nodeIsPlatformWorkflow(graph, bucket.source)
+  ) {
     // ADR-066 §4 — cascade from the OBSERVED edge's graded confidence.
     // OBSERVED-led finding; the headline divergence type. A WebSocketChannelNode
     // target is skipped: it is OBSERVED-only by design (ADR-125), so an
@@ -426,10 +453,17 @@ function detectCompatDivergences(
 ): Divergence[] {
   const out: Divergence[] = []
   const deps = svc.dependencies ?? {}
+  // One divergence per (rule, target), however many of the service's edges reach it.
+  const seen = new Set<string>()
+  const once = (key: string): boolean => {
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }
 
-  for (const edgeId of graph.outboundEdges(svcId)) {
+  // The service's own edges and its files' (§5l): a database edge is usually file-first.
+  for (const edgeId of serviceConnectsToEdges(graph, svcId)) {
     const edge = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (edge.type !== EdgeType.CONNECTS_TO) continue
     if (edge.provenance !== Provenance.OBSERVED) continue
     const target = graph.getNodeAttributes(edge.target) as GraphNode
     if (target.type !== NodeType.DatabaseNode) continue
@@ -446,7 +480,7 @@ function detectCompatDivergences(
         target.engine,
         target.engineVersion,
       )
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`version-mismatch:${pair.driver}:${edge.target}`)) {
         out.push({
           type: 'version-mismatch',
           source: svcId,
@@ -471,7 +505,7 @@ function detectCompatDivergences(
       const declared = deps[rule.package]
       if (!declared) continue
       const result = checkDeprecatedApi(rule, declared)
-      if (!result.compatible && result.reason) {
+      if (!result.compatible && result.reason && once(`compat-violation:${rule.package}:${edge.target}`)) {
         const ruleRef: CompatRuleRef = {
           kind: rule.kind ?? 'deprecated-api',
           reason: result.reason,
@@ -1149,7 +1183,22 @@ function observedFailureLabel(kind: ObservedFailureKind): string {
 function detectObservedFailingIncidents(
   graph: NeatGraph,
   incidents: readonly ErrorEvent[],
+  edgeFindings: readonly Divergence[] = [],
 ): Divergence[] {
+  // A failing call static analysis never resolved is already a `missing-extracted`
+  // finding (its OBSERVED edge has no EXTRACTED twin; an env-var host is the usual
+  // reason). Its incidents ride that finding instead of a second one claiming the
+  // call was declared (#1976): one call, one finding, carrying both facts.
+  const unresolved = new Map<string, Divergence>()
+  for (const d of edgeFindings) {
+    if (d.type === 'missing-extracted' && 'edgeType' in d) unresolved.set(`${d.source}|${d.target}`, d)
+  }
+  const riders = new Map<Divergence, { kind: ObservedFailureKind; latest: ErrorEvent; count: number }>()
+  // A request whose own response failed because a call it made failed: the call
+  // (stamped with its dependency) is the finding, the 5xx it caused is its symptom.
+  const callFailedIn = new Set<string>()
+  for (const ev of incidents) if (ev.dependencyNode) callFailedIn.add(`${ev.traceId}|${ev.service}`)
+
   interface Group {
     node: string
     kind: ObservedFailureKind
@@ -1165,6 +1214,19 @@ function detectObservedFailingIncidents(
     if (!kind) continue
     const locus = symbolLocus(graph, ev)
     if (!locus) continue
+    if (!ev.dependencyNode && callFailedIn.has(`${ev.traceId}|${ev.service}`)) continue
+    const edgeFinding = ev.dependencyNode
+      ? (unresolved.get(`${locus.node}|${ev.dependencyNode}`) ?? unresolved.get(`${ev.affectedNode}|${ev.dependencyNode}`))
+      : undefined
+    if (edgeFinding) {
+      const r = riders.get(edgeFinding)
+      if (!r) riders.set(edgeFinding, { kind, latest: ev, count: 1 })
+      else {
+        r.count += 1
+        if (ev.timestamp.localeCompare(r.latest.timestamp) > 0) r.latest = ev
+      }
+      continue
+    }
     const key = `${locus.node}|${kind}`
     const existing = groups.get(key)
     if (!existing) {
@@ -1213,6 +1275,12 @@ function detectObservedFailingIncidents(
         'Check the target host/endpoint the code reaches, connectivity, and the call’s deadline — a wrong or ' +
         'unreachable host and an exceeded deadline both land here.',
     })
+  }
+  for (const [d, r] of riders) {
+    const times = r.count > 1 ? `${r.count} recorded incidents` : '1 recorded incident'
+    d.reason +=
+      ` Production observes this call failing: ${r.latest.service} recorded ${observedFailureLabel(r.kind)}: ` +
+      `"${r.latest.errorMessage}" (${times}).`
   }
   return out
 }
@@ -1417,7 +1485,7 @@ export function computeDivergences(
     // external call whose recorded incident carries a transport/5xx failure,
     // fused to the declaring file:line. Disjoint from detectSymbolMismatches —
     // that classifies member mismatches, this classifies transport failures.
-    for (const d of detectObservedFailingIncidents(graph, opts.incidents)) all.push(d)
+    for (const d of detectObservedFailingIncidents(graph, opts.incidents, all)) all.push(d)
   }
 
   // Reconcile the two passes: a fired host-mismatch already tells the whole
@@ -1442,8 +1510,10 @@ export function computeDivergences(
     filtered = filtered.filter((d) => d.confidence >= threshold)
   }
   if (opts.node) {
-    const target = opts.node
-    filtered = filtered.filter((d) => involvesNode(d, target))
+    // A service scope covers the files it owns (file-awareness §2): a divergence
+    // on `file:svc:index.js` is the service's divergence too (#1971).
+    const scope = nodeScope(graph, opts.node)
+    filtered = filtered.filter((d) => scope.some((n) => involvesNode(d, n)))
   }
 
   // ADR-066 §4 / §5 — confidence desc; missing-extracted leads
@@ -1515,11 +1585,14 @@ export function computeDivergences(
     if ((attrs as GraphEdge).provenance === Provenance.OBSERVED) observedEdges++
   })
 
+  // Proposals touching a node a divergence names, beside them and never among them (ADR-310).
+  const staged = stagedTouching(graph, filtered.flatMap((d) => [d.source, d.target]))
   return DivergenceResultSchema.parse({
     divergences: filtered,
     totalAffected: filtered.length,
     computedAt: new Date().toISOString(),
     observedEdges,
+    ...(staged.length > 0 ? { staged } : {}),
   })
 }
 

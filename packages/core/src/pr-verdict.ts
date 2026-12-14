@@ -24,6 +24,7 @@
 // wall-clock limit, and temp dirs removed whatever happens.
 
 import { resolveEnvironment } from './runtime-env.js'
+import { prEvidence } from './evidence-line.js'
 import { createHash } from 'node:crypto'
 import { promises as fs, readdirSync } from 'node:fs'
 import os from 'node:os'
@@ -41,8 +42,13 @@ import {
   renderVerdict,
 } from '@neat.is/action/src/graph.mjs'
 import {
+  EdgeType,
+  NodeType,
   Provenance,
+  fileId,
   parseFileId,
+  parseSymbolId,
+  serviceId,
   PrVerdictBodySchema,
   type ErrorEvent,
   type Divergence,
@@ -60,11 +66,24 @@ import { divergenceFindingId, vulnerabilityFindingId, vulnerabilityTarget } from
 import { scanDiffGraphs } from './security-diff.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
+import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
-import { gateProviders, runGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
+
+/**
+ * The verdict budget: `NEAT_PR_VERDICT_TIMEOUT_MS` when it's a positive whole number of milliseconds, else
+ * the default. A hosted tenant sets it to fit under its own request ceiling, since a large repo's two
+ * extractions can outrun 240 s on one CPU (#1995).
+ */
+export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.NEAT_PR_VERDICT_TIMEOUT_MS?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_PR_VERDICT_TIMEOUT_MS
+  const ms = Number(raw)
+  return ms > 0 ? ms : DEFAULT_PR_VERDICT_TIMEOUT_MS
+}
 
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
 const MAX_CHANGED_FILES = 3000
@@ -154,6 +173,8 @@ export interface PrVerdictContext {
   /** No-regression gate inputs the gate cannot compute itself (ADR-277): the repo's test outcome
    *  (absent makes the tests condition unknown) and the blast-radius ceiling. */
   gate?: GateInput
+  /** The project's production environment (`.neat/environments.json`), for the evidence line and observed breaks. */
+  productionEnv?: string
 }
 
 export type PrVerdictRunner = (req: PrVerdictRequest, ctx: PrVerdictContext) => Promise<PrVerdictResult>
@@ -167,7 +188,7 @@ export function createPrVerdictRunner(deps: PrVerdictDeps = {}): PrVerdictRunner
   return async (req, ctx) => {
     if (busy) throw new PrVerdictError('a verdict is already being computed on this daemon', 429)
     busy = true
-    const timeoutMs = deps.timeoutMs ?? DEFAULT_PR_VERDICT_TIMEOUT_MS
+    const timeoutMs = deps.timeoutMs ?? prVerdictTimeoutFromEnv()
     // The work carries the same deadline: every stage gives up when it passes, and the checkouts are removed
     // on the way out. So the work settles at the deadline even when a clone has stalled, `busy` clears, and
     // the next request is served instead of refused until a restart. The timer below is the backstop for
@@ -273,7 +294,7 @@ async function computePrVerdict(
     // Production calling what the change removes (ADR-280: the production
     // environment, else the only one present). A project with several and none
     // of them production is asked once per environment, one break per node.
-    const resolved = resolveEnvironment(ctx.liveGraph)
+    const resolved = resolveEnvironment(ctx.liveGraph, ctx.productionEnv !== undefined ? { productionEnv: ctx.productionEnv } : {})
     const envs = 'refused' in resolved ? resolved.environments : [resolved.env]
     for (const node of changedNodesForObservedScan(base, head)) {
       if (!ctx.liveGraph.hasNode(node.id)) continue
@@ -296,18 +317,30 @@ async function computePrVerdict(
     } catch {
       securityDiff = null
     }
-    const affectedServices = new Set(
-      changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
-    ).size
-    const gate = buildGateVerdict({
+    const reach = blastReach(headGraph, changedFiles)
+    const touched = [...changedFiles, ...reach.services.map((x) => serviceId(x))]
+    const unlinkedNote = unlinkedImportsNote(unlinkedWorkspaceImports(headGraph, changedFiles))
+    const built = buildGateVerdict({
       introducedDivergences,
       securityDiff,
       observedBreaks,
       affectedFiles: changedFiles.length,
-      affectedServices,
+      dependentFiles: reach.dependents.length,
+      affectedServices: reach.services.length,
+      // The daemon is right here: its OBSERVED edges into the changed files and their
+      // services ride the findings (ADR-291 ruling 3).
+      observedEdges: observedEdgesAt(ctx.liveGraph, touched),
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
     })
+    // How many edges the candidate built from this PR's head has staged (ADR-310). Only the
+    // count reaches a verdict, which may be posted on a public PR.
+    const stagedCount = stagedCountForCommit(ctx.liveGraph, req.headSha)
+    const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built
+    // The PR scope's evidence line (evidence-line.md §3): the same touched set, counted on the
+    // live graph in the production environment. Shown, never read by `passed`.
+    const withEvidence = { ...withStaged, ...prEvidence(ctx.liveGraph, touched, ctx.productionEnv) }
+    const gate = unlinkedNote ? { ...withEvidence, coverage: { complete: true, notes: [unlinkedNote] } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
@@ -379,12 +412,24 @@ export async function changedPathsBetween(baseDir: string, headDir: string): Pro
 // (the action's workflow, a host) overrides via GateInput.blastRadius.
 const DEFAULT_BLAST_RADIUS = { maxFiles: 50, maxServices: 10 }
 
+// What the security condition measures, said wherever it is shown (ADR-291 ruling 1).
+export const SECURITY_SCOPE = 'dependency advisories only'
+
+// OBSERVED-edge findings ride the list; past this many the rest are dropped, since they
+// inform and never decide.
+const MAX_OBSERVED_EDGE_FINDINGS = 50
+
 // Divergence types the gate counts for "no new divergence". missing-observed and
 // missing-extracted are the declared-versus-observed edge family: over the EXTRACTED-only
 // scratch graphs they fire for every declared edge as "not seen yet", so counting them would
 // fail the gate on any PR that adds a call. They do not count; the remaining types (a new
 // config mismatch, a compat violation, a host mismatch, ...) are real regressions.
 const UNCOUNTED_DIVERGENCE_TYPES: ReadonlySet<string> = new Set(['missing-observed', 'missing-extracted'])
+
+/** Whether a divergence counts for "no new divergence". Recon's `recon-divergences` reads the same rule (recon-oracles.md §3). */
+export function isCountedDivergence(d: Divergence): boolean {
+  return !UNCOUNTED_DIVERGENCE_TYPES.has(d.type)
+}
 
 function sha256Hex(canonical: string): string {
   return createHash('sha256').update(canonical).digest('hex')
@@ -431,12 +476,145 @@ function vulnerabilityFinding(entry: SecurityDiffEntry): GateFinding | null {
   }
 }
 
-function observedBreakFinding(b: { id: string }): GateFinding {
+// ── what the gate measures (ADR-291) ────────────────────────────────────────────
+
+// The FileNode a node belongs to: itself for a file, its file for a symbol, else null.
+function owningFile(graph: NeatGraph, id: string): string | null {
+  if (!graph.hasNode(id)) return null
+  const type = (graph.getNodeAttributes(id) as { type?: string }).type
+  if (type === NodeType.FileNode) return id
+  if (type === NodeType.SymbolNode) {
+    const sym = parseSymbolId(id)
+    return sym ? fileId(sym.service, sym.relPath) : null
+  }
+  return null
+}
+
+const REACH_EDGES: ReadonlySet<string> = new Set([EdgeType.IMPORTS, EdgeType.CALLS])
+
+/**
+ * The blast radius ADR-291 rules on: the changed files plus one hop of EXTRACTED
+ * dependents, the files with an EXTRACTED `IMPORTS` or `CALLS` edge into a changed file or
+ * into one of its symbols, the changed files excluded. OBSERVED edges don't count. Returns
+ * the dependent files and every service the changed and dependent files belong to.
+ */
+export function blastReach(graph: NeatGraph, changedFiles: readonly string[]): { dependents: string[]; services: string[] } {
+  const changed = new Set(changedFiles)
+  const dependents = new Set<string>()
+  const into = (target: string): void => {
+    for (const e of graph.inboundEdges(target)) {
+      const edge = graph.getEdgeAttributes(e) as { type?: string; provenance?: string }
+      if (!REACH_EDGES.has(edge.type ?? '') || edge.provenance !== Provenance.EXTRACTED) continue
+      const from = owningFile(graph, graph.source(e))
+      if (from && !changed.has(from)) dependents.add(from)
+    }
+  }
+  for (const file of changed) {
+    if (!graph.hasNode(file)) continue
+    into(file)
+    for (const e of graph.outboundEdges(file)) {
+      if ((graph.getEdgeAttributes(e) as { type?: string }).type !== EdgeType.CONTAINS) continue
+      const child = graph.target(e)
+      if ((graph.getNodeAttributes(child) as { type?: string }).type === NodeType.SymbolNode) into(child)
+    }
+  }
+  const services = new Set(
+    [...changed, ...dependents].map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
+  )
+  return { dependents: [...dependents].sort(), services: [...services].sort() }
+}
+
+const WORKSPACE_VERSION = /^(?:workspace:|file:|link:|portal:)/
+
+/**
+ * Workspace packages a changed service declares that NEAT didn't link (ADR-291 ruling 4):
+ * a dependency whose version is a workspace reference (`workspace:`, `file:`, `link:`,
+ * `portal:`) or whose name is another service in the graph, with no EXTRACTED `IMPORTS` or
+ * `CALLS` edge from the service's files into that service. Its dependents can't be
+ * counted, so the radius may be larger; the gate says so as a coverage note.
+ */
+export function unlinkedWorkspaceImports(graph: NeatGraph, changedFiles: readonly string[]): string[] {
+  const out = new Set<string>()
+  const changedServices = new Set(changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)))
+  for (const name of changedServices) {
+    const sid = serviceId(name)
+    if (!graph.hasNode(sid)) continue
+    const deps = ((graph.getNodeAttributes(sid) as { dependencies?: Record<string, string> }).dependencies) ?? {}
+    // Services this one's files reach through an EXTRACTED import or call.
+    const reached = new Set<string>()
+    for (const e of graph.outboundEdges(sid)) {
+      if ((graph.getEdgeAttributes(e) as { type?: string }).type !== EdgeType.CONTAINS) continue
+      const file = graph.target(e)
+      // The file and its own symbols only: a file's other outbound neighbours are what it
+      // imports or calls, whose edges are not this service's.
+      const owned = [file]
+      for (const ce of graph.outboundEdges(file)) {
+        if ((graph.getEdgeAttributes(ce) as { type?: string }).type !== EdgeType.CONTAINS) continue
+        const child = graph.target(ce)
+        if ((graph.getNodeAttributes(child) as { type?: string }).type === NodeType.SymbolNode) owned.push(child)
+      }
+      for (const node of owned) {
+        for (const oe of graph.outboundEdges(node)) {
+          const edge = graph.getEdgeAttributes(oe) as { type?: string; provenance?: string }
+          if (!REACH_EDGES.has(edge.type ?? '') || edge.provenance !== Provenance.EXTRACTED) continue
+          const to = graph.target(oe)
+          const toService = parseFileId(to)?.service ?? parseSymbolId(to)?.service
+          if (toService && toService !== name) reached.add(toService)
+        }
+      }
+    }
+    for (const [dep, version] of Object.entries(deps)) {
+      if (dep === name) continue
+      const workspace = WORKSPACE_VERSION.test(String(version)) || graph.hasNode(serviceId(dep))
+      if (workspace && !reached.has(dep)) out.add(dep)
+    }
+  }
+  return [...out].sort()
+}
+
+/** The coverage note ADR-291 ruling 4 names, or null when every workspace import is linked. */
+export function unlinkedImportsNote(unlinked: readonly string[]): string | null {
+  return unlinked.length === 0 ? null : `${unlinked.length} imports couldn't be linked; radius may be larger (${unlinked.join(', ')})`
+}
+
+/** An OBSERVED edge a reachable daemon holds into a changed file or its service (ADR-291 ruling 3). */
+export interface ObservedEdgeEvidence {
+  id: string
+  // The changed file or service the edge touches.
+  node: string
+}
+
+/** The OBSERVED edges into each node a graph holds (ADR-291 ruling 3), one per edge id. */
+export function observedEdgesAt(graph: NeatGraph, nodeIds: readonly string[]): ObservedEdgeEvidence[] {
+  const out = new Map<string, ObservedEdgeEvidence>()
+  for (const node of nodeIds) {
+    if (!graph.hasNode(node)) continue
+    for (const e of graph.inboundEdges(node)) {
+      if ((graph.getEdgeAttributes(e) as { provenance?: string }).provenance !== Provenance.OBSERVED) continue
+      if (!out.has(e)) out.set(e, { id: e, node })
+    }
+  }
+  return [...out.values()]
+}
+
+function observedEdgeFinding(e: ObservedEdgeEvidence): GateFinding {
+  return {
+    findingId: sha256Hex(`observed-edge\u0000${e.id}`),
+    kind: 'observed-edge',
+    affectedNode: e.node,
+    locus: null,
+    provenance: Provenance.OBSERVED,
+  }
+}
+
+// A broken node as a Sniper work order. The locus is null unless the caller knows one (a
+// Recon failure's card, incident-card.md section 7); it never changes the finding's id.
+export function observedBreakFinding(b: { id: string }, locus: GateFindingLocus | null = null): GateFinding {
   return {
     findingId: sha256Hex(`observed-break\u0000${b.id}`),
     kind: 'observed-break',
     affectedNode: b.id,
-    locus: null,
+    locus,
     provenance: Provenance.OBSERVED,
   }
 }
@@ -446,8 +624,15 @@ export interface GateVerdictInput {
   // null when the scan could not run at all; its `asOf` is null when advisories are off or unavailable.
   securityDiff: SecurityDiff | null
   observedBreaks: Array<{ id: string }>
+  // Changed files NEAT has a node for, and (ADR-291) the files that depend on them one
+  // EXTRACTED hop away. affectedServices covers both. With dependentFiles absent the
+  // count is changed files alone, as before ADR-291.
   affectedFiles: number
+  dependentFiles?: number
   affectedServices: number
+  // OBSERVED edges a reachable daemon holds into the changed files and their services
+  // (ADR-291 ruling 3). Findings only: they never decide a condition.
+  observedEdges?: ObservedEdgeEvidence[]
   // Changed source files (an extension NEAT extracts) that match no file in either
   // graph, so the change reaches code NEAT can't see (#1855). Absent or empty: none.
   uncoveredPaths?: string[]
@@ -465,19 +650,25 @@ export interface GateVerdictInput {
  */
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
-  const counted = input.introducedDivergences.filter((d) => !UNCOUNTED_DIVERGENCE_TYPES.has(d.type))
-  // A card whose every call site fails the fix's option precondition is shown, never a
-  // gate fail (security-card.md §2d, ADR-292).
+  const counted = input.introducedDivergences.filter(isCountedDivergence)
+  // A card whose every call site fails the fix's option precondition (security-card.md
+  // §2d, ADR-292), or whose advisory is limited to an OS this service doesn't build for
+  // (§2e), is shown, never a gate fail.
   const introducedVulns = (input.securityDiff?.introduced ?? []).filter(
-    (e) => e.after?.reachability.level !== 'precondition-unmet',
+    (e) => e.after?.reachability.level !== 'precondition-unmet' && e.after?.reachability.platform?.applies !== false,
   )
 
   // A count over the ceiling fails on what NEAT can see. Under it, a changed source file
   // NEAT has no node for makes the count a lower bound, so the condition can't be
   // evaluated: unknown, which fails closed (ADR-277), naming the files (#1855).
   const uncovered = input.uncoveredPaths ?? []
-  const over = input.affectedFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
-  const seenCount = `${input.affectedFiles} file(s), ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`
+  const reachFiles = input.affectedFiles + (input.dependentFiles ?? 0)
+  const over = reachFiles > ceiling.maxFiles || input.affectedServices > ceiling.maxServices
+  const fileCount =
+    input.dependentFiles === undefined
+      ? `${input.affectedFiles} file(s)`
+      : `${reachFiles} file(s) (${input.affectedFiles} changed, ${input.dependentFiles} depend on them)`
+  const seenCount = `${fileCount}, ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`
   const blastRadius: GateCondition = {
     name: 'blast-radius',
     status: over ? 'fail' : uncovered.length > 0 ? 'unknown' : 'pass',
@@ -513,8 +704,8 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
       status: introducedVulns.length === 0 ? 'pass' : 'fail',
       detail:
         introducedVulns.length === 0
-          ? 'no known vulnerability introduced'
-          : `${introducedVulns.length} known vulnerabilit${introducedVulns.length === 1 ? 'y' : 'ies'} introduced`,
+          ? `no known-vulnerable dependency introduced (${SECURITY_SCOPE}; the change's own code is not analysed)`
+          : `${introducedVulns.length} known-vulnerable dependenc${introducedVulns.length === 1 ? 'y' : 'ies'} introduced (${SECURITY_SCOPE})`,
     }
   }
 
@@ -538,7 +729,8 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const findings: GateFinding[] = [
     ...counted.map(divergenceFinding),
     ...introducedVulns.map(vulnerabilityFinding).filter((f): f is GateFinding => f !== null),
-    ...input.observedBreaks.map(observedBreakFinding),
+    ...input.observedBreaks.map((b) => observedBreakFinding(b)),
+    ...(input.observedEdges ?? []).slice(0, MAX_OBSERVED_EDGE_FINDINGS).map(observedEdgeFinding),
   ]
   return { conditions, findings, passed: counting.every((c) => c.status === 'pass') }
 }
@@ -573,6 +765,10 @@ export interface GateCheckoutsInput {
   // Called with the providers' outcomes before the verdict is built, so a caller
   // can file their evidence (gateEvidence) and tell which ones ran.
   onEvaluated?: (evaluated: EvaluatedCondition[]) => void
+  // Asks a reachable daemon for the OBSERVED edges into these nodes (the changed files
+  // and their services). Best-effort: absent, or failing, means no runtime findings and
+  // the verdict is what it would be without them (ADR-291 ruling 3).
+  observedInto?: (nodeIds: string[]) => Promise<ObservedEdgeEvidence[]>
   deps?: GateCheckoutsDeps
 }
 
@@ -594,17 +790,14 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   await extract(baseGraph, input.baseDir, extractOpts)
   await extract(headGraph, input.headDir, extractOpts)
 
-  const head = graphFromExport(headGraph.export())
   const introducedDivergences = newDivergences(
     computeDivergences(baseGraph).divergences,
     computeDivergences(headGraph).divergences,
   )
   const changedPaths = await changedPathsBetween(input.baseDir, input.headDir)
-  const changedFiles = changedFileNodeIds(head, changedPaths)
-  const uncoveredPaths = uncoveredSourcePaths(changedPaths, [head, graphFromExport(baseGraph.export())], checkoutDirProbe([input.headDir, input.baseDir]))
-  const affectedServices = new Set(
-    changedFiles.map((id) => parseFileId(id)?.service).filter((s): s is string => Boolean(s)),
-  ).size
+  const { changedFiles, uncoveredPaths } = mapChangedPaths({ baseGraph, headGraph, changedPaths, baseDir: input.baseDir, headDir: input.headDir })
+  const reach = blastReach(headGraph, changedFiles)
+  const unlinked = unlinkedWorkspaceImports(headGraph, changedFiles)
 
   // The advisory lookup is the one I/O step; a failure or advisories-off makes the
   // security condition `unknown` (via buildGateVerdict), never a silent pass.
@@ -616,7 +809,7 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   }
 
   const providers = input.providers ?? gateProviders.list()
-  const extra = await runGateProviders(providers, {
+  const { evaluated: extra, notes: providerNotes } = await evaluateGateProviders(providers, {
     baseDir: input.baseDir,
     headDir: input.headDir,
     baseGraph,
@@ -625,16 +818,32 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   })
   input.onEvaluated?.(extra)
 
-  return buildGateVerdict({
+  let observedEdges: ObservedEdgeEvidence[] = []
+  if (input.observedInto && changedFiles.length > 0) {
+    const nodes = [...changedFiles, ...reach.services.map((s) => serviceId(s))]
+    observedEdges = await input.observedInto(nodes).catch(() => [])
+  }
+
+  const verdict = buildGateVerdict({
     introducedDivergences,
     securityDiff,
     observedBreaks: [],
     affectedFiles: changedFiles.length,
-    affectedServices,
+    dependentFiles: reach.dependents.length,
+    affectedServices: reach.services.length,
+    observedEdges,
     uncoveredPaths,
     gate: input.gate,
     extra,
   })
+  // A CI run holds no live graph, so there is no evidence line to count, and the
+  // verdict says why rather than reading as static-only (evidence-line.md §4).
+  const withReason = { ...verdict, evidenceAbsent: 'no-live-graph' as const }
+  // Run notes: the providers' (a check left out and why, no-regression-gate.md section 5) and the
+  // unlinked workspace imports (ADR-291). Notes never affect `passed`.
+  const note = unlinkedImportsNote(unlinked)
+  const notes = [...providerNotes, ...(note ? [note] : [])]
+  return notes.length > 0 ? { ...withReason, coverage: { complete: true, notes } } : withReason
 }
 
 // Files that mark a directory as an app or service in some language: a manifest, a
@@ -651,6 +860,26 @@ const OUTPUT_SEGMENTS = new Set(['dist', 'build', 'out', 'node_modules', 'vendor
 
 /** What a directory (repo-relative, '' for the root) holds: its file names in either checkout. */
 export type DirProbe = (dir: string) => ReadonlySet<string>
+
+/**
+ * A change's paths in the graph: the file nodes they map to, and the changed source paths
+ * NEAT couldn't map to any (the gate's coverage note, and Recon selection's fallback,
+ * recon-selection.md section 2). The one place both read it.
+ */
+export function mapChangedPaths(input: {
+  baseGraph: NeatGraph
+  headGraph: NeatGraph
+  changedPaths: readonly string[]
+  baseDir: string
+  headDir: string
+}): { changedFiles: string[]; uncoveredPaths: string[] } {
+  const head = graphFromExport(input.headGraph.export())
+  const base = graphFromExport(input.baseGraph.export())
+  return {
+    changedFiles: changedFileNodeIds(head, [...input.changedPaths]),
+    uncoveredPaths: uncoveredSourcePaths(input.changedPaths, [head, base], checkoutDirProbe([input.headDir, input.baseDir])),
+  }
+}
 
 /** A DirProbe over checkouts on disk, cached per directory. */
 export function checkoutDirProbe(checkouts: readonly string[]): DirProbe {

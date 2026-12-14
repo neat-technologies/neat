@@ -1,0 +1,22 @@
+{
+  "name": "Nightly digest",
+  "nodes": [
+    {
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": { "rule": { "interval": [{ "field": "days" }] } }
+    },
+    {
+      "name": "Send digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [220, 0],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every night": { "main": [[{ "node": "Send digest", "type": "main", "index": 0 }]] }
+  }
+}

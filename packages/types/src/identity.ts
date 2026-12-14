@@ -21,6 +21,7 @@ const SYMBOL_PREFIX = 'symbol:'
 const SERVER_ACTION_PREFIX = 'action:'
 const DEPENDENCY_PREFIX = 'dep:'
 const AGENT_SESSION_PREFIX = 'session:'
+const WORKFLOW_PREFIX = 'workflow:'
 
 // ServiceNode id: `service:<name>` for env-unknown nodes (the default,
 // produced by static extraction or by ingest when the span carries no env
@@ -412,6 +413,24 @@ export function parseServerActionId(
   const exportName = tail.slice(hash + 1)
   if (service.length === 0 || module.length === 0 || exportName.length === 0) return null
   return { service, module, exportName }
+}
+
+// An automation workflow (ADR-293): `workflow:<platform>:<key>`. `platform` is a
+// bare token (`n8n`) and never carries a colon; `key` is the platform's own
+// workflow id, or `<service>/<relPath>` of the export when no unique platform id
+// exists, so it may carry any character, colons included.
+export function workflowId(platform: string, key: string): string {
+  return `${WORKFLOW_PREFIX}${platform}:${key}`
+}
+
+// Parse a workflow id into (platform, key). Splits on the first colon after the
+// prefix, since a platform token carries none. Returns null for anything else.
+export function parseWorkflowId(id: string): { platform: string; key: string } | null {
+  if (!id.startsWith(WORKFLOW_PREFIX)) return null
+  const rest = id.slice(WORKFLOW_PREFIX.length)
+  const colon = rest.indexOf(':')
+  if (colon <= 0 || colon === rest.length - 1) return null
+  return { platform: rest.slice(0, colon), key: rest.slice(colon + 1) }
 }
 
 // ──────────────────────────────────────────────────────────────────────────

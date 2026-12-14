@@ -17,8 +17,11 @@ import type { NeatGraph } from '../graph.js'
 // mint and the Neon connector both land on; `supabase-table` is the same table
 // grain on the Supabase pull path. A project-level or non-table InfraNode (a
 // `supabase` project node, a `mongodb-collection`, a queue/route node) carries no
-// columns, so a merge onto one is a no-op.
-export const COLUMN_BEARING_INFRA_KINDS = new Set(['sql-table', 'supabase-table'])
+// columns, so a merge onto one is a no-op. `hubspot-object` is a HubSpot CRM object
+// type read at column grain, one column per property (ADR-295 decision 7,
+// docs/connectors/hubspot.md); it carries only the observed side, so column drift
+// (which needs both sides) never fires on it.
+export const COLUMN_BEARING_INFRA_KINDS = new Set(['sql-table', 'supabase-table', 'hubspot-object'])
 
 // Fold columns onto a table InfraNode at the given provenance (ADR-157 §1-2).
 // Columns are provenanced attributes on the table node, never their own nodes. A

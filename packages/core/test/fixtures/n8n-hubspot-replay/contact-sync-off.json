@@ -1,0 +1,26 @@
+{
+  "id": "wfContactSyncOff",
+  "name": "Contact sync (paused)",
+  "nodes": [
+    { "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {} },
+    {
+      "name": "Get contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.1,
+      "position": [200, 0],
+      "disabled": true,
+      "parameters": { "resource": "contact", "operation": "get", "contactId": "101" }
+    },
+    {
+      "name": "Fetch by expression",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [400, 0],
+      "parameters": { "url": "={{ 'https://api.hubapi.com/crm/v3/objects/contacts/' + $json.id }}" }
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Get contact", "type": "main", "index": 0 }]] },
+    "Get contact": { "main": [[{ "node": "Fetch by expression", "type": "main", "index": 0 }]] }
+  }
+}

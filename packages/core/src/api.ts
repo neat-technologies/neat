@@ -1,4 +1,6 @@
-import { EnvironmentRequiredError, envField, resolveEnvironment } from './runtime-env.js'
+import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
+import { envView } from './env-view.js'
+import { evidenceLine } from './evidence-line.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -6,7 +8,9 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from 'fastify'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import zlib from 'node:zlib'
+import type { Readable, Transform } from 'node:stream'
 import cors from '@fastify/cors'
 import type {
   ChangesSinceHealthy,
@@ -18,15 +22,26 @@ import type {
   ProjectListEntry,
 } from '@neat.is/types'
 import {
+  CullProposalsRequestSchema,
   DivergenceTypeSchema,
+  NodeType,
+  RefuseProposalRequestSchema,
+  StageProposalRequestSchema,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
   RefBuildBodySchema,
 } from '@neat.is/types'
-import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
+import { ReconRunStartBodySchema, ReconVerdictQuerySchema, type RefBlock, type RefErrorCode, type RefListEntry, type ReconSuitePreset } from '@neat.is/types'
+import { readReconSuite, resolveReconSuite } from './sandbox/recon-suite.js'
+import { gitRootOf } from './formal/gate-providers.js'
+import { readQaConfig } from './sandbox/qa-config.js'
+import { LocalReconRunner, ReconRunnerUnavailableError } from './recon-local.js'
+import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
+import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
+import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
-import { ConditionsCheckRequestSchema, GateRunRecordSchema } from '@neat.is/types'
+import { ConditionsCheckRequestSchema, EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
 import {
   applyExtension,
@@ -34,9 +49,15 @@ import {
   dryRunExtension,
   listUninstrumented,
   lookupInstrumentation,
+  NoPackageManifestError,
   rollbackExtension,
+  type ExtendContext,
 } from './extend/index.js'
 import { computeDivergences } from './divergences.js'
+import { sessionsTouchingFile, filesTouchedBySession } from './sessions/query.js'
+import { ingestSubmittedSession } from './sessions/submit.js'
+import { servicesForRecorder } from './sessions/recorder-loop.js'
+import { sessionRecordingEnabled } from './sessions/config.js'
 import {
   LOGS_QUERY_DEFAULT_LIMIT,
   LOGS_QUERY_MAX_LIMIT,
@@ -64,16 +85,20 @@ import {
   getObservedDependencies,
   getRootCause,
   getTransitiveDependencies,
+  incidentConcernsNode,
   relate,
   TRANSITIVE_DEPENDENCIES_DEFAULT_DEPTH,
   TRANSITIVE_DEPENDENCIES_MAX_DEPTH,
 } from './traverse.js'
 import { buildIncidentCard, composeNodeCard } from './goodybag.js'
 import { askGraph } from './ask.js'
+import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
-import { mergeSnapshot, SnapshotValidationError } from './ingest.js'
+import { cullProposals, refuseCandidate, replaceStaticLayer, SnapshotValidationError, stageProposal } from './ingest.js'
+import { linkN8nCrmSteps } from './extract/n8n/crm.js'
+import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
 import type { SearchIndex } from './search.js'
 import type { Projects, ProjectContext } from './projects.js'
@@ -86,6 +111,7 @@ import {
 import { handleFindingTriggers, handleSse, loadIncidentReplay } from './streaming.js'
 import { loadFindingReplay } from './findings-ledger.js'
 import { BEARER_DELEGATED, mountBearerAuth, readAuthEnv } from './auth.js'
+import { CPU_HOLD_ID_HEADER, CPU_HOLD_KEY_HEADER, cpuHold } from './cpu-hold.js'
 import type { RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
   createPrVerdictRunner,
@@ -108,6 +134,84 @@ import { buildRegistration } from './connectors/registry.js'
 // response small; the cap is the most a caller can ask for in one page.
 const INCIDENT_LIST_DEFAULT_LIMIT = 50
 const INCIDENT_LIST_MAX_LIMIT = 200
+
+// Body cap for a submitted agent session (agent-sessions.md §8). A session is
+// bounded (SubmittedSessionSchema caps the touch count and each string), so a
+// well-formed submission fits comfortably; this stops a malformed or hostile body
+// from being buffered whole.
+const SESSION_SUBMIT_MAX_BYTES = 8 * 1024 * 1024
+
+// Body caps for `POST /snapshot` (sync.md §3, #1963). Without its own limit the
+// route sat on Fastify's 1 MiB default, so a real repo's push (a 12,830-node,
+// 25,172-edge graph runs to roughly 20 MB of JSON) answered 413.
+//
+// Two numbers, because a push may arrive gzipped (`Content-Encoding: gzip`, what
+// `neat sync` sends now) or plain (what CLIs from before #1963 send):
+//
+// - SNAPSHOT_WIRE_LIMIT caps the bytes on the wire, compressed or not. It sits
+//   under Cloud Run's 32 MiB HTTP/1 request cap so a hosted tenant answers an
+//   oversized push with its own JSON 413 rather than the platform's page.
+// - SNAPSHOT_BODY_LIMIT caps the JSON the route parses, after decompression.
+//   Inflation is streamed and counted against it, so a zip bomb stops at 64 MiB
+//   rather than exhausting the daemon's memory. 64 MiB of JSON parses well
+//   inside a 2 GiB tenant and is about three times the largest push seen so far.
+export const SNAPSHOT_WIRE_LIMIT = 30 * 1024 * 1024
+export const SNAPSHOT_BODY_LIMIT = 64 * 1024 * 1024
+
+function snapshotBodyError(statusCode: number, code: string, message: string): Error {
+  return Object.assign(new Error(message), { statusCode, code })
+}
+
+// Route-level preParsing for `/snapshot`: enforce the wire cap and inflate a
+// gzip body before the JSON parser runs. A plain body passes through untouched,
+// so older CLIs push exactly as they always did. The bearer check (auth.ts) is a
+// preHandler, so like every write route this body is read before the caller is
+// checked; the two caps are what bound that.
+function snapshotPreParsing(
+  req: { headers: FastifyRequest['headers'] },
+  payload: Readable,
+  done: (err?: Error | null, stream?: Readable) => void,
+): void {
+  const tooLarge = () =>
+    snapshotBodyError(
+      413,
+      'NEAT_SNAPSHOT_TOO_LARGE',
+      `snapshot push exceeds ${SNAPSHOT_WIRE_LIMIT} bytes on the wire`,
+    )
+  const length = Number(req.headers['content-length'])
+  if (Number.isFinite(length) && length > SNAPSHOT_WIRE_LIMIT) {
+    done(tooLarge())
+    return
+  }
+  const encoding = (req.headers['content-encoding'] ?? '').toString().trim().toLowerCase()
+  if (encoding === '' || encoding === 'identity') {
+    done(null, payload)
+    return
+  }
+  if (encoding !== 'gzip' && encoding !== 'x-gzip') {
+    done(
+      snapshotBodyError(
+        415,
+        'NEAT_SNAPSHOT_UNSUPPORTED_ENCODING',
+        `snapshot push uses Content-Encoding "${encoding}"; send gzip or no encoding`,
+      ),
+    )
+    return
+  }
+  const gunzip = zlib.createGunzip() as Transform & { receivedEncodedLength?: number }
+  // Fastify compares what it reads against Content-Length; after inflation that
+  // count is the plaintext length, so report the wire bytes consumed instead
+  // (the same move otel.ts makes for OTLP). Counting them here also bounds a
+  // chunked body that carries no Content-Length.
+  gunzip.receivedEncodedLength = 0
+  payload.on('data', (chunk: Buffer) => {
+    gunzip.receivedEncodedLength = (gunzip.receivedEncodedLength ?? 0) + chunk.length
+    if (gunzip.receivedEncodedLength > SNAPSHOT_WIRE_LIMIT) gunzip.destroy(tooLarge())
+  })
+  payload.on('error', (err: Error) => gunzip.destroy(err))
+  payload.pipe(gunzip)
+  done(null, gunzip)
+}
 
 export interface BuildApiOptions {
   // Multi-project shape. Optional — when absent we synthesise a single-
@@ -178,6 +282,13 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
+  // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
+  reconRunner?: LocalReconRunner
+  // ADR-302: commits a graph write before it is acknowledged, on a durable hosted
+  // tenant. Absent, it comes from the environment (NEAT_GRAPH_DURABLE=1); `null`
+  // turns it off. A local daemon has none and acknowledges as before.
+  graphCommit?: GraphCommitter | null
   // #871 — test seam for the manual poll trigger (POST /connectors/:id/poll).
   // Defaults to runConnectorPoll; tests inject a stub so the trigger's wiring
   // is verifiable without a live provider round-trip.
@@ -202,6 +313,27 @@ interface SerializedGraph {
   nodes: GraphNode[]
   edges: GraphEdge[]
   sourceBaselines: SourceBaseline[]
+}
+
+// Whether the agent-session layer is served at all (agent-sessions.md §4, §6):
+// only with recording on, and never by a public-read daemon. Read per request so
+// it follows the same env the recorder and the submit route read.
+function sessionLayerServed(ctx: { publicRead: boolean }): boolean {
+  return !ctx.publicRead && sessionRecordingEnabled()
+}
+
+function isSessionLayerEdge(e: GraphEdge): boolean {
+  return e.type === EdgeType.TOUCHED || isAgentSessionNodeId(e.source) || isAgentSessionNodeId(e.target)
+}
+
+// A serialized graph with the agent-session layer taken out, for a read that
+// must not serve it.
+function withoutSessionLayer(serialized: SerializedGraph): SerializedGraph {
+  return {
+    ...serialized,
+    nodes: serialized.nodes.filter((n) => !isAgentSessionNodeId(n.id)),
+    edges: serialized.edges.filter((e) => !isSessionLayerEdge(e)),
+  }
 }
 
 function serializeGraph(
@@ -325,10 +457,26 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
 // the live graph, as it always was. With one it is the view resolved here, once,
 // at the start of the request: every later step of the request reads this same
 // object, so a mutation landing while the handler awaits never reaches its answer.
+//
+// `?env=` narrows it to one environment, in the same place (env-dimension.md §7).
+// A derived read always answers for one: the named environment, else the default.
+// A raw read (`/graph`, `/graph/node/:id`, `/source-baselines`, and the reads that
+// hand back stored records rather than answer a question) stays every environment's
+// unless one is named.
 interface ReadTarget {
   graph: NeatGraph
   view?: RefView
+  /** The graph before the environment narrowed it: the live graph or the ref's view. */
+  whole: NeatGraph
+  /** The environment the answer is for, when it was narrowed to one. */
+  env?: string
+  /** Runtime edges of other environments the narrowing left out. */
+  otherEnvEdges?: number
 }
+
+// `resolve` picks the environment the way `derived` does but keeps the graph whole,
+// for a read that counts on the whole graph itself (the evidence line).
+type ReadMode = 'derived' | 'resolve' | 'raw'
 
 const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
   ref_not_found: { status: 404, error: 'ref not found' },
@@ -340,14 +488,42 @@ const REF_ERRORS: Record<RefErrorCode, { status: 404 | 409; error: string }> = {
 
 // A read that names a ref is answered from that ref or refused with a fixed
 // code. It is never answered from the live graph instead.
-function resolveRead(
+async function resolveRead(
+  refs: RefRegistry,
+  proj: ProjectContext,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  mode: ReadMode,
+): Promise<ReadTarget | null> {
+  const ref = resolveRef(refs, proj, req, reply)
+  if (!ref) return null
+  const named = (req.query as { env?: unknown } | undefined)?.env
+  if (named !== undefined && typeof named !== 'string') {
+    void reply.code(400).send({ error: 'env must be a single environment name' })
+    return null
+  }
+  if (named === undefined && mode === 'raw') return ref
+  const resolved = resolveEnvironment(ref.graph, {
+    ...(named !== undefined ? { env: named } : { productionEnv: await readProductionEnv(proj.scanPath) }),
+  })
+  if ('refused' in resolved) {
+    void refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
+    return null
+  }
+  if (mode === 'resolve') return { ...ref, env: resolved.env }
+  const narrowed = envView(ref.graph, resolved.env)
+  return { ...ref, graph: narrowed.graph, env: resolved.env, otherEnvEdges: narrowed.otherEnvEdges }
+}
+
+// The ref half of a read: the live graph, or the view a named ref resolves to.
+function resolveRef(
   refs: RefRegistry,
   proj: ProjectContext,
   req: FastifyRequest,
   reply: FastifyReply,
 ): ReadTarget | null {
   const raw = (req.query as { ref?: unknown } | undefined)?.ref
-  if (raw === undefined) return { graph: proj.graph }
+  if (raw === undefined) return { graph: proj.graph, whole: proj.graph }
   const refuse = (code: RefErrorCode, detail?: string): null => {
     const { status, error } = REF_ERRORS[code]
     void reply.code(status).send({
@@ -367,7 +543,7 @@ function resolveRead(
   if (entry.status === 'building') return refuse('ref_building')
   if (entry.status === 'failed' || !entry.layer) return refuse('ref_failed', entry.error)
   const view = resolveView(refs, entry, proj.graph)
-  return { graph: view.graph, view }
+  return { graph: view.graph, view, whole: view.graph }
 }
 
 // A read that names no environment on a project with several, none of them its
@@ -376,9 +552,18 @@ function refuseEnvironment(reply: FastifyReply, err: EnvironmentRequiredError) {
   return reply.code(409).send({ error: err.message, code: err.code, environments: err.environments })
 }
 
-// Every answer from a view carries its `ref` block (ref-views.md §5.3).
-function withRef<T extends object>(read: ReadTarget, body: T): T & { ref?: RefBlock } {
-  return read.view ? { ...body, ref: read.view.ref } : body
+// Every answer from a view carries its `ref` block (ref-views.md §5.3), and every
+// answer narrowed to one environment says which, with the runtime edges of others
+// it left out, so narrowing is never silent (env-dimension.md §7).
+function withRef<T extends object>(
+  read: ReadTarget,
+  body: T,
+): T & { ref?: RefBlock; env?: string; otherEnvEdges?: number } {
+  return {
+    ...body,
+    ...(read.view ? { ref: read.view.ref } : {}),
+    ...(read.env !== undefined ? { ...envField(read.env), otherEnvEdges: read.otherEnvEdges ?? 0 } : {}),
+  }
 }
 
 interface RouteContext {
@@ -390,6 +575,9 @@ interface RouteContext {
   incidentStreamToken?: string
   incidentReplayDurable: boolean
   generalAuthToken?: string
+  // Whether GETs pass anonymously (NEAT_PUBLIC_READ or the buildApi option). The
+  // agent-session layer is never served when it is on (agent-sessions.md §6).
+  publicRead: boolean
   // Where the routes are getting mounted. `'root'` is the legacy unprefixed
   // mount that historically resolved every request to the `default` project;
   // `'project'` is the `/projects/:project` plugin scope where the project
@@ -417,9 +605,29 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  reconRunner: LocalReconRunner
+  // ADR-302: set on a durable hosted tenant only.
+  graphCommit?: GraphCommitter
   // #871 — the poll executor the manual trigger runs; defaults to
   // runConnectorPoll, overridable for tests.
   runPoll: typeof runConnectorPoll
+}
+
+// ADR-302: on a durable hosted tenant a graph write is acknowledged only once the
+// graph it produced is saved and the snapshot sidecar has committed it. A refused
+// commit (the fence: a newer instance owns the archive) answers 503 with
+// Retry-After, so the client retries and lands on the instance that owns it. The
+// write stays applied in memory; a retry restates it. No committer, no change.
+async function committed(ctx: RouteContext, proj: ProjectContext, reply: FastifyReply): Promise<boolean> {
+  if (!ctx.graphCommit) return true
+  const outcome = await ctx.graphCommit({ project: proj.name, graph: proj.graph, snapshotPath: proj.paths.snapshotPath })
+  if (outcome.ok) return true
+  console.warn(`neat: graph write for project "${proj.name}" not acknowledged: ${outcome.reason}`)
+  void reply
+    .code(503)
+    .header('retry-after', String(GRAPH_COMMIT_RETRY_AFTER_SECONDS))
+    .send({ error: 'graph write not committed; retry', project: proj.name, reason: outcome.reason })
+  return false
 }
 
 // Registers every project-scoped route on `scope`. Called twice from
@@ -428,6 +636,10 @@ interface RouteContext {
 // same handlers run when the URL names a project explicitly.
 // One scan diff at a time per daemon (two scratch extractions each).
 let scanDiffBusy = false
+
+// The flow proposal reads only a resolved suite's flows and testData; budgets, personas and
+// platforms come from the preset and play no part, so the read passes this neutral one.
+const PROPOSAL_PRESET: ReconSuitePreset = { budgets: { minutes: 0, fixAttempts: 0 }, personas: [], platforms: [] }
 
 function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   const { registry, startedAt, errorsPathFor, staleEventsPathFor } = ctx
@@ -574,9 +786,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/graph', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
-    return withRef(read, serializeGraph(read.graph, read.view?.sourceBaselines))
+    const serialized = serializeGraph(read.graph, read.view?.sourceBaselines)
+    return withRef(read, sessionLayerServed(ctx) ? serialized : withoutSessionLayer(serialized))
   })
 
   // The source evidence alone (source-baseline.md): which commit each bound
@@ -585,9 +798,38 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   scope.get<{ Params: { project?: string } }>('/source-baselines', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, { sourceBaselines: read.view?.sourceBaselines ?? readSourceBaselines(read.graph) })
+  })
+
+  // The evidence line (evidence-line.md, neat-infra#529): the production edges in
+  // scope, the runtime edges of other environments left out, the runtime edges a ref
+  // view hides and an incomplete layer's counts, for the project or a ref's view, in
+  // one environment. The dashboard prints these and never recounts.
+  scope.get<{ Params: { project?: string } }>('/graph/evidence', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    // Resolved, never narrowed: the line counts on the whole graph, so a copy would go unread.
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const ref = read.view?.ref
+    const line = evidenceLine({
+      graph: read.whole,
+      env: read.env as string,
+      ...(ref
+        ? {
+            view: {
+              hiddenRuntimeEdges: ref.hiddenRuntimeEdges,
+              building:
+                ref.extractionErrors !== undefined || ref.skippedFiles !== undefined
+                  ? { extractionErrors: ref.extractionErrors ?? 0, skippedFiles: ref.skippedFiles ?? 0 }
+                  : null,
+            },
+          }
+        : {}),
+    })
+    return ref ? { ...line, ref } : line
   })
 
   scope.get<{ Params: { project?: string; id: string } }>(
@@ -595,10 +837,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     async (req, reply) => {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
-      const read = resolveRead(ctx.refs, proj, req, reply)
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
       if (!read) return
       const { id } = req.params
-      if (!read.graph.hasNode(id)) {
+      if (!read.graph.hasNode(id) || (isAgentSessionNodeId(id) && !sessionLayerServed(ctx))) {
         return reply.code(404).send(withRef(read, { error: 'node not found', id }))
       }
       return withRef(read, { node: read.graph.getNodeAttributes(id) as GraphNode })
@@ -611,16 +853,61 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
       if (!proj) return
       const { id } = req.params
-      if (!proj.graph.hasNode(id)) {
+      const served = sessionLayerServed(ctx)
+      if (!proj.graph.hasNode(id) || (isAgentSessionNodeId(id) && !served)) {
         return reply.code(404).send({ error: 'node not found', id })
       }
+      const keep = (e: GraphEdge): boolean => served || !isSessionLayerEdge(e)
       const inbound = proj.graph
         .inboundEdges(id)
         .map((e) => proj.graph.getEdgeAttributes(e) as GraphEdge)
+        .filter(keep)
       const outbound = proj.graph
         .outboundEdges(id)
         .map((e) => proj.graph.getEdgeAttributes(e) as GraphEdge)
+        .filter(keep)
       return { inbound, outbound }
+    },
+  )
+
+  // Agent-session reads (ADR-287, agent-sessions.md §8). Which recorded sessions
+  // touched a file and what they did to it, and the inverse. Skip-layer reads over
+  // the graph, so they move no first-party answer; the get_file_sessions MCP tool
+  // calls the first. An empty list (not a 404) when the file is in the graph but no
+  // session touched it; a 404 only when the node itself is absent.
+  scope.get<{ Params: { project?: string; nodeId: string } }>(
+    '/graph/file-sessions/:nodeId',
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
+      if (!read) return
+      // Recording off, or a public-read daemon: the layer is not served, and the
+      // answer is the empty list whatever the node (agent-sessions.md §4, §6).
+      if (!sessionLayerServed(ctx)) return withRef(read, { count: 0, sessions: [] })
+      const { nodeId } = req.params
+      if (!read.graph.hasNode(nodeId)) {
+        return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
+      }
+      const sessions = sessionsTouchingFile(read.graph, nodeId)
+      return withRef(read, { count: sessions.length, sessions })
+    },
+  )
+
+  scope.get<{ Params: { project?: string; nodeId: string } }>(
+    '/graph/session-files/:nodeId',
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
+      if (!read) return
+      if (!sessionLayerServed(ctx)) return withRef(read, { count: 0, files: [] })
+      const { nodeId } = req.params
+      if (!read.graph.hasNode(nodeId)) {
+        return reply.code(404).send(withRef(read, { error: 'node not found', id: nodeId }))
+      }
+      const files = filesTouchedBySession(read.graph, nodeId)
+      return withRef(read, { count: files.length, files })
     },
   )
 
@@ -633,7 +920,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/dependencies/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -683,7 +970,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/divergences', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     let typeFilter: Set<DivergenceType> | undefined
     if (req.query.type) {
@@ -943,10 +1230,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // 500'd get_incident_history on a long-running daemon. Return the most-recent
     // page and mark how many older ones we held back.
     const events = await readErrorEvents(epath)
-    const filtered = events.filter(
-      (e) =>
-        e.affectedNode === nodeId || e.service === nodeId.replace(/^service:/, ''),
-    )
+    const filtered = events.filter((e) => incidentConcernsNode(e, nodeId))
     const total = filtered.length
     const limit = req.query.limit ? Number(req.query.limit) : INCIDENT_LIST_DEFAULT_LIMIT
     const safeLimit =
@@ -980,7 +1264,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/root-cause/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1019,7 +1303,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/security/reachable-cves', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, await scanProjectCves(read.graph, { service: req.query.service }))
   })
@@ -1059,7 +1343,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!proj) return
     const pkg = req.query.package?.trim()
     if (!pkg) return reply.code(400).send({ error: 'package is required' })
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     return withRef(read, await isReachable(
       read.graph,
@@ -1079,7 +1363,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/security/fix-plan', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'raw')
     if (!read) return
     const result = await scanProjectCves(read.graph, { service: req.query.service })
     if (result.advisories === 'disabled') return withRef(read, { advisories: 'disabled' as const, fixable: [], skipped: [] })
@@ -1099,7 +1383,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/incident-card/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1116,14 +1400,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       }
     } else {
       // The node's most-recent incident (newest timestamp), matched the same way
-      // the incident-history handler matches: the affected node, or a service id.
+      // the incident-history handler matches (incidentConcernsNode, ADR-306).
       // A card composed for "now" skips a connector incident whose workload is
       // observed Ready again (#1488) — it is over, so it should not lead the card;
       // get_incident_history still carries it. An explicit errorId (the monitor's
       // push) above is exact and never filtered.
-      const svc = nodeId.replace(/^service:/, '')
       errorEvent = [...incidents]
-        .filter((e) => e.affectedNode === nodeId || e.service === svc)
+        .filter((e) => incidentConcernsNode(e, nodeId))
         .filter((e) => !isRecoveredK8sIncident(read.graph, e))
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
@@ -1190,7 +1473,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   }>('/graph/blast-radius/:nodeId', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
     const { nodeId } = req.params
     if (!read.graph.hasNode(nodeId)) {
@@ -1339,15 +1622,21 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     },
   )
 
-  // Snapshot push (ADR-074 §1). `neat sync` POSTs a snapshot here; we merge
-  // it into the live graph through `mergeSnapshot`, which preserves any
-  // accumulated OBSERVED edges per the Rule 2 coexistence contract. Body
+  // Snapshot push (ADR-074 §1). `neat sync` POSTs a snapshot here, and it replaces
+  // the project's static layer (ADR-300, `replaceStaticLayer`): what the snapshot
+  // holds is written as it says, what it no longer holds is retired, and OBSERVED,
+  // INFERRED, STALE and FRONTIER edges are kept per the Rule 2 coexistence contract,
+  // as is anything another source declares. Body
   // shape is the same JSON `persist.ts` writes to disk. Dual-mounted at
-  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes.
+  // `/snapshot` and `/projects/:project/snapshot` via registerRoutes. The body may
+  // be gzipped and is capped by SNAPSHOT_WIRE_LIMIT / SNAPSHOT_BODY_LIMIT (#1963).
   scope.post<{
     Params: { project?: string }
     Body: { snapshot?: PersistedGraph }
-  }>('/snapshot', async (req, reply) => {
+  }>('/snapshot', {
+      bodyLimit: SNAPSHOT_BODY_LIMIT,
+      preParsing: (req, _reply, payload, done) => snapshotPreParsing(req, payload, done),
+    }, async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
     const body = req.body
@@ -1380,18 +1669,26 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       })
     }
     try {
-      const result = mergeSnapshot(proj.graph, migrated)
+      const result = replaceStaticLayer(proj.graph, migrated, proj.name)
+      // The CLI extracts without the daemon's HubSpot nodes, so its snapshot never
+      // holds the n8n step to HubSpot object edges: rejoin them here (ADR-304).
+      linkN8nCrmSteps(proj.graph)
+      if (!(await committed(ctx, proj, reply))) return reply
       return {
         project: proj.name,
         nodesAdded: result.nodesAdded,
         edgesAdded: result.edgesAdded,
+        nodesUpdated: result.nodesUpdated,
+        edgesUpdated: result.edgesUpdated,
+        nodesRemoved: result.nodesRemoved,
+        edgesRemoved: result.edgesRemoved,
         nodeCount: proj.graph.order,
         edgeCount: proj.graph.size,
       }
     } catch (err) {
       // A malformed node/edge (wrong `type` literal, missing required field,
       // ...) fails GraphNodeSchema/GraphEdgeSchema validation inside
-      // mergeSnapshot and rejects the whole snapshot rather than merging the
+      // replaceStaticLayer and rejects the whole snapshot rather than merging the
       // valid entries and silently dropping the rest. `issues` carries one
       // entry per invalid node/edge so the caller can see exactly what was
       // wrong instead of guessing from a single summary string.
@@ -1408,6 +1705,35 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       })
     }
   })
+
+  // Agent-session submit (ADR-287, agent-sessions.md §8). An agent POSTs its own
+  // session; the daemon scrubs it (scrub.ts) and ingests it as the `mcp` agent, so
+  // the MCP server itself calls no graph mutation (mcp-tools.md). Gated on the same
+  // opt-in as the reader: with NEAT_RECORD_SESSIONS unset, no session is stored by
+  // any path. The body is validated and bounded; touches to files the graph does
+  // not hold are counted, never minted. Dual-mounted at `/graph/sessions` and
+  // `/projects/:project/graph/sessions`.
+  scope.post<{ Params: { project?: string }; Body: unknown }>(
+    '/graph/sessions',
+    { bodyLimit: SESSION_SUBMIT_MAX_BYTES },
+    async (req, reply) => {
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return
+      if (!sessionLayerServed(ctx)) {
+        return reply.code(403).send({
+          error: 'session recording is disabled',
+          hint: 'set NEAT_RECORD_SESSIONS on the daemon to accept session submissions (agent-sessions.md §4)',
+        })
+      }
+      const parsed = SubmittedSessionSchema.safeParse(req.body)
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'invalid session', issues: parsed.error.issues })
+      }
+      const services = proj.scanPath ? await servicesForRecorder(proj.scanPath) : []
+      const result = ingestSubmittedSession(proj.graph, parsed.data, services)
+      return reply.code(201).send({ project: proj.name, ...result })
+    },
+  )
 
   // Ref views (ADR-278, ref-views.md §6). `POST /refs` asks for the static layer
   // of one commit of one repository and answers at once: an extraction can run
@@ -1548,7 +1874,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       const request = parsePrVerdictRequest(req.body)
       const epath = errorsPathFor(proj)
       const incidents = epath ? await readErrorEvents(epath) : []
-      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents })
+      const verdict = await ctx.prVerdict(request, { liveGraph: proj.graph, incidents, productionEnv: await readProductionEnv(proj.scanPath) })
       return { project: proj.name, ...verdict }
     } catch (err) {
       if (!(err instanceof PrVerdictError)) throw err
@@ -1570,7 +1896,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .code(409)
         .send({ error: 'scan path not configured for this project', project: proj.name })
     }
-    const result = await extractFromDirectory(proj.graph, proj.scanPath)
+    // Same ledger the per-project /health reads coverage beside (#883, #1973).
+    // Absent on a legacy mount with no ledger configured, which writes nothing.
+    const scanErrorsPath = errorsPathFor(proj)
+    const result = await extractFromDirectory(proj.graph, proj.scanPath, {
+      ...(scanErrorsPath ? { errorsPath: scanErrorsPath } : {}),
+    })
+    if (!(await committed(ctx, proj, reply))) return reply
     return {
       project: proj.name,
       scanned: proj.scanPath,
@@ -1579,6 +1911,161 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       nodeCount: proj.graph.order,
       edgeCount: proj.graph.size,
     }
+  })
+
+  // The proposal routes (rest-api.md, ADR-310, neat#1988): the control plane stages, refuses
+  // and culls Sniper and Recon proposals as FRONTIER edges. They write only through
+  // ingest/frontier.ts and only proposal-bearing FRONTIER edges. Idempotent, so a retry after
+  // a 503 is safe. A public-read daemon refuses them.
+  const proposalWrite = async <T>(
+    req: FastifyRequest<{ Params: { project?: string }; Body: unknown }>,
+    reply: FastifyReply,
+    schema: { safeParse: (b: unknown) => { success: true; data: T } | { success: false; error: { issues: unknown[] } } },
+    write: (proj: ProjectContext, body: T) => object,
+    code: number,
+  ): Promise<unknown> => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not take proposals' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const parsed = schema.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid proposal request', issues: parsed.error.issues })
+    const out = write(proj, parsed.data)
+    if (!(await committed(ctx, proj, reply))) return reply
+    return reply.code(code).send(out)
+  }
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals', (req, reply) =>
+    proposalWrite(req, reply, StageProposalRequestSchema, (proj, { edges, ...origin }) => {
+      // The same edge twice in one body is staged, and listed, once.
+      const unique = [...new Map(edges.map((e) => [`${e.type}\u0000${e.source}\u0000${e.target}`, e])).values()]
+      return stageProposal(proj.graph, unique, origin)
+    }, 201),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/refuse', (req, reply) =>
+    proposalWrite(req, reply, RefuseProposalRequestSchema, (proj, { candidateId }) => ({ dropped: refuseCandidate(proj.graph, candidateId) }), 200),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/cull', (req, reply) =>
+    proposalWrite(req, reply, CullProposalsRequestSchema, (proj, { pr }) => ({ dropped: cullProposals(proj.graph, { pr }) }), 200),
+  )
+
+  // The Recon run, verdict, subject and suite routes (rest-api.md, neat#1991): the daemon's half of
+  // the Recon MCP tools and the ship-gate hook's Recon mode. Recon is the project owner's, so a
+  // public-read daemon serves none of them.
+  const reconRefusal = (proj: { scanPath?: string; name: string }, reply: FastifyReply): FastifyReply | null => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    return null
+  }
+
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/recon/runs', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const body = ReconRunStartBodySchema.safeParse(req.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: 'the body is { scope?: "blast-radius" | "full" } and nothing else' })
+    try {
+      const { started, view } = await ctx.reconRunner.start(proj.name, proj.scanPath!, proj.paths.gateRunsPath)
+      return started ? reply.code(202).send(view) : reply.code(409).send({ error: 'a Recon run is already in flight for this project', run: view })
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      if (err instanceof ReconRunnerUnavailableError) return reply.code(503).send({ error: err.message })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/runs/current', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const run = await ctx.reconRunner.current(proj.name, proj.paths.gateRunsPath)
+    if (!run) return reply.code(404).send({ error: 'no Recon run yet', project: proj.name })
+    return reply.send(run)
+  })
+
+  scope.get<{ Params: { project?: string }; Querystring: Record<string, string | undefined> }>('/recon/verdict', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const q = req.query
+    const query = ReconVerdictQuerySchema.safeParse({ owner: q.owner, name: q.name, commit: q.commit, subjectDigest: q.digest, scope: q.scope })
+    if (!query.success) {
+      return reply.code(400).send({ error: 'the query is owner, name, a full lowercase commit, a 64-hex digest and scope blast-radius or full' })
+    }
+    return reply.send(await ctx.reconRunner.verdict(proj.name, proj.paths.gateRunsPath, query.data))
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/subject', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    try {
+      return reply.send(await readSubject(proj.scanPath!))
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string }; Querystring: { dir?: string } }>('/recon/suite', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const read = await readReconSuite(proj.scanPath!)
+    const reconFileHash = createHash('sha256').update(read.text ?? '').digest('hex')
+    // With ?dir=, whether that path is inside this daemon's project: recon_suite_propose writes
+    // there only when it is, as check_conditions does (formal/conditions-check.ts dirInProject).
+    // The dir must also be in the same git working tree as the scan path: recon.yml and qa.json are
+    // read at that tree's root, so a nested repository's root is never where they live.
+    const dir = req.query.dir
+    const inProject =
+      typeof dir === 'string'
+        ? { dirInProject: dirInProject(dir, proj.scanPath) === true && (await gitRootOf(dir)) === (await gitRootOf(proj.scanPath!)) }
+        : {}
+    if (!read.ok) return reply.send({ present: true, malformed: read.reason, reconFileHash, ...inProject })
+    return reply.send({ present: read.present, ...(read.present ? { suite: read.suite } : {}), reconFileHash, ...inProject })
+  })
+
+  // The flow proposal read (rest-api.md, recon-flows.md section 5, neat#1984): the daemon's half
+  // of J1's recon_suite_propose. It proposes and never writes recon.yml or qa.json. Mined
+  // journeys come from user sessions, so a public-read daemon withholds them.
+  scope.get<{ Params: { project?: string } }>('/recon/flows/proposal', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve mined flows' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    let env: string
+    try {
+      env = environmentFor(proj.graph, { productionEnv: await readProductionEnv(proj.scanPath) })
+    } catch (err) {
+      if (err instanceof EnvironmentRequiredError) return refuseEnvironment(reply, err)
+      throw err
+    }
+    const suiteRead = await readReconSuite(proj.scanPath)
+    if (!suiteRead.ok) return reply.code(409).send({ error: suiteRead.reason })
+    const qa = await readQaConfig(proj.scanPath)
+    if (!qa.ok) return reply.code(409).send({ error: qa.reason })
+    const ledger = proj.paths.sessionsPath
+    const rows = ledger ? await readSessionSteps(ledger, env) : []
+    // One checkout, so its recon.yml is both sides of the resolver; only flows and testData are read.
+    const { suite } = resolveReconSuite({ preset: PROPOSAL_PRESET, base: suiteRead, head: suiteRead })
+    return proposeFlows({
+      env,
+      flows: mineFlows(rows),
+      suite,
+      refused: ledger ? await refusedSessions(ledger, env) : { rate: 0, cap: 0 },
+      qaStepCount: qa.config.steps?.length ?? 0,
+      sessions: new Set(rows.map((r) => r.session)).size,
+      reconFileHash: createHash('sha256').update(suiteRead.text ?? '').digest('hex'),
+    })
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
@@ -1675,7 +2162,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
     // With `?ref=` the policies are evaluated on that ref's view, resolved once
     // here (ref-views.md §6). The policy file is the project's own either way.
-    const read = resolveRead(ctx.refs, proj, req, reply)
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'derived')
     if (!read) return
 
     const policyPath = ctx.policyFilePathFor(proj)
@@ -1698,13 +2185,12 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const evalCtx = { now: () => Date.now() }
     // One set of policies, checked for one environment (ADR-280 decision 7): the
     // project's production environment, else the only one present.
-    const resolved = resolveEnvironment(read.graph, { productionEnv: await readProductionEnv(proj.scanPath) })
-    if ('refused' in resolved) return refuseEnvironment(reply, new EnvironmentRequiredError(resolved.environments))
-    const scope = { env: resolved.env }
+    // Resolved once with the read: `?env=`, else the default (env-dimension.md §7).
+    const scope = { env: read.env as string }
     if (!parsed.data.hypotheticalAction) {
       const violations = evaluateAllPolicies(read.graph, policies, evalCtx, scope)
       const blocking = violations.filter((v) => v.onViolation === 'block')
-      return withRef(read, { allowed: blocking.length === 0, violations, ...envField(resolved.env) })
+      return withRef(read, { allowed: blocking.length === 0, violations })
     }
 
     // For now the dry-run simulation re-uses evaluateAllPolicies on the
@@ -1717,8 +2203,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       allowed: blocking.length === 0,
       hypotheticalAction: parsed.data.hypotheticalAction,
       violations,
-      ...envField(resolved.env),
-    } as { allowed: boolean; hypotheticalAction: unknown; violations: PolicyViolation[]; env?: string })
+    } as { allowed: boolean; hypotheticalAction: unknown; violations: PolicyViolation[] })
   })
 
   // ── /extend — surgical instrumentation tools (ADR-081, ADR-086) ─────────
@@ -1727,6 +2212,18 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // the extend-skill contract: only instrumentation/otel-init files and
   // package.json. Dual-mounted via registerRoutes.
 
+  // The extend context for a project: its scan path plus the services the graph
+  // already knows, each at its own directory (ServiceNode.repoPath), so a monorepo
+  // with no root package.json is read service by service (#1972).
+  const extendContext = (proj: { name: string; scanPath: string; graph: NeatGraph }): ExtendContext => {
+    const services: Array<{ name: string; dir: string }> = []
+    proj.graph.forEachNode((_id, attrs) => {
+      const n = attrs as GraphNode
+      if (n.type === NodeType.ServiceNode && typeof n.repoPath === 'string') services.push({ name: n.name, dir: n.repoPath })
+    })
+    return { project: proj.name, scanPath: proj.scanPath, services }
+  }
+
   scope.get<{ Params: { project?: string } }>('/extend/list-uninstrumented', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1734,9 +2231,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const results = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const results = await listUninstrumented(extendContext({ ...proj, scanPath: proj.scanPath }))
       return { libraries: results }
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1765,9 +2263,10 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendContext({ ...proj, scanPath: proj.scanPath }))
       return state
     } catch (err) {
+      if (err instanceof NoPackageManifestError) return reply.code(404).send({ error: err.message })
       return reply.code(500).send({ error: (err as Error).message })
     }
   })
@@ -1796,8 +2295,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       return { engaged: null }
     }
     try {
-      const state = await describeProjectInstrumentation({ project: proj.name, scanPath: proj.scanPath })
-      const uninstrumented = await listUninstrumented({ project: proj.name, scanPath: proj.scanPath })
+      const extendCtx = extendContext({ ...proj, scanPath: proj.scanPath })
+      const state = await describeProjectInstrumentation(extendCtx)
+      const uninstrumented = await listUninstrumented(extendCtx)
 
       // Not wired at all: NEAT never wrote an OTel init hook for this project.
       if (state.hookFiles.length === 0) {
@@ -1965,6 +2465,42 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
   }
 }
 
+// The daemon's own request, held open while it has work between requests, and
+// the one a helper beside it holds while it works (cpu-hold.ts, ADR-309,
+// daemon.md §Work between requests).
+//
+// Like the OTLP door these belong to the process, not to a project, so they
+// mount once and outside the project scope. Each is gated by its own secret,
+// never the graph token: the first by a key only this process knows, the second
+// by the token the daemon shares with its sidecar. A caller without the secret
+// is told there is nothing here.
+//
+// The paths are written out, as every route in this file is, so the audit that
+// holds rest-api.md's table to the routes can read them. They are the two
+// cpu-hold.ts calls: CPU_HOLD_PATH and CPU_HOLD_HELPER_PATH.
+async function cpuHoldRoutes(scope: FastifyInstance): Promise<void> {
+  scope.post('/cpu-hold', { config: BEARER_DELEGATED }, (req, reply) => {
+    if (!cpuHold.owns(req.headers[CPU_HOLD_KEY_HEADER])) return reply.code(404).send({ error: 'not found' })
+    reply.hijack()
+    cpuHold.attach(req.headers[CPU_HOLD_ID_HEADER], reply.raw)
+    return reply
+  })
+  scope.post('/cpu-hold/helper', { config: BEARER_DELEGATED }, (req, reply) => {
+    const token = process.env.NEAT_INCIDENT_DURABLE_TOKEN
+    const header = req.headers.authorization
+    const supplied = typeof header === 'string' && header.startsWith('Bearer ')
+      ? Buffer.from(header.slice('Bearer '.length), 'utf8')
+      : undefined
+    const expected = token !== undefined && Buffer.byteLength(token, 'utf8') >= 32 ? Buffer.from(token, 'utf8') : undefined
+    if (!cpuHold.enabled || !expected || !supplied || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      return reply.code(404).send({ error: 'not found' })
+    }
+    reply.hijack()
+    cpuHold.attachHelper(reply.raw)
+    return reply
+  })
+}
+
 export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> {
   // Node ids are how the graph is addressed over REST, and under file-awareness
   // (ADR-087) an id is `code:<filepath>:<symbol>` — which the CLI and MCP
@@ -1994,6 +2530,11 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     })
   }
 
+  // Debug mode (#878, debug-recorder.ts): while `neat debug on` holds, each
+  // query this daemon answers becomes one row in ~/.neat/debug/events.ndjson.
+  // Off, it is one cached flag check per response and the payload passes through.
+  mountDebugRecorder(app, { ...(opts.singleProject ? { singleProject: opts.singleProject.name } : {}) })
+
   // ADR-073 §3/§4 — `buildApi` owns auth enforcement so every listener that
   // serves the REST surface gets the same gate, whoever builds it. When a
   // caller doesn't pass auth options explicitly, they resolve from the
@@ -2008,6 +2549,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
   const trustProxy = opts.trustProxy ?? env.trustProxy
   const publicRead = opts.publicRead ?? env.publicRead
   const incidentStreamToken = opts.incidentStreamToken ?? process.env.NEAT_INCIDENT_STREAM_TOKEN
+  const graphCommit = opts.graphCommit === null ? undefined : (opts.graphCommit ?? graphCommitterFromEnv())
   const incidentReplayDurable = opts.incidentReplayDurable ??
     (process.env.NEAT_INCIDENT_REPLAY_DURABLE === '1' &&
       Buffer.byteLength(process.env.NEAT_INCIDENT_DURABLE_TOKEN ?? '', 'utf8') >= 32)
@@ -2041,6 +2583,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     authProxy: trustProxy === true,
     requiresAuth,
   }))
+
+  await app.register(cpuHoldRoutes)
 
   if (opts.otlpReceiver) await app.register(otlpOnRest(opts.otlpReceiver))
 
@@ -2084,6 +2628,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     incidentStreamToken,
     incidentReplayDurable,
     generalAuthToken: authToken,
+    publicRead: publicRead === true,
     scope: 'root',
     errorsPathFor,
     staleEventsPathFor,
@@ -2092,6 +2637,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    reconRunner: opts.reconRunner ?? new LocalReconRunner(),
+    ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
   }
 

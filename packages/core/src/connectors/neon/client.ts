@@ -38,7 +38,7 @@ export async function fetchNeonStatements(
   projectId: string,
   limit: number = DEFAULT_NEON_STATEMENT_LIMIT,
   clientFactory: (connectionString: string) => NeonPgClientLike = (value) =>
-    new Client({ connectionString: value }),
+    new Client({ connectionString: value }) as unknown as NeonPgClientLike,
 ): Promise<NeonStatementRow[]> {
   return dbJunction(
     async () => {

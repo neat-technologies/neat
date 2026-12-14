@@ -1,0 +1,10 @@
+{
+  "data": [
+    {
+      "id": "wfLeadIntake01",
+      "name": "Lead intake",
+      "active": true
+    }
+  ],
+  "nextCursor": null
+}

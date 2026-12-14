@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { NeatGraph } from '../graph.js'
+import { cpuHold } from '../cpu-hold.js'
 import { extractFromDirectory } from '../extract.js'
 import { invalidateSourceBaseline, retainSourceBaselines } from '../extract/source-baseline.js'
 
@@ -54,6 +55,8 @@ const CP_REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_SYNC_INTERVAL_MS = 5 * 60_000
 /** A single clone can't run forever — a wedged clone must not hold the pass open. */
 const CLONE_TIMEOUT_MS = 5 * 60_000
+// How long one run of passes may keep the CPU on a host that only gives it during requests.
+const REPO_SYNC_HOLD_MAX_MS = 30 * 60_000
 
 /** Replace an inline `x-access-token:<token>@` so a clone URL never reaches a log or the CP verbatim. */
 function scrubToken(s: string): string {
@@ -276,6 +279,9 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
     // outlive the directory, which the clone dir does not: it is mkdtemp'd here and removed in `finally`.
     const extracted = await extract(graph, dir, {
       source: label,
+      // The clone is the repository's default branch, so a proposal the merged code
+      // now declares graduates (ADR-310).
+      defaultBranch: true,
       ...(typeof sha === 'string' ? { sourceCommit: { repository: label, sha } } : {}),
     })
     input.onExtracted?.(label)
@@ -420,7 +426,7 @@ export async function startRepoSync(input: RepoSyncInput): Promise<RepoSyncHandl
   // is discharged once its clone has been extracted, so a failed clone retries that repo alone and a repo that
   // keeps failing, or a row this daemon doesn't recognise, never holds the others open.
   const bootExtracted = new Set<string>()
-  const run = async (): Promise<void> => {
+  const pass = async (): Promise<void> => {
     try {
       do {
         again = false
@@ -444,6 +450,9 @@ export async function startRepoSync(input: RepoSyncInput): Promise<RepoSyncHandl
     if (stopped || inFlight) return
     inFlight = run()
   }
+  // A pass runs on a timer or after its request was answered 202, and a clone
+  // with its extraction can take minutes (cpu-hold.ts).
+  const run = (): Promise<void> => cpuHold.run('repo-sync', pass, { maxMs: REPO_SYNC_HOLD_MAX_MS })
   tick()
   const timer = setInterval(tick, intervalMs)
   if (typeof timer.unref === 'function') timer.unref()

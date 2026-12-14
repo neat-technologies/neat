@@ -64,7 +64,9 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
   if ((r.level === 'reachable-static' || r.level === 'reachable-release-change') && r.path?.length) {
     const first = r.path[0]!
     const last = r.path[r.path.length - 1]!
-    const chain = `${shortName(first.from)} calls ${shortName(first.to)}` + (r.path.length > 1 ? `, which reaches ${shortName(last.to)}` : '')
+    // A hop into a node with no symbols of its own (the Go stdlib) names its callee.
+    const name = (h: typeof first) => h.callee ?? shortName(h.to)
+    const chain = `${shortName(first.from)} calls ${name(first)}` + (r.path.length > 1 ? `, which reaches ${name(last)}` : '')
     const calls = `${plural(r.path.length, 'call', 'calls')}, no dataflow claimed`
     // The weaker step says what it is: the call lands on code the fix release
     // changed, with no fix commit to tie that code to this advisory (§2c).
@@ -89,6 +91,14 @@ export function headlineFor(card: Omit<SecurityCard, 'headline'>): string {
         ? `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}, but no call path to code changed in the fix was found`
         : `imported by ${plural(r.importers.length, 'file', 'files')} in ${card.service}; whether code the fix changed is called is not yet analysed`
   } else exposure = `in ${card.service}'s dependencies (${how}${dev}) but no first-party file imports it`
+  // An advisory limited to some operating systems says so, and whether it applies here
+  // (security-card.md §2e).
+  const p = r.platform
+  if (p) {
+    exposure += p.applies === false
+      ? `, but the advisory applies only on ${p.goos.join(', ')} and ${card.service} builds for ${p.target!.os}, so it is not counted`
+      : `; the advisory applies only on ${p.goos.join(', ')}`
+  }
   const fixed = fix.fixedIn?.length ? `Fixed in ${fix.fixedIn.join(', ')}.` : 'No fixed release.'
   const runtime = coverage.instrumented === 'no' ? ' The service is not instrumented, so runtime use is unknown.' : ''
   return `${pkg} (${adv}) is ${exposure}. ${fixed}${describeFixAction(fix.action, d.scope, d.name, fix.fixedIn)}${verifyClause(card)}${runtime}`
