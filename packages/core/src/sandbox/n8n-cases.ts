@@ -12,6 +12,7 @@ import { n8nEnv, n8nInstanceArgs, readExports, type SideExport } from './n8n-run
 import type { StubLogRow } from './stub-server.js'
 import { planStub } from './stub-plan.js'
 import { startStub, trustLayerDockerfile } from './stub-container.js'
+import { n8nPostgresCredential, POSTGRES_SERVICE, startSeededPostgres } from './seeded-postgres.js'
 import type { StubFixture } from './stubs.js'
 
 // Cases that reach n8n (sandbox-qa.md section 10, ADR-313 step C). A webhook case names
@@ -116,12 +117,19 @@ export async function runN8nCases(input: {
   limits: SandboxLimits
   scratch: string
   runCase: RunCaseFn
+  /**
+   * The run's seeded database (sandbox-qa.md section 10): its seed SQL, or why base's seed can't
+   * be loaded. Absent when base asks for none. Each case gets its own fresh database.
+   */
+  database?: { sql: string } | { unavailable: string }
 }): Promise<N8nCasesRun | { unknown: string; reason?: 'sandbox-unavailable' }> {
   const { ctx, exec, limits, scratch } = input
   const exports = await readExports(ctx.headGraph, ctx.headDir)
   const index = new Map(exports.map((e) => [e.w.key, stepHostsInGraph(ctx.headGraph, e.w.wid)]))
   const stubHosts = n8nStubHosts(...index.values())
-  const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE], fixtures: input.fixtures, extraHosts: stubHosts })
+  const database = input.database
+  // The database answers under its alias, so the stub never serves that name.
+  const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE, ...(database ? [POSTGRES_SERVICE] : [])], fixtures: input.fixtures, extraHosts: stubHosts })
   if (!plan.ok) return { unknown: `.neat/stubs.json: ${plan.reason}` }
   const hosts = { served: plan.plan.hosts.length, unservable: plan.plan.unservable.length }
   const served = new Set(plan.plan.hosts.map((h) => h.host))
@@ -145,14 +153,29 @@ export async function runN8nCases(input: {
       return { unknown: 'the n8n image did not build', reason: 'sandbox-unavailable' }
     }
     built = true
-    const credentials = placeholderCredentials(exports.flatMap((e) => e.nodes))
+    const credentials = placeholderCredentials(exports.flatMap((e) => e.nodes), database ? { postgres: n8nPostgresCredential() } : {})
     const results: CaseResult[] = []
     for (const [n, c] of input.cases.entries()) {
       const instance = `neat-n8nc-${id}-${n}`
+      let dropDatabase: (() => Promise<void>) | null = null
       try {
+        // A fresh seeded database per case, ready and seeded before the case runs (section 10).
+        if (database) {
+          if ('unavailable' in database) {
+            results.push({ name: c.name, status: 'unknown', reason: 'test-data-unavailable', detail: database.unavailable })
+            continue
+          }
+          const db = await startSeededPostgres({ exec, network, checkout: ctx.headDir, sql: database.sql })
+          dropDatabase = db.teardown
+          if (!db.ok) {
+            results.push({ name: c.name, status: 'unknown', reason: 'test-data-unavailable', detail: db.detail })
+            continue
+          }
+        }
         results.push(await runOne(c, instance))
       } finally {
         await removeContainer(exec, instance)
+        if (dropDatabase) await dropDatabase()
       }
     }
     return { results, hosts }
@@ -178,7 +201,7 @@ export async function runN8nCases(input: {
         if (!e.json) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow n8n execute can't start (a webhook or app trigger); give it a webhook case` }
         if (!(await stage(instance, executeScript(e.id, credentials.length > 0)))) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
         const stepHosts = index.get(e.w.key) ?? new Map()
-        const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), served)).map((nd) => nd.name))
+        const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), served, { database: database !== undefined })).map((nd) => nd.name))
         const nodeHosts = new Map([...stepHosts.entries()].map(([k, v]) => [k, v.hosts]))
         return input.runCase(stubName!, c, async () => null, async () => {
           const started = await exec('docker', ['start', '--attach', instance], { timeoutMs: limits.runTimeoutMs })
