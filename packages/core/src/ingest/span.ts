@@ -173,14 +173,19 @@ export function httpResponseStatus(span: ParsedSpan): number | undefined {
 // Method/route follow the OTel semconv rename (modern `http.request.method` /
 // legacy `http.method`; `http.route` matched template, `http.target` / `url.path`
 // concrete-path fallback).
-export function httpFailureMessageFromAttrs(attrs: AttrBag): string | undefined {
+//
+// `peer` is set for a calling span (CLIENT / PRODUCER): its status and path are
+// the peer's answer and the peer's route, so the line names the peer ("500 from
+// service-b on GET /query") rather than reading as the caller's own route (#1976).
+export function httpFailureMessageFromAttrs(attrs: AttrBag, peer?: string): string | undefined {
   const status = httpResponseStatusFromAttrs(attrs)
   const route = pickAttrFrom(attrs, 'http.route', 'http.target', 'url.path')
   const method = pickAttrFrom(attrs, 'http.request.method', 'http.method')
   const where = route ? `${method ? `${method} ` : ''}${route}` : undefined
-  if (status !== undefined && where) return `${status} on ${where}`
-  if (status !== undefined) return `HTTP ${status}`
-  if (where) return `error on ${where}`
+  const from = peer ? ` from ${peer}` : ''
+  if (status !== undefined && where) return `${status}${from} on ${where}`
+  if (status !== undefined) return `HTTP ${status}${from}`
+  if (where) return `error${from} on ${where}`
   return undefined
 }
 
@@ -259,6 +264,26 @@ export function nonHttpFailureMessageFromAttrs(attrs: AttrBag): string | undefin
     const peer = pickAttrFrom(attrs, 'server.address', 'net.peer.name', 'net.host.name')
     return peer ? `${errType} connecting to ${peer}` : errType
   }
+  // A failed database call with no exception and no error.type (pg's client span
+  // carries only an ERROR status): name the store it was talking to rather than
+  // the 'unknown error' floor (#1969). The engine is read as data, never matched.
+  const db = pickAttrFrom(attrs, 'db.system.name', 'db.system')
+  if (db) {
+    const name = pickAttrFrom(attrs, 'db.namespace', 'db.name')
+    const peer = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
+    const target = [name, peer ? `at ${peer}` : undefined].filter(Boolean).join(' ')
+    return target ? `${db} call failed (${target})` : `${db} call failed`
+  }
+  // A raw transport connect that failed with nothing else to say (instrumentation-
+  // net's `tcp.connect` carries only the transport and the peer): name the
+  // connection rather than the 'unknown error' floor (#1969).
+  const transport = pickAttrFrom(attrs, 'network.transport', 'net.transport')
+  const host = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
+  if (transport && host) {
+    const port = attrs['server.port'] ?? attrs['net.peer.port']
+    const where = typeof port === 'number' || typeof port === 'string' ? `${host}:${port}` : host
+    return `connection to ${where} failed`
+  }
   return undefined
 }
 
@@ -268,9 +293,11 @@ export function nonHttpFailureMessageFromAttrs(attrs: AttrBag): string | undefin
 // by every incident write path so the fallback chain can't drift between the
 // receiver's synchronous write and handleSpan's inline write.
 export function incidentMessage(span: ParsedSpan): string {
+  const callingPeer =
+    span.kind === WIRE_SPAN_KIND_CLIENT || span.kind === WIRE_SPAN_KIND_PRODUCER ? pickAddress(span) : undefined
   return (
     span.exception?.message ??
-    httpFailureMessageFromAttrs(span.attributes) ??
+    httpFailureMessageFromAttrs(span.attributes, callingPeer) ??
     nonHttpFailureMessageFromAttrs(span.attributes) ??
     'unknown error'
   )
@@ -301,9 +328,13 @@ export function hostFromUrl(u: string | undefined): string | undefined {
 // other end of this call." Try the modern ones first, fall back to the legacy
 // ones, then last resort parse out of a full URL.
 export function pickAddress(span: ParsedSpan): string | undefined {
+  return peerAddressFromAttrs(span.attributes)
+}
+
+export function peerAddressFromAttrs(attrs: AttrBag): string | undefined {
   return (
-    pickAttr(span, 'server.address', 'net.peer.name', 'net.host.name') ??
-    hostFromUrl(pickAttr(span, 'url.full', 'http.url'))
+    pickAttrFrom(attrs, 'server.address', 'net.peer.name', 'net.host.name') ??
+    hostFromUrl(pickAttrFrom(attrs, 'url.full', 'http.url'))
   )
 }
 
@@ -328,16 +359,8 @@ export function calleeAddress(span: ParsedSpan): string | undefined {
 // frontier:127.0.0.1 that duplicates that resolved edge (issues #590, #577).
 // Scoped to the cross-service CALLS path — a loopback database is a real local
 // dependency and keeps its CONNECTS_TO edge.
-export function isLoopbackHost(host: string): boolean {
-  const h = host.toLowerCase()
-  return (
-    h === 'localhost' ||
-    h === 'ip6-localhost' ||
-    h === '::1' ||
-    h === '[::1]' ||
-    /^127(?:\.\d{1,3}){3}$/.test(h)
-  )
-}
+// The one loopback definition lives in loopback.ts; re-exported for peer.ts.
+export { isLoopbackHost } from '../loopback.js'
 
 // OTLP-wire SpanKind values. The receiver decodes the raw wire integer onto
 // `ParsedSpan.kind` (otel.ts), and the wire enum is offset by one from the
@@ -347,6 +370,8 @@ export function isLoopbackHost(host: string): boolean {
 // (= wire CLIENT), which would gate the wrong kinds. Cross-referenced with the
 // wire fixtures in otel.test.ts (kind 2 = SERVER, kind 3 = CLIENT) and the
 // CLIENT call-site spans in ingest.test.ts (kind 3).
+export const WIRE_SPAN_KIND_INTERNAL = 1
+
 export const WIRE_SPAN_KIND_CLIENT = 3
 
 export const WIRE_SPAN_KIND_PRODUCER = 4

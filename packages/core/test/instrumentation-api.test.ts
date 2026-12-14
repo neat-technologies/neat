@@ -5,6 +5,7 @@ import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import { resetGraph, getGraph } from '../src/graph.js'
 import { buildApi } from '../src/api.js'
+import { NodeType } from '@neat.is/types'
 
 // #823 — GET /instrumentation backs the instrumentation honesty probe.
 // The daemon serves the ROOT `/instrumentation` a read client (the hosted
@@ -105,5 +106,69 @@ describe('GET /instrumentation (ObservedOverlay probe)', () => {
     const res = await app!.inject({ method: 'GET', url: '/instrumentation' })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toEqual({ engaged: null })
+  })
+})
+
+// #1972: a monorepo usually has no root package.json; its services' manifests sit
+// in their own folders. The instrumentation routes read the services the graph
+// already knows (ServiceNode.repoPath) instead of failing on the missing root.
+describe('instrumentation routes on a monorepo with no root package.json (#1972)', () => {
+  let app: FastifyInstance | null = null
+  let scan: string
+
+  async function service(name: string, deps: Record<string, string>): Promise<void> {
+    await fs.mkdir(path.join(scan, name), { recursive: true })
+    await fs.writeFile(path.join(scan, name, 'package.json'), JSON.stringify({ name, dependencies: deps }))
+    getGraph().addNode(`service:${name}`, {
+      id: `service:${name}`,
+      type: NodeType.ServiceNode,
+      name,
+      language: 'javascript',
+      repoPath: name,
+    } as never)
+  }
+
+  beforeEach(async () => {
+    scan = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'neat-instr-mono-')))
+    resetGraph()
+  })
+
+  afterEach(async () => {
+    if (app) await app.close()
+    app = null
+    await fs.rm(scan, { recursive: true, force: true }).catch(() => {})
+  })
+
+  it('lists uninstrumented libraries per service', async () => {
+    await service('service-a', { axios: '^1.6.0', lodash: '^4.17.0' })
+    await service('service-b', { pg: '^8.11.3', '@prisma/client': '^5.0.0' })
+    app = await buildApi({ graph: getGraph(), scanPath: scan })
+    const res = await app.inject({ method: 'GET', url: '/extend/list-uninstrumented' })
+    expect(res.statusCode).toBe(200)
+    const libs = res.json().libraries as Array<{ library: string; service?: string }>
+    expect(libs.map((l) => [l.library, l.service])).toEqual([['@prisma/client', 'service-b']])
+  })
+
+  it("describes the hook state and each service's OTel deps", async () => {
+    await service('service-a', { '@opentelemetry/api': '^1.9.0' })
+    await service('service-b', { pg: '^8.11.3' })
+    await fs.writeFile(path.join(scan, 'service-a', 'otel-init.cjs'), '// hook\n')
+    app = await buildApi({ graph: getGraph(), scanPath: scan })
+    const res = await app.inject({ method: 'GET', url: '/extend/describe' })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(body.hookFiles).toHaveLength(1)
+    expect(body.installedDeps).toEqual({ '@opentelemetry/api': '^1.9.0' })
+    expect(body.byService['service-a']).toEqual({ '@opentelemetry/api': '^1.9.0' })
+    expect(body.byService['service-b']).toEqual({})
+  })
+
+  it('answers 404 naming where it looked when no package.json exists anywhere, never a 500', async () => {
+    app = await buildApi({ graph: getGraph(), scanPath: scan })
+    for (const url of ['/extend/describe', '/extend/list-uninstrumented']) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode, url).toBe(404)
+      expect(res.json().error, url).toContain('package.json')
+    }
   })
 })

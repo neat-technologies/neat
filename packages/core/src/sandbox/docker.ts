@@ -16,12 +16,14 @@ export interface ExecResult {
   durationMs: number
 }
 
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number }) => Promise<ExecResult>
+// `input`, when given, is written to the process's stdin and then closed: how a value that must never
+// sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -43,16 +45,21 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs }) =>
     // Its own process group, so that ending it ends what it started too. `docker build` hands
     // the work to a separate plugin process, which outlives a client killed on its own and
     // goes on to tag the image.
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    const child = spawn(cmd, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: true })
     watchChild(child)
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => undefined)
+      child.stdin.end(input)
+    }
     const timer = setTimeout(() => {
       timedOut = true
       killGroup(child)
     }, timeoutMs)
-    child.stdout.on('data', (chunk: Buffer) => {
+    // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
+    child.stdout!.on('data', (chunk: Buffer) => {
       if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
     })
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
     })
     child.on('error', () => finish(null))

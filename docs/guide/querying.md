@@ -14,7 +14,7 @@ neat divergences: fetch failed. Is the daemon running? (NEAT_API_URL=http://loca
 
 ## Node ids: where they come from
 
-Most verbs take a node id, something like `service:checkout`, `database:postgresql:payments-db`, or `src/services/billing.ts`. You don't have to memorize the format. One way to get one:
+Most verbs take a node id, something like `service:checkout`, `database:postgresql:localhost`, or `file:billing:src/charge.ts`. A database id is the engine and the host your app connects to, so a Postgres reached at `localhost` is `database:postgresql:localhost`, and one reached at a compose service named `payments-db` is `database:postgresql:payments-db`. You don't have to memorize the format. One way to get one:
 
 - **`neat search <query>`**: type what you're looking for in plain language and it hands back the matching ids.
 
@@ -58,6 +58,8 @@ Recommended fix: bump pg to ^8
 
 The traversal carries a confidence number that cascades from the provenance of the edges it crossed, a path of all-`OBSERVED` edges reports `1.0`; an `EXTRACTED`-only path reports `0.5`. A `null` root cause is a clean answer, not an error: nothing upstream diverged.
 
+When the failing calls end at a dependency NEAT doesn't observe itself, such as a stopped database, the last hop is that dependency. The answer gives the error count, the last error and the `file:line` where it surfaced, and says NEAT has not observed the dependency itself, so the fault may be the dependency, the path to it, or the caller's use of it. Treat it as evidence to weigh, not a verdict. If the failing calls have stopped and the calls since are healthy, the answer ends with "It has since recovered: the last failing call was N min ago", so you don't chase a cause that is no longer live. The incident itself stays on the calling file, and `neat incidents database:postgresql:localhost` lists the failing calls that were reaching the database.
+
 ### `blast-radius <id>`: what would break if this dies
 
 The reverse direction. BFS outbound from a node to find everything downstream of it, the cost of taking it down or redeploying it.
@@ -73,7 +75,7 @@ Blast radius for database:postgresql:payments-db: 3 affected nodes reachable dow
   • service:notifications (distance 2, STALE — last seen too long ago)
 ```
 
-Flag: `--depth N` (default 10, max 20). The reported confidence is the weakest link, it multiplies across each hop, so a node four hops out is only as trustworthy as the chain that reaches it.
+Flag: `--depth N` (default 10, max 20). The reported confidence is the weakest link, it multiplies across each hop, so a node four hops out is only as trustworthy as the chain that reaches it. Here confidence says the dependent exists, not that it's healthy: errors on an edge don't lower it, since a failing call is still evidence that the caller depends on the node. Root cause is the query that discounts failing edges.
 
 ### `dependencies <id>`: what this depends on
 
@@ -87,7 +89,7 @@ npx neat.is dependencies service:checkout --depth 2
 service:checkout has 5 dependencies reachable to depth 2 (2 direct).
 Direct (distance 1):
   • service:billing — CALLS (OBSERVED)
-  • database:sessions — CONNECTS_TO (EXTRACTED)
+  • database:redis:localhost — CONNECTS_TO (EXTRACTED)
 Distance 2:
   • database:postgresql:payments-db — CONNECTS_TO (OBSERVED)
 ```

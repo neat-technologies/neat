@@ -31,37 +31,38 @@ Or edit `~/.claude/settings.json` by hand:
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The thirty-one tools
+## The thirty-six tools
 
-NEAT exposes thirty-one tools by default, in three groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
+NEAT exposes thirty-six tools by default, in four groups. Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
 
-### Twenty-one read tools, query the graph
+### Twenty-two read tools, query the graph
 
 These are the same questions the [CLI query verbs](./querying.md) answer, handed to the agent as callable tools:
 
 | Tool | What it answers |
 |------|-----------------|
 | `ask` | Anything, in plain language. The front door, it resolves the entities in your question to nodes and routes to the right traversal, so you don't have to know which tool or which node id. |
-| `get_divergences` | Where does code disagree with production? The most NEAT-shaped query, start here on an unfamiliar codebase. |
-| `get_root_cause` | A node is failing, which upstream component is the actual culprit? |
-| `get_blast_radius` | What breaks downstream if this node fails or is redeployed? |
-| `get_dependencies` | What does this node depend on, transitively, static and runtime? |
+| `get_divergences` | Where does code disagree with production? The most NEAT-shaped query, start here on an unfamiliar codebase. A service as `node` covers the files it owns. |
+| `get_root_cause` | A node is failing, which upstream component is the actual culprit? When the chain ends at a dependency NEAT doesn't observe itself, such as a database, it says so, and the agent weighs that failing call as evidence rather than a verdict. A cause that has since recovered is marked as recovered. |
+| `get_blast_radius` | What breaks downstream if this node fails or is redeployed? Its confidence says a dependent exists; errors on an edge don't lower it. |
+| `get_dependencies` | What does this node depend on, transitively, static and runtime? A service reaches through its own files without spending depth on them. |
 | `get_observed_dependencies` | What did this node actually call in production (OBSERVED only)? |
-| `get_incident_history` | Recent error events recorded against a node. |
+| `get_incident_history` | Recent error events recorded against a node, newest first. On a database it also lists the failing calls that were reaching it, still recorded on the calling file. |
 | `get_incident_card` | One self-sufficient work order for an incident, the incident fused with its root-cause chain, blast radius, governing policies and node divergence, each claim provenance-stamped. |
 | `semantic_search` | Find a node by natural-language description. |
 | `get_graph_diff` | What changed in the architecture between a saved snapshot and now? |
 | `get_recent_stale_edges` | Which integrations have gone quiet? |
 | `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? |
-| `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. |
-| `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? |
-| `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a symptom, or a node id. |
+| `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. On a service it steps through the files the service owns. |
+| `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? It prefers a path whose runtime hops carry it. |
+| `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"). |
 | `policy_read` | The architectural policies this project declares (`policy.json`): each with its id, severity, on-violation action, and rule type. Distinct from `check_policies`, which reports current violations. |
 | `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
 | `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |
 | `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
 | `security_fix_plan` | The upgrade plan to clear your reachable vulnerabilities: per dependency, the bump that fixes the most. |
 | `gate_verdict` | Did the last `neat gate` run pass? The stored verdict, each condition with its evidence, and the base and head it compared. |
+| `check_conditions` | State the conditions your change keeps true, check them now against the graph, and save them where `neat gate` reads them. |
 
 For `ask`, phrases such as “talks to,” “connects to,” “uses,” “hits,” “calls,”
 “reads from,” and “writes to” request dependencies. Add “actually,” “in
@@ -83,9 +84,9 @@ NEAT instruments the common runtimes out of the box (see [installer scope](../in
 
 | Tool | What it does |
 |------|--------------|
-| `neat_list_uninstrumented` | List libraries in the project that need instrumentation beyond the bundled set. |
+| `neat_list_uninstrumented` | List libraries in the project that need instrumentation beyond the bundled set. In a monorepo, each library names its service. |
 | `neat_lookup_instrumentation` | Look up the registry entry for a library, the canonical package, version, and registration snippet. |
-| `neat_describe_project_instrumentation` | Report the current OTel state: which hook files exist, whether `.env.neat` is present, which deps are installed. |
+| `neat_describe_project_instrumentation` | Report the current OTel state: which hook files exist, whether `.env.neat` is present, which deps are installed, per service in a monorepo. |
 | `neat_dry_run_extension` | Preview an install (the exact file diff, deps to add, install command) without changing anything. |
 | `neat_apply_extension` | Install the instrumentation package and splice its registration into the existing OTel hook file. Idempotent. |
 | `neat_rollback_extension` | Undo the last `apply` for a library. |
@@ -102,6 +103,19 @@ These are the headless half of `neat connect`: an agent pastes a provider API to
 | `neat_connect` | Connect a provider by pasting its API token. NEAT verifies it against the provider, seals it, and pulls the provider into the graph as OBSERVED. |
 | `neat_connection_status` | List connected providers and each connection's status, connecting, healthy, error, needs reconnect. |
 | `neat_disconnect` | Disconnect a provider and drop its stored connections. |
+
+### Four Recon tools, QA for each change
+
+Recon runs a change in a sandbox and judges it against the base. Runs are local, in your Docker: hosted Recon isn't available yet (it waits on the hosted run API), and a hosted project's run says so rather than passing. Only `passed` is clear.
+
+| Tool | What it does |
+| --- | --- |
+| `recon_run` | Starts a run for this change and answers at once. |
+| `recon_status` | The run's verdict, whether it blocks, each condition, and the directives: what the user must fix outside the repo. |
+| `recon_suite_get` | Reads `.neat/recon.yml`, the suite's committed policy. |
+| `recon_suite_propose` | Proposes user flows mined from real sessions, and can write them into `qa.json` and `recon.yml`. It never commits. |
+
+In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
 
 ## A worked example
 

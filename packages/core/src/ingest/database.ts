@@ -9,12 +9,13 @@ import {
 } from '@neat.is/types'
 import { canonicalEngine } from '../compat.js'
 import { databaseIdentity, localDatabaseIdentity } from '../identity/database.js'
-import type { NeatGraph } from '../graph.js'
+import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
+import type { ParsedSpan } from '../otel.js'
 import { upsertObservedEdge } from './edges.js'
 import { ensureInfraNode } from './service.js'
 import { mergeObservedColumns } from './table-column.js'
-import { pickAddress } from './span.js'
+import { pickAddress, pickAttrFrom } from './span.js'
 
 // DatabaseNode resolution for database spans (ADR-118, ADR-141, ADR-276).
 // Moved out of ingest.ts; ingest.ts re-exports the public names.
@@ -72,6 +73,60 @@ export function ensureLocalDatabaseNode(
   return id
 }
 
+// The database a failed raw transport connect was reaching (#1969). A span such as
+// instrumentation-net's `tcp.connect` names only the peer host, and its parent
+// (the driver span that knows the engine) ends later, so it is not yet known when
+// the child arrives. The service's own OBSERVED edges say which database lives at
+// that host: exactly one database it already reaches there is the target; none or
+// several name nothing.
+export function transportTarget(
+  graph: NeatGraph,
+  span: ParsedSpan,
+  serviceNodeId: string,
+): string | undefined {
+  const attrs = span.attributes
+  const transport = pickAttrFrom(attrs, 'network.transport', 'net.transport')
+  const host = pickAttrFrom(attrs, 'server.address', 'net.peer.name')
+  if (!transport || !host) return undefined
+  const found = new Set<string>()
+  for (const src of nodeScope(graph, serviceNodeId)) {
+    for (const edgeId of graph.outboundEdges(src)) {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      if (e.provenance !== Provenance.OBSERVED || !graph.hasNode(e.target)) continue
+      const t = graph.getNodeAttributes(e.target) as DatabaseNode
+      if (t.type === NodeType.DatabaseNode && t.host === host) found.add(e.target)
+    }
+  }
+  return found.size === 1 ? [...found][0] : undefined
+}
+
+// The node a database span's OBSERVED edge targets, chosen in one place so the
+// edge and an incident's `dependencyNode` (ADR-306) always name the same node.
+// Read-only: the caller creates the node. A networked database keys on its peer
+// host. With no peer host, the service's declared database of the same engine
+// wins (ADR-141), so an ORM's host-less span confirms the static dependency
+// instead of minting a divergent twin; otherwise a service-local node (ADR-118)
+// for a genuinely embedded DB, named by its logical database (db.name) when the
+// span carries one, the engine otherwise.
+export type DatabaseTarget =
+  | { id: string; host: string }
+  | { id: string; declared: true }
+  | { id: string; localName: string }
+
+export function databaseTarget(
+  graph: NeatGraph,
+  span: ParsedSpan,
+  serviceNodeId: string,
+): DatabaseTarget | undefined {
+  if (!span.dbSystem) return undefined
+  const host = pickAddress(span)
+  if (host) return { id: databaseIdentity(span.dbSystem, host).id, host }
+  const declared = findDeclaredDatabaseForService(graph, serviceNodeId, span.dbSystem)
+  if (declared) return { id: declared, declared: true }
+  const localName = span.dbName ?? span.dbSystem
+  return { id: localDatabaseIdentity(span.service, localName).id, localName }
+}
+
 // ADR-141 — an ORM such as Prisma emits a `db.system` span with no peer host
 // (its query engine backdates the span off the connection), so a host-less span
 // would mint a fresh service-local DatabaseNode and leave the service's
@@ -91,11 +146,7 @@ export function findDeclaredDatabaseForService(
   // from the config file that named the connection (databases/index.ts,
   // file-awareness §7), not the service node. So scan the service node and every
   // file it CONTAINS for a same-engine EXTRACTED CONNECTS_TO target.
-  const sources = [serviceNodeId]
-  for (const edgeId of graph.outboundEdges(serviceNodeId)) {
-    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (e.type === EdgeType.CONTAINS) sources.push(e.target)
-  }
+  const sources = nodeScope(graph, serviceNodeId)
   const matches = new Set<string>()
   for (const src of sources) {
     if (!graph.hasNode(src)) continue
@@ -134,32 +185,15 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
   // same file-grained service→database CONNECTS_TO OBSERVED edge — the edge
   // that makes a leaf service's datastore reads legible (#576, #546).
   if (mintsFromCallerSide) {
-    const host = pickAddress(span)
     // Engine comes off the OTel attribute as a string per Rule 8 — no
     // hardcoded engine list on either branch.
-    let targetId: string
-    if (host) {
-      targetId = ensureDatabaseNode(ctx.graph, host, span.dbSystem)
-    } else {
-      // No peer host. Prefer fusing onto the service's declared database of
-      // the same engine (ADR-141) so an ORM's host-less span confirms the
-      // static dependency instead of minting a divergent twin. Falls back to a
-      // service-local node (ADR-118) for a genuinely embedded DB (SQLite) or an
-      // ambiguous declaration. Name the local node by its logical database
-      // (db.name) when the span carries one, the engine otherwise.
-      const declared = findDeclaredDatabaseForService(ctx.graph, sourceId, span.dbSystem)
-      if (declared) {
-        targetId = declared
-      } else {
-        const localName = span.dbName ?? span.dbSystem
-        targetId = ensureLocalDatabaseNode(
-          ctx.graph,
-          span.service,
-          localName,
-          span.dbSystem,
-        )
-      }
-    }
+    const target = databaseTarget(ctx.graph, span, sourceId)!
+    const targetId =
+      'host' in target
+        ? ensureDatabaseNode(ctx.graph, target.host, span.dbSystem)
+        : 'localName' in target
+          ? ensureLocalDatabaseNode(ctx.graph, span.service, target.localName, span.dbSystem)
+          : target.id
     upsertObservedEdge(
       ctx.graph,
       EdgeType.CONNECTS_TO,

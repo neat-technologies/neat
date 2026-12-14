@@ -116,3 +116,40 @@ describe('discoverServices: package.json without a name (#1557)', () => {
     expect(graph.outboundNeighbors(fileId('shop', 'app/page.ts'))).toContain(fileId('shop', 'lib/util.ts'))
   })
 })
+
+// #2070: Expo's templates ship a package.json with no name, no entry and no
+// scripts, so only the framework check can mark it an app.
+describe('discoverServices: nameless Expo, React Native and Electron apps (#2070)', () => {
+  // expo/examples `blank`, verbatim
+  const expoBlank = {
+    dependencies: {
+      expo: '^57.0.1',
+      react: '19.2.3',
+      'react-dom': '19.2.3',
+      'react-native': '0.86.0',
+      'react-native-web': '^0.21.0',
+    },
+  }
+
+  it('discovers the Expo blank template as an expo service', async () => {
+    const root = await tree({ 'package.json': expoBlank, 'App.js': 'export default function App() {}' }, 'blank')
+    const services = await discoverServices(root)
+    expect(services.map((s) => [s.node.name, s.node.framework])).toEqual([['blank', 'expo']])
+  })
+
+  it('labels a bare React Native app react-native and an Electron app electron', async () => {
+    const root = await tree({
+      'mobile/package.json': { dependencies: { react: '19.0.0', 'react-native': '0.86.0' } },
+      'desktop/package.json': { devDependencies: { electron: '39.0.0' } },
+    })
+    const byName = new Map((await discoverServices(root)).map((s) => [s.node.name, s.node.framework]))
+    expect(byName.get('mobile')).toBe('react-native')
+    expect(byName.get('desktop')).toBe('electron')
+  })
+
+  it('keeps a meta-framework ahead of them', async () => {
+    const root = await tree({ 'package.json': { dependencies: { next: '15.0.0', electron: '39.0.0' } } })
+    const [svc] = await discoverServices(root)
+    expect(svc!.node.framework).toBe('next')
+  })
+})

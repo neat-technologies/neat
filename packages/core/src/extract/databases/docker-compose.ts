@@ -1,16 +1,5 @@
-import path from 'node:path'
-import { exists, readYaml } from '../shared.js'
+import { findComposeFile, readComposeServices, type ComposeService } from '../shared.js'
 import { engineFromImage, type DbConfig } from './shared.js'
-
-interface ComposeService {
-  image?: string
-  ports?: (string | number)[]
-  environment?: Record<string, string> | string[]
-}
-
-interface ComposeFile {
-  services?: Record<string, ComposeService>
-}
 
 function portFromService(svc: ComposeService): number | undefined {
   for (const raw of svc.ports ?? []) {
@@ -39,33 +28,43 @@ function databaseFromEnv(svc: ComposeService): string {
   return get('POSTGRES_DB') ?? get('MYSQL_DATABASE') ?? get('MONGO_INITDB_DATABASE') ?? ''
 }
 
-// Service-local docker-compose.yml — every service whose image we recognise
+// Service-local compose file: every service whose image we recognise
 // becomes a candidate DB. The compose service name doubles as the host since
 // that's how peer services on the same compose network reach it.
 export async function parse(serviceDir: string): Promise<DbConfig[]> {
-  for (const name of ['docker-compose.yml', 'docker-compose.yaml']) {
-    const abs = path.join(serviceDir, name)
-    if (!(await exists(abs))) continue
-    const raw = await readYaml<ComposeFile>(abs)
-    if (!raw?.services) return []
+  const file = await findComposeFile(serviceDir)
+  if (!file) return []
+  const services = await readComposeServices(file)
+  if (!services) return []
 
-    const out: DbConfig[] = []
-    for (const [serviceName, svc] of Object.entries(raw.services)) {
-      if (!svc.image) continue
-      const meta = engineFromImage(svc.image)
-      if (!meta) continue
-      out.push({
-        host: serviceName,
-        port: portFromService(svc),
-        database: databaseFromEnv(svc),
-        engine: meta.engine,
-        engineVersion: meta.engineVersion,
-        sourceFile: abs,
-      })
-    }
-    return out
+  const out: DbConfig[] = []
+  for (const [serviceName, svc] of Object.entries(services)) {
+    const config = composeServiceDbConfig(serviceName, svc, file)
+    if (config) out.push(config)
   }
-  return []
+  return out
+}
+
+// One compose service as a database, when its image names an engine NEAT
+// recognises. The compose service name is the host. The one place a compose
+// service becomes a DbConfig: the database parser above and the compose infra
+// extractor both read it, so a compose database is one node (#2017).
+export function composeServiceDbConfig(
+  serviceName: string,
+  svc: ComposeService,
+  sourceFile: string,
+): DbConfig | null {
+  if (!svc.image) return null
+  const meta = engineFromImage(svc.image)
+  if (!meta) return null
+  return {
+    host: serviceName,
+    port: portFromService(svc),
+    database: databaseFromEnv(svc),
+    engine: meta.engine,
+    engineVersion: meta.engineVersion,
+    sourceFile,
+  }
 }
 
 export const dockerComposeParser = { name: 'docker-compose', parse }

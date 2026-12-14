@@ -126,6 +126,9 @@ for pkg_dir in "${PACKAGES[@]}"; do
     continue
   fi
 
+  # Not before the registry serves what this package depends on (#1974).
+  bash scripts/wait-for-deps.sh "$pkg_dir"
+
   ( cd "$pkg_dir" && npm publish )
   echo "  published"
   PUBLISHED+=("$pkg_name")

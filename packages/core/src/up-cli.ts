@@ -176,10 +176,20 @@ export async function runUpCommand(argv: string[], deps: UpCliDeps): Promise<num
     )
   }
 
+  // When 8080/4318 were taken, the daemon stepped to the next free pair. The app's
+  // preload finds it through neat-out/daemon.json, but a person reading the output
+  // expects the defaults, so say it moved (#1975).
+  const reportMovedPorts = (ports: { rest: number; otlp: number }): void => {
+    const [rest, otlp] = NEAT_PORTS
+    if (ports.rest === rest && ports.otlp === otlp) return
+    out(`neat up: ${rest}/${otlp} were in use, so ${entry.name} is on ${ports.rest}/${ports.otlp}; the app's preload finds it through neat-out/daemon.json`)
+  }
+
   switch (outcome.status) {
     case 'already-running':
       if (!args.json) {
         out(`neat up: ${entry.name} is already running — http://localhost:${outcome.ports.rest}`)
+        reportMovedPorts(outcome.ports)
         reportConnectors()
       }
       return 0
@@ -187,6 +197,7 @@ export async function runUpCommand(argv: string[], deps: UpCliDeps): Promise<num
       if (!args.json) {
         out(`neat up: started ${entry.name} — http://localhost:${outcome.ports.rest}`)
         out(`neat up: traces on :${outcome.ports.otlp}, log at ${path.relative(cwd, log) || log}`)
+        reportMovedPorts(outcome.ports)
         reportConnectors()
       }
       return 0

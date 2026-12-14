@@ -4,7 +4,8 @@ description: The incident card — one self-sufficient work order composed on ev
 governs:
   - "packages/core/src/goodybag.ts"
   - "packages/types/src/incident-card.ts"
-adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270]
+  - "packages/core/src/recon-split.ts"
+adr: [ADR-221, ADR-189, ADR-038, ADR-108, ADR-060, ADR-215, ADR-216, ADR-051, ADR-159, ADR-238, ADR-244, ADR-264, ADR-268, ADR-270, ADR-306, ADR-310, ADR-312]
 enforcement: [lint, review]
 ---
 
@@ -58,7 +59,7 @@ On main, the producer is `emitIncidentEvent` in `packages/core/src/ingest/error-
 
 ## 4. One composed read backs both surfaces
 
-`GET /graph/incident-card/:nodeId` (dual-mounted per ADR-026; optional `?errorId=` pins one incident, default is the node's most recent) returns exactly one `IncidentCard`. A node with no recorded incident gets the card composed from the graph (`noIncident` set), not a 404 (ADR-244): the card is the shape of the answer, and a pull ("compose the incident for this node") and a push (on detection) return the same composed incident. An unknown node and an unknown `?errorId` still 404. There is no mode parameter; `noIncident` tells the caller which card it got. The default "now" selection, and the incident lead (ADR-264) that ranks what is failing now, skip a connector-sourced incident whose workload the connector observes Ready again (#1488, `isRecoveredK8sIncident`): it is over, so it leads neither the card nor the lead, while `get_incident_history` keeps it. An explicit `?errorId=` is exact and never filtered. It backs:
+`GET /graph/incident-card/:nodeId` (dual-mounted per ADR-026; optional `?errorId=` pins one incident, default is the node's most recent, picked by the same membership `get_incident_history` uses, so a dependency's card leads with a failing call that was reaching it, ADR-306) returns exactly one `IncidentCard`. A node with no recorded incident gets the card composed from the graph (`noIncident` set), not a 404 (ADR-244): the card is the shape of the answer, and a pull ("compose the incident for this node") and a push (on detection) return the same composed incident. An unknown node and an unknown `?errorId` still 404. There is no mode parameter; `noIncident` tells the caller which card it got. The default "now" selection, and the incident lead (ADR-264) that ranks what is failing now, skip a connector-sourced incident whose workload the connector observes Ready again (#1488, `isRecoveredK8sIncident`): it is over, so it leads neither the card nor the lead, while `get_incident_history` keeps it. An explicit `?errorId=` is exact and never filtered. It backs:
 
 - the **pull path**: the `get_incident_card` MCP tool (mcp-tools.md), read-only over this REST route like every tool;
 - the **push path**: the monitor's `incident` fact kind reads this route for the id its `incident` event carried (cli-surface.md).
@@ -192,6 +193,8 @@ IncidentCard.policies[].onViolation?: 'log' | 'alert' | 'block'
 
 Every factor names the card fields it read. A factor the card can't support is `null` with a `reason` and drops out of `C`; it is never estimated. The grade rides on the card's REST read, the MCP tool and the monitor line, never on the lean `incident` SSE payload. It informs; Sniper's gates and Jev decide (SNIPER-ADR-003).
 
+**Staged proposals (ADR-310).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
+
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 
 The single root-cause verdict is right on a minority of real faults: on the SREGym pass-0 set it named the true node 5/20, while the true node sat in the card's prose 10/20 and `rootCause`'s own navigation (ADR-189) returned a single candidate (the verdict) on 20/20. Retrieval reaches the node; the one verdict fails to select it. So the card carries a **card-level** `rankedCandidates` list and, when its own grade says the verdict is weak, leads with that list instead of the single verdict: the model selects from complete evidence, which is what it is good at.
@@ -208,6 +211,50 @@ The single root-cause verdict is right on a minority of real faults: on the SREG
 - **Order (shared with ADR-270).** `changedSinceHealthy` leads when a baseline precedes the onset and its changes are non-empty (ADR-270); then this gate's lead (`rankedCandidates` when weak, else the verdict); then the rest of the card. The `headline` keeps ADR-270's " — changed since healthy: `<nearest>`" suffix even when this gate rewrites the verdict part.
 
 This stays a recall bound, never a false claim (§2): the card offers ranked candidates with their evidence and names the top one, it does not assert a cause it cannot stand behind.
+
+## 7. Fix or directive: who acts on a failure (ADR-312)
+
+Recon D9, ruled by Deniz on 2026-12-13 (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). A failure a Recon run finds goes one of three ways. Sniper fixes it; the user is handed a directive for what only they can change; or it is NEAT's own sandbox gap, which goes to neither. `classifyFailure(card, graph, run?)` (`packages/core/src/recon-split.ts`, queries layer) decides. It reads only the card's own fields, the node types of the graph the card was composed on, and, inside a Recon run, the run's stub facts. Like the card (section 1), it is pure, and computes nothing new.
+
+**The run's facts** (`run`, present only inside a Recon run) come from the run's boot plan and the stub's plan and log ([`sandbox-qa.md`](./sandbox-qa.md) sections 7 to 9, neat#2015):
+- the hosts the stub serves;
+- the booted services' network aliases, and each booted service's own unknown reason when it didn't come up or exited (`service-exited`, `build-failed` or `capacity`, section 7 there);
+- each answer the stub log records with a fault served (host, method, path template, fault).
+
+A card from production has no `run`, and step 0 never applies to it.
+
+**The rule, in order.** The first that applies decides.
+
+0. **Inside a Recon run only:**
+   - **a. The failing call was answered by an injected fault.** The stub log shows it served a fault (`401`, `500`, `429`, `timeout`, `slow-once`) to this call's host and method, on the path template the stub matched. The case was testing how the app handles that fault, so the failure is the app's: **a fix**, with the card's locus (null when the card has none; a `GateFinding`'s locus may be null and is never guessed). Steps 1 to 8 don't apply.
+   - **b. The failing call went to a booted service that isn't up.** The host is one of a booted service's aliases, and that service exited or never came up. This is the repo's: the failure takes that service's own unknown reason (`service-exited`, `build-failed` or `capacity`), and steps 1 to 8 don't apply.
+   - **c. The failing call went to a host that is neither stubbed nor booted.** `ENOTFOUND` or `EAI_AGAIN` for such a host, or a refused connection to one. The run's `--internal` network resolves only the stub's and the booted services' aliases, so this is NEAT's gap, not the user's DNS: **a sandbox gap**, neither a fix nor a directive. The condition that recorded the failure can't count it against the change, and the run reports it as `unknown` with the NEAT-side reason `stub-missed-host` ([`no-regression-gate.md`](./no-regression-gate.md) section 5, neat#2029).
+1. **The card has a deploy fault** (`deployContext.fault`): a directive, `deploy-fault`.
+2. **The incident is a connector's** (`incidentKind: 'connector'`): a directive, `connector-failing`.
+3. **The failure names a host that didn't resolve** (`ENOTFOUND` or `EAI_AGAIN` in the message, the `error.type` ingest renders, [`otel-ingest.md`](./otel-ingest.md) Exception data): a directive, `dns`. Inside a Recon run, step 0c catches an unresolved host that is neither stubbed nor booted first, so this step applies to production cards and to a host the run was meant to resolve.
+4. **The call came back 401 or 403, or 402, from a dependency the repo doesn't own** (the root cause is a `DatabaseNode`, `InfraNode` or `FrontierNode`): a directive, `auth` or `billing`.
+5. **The card has a `config-mismatch` divergence:** a directive, `config-mismatch`.
+6. **The root cause is a dependency outside the repo** (a `DatabaseNode`, `InfraNode`, `ConfigNode` or `FrontierNode`: the user's own database or infrastructure, or a vendor the user calls on their own account): a directive, `dependency-unreachable`, naming that node. This is ADR-306's "evidence, not a verdict": a failing call to a dependency is evidence the dependency is down, not a fault in the caller (D9 decision 2). The exception is a divergence that implicates the caller's own code. Only `version-mismatch`, `compat-violation` and `observed-symbol-mismatch` do, because each says the code the repo holds disagrees with what runs. With one of those the rule goes on to step 7, where the implicated caller's code counts as the code cause. The other divergence types say what static analysis missed (`missing-extracted`), what didn't run (`missing-observed`), what failed (`observed-failing`), or state the user holds (`host-mismatch`, `deploy-mismatch`, `flag-mismatch`, `config-mismatch`). They don't implicate the code.
+7. **The card has a locus in the repo, and the root cause is code** (a `FileNode`, `SymbolNode` or `ServiceNode`, or no root cause with an OBSERVED locus): a fix. It becomes a `GateFinding` with that locus for Sniper, as every Sniper work order already is (ADR-277), never with a locus it guessed (section 2).
+8. **Anything else:** a directive, `no-locus`.
+
+D9 decision 1 is steps 7 and 8: a fix needs both a locus in the repo and a code cause. Steps 1 to 6 come first so that a user-owned cause is never sent to Sniper because its caller had a file.
+
+**The sandbox gap.** It is neither routed to Sniper nor handed to the user, because directives are only for what the user can fix. The run reports it as `unknown` with `stub-missed-host`.
+
+On recon-wip, `stub-missed-host` joins the reason list with neat#2029.
+
+**The directive.** `ReconDirective { code, nodes, locus }` in `@neat.is/types` (`recon.ts`). `code` is from `ReconDirectiveCodeSchema`. `nodes` is the graph ids the user should look at: the deploy-faulted workload, the dependency, or the affected node. `locus` is the card's, or null. This is the shape neat-infra `recon-runs.md` rule 11 already stores, `{ code, graph ids, locus }`. Core owns the code set, and the control plane renders a fixed template per code, so a directive carries no prose of its own (D9 decision 4).
+
+**The codes**, a closed set: `deploy-fault`, `connector-failing`, `dns`, `auth`, `billing`, `config-mismatch`, `dependency-unreachable`, `no-locus`. Each one fires only on a signal the graph already holds (D9 decision 3). There are no new node kinds for secrets, domains or billing. A code joins the set with its signal, never before it. `secret-missing` is the next one: the k8s connector doesn't yet classify a container that can't start because a secret it references is missing (`CreateContainerConfigError`), so nothing could fire it today.
+
+**Limits, said plainly.**
+
+- A code bug that surfaces at a dependency, such as a malformed SQL query the database rejects, has no implicating divergence, so step 6 sends it to the user as `dependency-unreachable`. Telling a rejected query from an unreachable server needs the driver's error class on the span. That's a signal to add, not a guess to make.
+- A fix's locus is the card's, so its grain is the card's: a file, or a file and line when the span carried one.
+- **Steps 3 and 4 (`dns`, `auth`, `billing`) have no fixture yet and are unverified** (ADR-312 Evidence). Step 0 is unverified too: it needs the stub and the compose boot (neat#2015) and waits on their plan and log.
+
+`classifyFailure` and `failingCallOf` are in `packages/core/src/recon-split.ts`. `failingCallOf(event)` reads the failing call's host (lowercased), method and request path off the incident's span attributes, through ingest's own `peerAddressFromAttrs`, `pickAttrFrom` and `requestPathFromAttrs`, for the run's `call` fact. Step 0a applies only to a call whose method and path are known, and matches the stub row's template with ingest's `templateMatchesPath` (ADR-253's segment rule). Hosts compare case-insensitively. A served-fault row is matched on its concrete request path (`sandbox-qa.md` section 8, neat#2043), else on the template it matched; one with no method, or with neither path nor template, is incomplete and excuses nothing. A fix carries the card's line only when the card's locus names the finding's file: the same path, or a path ending in it when the card names the node's own service. A fix is `observedBreakFinding` (`pr-verdict.ts`) with `nodeLocus` (`findings-ledger.ts`), so it shares the gate's finding id and locus rules. Nothing calls `classifyFailure` yet: the run workflow (neat-infra#504) does.
 
 ## Enforcement
 

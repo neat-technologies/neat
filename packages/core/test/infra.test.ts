@@ -39,20 +39,24 @@ describe('knownDatastoreEngine + classifyImage (one engine list, #1415)', () => 
 describe('infrastructure extraction', () => {
   beforeEach(() => resetGraph())
 
-  it('docker-compose: emits InfraNodes for non-service entries + DEPENDS_ON edges', async () => {
+  it('docker-compose: a database image is its DatabaseNode, + DEPENDS_ON edges (#2017)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, path.join(FIXTURES, 'compose'))
 
     expect(graph.hasNode('service:fixture-web')).toBe(true)
-    expect(graph.hasNode('infra:postgres:postgres')).toBe(true)
-    expect(graph.hasNode('infra:redis:cache')).toBe(true)
+    // A compose service whose image is a recognised database engine is that
+    // database's one node, keyed as the database extractors and ingest key it.
+    expect(graph.hasNode('database:postgresql:postgres')).toBe(true)
+    expect(graph.hasNode('database:redis:cache')).toBe(true)
+    expect(graph.hasNode('infra:postgres:postgres')).toBe(false)
+    expect(graph.hasNode('infra:redis:cache')).toBe(false)
 
-    const postgres = graph.getNodeAttributes('infra:postgres:postgres') as InfraNode
-    expect(postgres.kind).toBe('postgres')
-    expect(postgres.provider).toBe('self')
+    const postgres = graph.getNodeAttributes('database:postgresql:postgres') as { type: string; engine: string }
+    expect(postgres.type).toBe('DatabaseNode')
+    expect(postgres.engine).toBe('postgresql')
 
-    const dependsPg = 'DEPENDS_ON:service:fixture-web->infra:postgres:postgres'
-    const dependsRedis = 'DEPENDS_ON:service:fixture-web->infra:redis:cache'
+    const dependsPg = 'DEPENDS_ON:service:fixture-web->database:postgresql:postgres'
+    const dependsRedis = 'DEPENDS_ON:service:fixture-web->database:redis:cache'
     expect(graph.hasEdge(dependsPg)).toBe(true)
     expect(graph.hasEdge(dependsRedis)).toBe(true)
   })
