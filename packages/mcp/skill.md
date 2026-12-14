@@ -61,12 +61,14 @@ shipped server.
 | `is_reachable` | Is a known-vulnerable version of this package reached by the project's own code? Without symbol it answers at dependency grain: reachable is true when an affected version is imported by a first-party file, with one line per advisory on the package and its fix. With symbol it answers at symbol grain: reachable is true when an EXTRACTED call path runs from the project's code to that function in the package, and returns the path. Use it to check a fix: after upgrading, the package should read reachable: false. For a finding's full card, call get_reachable_cves with its advisory. |
 | `scan_diff` | Did a change fix the vulnerability, and add none? Compares the known vulnerabilities of two revisions of the project (base against head, or against the working tree): which ones the change introduced, removed and left in place, each as a compact line with the package versions on both sides and the fix, capped per bucket with "N more". Both sides are judged against the same advisories, so a difference comes from the change. Pass advisory=<GHSA/CVE id> for the full before/after card. Use it to verify a dependency upgrade before calling it done. |
 | `security_fix_plan` | What is the upgrade plan to clear this project's known vulnerabilities? Returns, per dependency, the ones a single version bump fixes (fixable: package, current version, the version to move to, and the advisories that bump clears) and the ones a bump cannot fix (skipped: the reason, plus the breaking release that would clear it when one exists). Read-only; it proposes the plan and does not apply it. Run `neat security fix --apply` in the CLI to write the fixes. Both lists are capped with "N more"; pass package=<name> for one dependency's entry, or service=<name> to narrow. For a finding's full card call get_reachable_cves. |
-| `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, and when it ran. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
+| `gate_verdict` | Did this project's last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, when it ran, and its evidence line: checked against production only when the counted environment is production (`production: true`) with production edges in scope; static-only when none were, or the count is from staging or unlabelled traffic; unknown when there is no line, which is never static-only. A static-only pass is not an all-clear against production. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored. |
 | `check_conditions` | State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it. |
 | `recon_run` | Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs locally (neat gate --sandbox in Docker). Hosted Recon isn't available yet: on a hosted project the run reports that, never a pass. Answers at once with the run; it never waits it out. |
 | `recon_status` | Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block. |
 | `recon_suite_get` | Read the project's Recon suite, .neat/recon.yml as committed: budgets, personas, platforms, flows, checks and test data, any malformed entry, and the file's hash. |
 | `recon_suite_propose` | Propose user flows NEAT mined from real sessions for Recon to walk, and why others were left out. With apply and dir (an absolute path in your checkout), writes the accepted flows into .neat/qa.json and .neat/recon.yml, only if the files still match what the proposal was built from. Never commits. |
+| `recon_evidence` | Read a Recon run's n8n and cases evidence: each workflow's outcome and why, its nodes (regressed, held, not judged because the stub can't serve them, or not run) with base and head item counts, each case with its target (app, service, n8n webhook or workflow) and outcome, and each check's coverage note. A pass speaks only for what the stub covered. Local runs only; a hosted run gives statuses only. |
+| `recon_cases_propose` | Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits. |
 | `recon_explore_start` | Start an explore pass: NEAT boots this checkout's app in the local sandbox (no route out, external hosts stubbed) for a bounded session, so you can test what you built as a user or client would. Use it only after a substantial feature or redesign, not on every change. Answers with the session id; asking again answers the live session. Then act with recon_explore_http and finish with recon_explore_end. |
 | `recon_explore_http` | Send one HTTP request to the app in an explore session and get back its status, headers and body (capped at 32 KiB). The request goes from a container on the app's own network; a destructive GET (delete, logout, reset and the like) is refused. NEAT keeps nothing the app returns. |
 | `recon_explore_end` | End an explore session, tearing down everything it booted, and report what you found. Each finding is { code, nodes, steps }: a code (server-error, unexpected-client-error, page-broken, not-saved, duplicate-side-effect, wrong-access, dead-end), the graph ids it concerns, and the requests that show it as QA steps ({ name, request, expect } with what a correct answer looks like). NEAT replays them on base and head with no model in every later local Recon run; only that replay can block. |
@@ -252,12 +254,55 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
 - **`ui` fails when a page that loaded on base breaks on head.** It names the
   page by route template or flow step: fix the page, not the test.
   `visual-unproven` is NEAT's gap, never the change's.
+- **Read n8n and cases evidence with `recon_evidence`.** It lists each n8n
+  workflow and node (regressed, held, not judged, not run) with base and head
+  item counts, each case with where it went, and each coverage note. A node or
+  host the stub can't serve isn't tested: a pass speaks only for what it covered.
+- **Propose cases with `recon_cases_propose`.** A request case, an n8n webhook
+  case (`service: n8n`) or a workflow case (`workflow: <key>`). NEAT checks each,
+  renames it `case:<12 hex> ...`, and writes `.neat/qa.json` only with `apply`
+  and `dir`. Send only `accept` and `content-type` headers, and no credentials.
+  Commit the file; NEAT never does.
+- **Seeded test data is opt-in.** With `testData.database: seeded` (and
+  `testData.seed: <file>.sql`) in base's `recon.yml`, Recon's cases get a Postgres
+  filled from that file. It's read from base only, so a change can't reseed its
+  own test, and only cases get it.
+- **`test-data-unavailable` blocks.** The database didn't start or the seed
+  didn't load (missing, outside the checkout, over 1 MB, or psql failed). The
+  case is unknown, never run without data. Check `testData.seed`, then run again.
+- **Production evidence or static-only.** `gate_verdict` and the PR comment
+  count as checked against production only when the evidence line's
+  `production` is `true` with production edges in scope. No production traffic,
+  or a count from staging or unlabelled traffic, is static-only: never an
+  all-clear. No evidence line is unknown, not static-only.
 - **In CI, use `neat recon --wait`.** Treat every non-zero exit as not passed:
   `3` means NEAT couldn't be reached, and `4` (started, no verdict) is never a
   pass. A pull request job needs the PR head with full history.
 - **The push hook is opt-in.** With `neat hooks --apply --recon`, a push or
   merge checks this change's Recon verdict. If it says Recon is running, wait on
   `recon_status`; don't retry the push.
+
+## When NEAT wakes you for a job
+
+A `neat-sniper` issue in the customer's own GitHub starts one job, and its kind
+decides your prompt, your budget, what you may report and which NEAT tools your
+key reaches (`NEAT_MCP_TOOLS` shows you those):
+
+- `sniper-fix`: fix one finding. Investigation, navigation, policy, security,
+  gate and Recon tools. 60 minutes, 80 turns.
+- `cve-patch`: fix one vulnerability by moving one dependency, nothing else.
+  Security, navigation and gate tools. 30 minutes, 40 turns.
+- `recon-explore`: explore the app NEAT booted in its sandbox. It writes
+  nothing to the repository. Recon tools. 30 minutes, 60 turns.
+
+A call outside your kind's tools is refused, not a fault to work around.
+
+**A fix is reported tested, untested or failed.** After you push, ask for
+NEAT's re-test as your job's prompt says. The fix reads as `tested` only when
+NEAT's re-test of the commit you pushed passed. `failed` opens no pull request.
+Anything else (none asked for, held, unfinished, `unknown`, or a re-test of
+another commit) is `untested`, which is never a pass: don't call an untested
+fix tested.
 
 ## Prerequisites
 
