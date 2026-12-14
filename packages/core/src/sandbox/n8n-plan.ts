@@ -1,5 +1,19 @@
 import { createHash } from 'node:crypto'
-import { EdgeType, NodeType, parseFrontierId, type GateCondition, type GraphEdge, type SymbolNode, type WorkflowNode } from '@neat.is/types'
+import {
+  EdgeType,
+  N8N_EVIDENCE_NODES_LIMIT,
+  N8N_EVIDENCE_WORKFLOWS_LIMIT,
+  NodeType,
+  parseFrontierId,
+  type GateCondition,
+  type GraphEdge,
+  type N8nNodeEvidence,
+  type N8nNotJudgedWhy,
+  type N8nWorkflowEvidence,
+  type N8nWorkflowsEvidence,
+  type SymbolNode,
+  type WorkflowNode,
+} from '@neat.is/types'
 import type { GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 
@@ -236,6 +250,8 @@ export interface WorkflowJudged {
   covered: ReadonlySet<string>
   /** Every node the workflow has, for the coverage total whether or not it ran. */
   nodeCount: number
+  /** Every node's name, base's and head's, so evidence lists a node that ran on neither side too. */
+  nodeNames?: readonly string[]
 }
 
 /** The `n8n-workflows` condition from each workflow's base and head runs (sandbox-qa.md section 5). */
@@ -243,44 +259,136 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   const name = 'n8n-workflows'
   const failures: string[] = []
   const unknowns: string[] = []
+  const judged: N8nWorkflowEvidence[] = []
   let nodesCovered = 0
   let nodesTotal = 0
   for (const w of workflows) {
     const label = `${w.name} (${w.key})`
     nodesTotal += w.nodeCount
+    // Per node, for the reader (sandbox-qa.md section 5): what the check below decides, node by node.
+    const nodeOutcome = new Map<string, N8nNodeEvidence['outcome']>()
+    let why: N8nNotJudgedWhy | undefined
+    let regressed = false
+    const record = (): void => {
+      judged.push(workflowEvidence(w, regressed ? 'regressed' : why ? 'not-judged' : 'held', regressed ? undefined : why, nodeOutcome))
+    }
     if (w.base?.status === 'not-startable' || w.head?.status === 'not-startable') {
       const by = w.head?.startedBy ?? w.base?.startedBy
       unknowns.push(by === 'caller' ? `${label}: started by another workflow, run through its caller` : `${label}: started by a webhook or an app trigger, judged by a webhook case`)
+      why = by === 'caller' ? 'started-by-caller' : 'not-startable'
+      record()
       continue
     }
     if (!w.base || !w.head || w.base.status === 'not-started' || w.head.status === 'not-started') {
       unknowns.push(`${label}: could not start`)
+      why = 'not-started'
+      record()
       continue
     }
     nodesCovered += w.covered.size
     if (w.base.status === 'success' && w.head.status === 'error') {
       if (w.head.erroredAt !== undefined && w.covered.has(w.head.erroredAt)) {
         failures.push(`${label}: completed on base, errored on head at ${w.head.erroredAt}`)
-      } else unknowns.push(`${label}: errored on head at a node the stub can't serve`)
+        nodeOutcome.set(w.head.erroredAt, 'regressed')
+        regressed = true
+      } else {
+        unknowns.push(`${label}: errored on head at a node the stub can't serve`)
+        why = 'errored-uncovered'
+      }
+      record()
       continue
     }
     for (const [node, b] of Object.entries(w.base.nodes)) {
       if (!b.ran) continue
       const h = w.head.nodes[node]
       if (!w.covered.has(node)) {
-        if (!h?.ran) unknowns.push(`${label}: ${node} didn't run on head, and the stub can't serve it`)
+        if (!h?.ran) {
+          unknowns.push(`${label}: ${node} didn't run on head, and the stub can't serve it`)
+          why ??= 'uncovered-silent'
+        }
         continue
       }
       if (!h?.ran) failures.push(`${label}: ${node} ran on base and not on head`)
       else if (h.items !== b.items) failures.push(`${label}: ${node} gave ${b.items} items on base and ${h.items} on head`)
+      else continue
+      nodeOutcome.set(node, 'regressed')
+      regressed = true
     }
+    record()
   }
   const coverage: GateCondition['coverage'] = { note: 'workflow nodes the stub covers', covered: nodesCovered, total: nodesTotal }
+  const evidence = boundN8nEvidence(judged)
   const tail = (xs: string[]) => `${xs.slice(0, 5).join('; ')}${xs.length > 5 ? '; ...' : ''}`
   if (failures.length > 0) {
-    return { name, status: 'fail', detail: `${failures.length} regression${failures.length === 1 ? '' : 's'}: ${tail(failures)}${unknowns.length > 0 ? ` (${unknowns.length} not judged)` : ''}`, coverage }
+    return { name, status: 'fail', detail: `${failures.length} regression${failures.length === 1 ? '' : 's'}: ${tail(failures)}${unknowns.length > 0 ? ` (${unknowns.length} not judged)` : ''}`, coverage, evidence }
   }
   const ran = workflows.filter((w) => w.base && w.head && !['not-started', 'not-startable'].includes(w.base.status) && !['not-started', 'not-startable'].includes(w.head.status)).length
   const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
-  return { name, status: 'pass', detail, coverage }
+  return { name, status: 'pass', detail, coverage, evidence }
+}
+
+const NODE_ORDER: Record<N8nNodeEvidence['outcome'], number> = { regressed: 0, 'not-judged': 1, held: 2, 'not-run': 3 }
+
+/** One workflow's evidence: every node it has, with what the check made of it, regressed first. */
+function workflowEvidence(
+  w: WorkflowJudged,
+  outcome: N8nWorkflowEvidence['outcome'],
+  why: N8nNotJudgedWhy | undefined,
+  decided: ReadonlyMap<string, N8nNodeEvidence['outcome']>,
+): N8nWorkflowEvidence {
+  const names = new Set([...(w.nodeNames ?? []), ...Object.keys(w.base?.nodes ?? {}), ...Object.keys(w.head?.nodes ?? {})])
+  const nodes: N8nNodeEvidence[] = [...names].map((node) => {
+    const b = w.base?.nodes[node]
+    const h = w.head?.nodes[node]
+    const covered = w.covered.has(node)
+    const ran = Boolean(b?.ran || h?.ran)
+    // A node the check didn't fail is held when covered and it ran; an uncovered one that ran is never judged.
+    const nodeOutcome = decided.get(node) ?? (!ran ? 'not-run' : covered ? 'held' : 'not-judged')
+    return {
+      name: node,
+      covered,
+      outcome: nodeOutcome,
+      ...(b ? { base: { ran: b.ran, items: b.items } } : {}),
+      ...(h ? { head: { ran: h.ran, items: h.items } } : {}),
+    }
+  })
+  nodes.sort((x, y) => NODE_ORDER[x.outcome] - NODE_ORDER[y.outcome] || x.name.localeCompare(y.name))
+  return {
+    key: w.key,
+    name: w.name,
+    outcome,
+    ...(why ? { why } : {}),
+    ...(w.base ? { base: w.base.status } : {}),
+    ...(w.head ? { head: w.head.status } : {}),
+    ...(w.head?.erroredAt !== undefined ? { erroredAt: w.head.erroredAt } : {}),
+    nodes,
+    nodesLeftOut: 0,
+  }
+}
+
+const WORKFLOW_ORDER: Record<N8nWorkflowEvidence['outcome'], number> = { regressed: 0, 'not-judged': 1, held: 2 }
+
+/**
+ * The stored evidence, bounded (sandbox-qa.md section 5): at most 100 workflows, regressed first,
+ * and 500 node entries in all, each workflow's nodes in its own order. What the bound leaves out is
+ * counted, never dropped silently.
+ */
+export function boundN8nEvidence(all: readonly N8nWorkflowEvidence[]): N8nWorkflowsEvidence {
+  const ordered = [...all].sort((x, y) => WORKFLOW_ORDER[x.outcome] - WORKFLOW_ORDER[y.outcome] || x.key.localeCompare(y.key))
+  const kept = ordered.slice(0, N8N_EVIDENCE_WORKFLOWS_LIMIT)
+  // Each kept workflow's nodes, in rank order across workflows, until the node budget is spent.
+  let room = N8N_EVIDENCE_NODES_LIMIT
+  const ranked = kept.flatMap((w, wi) => w.nodes.map((n, ni) => ({ wi, ni, rank: NODE_ORDER[n.outcome] })))
+  ranked.sort((a, b) => a.rank - b.rank || a.wi - b.wi || a.ni - b.ni)
+  const keep = new Set<string>()
+  for (const r of ranked) {
+    if (room === 0) break
+    keep.add(`${r.wi}:${r.ni}`)
+    room--
+  }
+  const workflows = kept.map((w, wi) => {
+    const nodes = w.nodes.filter((_n, ni) => keep.has(`${wi}:${ni}`))
+    return { ...w, nodes, nodesLeftOut: w.nodes.length - nodes.length }
+  })
+  return { workflows, workflowsLeftOut: ordered.length - kept.length }
 }

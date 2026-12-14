@@ -219,9 +219,15 @@ export async function runN8nWorkflows(ctx: GateContext, options: N8nRunOptions =
       const hn = headNodes.get(n.name)
       if (hn && isCovered(n, baseIndex.get(b.w.key)?.get(n.name), served) && isCovered(hn, headIndex.get(h.w.key)?.get(n.name), served)) covered.add(n.name)
     }
-    judged.push({ key: b.w.key, name: b.w.name, base: base.runs.get(b.w.key) ?? null, head: head.runs.get(h.w.key) ?? null, covered, nodeCount: new Set([...b.nodes, ...h.nodes].map((n) => n.name)).size })
+    judged.push({ key: b.w.key, name: b.w.name, base: base.runs.get(b.w.key) ?? null, head: head.runs.get(h.w.key) ?? null, covered, ...nodeNamesOf(b.nodes, h.nodes) })
   }
   return judgeN8nWorkflows(judged)
+}
+
+/** Every node name of a workflow, base's and head's: the coverage total and the evidence's node list. */
+function nodeNamesOf(base: readonly ExportNode[], head: readonly ExportNode[]): { nodeCount: number; nodeNames: string[] } {
+  const nodeNames = [...new Set([...base, ...head].map((n) => n.name))]
+  return { nodeCount: nodeNames.length, nodeNames }
 }
 
 /** The provider: required, in the `sandbox` section, added only when either graph holds an n8n workflow. */
