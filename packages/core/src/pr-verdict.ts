@@ -69,6 +69,8 @@ import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
 import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { CONDITIONS_FILE, formalGateProviders } from './formal/gate-providers.js'
+import type { ProveOptions } from './formal/proofs.js'
 
 /** Two shallow clones and two extractions of a large repo fit comfortably; a wedged clone does not. */
 export const DEFAULT_PR_VERDICT_TIMEOUT_MS = 240_000
@@ -88,7 +90,7 @@ export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> 
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
 const MAX_CHANGED_FILES = 3000
 
-export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head'
+export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head' | 'prove'
 
 export interface PrVerdictRequest {
   owner: string
@@ -163,6 +165,8 @@ export interface PrVerdictDeps {
   tmpRoot?: string
   timeoutMs?: number
   now?: () => number
+  /** Test seam: how the head's policy and condition proofs run (the Lean runner). */
+  prove?: ProveOptions
 }
 
 export interface PrVerdictContext {
@@ -320,6 +324,20 @@ async function computePrVerdict(
     const reach = blastReach(headGraph, changedFiles)
     const touched = [...changedFiles, ...reach.services.map((x) => serviceId(x))]
     const unlinkedNote = unlinkedImportsNote(unlinkedWorkspaceImports(headGraph, changedFiles))
+
+    // The head's policies and stated conditions (ADR-297 decision 6), held the way `neat gate`
+    // holds them: the proof providers that apply to the head, over the same two scratch graphs.
+    // Lean's own check gets what is left of the deadline, and the stage gives up at it.
+    const proveLeft = Math.max(1, deadline - now())
+    const prove: ProveOptions = { ...deps.prove, timeoutMs: Math.min(deps.prove?.timeoutMs ?? proveLeft, proveLeft) }
+    // The clone is the repository's root, so its conditions file is read there and never
+    // from a directory above the checkout.
+    const conditionsFile = path.join(headDir, CONDITIONS_FILE)
+    const { evaluated: extra, notes: providerNotes } = await stage('prove', async () => {
+      const hasConditions = await fs.stat(conditionsFile).then((st) => st.isFile(), () => false)
+      const providers = await formalGateProviders({ headDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
+      return evaluateGateProviders(providers, { baseDir, headDir, baseGraph, headGraph, changedPaths })
+    })
     const built = buildGateVerdict({
       introducedDivergences,
       securityDiff,
@@ -332,6 +350,7 @@ async function computePrVerdict(
       observedEdges: observedEdgesAt(ctx.liveGraph, touched),
       uncoveredPaths: uncoveredSourcePaths(changedPaths, [head, base], checkoutDirProbe([headDir, baseDir])),
       gate: ctx.gate,
+      extra,
     })
     // How many edges the candidate built from this PR's head has staged (ADR-310). Only the
     // count reaches a verdict, which may be posted on a public PR.
@@ -341,7 +360,9 @@ async function computePrVerdict(
     // live graph in the production environment. Shown, never read by `passed`.
     const evidence = prEvidence(ctx.liveGraph, touched, ctx.productionEnv)
     const withEvidence = { ...withStaged, ...evidence }
-    const gate = unlinkedNote ? { ...withEvidence, coverage: { complete: true, notes: [unlinkedNote] } } : withEvidence
+    // Run notes: the providers' and the unlinked workspace imports (ADR-291). Notes never affect `passed`.
+    const notes = [...providerNotes, ...(unlinkedNote ? [unlinkedNote] : [])]
+    const gate = notes.length > 0 ? { ...withEvidence, coverage: { complete: true, notes } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
       graph: head,
