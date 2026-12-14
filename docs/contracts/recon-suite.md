@@ -59,6 +59,7 @@ testData:
   accounts: [hubspot-sandbox] # vault names, never values
   seeds: [shop-items]
   database: seeded            # branch | seeded | staging (neat-infra#517)
+  seed: db/seed.sql           # fills a seeded database (sandbox-qa.md section 10)
 autoMerge:
   classes: [advisory-bump]    # opt in; a subset of core's auto-merge classes
 ```
@@ -73,7 +74,7 @@ autoMerge:
   - `proven-policies` and `stated-conditions`, which are required once registered ([`formal-proofs.md`](./formal-proofs.md) section 1).
 
   A `warn` on one of those names makes the file malformed. So a quarantined `tests` stays blocking. Deniz ruled on 2026-12-13 (on #2023, recorded on neat#1989): "A quarantined `tests` can't be moved to warn. ADR-277 stands: built-ins and proofs always count, and every other sandbox and Recon check can be warned."
-- **`testData`** names entries in the vault and the kind of database a run uses. Never production (neat-infra#517). Test data reaches Recon's own flows only, never the `n8n-workflows` check, whose credentials are always fakes NEAT writes ([`sandbox-qa.md`](./sandbox-qa.md) section 1, ADR-294).
+- **`testData`** names entries in the vault and the kind of database a run uses. Never production (neat-infra#517). Test data reaches Recon's own flows only, never the `n8n-workflows` check, whose credentials are always fakes NEAT writes ([`sandbox-qa.md`](./sandbox-qa.md) section 1, ADR-294). `testData.seed` is the repo-relative path of one `.sql` file that fills a `seeded` database, and only `database: seeded` may name one: segments of letters, digits, dots, dashes and underscores, no `..`, ending in `.sql`. It is a path, never SQL, and the file stays the repo's: NEAT stores no dump (sandbox-qa.md section 10, neat#2165).
 - **`autoMerge.classes`** turns on auto-merge for the classes it lists, from core's closed set. That set is a dependency bump the deterministic applier wrote and that clears an advisory, `advisory-bump` (D5 decisions 1 and 2, Deniz's own pick). A class core doesn't have is rejected. **Auto-merge is off until a repo opts in** (Deniz, 2026-12-13, ruled on #2023 and recorded on neat#1989): with no `autoMerge` key, or an empty list, NEAT starts no merge on its own. Listing a class is a change to this file, so it takes effect only once merged (section 5), which makes it a reviewed change.
 
 ## 4. The default preset
