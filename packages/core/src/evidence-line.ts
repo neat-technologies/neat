@@ -1,8 +1,8 @@
-import type { EvidenceAbsent, EvidenceBuilding, EvidenceLine } from '@neat.is/types'
+import { normalizeEnv, type EvidenceAbsent, type EvidenceBuilding, type EvidenceLine } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { countOtherEnvEdges } from './env-view.js'
 import { productionSet } from './production-edges.js'
-import { envField, resolveEnvironment } from './runtime-env.js'
+import { DEFAULT_PRODUCTION_ENV, envField, resolveEnvironment } from './runtime-env.js'
 
 // The evidence line (evidence-line.md, neat-infra#529, D2): the counts behind a
 // project, branch, environment or PR view. One pure function; the dashboard and the
@@ -13,6 +13,8 @@ export interface EvidenceLineInput {
   graph: NeatGraph
   /** The environment counted, already resolved (env-dimension.md §7). */
   env: string
+  /** The project's production environment (its `productionEnv` setting); `production` when unset. */
+  productionEnv?: string
   /** A PR's touched set. Absent counts the whole graph. */
   scope?: ReadonlySet<string>
   /** The ref view's own counts (ref-views.md §4, §5), never recounted. Absent off a view. */
@@ -24,6 +26,7 @@ export function evidenceLine(input: EvidenceLineInput): EvidenceLine {
   const productionEdges = productionSet(input.graph, input.env, input.scope).length
   return {
     ...envField(input.env),
+    production: input.env === normalizeEnv(input.productionEnv ?? DEFAULT_PRODUCTION_ENV),
     productionEdges,
     otherEnvEdges: countOtherEnvEdges(input.graph, input.env, input.scope),
     hiddenRuntimeEdges: input.view?.hiddenRuntimeEdges ?? 0,
@@ -44,5 +47,12 @@ export function prEvidence(
 ): { evidence: EvidenceLine } | { evidenceAbsent: EvidenceAbsent } {
   const resolved = resolveEnvironment(liveGraph, productionEnv !== undefined ? { productionEnv } : {})
   if ('refused' in resolved) return { evidenceAbsent: 'environment-required' }
-  return { evidence: evidenceLine({ graph: liveGraph, env: resolved.env, scope: new Set(touched) }) }
+  return {
+    evidence: evidenceLine({
+      graph: liveGraph,
+      env: resolved.env,
+      scope: new Set(touched),
+      ...(productionEnv !== undefined ? { productionEnv } : {}),
+    }),
+  }
 }
