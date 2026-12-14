@@ -59,8 +59,8 @@ describe('Neon pg_stat_statements client', () => {
 
   it('filters statements with a Postgres word boundary (\\y), not \\b', () => {
     // In Postgres regex `\b` is a backspace, so a `\b` filter matched none of a live Neon project's 97
-    // statements; `\y` matched 81 (#1392). A JS regex can't stand in for Postgres here — JS reads `\b` as a
-    // word boundary — so the guard is on the SQL text itself.
+    // statements; `\y` matched 81 (#1392). A JS regex can't stand in for Postgres here, since JS reads `\b` as a
+    // word boundary, so the guard is on the SQL text itself.
     expect(NEON_STATEMENTS_QUERY).toContain(String.raw`'^\s*(select|insert|update|delete)\y'`)
     expect(NEON_STATEMENTS_QUERY).not.toMatch(/\\b/)
   })
