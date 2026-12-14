@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EdgeType, NodeType, parseFrontierId, type GateCondition, type GraphEdge, type SymbolNode, type WorkflowNode } from '@neat.is/types'
 import type { GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
@@ -84,9 +85,16 @@ export interface ExportNode {
   credentials?: Record<string, { id?: unknown }>
 }
 
-/** Whether a node is covered, given the stub's hosts (sandbox-qa.md section 5). */
-export function isCovered(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stubHosts: ReadonlySet<string>): boolean {
+/** n8n's Postgres node: covered only when the run has a seeded database (sandbox-qa.md section 10). */
+export const N8N_POSTGRES = 'n8n-nodes-base.postgres'
+
+/**
+ * Whether a node is covered, given the stub's hosts (sandbox-qa.md section 5). With a seeded
+ * database in the run (section 10), a Postgres node is covered too: a real service answers it.
+ */
+export function isCovered(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stubHosts: ReadonlySet<string>, run: { database?: boolean } = {}): boolean {
   if (N8N_LOCAL_TYPES.has(node.type)) return true
+  if (node.type === N8N_POSTGRES) return run.database === true
   if (node.type === CODE) {
     const lang = node.parameters?.language
     if (lang !== undefined && lang !== 'javaScript') return false
@@ -111,14 +119,26 @@ const PLACEHOLDER_DATA = Object.freeze({
   user: N8N_PLACEHOLDER, name: N8N_PLACEHOLDER, value: N8N_PLACEHOLDER, clientId: N8N_PLACEHOLDER, clientSecret: N8N_PLACEHOLDER,
 })
 
-/** One placeholder credential per `{ type, id }` the exports reference, for `n8n import:credentials`. */
-export function placeholderCredentials(nodes: readonly ExportNode[]): Array<{ id: string; name: string; type: string; data: Record<string, string> }> {
-  const seen = new Map<string, { id: string; name: string; type: string; data: Record<string, string> }>()
+export interface N8nCredential {
+  id: string
+  name: string
+  type: string
+  data: Record<string, string | number | boolean>
+}
+
+/**
+ * One placeholder credential per `{ type, id }` the exports reference, for `n8n import:credentials`.
+ * With `postgres`, a credential of type `postgres` gets the run's seeded database instead
+ * (sandbox-qa.md section 10): a connection inside the run, never a real one.
+ */
+export function placeholderCredentials(nodes: readonly ExportNode[], run: { postgres?: N8nCredential['data'] } = {}): N8nCredential[] {
+  const seen = new Map<string, N8nCredential>()
   for (const n of nodes) {
     for (const [type, ref] of Object.entries(n.credentials ?? {})) {
       const id = typeof ref?.id === 'string' || typeof ref?.id === 'number' ? String(ref.id) : null
       if (!id || seen.has(id) || !/^[\w-]{1,64}$/.test(type)) continue
-      seen.set(id, { id, name: N8N_PLACEHOLDER, type, data: { ...PLACEHOLDER_DATA } })
+      const data = type === 'postgres' && run.postgres ? { ...run.postgres } : { ...PLACEHOLDER_DATA }
+      seen.set(id, { id, name: N8N_PLACEHOLDER, type, data })
     }
   }
   return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id))
@@ -151,6 +171,22 @@ export function startableCopy(json: Record<string, unknown>): Record<string, unk
     return { ...(n.id !== undefined ? { id: n.id } : {}), name: n.name, type: MANUAL_TRIGGER, typeVersion: 1, position: n.position ?? [0, 0], parameters: {} }
   })
   return startable ? { ...json, nodes: swapped } : null
+}
+
+/**
+ * The copy's webhook nodes each carry a `webhookId`. n8n registers a published webhook under it,
+ * and one without it is never served at its path (measured on 3.4.4, neat#1911). Exports from
+ * n8n's editor always have one; a hand-written export may not, so it gets one derived from the
+ * workflow's key and the node's name: stable across runs, and the checkout is never touched.
+ */
+export function withWebhookIds(json: Record<string, unknown>, key: string): Record<string, unknown> {
+  if (!Array.isArray(json.nodes)) return json
+  const nodes = (json.nodes as Array<Record<string, unknown>>).map((n) => {
+    if (n.type !== 'n8n-nodes-base.webhook' || (typeof n.webhookId === 'string' && n.webhookId !== '')) return n
+    const h = createHash('sha256').update(`${key}\u0000${String(n.name)}`).digest('hex')
+    return { ...n, webhookId: `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}` }
+  })
+  return { ...json, nodes }
 }
 
 /** What one workflow's run answered: its status and, per node, whether it ran and its output item count. */

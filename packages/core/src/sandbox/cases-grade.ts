@@ -39,6 +39,8 @@ export function gradeCase(input: {
   rows: readonly StubLogRow[]
   /** Hashes of each effect's expected `values`, by effect index, from the stub's key. */
   expected?: ReadonlyMap<number, readonly string[]>
+  /** A workflow case's run, judged (sandbox-qa.md section 10): null when it completed, else its outcome. */
+  workflowOutcome?: CaseResult | null
 }): CaseResult {
   const { kase, rows } = input
   const name = kase.name
@@ -50,8 +52,14 @@ export function gradeCase(input: {
     }
   }
 
-  const step = gradeStep({ name, request: kase.request, ...(kase.expect ? { expect: kase.expect } : {}) }, input.response)
-  if (step.status === 'fail') return { name, status: 'fail', detail: step.reason ?? 'the expectation did not hold' }
+  if (kase.request) {
+    const step = gradeStep({ name, request: kase.request, ...(kase.expect ? { expect: kase.expect } : {}) }, input.response)
+    if (step.status === 'fail') return { name, status: 'fail', detail: step.reason ?? 'the expectation did not hold' }
+  } else {
+    // A workflow case: its run is the outcome; a missing run is never a pass.
+    if (input.workflowOutcome === undefined) return { name, status: 'unknown', detail: "the workflow's run wasn't read" }
+    if (input.workflowOutcome !== null) return input.workflowOutcome
+  }
 
   let unread: string | null = null
   for (const [i, e] of (kase.effects ?? []).entries()) {

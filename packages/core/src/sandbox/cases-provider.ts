@@ -19,6 +19,9 @@ import { startStub, stubControlArgs, trustLayerDockerfile } from './stub-contain
 import type { StubLogRow } from './stub-server.js'
 import { readStubFixtures } from './stubs.js'
 import { toRequest } from './steps-provider.js'
+import { isN8nCase, N8N_SERVICE, runN8nCases, type WorkflowTrigger } from './n8n-cases.js'
+import { n8nWorkflows } from './n8n-plan.js'
+import { loadSeed, POSTGRES_SERVICE, readSeededDatabase, startSeededPostgres, topologyDatabase } from './seeded-postgres.js'
 
 // The `cases` condition (sandbox-qa.md section 9). Cases come from base's QA file then head's,
 // so a change can't drop or loosen a base case. The app (or the compose topology, section 7)
@@ -133,10 +136,13 @@ export function stubCasePayload(kase: QaCase): unknown {
 }
 
 /** Run one case against `send`: start it in the stub, send its request, read the log once quiet, grade. */
-export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock): Promise<CaseResult> {
+export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock, workflow?: WorkflowTrigger): Promise<CaseResult> {
   const started = await ctl(exec, stub, 'case', stubCasePayload(kase))
   if (!started) return { name: kase.name, status: 'unknown', detail: "the stub couldn't start the case" }
-  const response = await send(toRequest(kase))
+  let judgeRun: ((rows: readonly StubLogRow[]) => CaseResult | null) | undefined
+  let response: AppResponse | null = null
+  if (kase.request) response = await send(toRequest({ request: kase.request, ...(kase.expect ? { expect: kase.expect } : {}) }))
+  else if (workflow) judgeRun = await workflow()
   let truncated = false
   const readLog = async () => {
     const got = await ctl<{ rows: StubLogRow[]; truncated?: boolean }>(exec, stub, 'log')
@@ -164,7 +170,7 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
     const h = await ctl<{ hashes: string[] }>(exec, stub, 'hash', { values: e.recipients.values })
     if (h) expected.set(i, h.hashes)
   }
-  return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected })
+  return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected, ...(judgeRun ? { workflowOutcome: judgeRun(log.rows) } : {}) })
 }
 
 
@@ -204,15 +210,59 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
       if (!fixtures.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}`, evidence: none('bad-stubs') }
 
+      // The run's seeded database, from base's suite only (section 10). Absent when base asks for none.
+      const seeded = await readSeededDatabase(ctx.baseDir)
+      const database: { sql: string } | { unavailable: string } | undefined = !seeded.ok ? { unavailable: seeded.detail } : seeded.seed ? { sql: seeded.seed.sql } : undefined
+      const noDatabase = (list: QaCase[], detail: string): CaseResult[] =>
+        list.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'test-data-unavailable' as const, detail }))
+
       const id = randomBytes(6).toString('hex')
       const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-cases-'))
       try {
+        // Cases that reach n8n run on their own instances (section 10); the rest go to the app or
+        // the compose topology below, and every result joins one verdict.
+        const n8nCases = cases.filter(isN8nCase)
+        const appCases = cases.filter((c) => !isN8nCase(c))
+        let n8nResults: CaseResult[] = []
+        let n8nHosts = { served: 0, unservable: 0 }
+        if (n8nCases.length > 0) {
+          // `n8n` is reserved for webhook cases: a compose service of that name makes them malformed (section 10).
+          const composeFile = await findComposeFile(ctx.headDir)
+          const composeNames = composeFile ? Object.keys((await readComposeServices(composeFile).catch(() => null)) ?? {}) : []
+          if (n8nWorkflows(ctx.headGraph).length === 0) {
+            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, detail: `case ${c.name} targets n8n, and the checkout has no n8n workflows` }))
+          } else if (composeNames.includes(N8N_SERVICE) && n8nCases.some((c) => c.service === N8N_SERVICE)) {
+            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, detail: `the compose file has a service named ${N8N_SERVICE}, which webhook cases reserve` }))
+          } else {
+            // n8n reads base's fixtures only (section 10).
+            const baseFixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
+            if (!baseFixtures.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') }
+            const ran = await runN8nCases({
+              ctx, cases: n8nCases, fixtures: baseFixtures.fixtures, exec, limits, scratch,
+              runCase: (stub, k, send, workflow) => runCase(exec, stub, k, send, undefined, workflow),
+              ...(database ? { database } : {}),
+            })
+            if ('unknown' in ran) n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, ...(ran.reason ? { reason: ran.reason } : {}), detail: ran.unknown }))
+            else {
+              n8nResults = ran.results
+              n8nHosts = ran.hosts
+            }
+          }
+          if (appCases.length === 0) return summarize(n8nResults, n8nHosts)
+        }
+        const withN8n = (results: CaseResult[], hosts: { served: number; unservable: number }) =>
+          summarize([...n8nResults, ...results], { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable })
         const compose = await findComposeFile(ctx.headDir)
         if (compose) {
           // A compose topology (section 7).
-          const services = await readComposeServices(compose).catch(() => null)
-          if (!services) return { name: 'cases', status: 'unknown', detail: 'the compose file could not be read', evidence: none('boot-failed') }
-          const profiles = [...new Set(cases.flatMap((c) => c.profiles ?? []))]
+          const read = await readComposeServices(compose).catch(() => null)
+          if (!read) return { name: 'cases', status: 'unknown', detail: 'the compose file could not be read', evidence: none('boot-failed') }
+          // With a seeded database, the topology's own official Postgres is it; else NEAT's joins as `postgres` (section 10).
+          const dbOf = database && !('unavailable' in database) ? topologyDatabase(read) : null
+          if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), { served: 0, unservable: 0 })
+          if (dbOf && !dbOf.ok) return withN8n(noDatabase(appCases, dbOf.detail), { served: 0, unservable: 0 })
+          const services = dbOf?.ok ? dbOf.services : read
+          const profiles = [...new Set(appCases.flatMap((c) => c.profiles ?? []))]
           const plan = planComposeBoot({ services, activeProfiles: profiles })
           if (!plan.ok) {
             return { name: 'cases', status: 'unknown', detail: plan.detail, ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), evidence: none(plan.reason === 'capacity' ? 'capacity' : 'boot-failed') }
@@ -232,8 +282,17 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             const byName = new Map(boot.services.map((s) => [s.name, s]))
             const root = composeRootService(plan.services).name
             const composeServices = plan.services.map((s) => ({ name: s.name, aliases: s.aliases }))
+            if (dbOf?.ok && database && 'sql' in database) {
+              // Seeded before any case runs, as the service's own literal user into its database.
+              const db = byName.get(dbOf.service)
+              const target = topologyDatabase(read, plan.services)
+              if (!db || db.state !== 'ready') return withN8n(noDatabase(appCases, `the run's database ${dbOf.service} did not become ready${db ? ` (${db.state})` : ''}`), hosts)
+              if (!target.ok || !(await loadSeed(exec, db.container, target.target, database.sql))) {
+                return withN8n(noDatabase(appCases, `the seed didn't load into the run's database ${dbOf.service}`), hosts)
+              }
+            }
             const results: CaseResult[] = []
-            for (const c of cases) {
+            for (const c of appCases) {
               const flow = caseFlow(ctx.headGraph, { ...(c.service ? { service: c.service } : {}), rootService: root, composeServices })
               if (!flow.ok) {
                 results.push({ name: c.name, status: 'unknown', detail: flow.reason })
@@ -250,7 +309,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
               results.push(await runCase(exec, stub.name, c, driverSend(exec, network, `http://${alias}:${target.port}`, id)))
             }
-            return summarize(results, hosts)
+            return withN8n(results, hosts)
           } finally {
             await boot?.teardown()
             if (stub) await removeBuild(exec, stub.image, id)
@@ -259,13 +318,27 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         }
 
         // One app (section 3), with the stub beside it through the boot's beforeStart seam.
-        const stubPlan = planStub(ctx.headGraph, { services: serviceIds(ctx.headGraph), aliases: [], fixtures: fixtures.fixtures })
+        // The seeded database answers under its alias, so the stub never serves that name.
+        const stubPlan = planStub(ctx.headGraph, { services: serviceIds(ctx.headGraph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures })
         if (!stubPlan.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') }
         const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
+        if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), hosts)
         let stubName: string | null = null
+        // Why the run's database couldn't be given, once its boot has been tried.
+        let databaseFailed: string | null = null
         const beforeStart: BeforeStart = async ({ exec: x, network, image, id: appId, scratch: appScratch }) => {
+          // NEAT's Postgres first, on the app's network, so the app finds it when it starts (section 10).
+          let dropDatabase: () => Promise<void> = async () => undefined
+          if (database && 'sql' in database) {
+            const db = await startSeededPostgres({ exec: x, network, checkout: ctx.headDir, sql: database.sql })
+            dropDatabase = db.teardown
+            if (!db.ok) databaseFailed = db.detail
+          }
           const stub = await startStub(x, network, stubPlan.plan, appId, appScratch)
-          if (!stub) return null
+          if (!stub) {
+            await dropDatabase()
+            return null
+          }
           stubName = stub.name
           const layer = path.join(appScratch, 'trust')
           await fs.mkdir(layer, { recursive: true })
@@ -273,19 +346,23 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           await fs.writeFile(path.join(layer, 'Dockerfile'), trustLayerDockerfile(image))
           const tag = `${image}-trust`
           const built = await buildImage(x, { contextDir: layer, dockerfile: path.join(layer, 'Dockerfile'), tag, id: appId, timeoutMs: 600_000 })
-          if (built.code !== 0) return null
-          return { image: tag, teardown: async () => { await removeBuild(x, tag, appId); await removeBuild(x, stub.image, appId) } }
+          if (built.code !== 0) {
+            await dropDatabase()
+            return null
+          }
+          return { image: tag, teardown: async () => { await removeBuild(x, tag, appId); await removeBuild(x, stub.image, appId); await dropDatabase() } }
         }
         const ran = await withSandboxedApp(ctx.headDir, { exec, limits, beforeStart }, async (app) => {
+          if (databaseFailed) return noDatabase(appCases, databaseFailed)
           const results: CaseResult[] = []
-          for (const c of cases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null))
+          for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null))
           return results
         })
         if (!ran.ok) {
           const reason: GateUnknownReason | undefined = ran.failure === 'no-docker' ? 'sandbox-unavailable' : ran.failure === 'build-failed' ? 'build-failed' : undefined
           return { name: 'cases', status: 'unknown', ...(reason ? { reason } : {}), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') }
         }
-        return summarize(ran.value, hosts)
+        return withN8n(ran.value, hosts)
       } finally {
         await fs.rm(scratch, { recursive: true, force: true })
       }
