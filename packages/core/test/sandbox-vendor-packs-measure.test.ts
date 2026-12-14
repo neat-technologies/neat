@@ -199,7 +199,14 @@ function credentialsFor(nodes: ExportNode[], mode: Variant['credentials']): N8nC
 
 async function stubLog(exec: Exec, name: string): Promise<OpResult['stub']> {
   const r = await exec('docker', stubControlArgs(name, 'log'), { timeoutMs: 30_000 })
-  const parsed = JSON.parse(r.stdout || '{"rows":[]}') as { rows: Array<OpResult['stub'][number]> }
+  let parsed: { rows: Array<OpResult['stub'][number]> }
+  try {
+    parsed = JSON.parse(r.stdout || '{"rows":[]}') as typeof parsed
+  } catch {
+    // The output is capped, so a long log arrives cut off: keep the rows that came whole, and say so.
+    const rows = [...r.stdout.matchAll(/\{"host":"[^"]*","method":"[^"]*","path":"[^"]*"(?:,"template":"[^"]*")?,"status":(?:\d+|null)/g)].map((m) => JSON.parse(`${m[0]}}`) as OpResult['stub'][number])
+    return [...rows.slice(0, 20), { host: `(log cut off: ${rows.length}+ rows)`, method: '', path: '', status: null }]
+  }
   return parsed.rows.map(({ host, method, path: p, template, status }) => ({ host, method, path: p, ...(template ? { template } : {}), status }))
 }
 
@@ -318,9 +325,11 @@ describe.skipIf(!enabled)('vendor answer packs: the step D measurement (ADR-313,
       at: new Date().toISOString(),
       variants: {} as Json,
     }
-    for (const v of variants) (report.variants as Json)[v.name] = await runVariant(exec, v, ops)
     const out = process.env.NEAT_PACK_MEASURE_OUT
-    if (out) await fs.writeFile(out, JSON.stringify(report, null, 2))
+    for (const v of variants) {
+      ;(report.variants as Json)[v.name] = await runVariant(exec, v, ops)
+      if (out) await fs.writeFile(out, JSON.stringify(report, null, 2))
+    }
     expect(Object.keys(report.variants as Json)).toHaveLength(variants.length)
   }, 3_600_000)
 })
