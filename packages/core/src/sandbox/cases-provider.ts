@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { NodeType, type GateUnknownReason, type QaCase } from '@neat.is/types'
+import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, type QaCase } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
@@ -35,10 +35,14 @@ export interface SandboxCasesOptions {
   limits?: SandboxLimits
 }
 
-export interface SandboxCasesEvidence {
-  outcome: 'passed' | 'failed' | 'unknown' | 'no-cases' | 'bad-qa-config' | 'bad-stubs' | 'overlapping-faults' | 'no-docker' | 'boot-failed' | 'capacity'
-  cases: CaseResult[]
-  hosts: { served: number; unservable: number }
+/** What `cases` keeps in the run's `sandbox` section (sandbox-qa.md section 5): `CasesEvidence`. */
+export type SandboxCasesEvidence = CasesEvidence
+
+/** Where a case went (sandbox-qa.md sections 9 and 10). A webhook case's path is never kept. */
+export function caseTarget(c: QaCase): CaseTarget {
+  if (c.workflow !== undefined) return { kind: 'workflow', workflow: c.workflow }
+  if (isN8nCase(c)) return { kind: 'webhook' }
+  return c.service !== undefined ? { kind: 'service', service: c.service } : { kind: 'app' }
 }
 
 const STATE_REASON: Record<Exclude<ServiceState, 'ready'>, GateUnknownReason> = {
@@ -174,11 +178,17 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
 }
 
 
-function summarize(results: CaseResult[], hosts: SandboxCasesEvidence['hosts']): GateProviderResult {
+function summarize(results: CaseResult[], hosts: SandboxCasesEvidence['hosts'], cases: readonly QaCase[]): GateProviderResult {
+  const byName = new Map<string, QaCase>()
+  for (const c of cases) if (!byName.has(c.name)) byName.set(c.name, c)
+  const kept = results.map((r) => {
+    const c = byName.get(r.name)
+    return { name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}), detail: r.detail, ...(c ? { target: caseTarget(c) } : {}) }
+  })
   const failed = results.filter((r) => r.status === 'fail')
   const unknown = results.filter((r) => r.status === 'unknown')
   const coverage = { note: 'external hosts stubbed', covered: hosts.served, total: hosts.served + hosts.unservable }
-  const evidence: SandboxCasesEvidence = { outcome: failed.length ? 'failed' : unknown.length ? 'unknown' : 'passed', cases: results, hosts }
+  const evidence: SandboxCasesEvidence = { outcome: failed.length ? 'failed' : unknown.length ? 'unknown' : 'passed', cases: kept, hosts }
   const first = (failed[0] ?? unknown[0])
   const detail = `${results.length} cases: ${results.length - failed.length - unknown.length} passed, ${failed.length} failed, ${unknown.length} unknown${first ? `; ${first.name}: ${first.detail}` : ''}`
   if (failed.length > 0) return { name: 'cases', status: 'fail', detail, coverage, evidence }
@@ -248,10 +258,10 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               n8nHosts = ran.hosts
             }
           }
-          if (appCases.length === 0) return summarize(n8nResults, n8nHosts)
+          if (appCases.length === 0) return summarize(n8nResults, n8nHosts, cases)
         }
         const withN8n = (results: CaseResult[], hosts: { served: number; unservable: number }) =>
-          summarize([...n8nResults, ...results], { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable })
+          summarize([...n8nResults, ...results], { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable }, cases)
         const compose = await findComposeFile(ctx.headDir)
         if (compose) {
           // A compose topology (section 7).
