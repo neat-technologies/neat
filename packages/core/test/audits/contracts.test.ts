@@ -3012,7 +3012,8 @@ describe('Policy contracts (ADRs 042-045)', () => {
     // because the function exists, but no policy.json would ever evaluate
     // outside POST /policies/check.
     const watchTs = readFileSync(join(CORE_SRC, 'watch.ts'), 'utf8')
-    expect(watchTs).toMatch(/loadPolicyFile\s*\(/)
+    // policy.json, with the OpenAPI specs its rules name (ADR-297).
+    expect(watchTs).toMatch(/loadPolicy(?:File|Sources)\s*\(/)
     expect(watchTs).toMatch(/PolicyViolationsLog/)
     expect(watchTs).toMatch(/evaluateAllPolicies\s*\(/)
     expect(watchTs).toMatch(/onPolicyTrigger/)
@@ -7956,14 +7957,15 @@ describe('Divergence query (ADR-060)', () => {
     lastObserved: '2026-05-10T00:00:00.000Z',
   }
 
-  it('DivergenceSchema exists in @neat.is/types with discriminated union over ten variants (ADR-060 #1, ADR-215 + ADR-220 + ADR-225 + ADR-242 + ADR-265 — schema growth)', async () => {
+  it('DivergenceSchema exists in @neat.is/types with discriminated union over thirteen variants (ADR-060 #1, ADR-215 + ADR-220 + ADR-225 + ADR-242 + ADR-265 + ADR-297, schema growth)', async () => {
     const { DivergenceSchema } = await import('@neat.is/types')
     // The variants discriminate on `type`. ADR-215 added the sixth,
     // observed-symbol-mismatch (symbol/field-grain); ADR-220 added the seventh,
     // observed-failing (a declared dependency observed failing); ADR-225 added the
     // eighth, deploy-mismatch (the k8s declared-vs-observed image compare); ADR-242
     // added the ninth, flag-mismatch (the flag grain); ADR-265 added the tenth,
-    // config-mismatch (two config values that have to agree) — all additive.
+    // config-mismatch (two config values that have to agree); ADR-297 added the
+    // eleventh to thirteenth, the OpenAPI spec-* types. All additive.
     const variants = (DivergenceSchema as unknown as {
       _def: { options: readonly { shape: { type: { value: string } } }[] }
     })._def.options.map((opt) => opt.shape.type.value)
@@ -7977,6 +7979,9 @@ describe('Divergence query (ADR-060)', () => {
       'missing-observed',
       'observed-failing',
       'observed-symbol-mismatch',
+      'spec-undeclared',
+      'spec-unimplemented',
+      'spec-violated',
       'version-mismatch',
     ])
   })

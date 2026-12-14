@@ -25,7 +25,7 @@ import {
   formatToolResponse,
   type ToolResponse,
 } from '../format.js'
-import { flagMismatchPhrase, configMismatchPhrase } from '@neat.is/core/incidents-render'
+import { flagMismatchPhrase, configMismatchPhrase, specDivergencePhrase } from '@neat.is/core/incidents-render'
 import {
   emptyWithReadiness,
   projectPath,
@@ -688,6 +688,12 @@ function formatDivergenceLine(d: Divergence): string {
       // Config drift (ADR-265): every side with its source; NEAT does not say
       // which one is wrong.
       return `  • [${d.type}] ${d.source} → ${d.target} (${d.kind}) — ${configMismatchPhrase(d)} — confidence ${d.confidence.toFixed(2)}`
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+    case 'spec-violated':
+      // OpenAPI divergence (ADR-297): the policy-named spec against the routes,
+      // with each side's provenance, the same phrase the CLI uses.
+      return `  • [${d.type}] ${d.source} — ${specDivergencePhrase(d)} — confidence ${d.confidence.toFixed(2)}`
     default: {
       // A divergence type added to the union but not given a case above still
       // reaches the agent named, rather than as the blank line this switch

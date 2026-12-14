@@ -119,6 +119,23 @@ export const FieldGuardRuleSchema = z.object({
 })
 export type FieldGuardRule = z.infer<typeof FieldGuardRuleSchema>
 
+// rule.type === 'openapi' (ADR-297): "this service implements its OpenAPI
+// spec, and serves nothing the spec doesn't declare." `spec` is the spec's
+// repo-relative path and is required: a spec counts only once a policy names it.
+// `service` defaults to the spec's owner, the nearest discovered service that
+// contains the file (ADR-200). `checks` defaults to all three; each is the
+// matching divergence type (divergence-query.md §5k) turned into a violation.
+export const OpenApiCheckSchema = z.enum(['unimplemented', 'undeclared', 'violated'])
+export type OpenApiCheck = z.infer<typeof OpenApiCheckSchema>
+
+export const OpenApiRuleSchema = z.object({
+  type: z.literal('openapi'),
+  spec: z.string().min(1),
+  service: z.string().min(1).optional(),
+  checks: z.array(OpenApiCheckSchema).min(1).optional(),
+})
+export type OpenApiRule = z.infer<typeof OpenApiRuleSchema>
+
 export const PolicyRuleSchema = z.discriminatedUnion('type', [
   StructuralRuleSchema,
   CompatibilityRuleSchema,
@@ -126,8 +143,28 @@ export const PolicyRuleSchema = z.discriminatedUnion('type', [
   OwnershipRuleSchema,
   BlastRadiusRuleSchema,
   FieldGuardRuleSchema,
+  OpenApiRuleSchema,
 ])
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>
+
+// Every rule type, once, for the schemas that name a rule's type.
+export const PolicyRuleTypeSchema = z.enum([
+  'structural',
+  'compatibility',
+  'provenance',
+  'ownership',
+  'blast-radius',
+  'field-guard',
+  'openapi',
+])
+type RuleTypeListed = z.infer<typeof PolicyRuleTypeSchema>
+// Compile-time check that the list and the union name the same types.
+const ruleTypesMatch: [RuleTypeListed] extends [PolicyRule['type']]
+  ? [PolicyRule['type']] extends [RuleTypeListed]
+    ? true
+    : never
+  : never = true
+void ruleTypesMatch
 
 export const PolicySchema = z.object({
   // Unique within the file. Duplicates fail PolicyFileSchema.parse.
@@ -227,7 +264,7 @@ export const ApplicablePolicySchema = z.object({
   // from policy.onViolation or the severity default. Shown for awareness only;
   // the soft guardrail never acts on it.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   match: z.enum(['subject', 'region']),
   // Human-readable reason the policy applies here — rides into agent context.
   reason: z.string().min(1),
@@ -251,7 +288,7 @@ export const PolicyViolationSchema = z.object({
   // Resolved at evaluation time — either the explicit policy.onViolation or
   // the severity-derived default per ADR-044.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   subject: z
     .object({
       nodeId: z.string().optional(),

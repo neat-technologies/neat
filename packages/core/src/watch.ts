@@ -36,8 +36,9 @@ import { reconcileFrontierSurfaces } from './hang-sensor.js'
 import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import {
   evaluateAllPolicies,
-  loadPolicyFile,
+  loadPolicySources,
   PolicyViolationsLog,
+  type EvaluationContext,
 } from './policy.js'
 import type { Policy } from '@neat.is/types'
 import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
@@ -491,11 +492,16 @@ export async function startWatch(
   const policyFilePath = path.join(opts.scanPath, 'policy.json')
   const policyViolationsPath = path.join(path.dirname(opts.outPath), 'policy-violations.ndjson')
   let policies: Policy[] = []
+  // The OpenAPI specs the `openapi` rules name, read with policy.json (ADR-297).
+  let specs: EvaluationContext['specs']
   try {
-    policies = await loadPolicyFile(policyFilePath)
+    const sources = await loadPolicySources(policyFilePath)
+    policies = sources.policies
+    specs = sources.specs
     if (policies.length > 0) {
       console.log(`policies: loaded ${policies.length} from ${policyFilePath}`)
     }
+    for (const e of [...sources.errors, ...sources.skipped]) console.warn(`policies: ${e.message}`)
   } catch (err) {
     console.warn(`policies: failed to load ${policyFilePath} — ${(err as Error).message}`)
   }
@@ -507,7 +513,7 @@ export async function startWatch(
   const onPolicyTrigger = async (g: NeatGraph): Promise<void> => {
     if (policies.length === 0) return
     try {
-      const violations = evaluateAllPolicies(g, policies, { now: () => Date.now() })
+      const violations = evaluateAllPolicies(g, policies, { now: () => Date.now(), specs })
       for (const v of violations) await policyLog.append(v)
     } catch (err) {
       console.warn(`policies: evaluation failed — ${(err as Error).message}`)

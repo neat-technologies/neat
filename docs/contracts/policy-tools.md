@@ -29,7 +29,7 @@ check_policies({
   On main, it reads the ledger through `GET /policies/violations` and answers "No policy violations recorded." when the ledger is empty (packages/mcp/src/tools/policy.ts:79), which it is whenever nothing appended to it, as under bare `neat`.
 - **`hypotheticalAction` provided** → dry-run evaluation, returns violations that would result.
 
-  On main, `POST /policies/check` evaluates the graph the request reads and does not apply the action (packages/core/src/api.ts:1689).
+  On main, `POST /policies/check` evaluates the graph the request reads and does not apply the action, with the OpenAPI specs the `openapi` rules name, and answers 400 naming a spec that fails to load (packages/core/src/api.ts:2196).
 
 The audit's two-tool split (`evaluate_policy` + `get_policy_violations`) is rejected per CLAUDE.md framing.
 

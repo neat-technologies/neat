@@ -58,6 +58,7 @@ import {
 import { confidenceForEdge, nodeScope, serviceConnectsToEdges } from './traverse.js'
 import { codeFilepathOf, codeLinenoOf } from './ingest.js'
 import { detectConfigMismatches } from './config-drift.js'
+import { computeSpecDivergences, type SpecCoverage } from './spec-divergences.js'
 
 export interface DivergenceQueryOpts {
   // Filter the result to a subset of divergence types. Undefined keeps all of
@@ -75,6 +76,11 @@ export interface DivergenceQueryOpts {
   // symbol-grain pass contributes nothing and the edge-grain result is identical
   // to before.
   incidents?: readonly ErrorEvent[]
+  // The OpenAPI specs `openapi` policy rules name (ADR-297, §5k), parsed by the
+  // caller from the project's policy sources (policy.ts loadPolicySources +
+  // specCoverage). In-memory data like `incidents`, so the function stays pure.
+  // Omitted or empty, the result is byte-identical to before.
+  specs?: readonly SpecCoverage[]
 }
 
 // (source, target, type) → which provenance variants are present. Each
@@ -1472,6 +1478,12 @@ export function computeDivergences(
   // doesn't serve. Graph-only, so it runs with or without an incident.
   for (const d of detectConfigMismatches(graph)) all.push(d)
 
+  // OpenAPI divergence (ADR-297, §5k): the operations of each policy-named spec
+  // against the service's RouteNodes. Skipped entirely when no spec is passed.
+  if (opts.specs && opts.specs.length > 0) {
+    for (const d of computeSpecDivergences(graph, opts.specs)) all.push(d)
+  }
+
   // Pass 3 — symbol/field-grain divergence (ADR-215). Fuse OBSERVED incidents
   // whose error semantics name a field/attribute/method/column mismatch with the
   // EXTRACTED code location that declares the access. Sourced from the incident
@@ -1546,6 +1558,11 @@ export function computeDivergences(
     // Config mismatch (ADR-265) carries no verdict and sorts on its confidence;
     // this slot only breaks an exact tie.
     'config-mismatch': 9,
+    // OpenAPI divergence (ADR-297) sorts on its confidence; these slots only break
+    // an exact tie.
+    'spec-unimplemented': 10,
+    'spec-undeclared': 11,
+    'spec-violated': 12,
   }
   filtered.sort((a, b) => {
     if (b.confidence !== a.confidence) return b.confidence - a.confidence
@@ -1577,7 +1594,15 @@ export function computeDivergences(
     if (afield !== bfield) return afield.localeCompare(bfield)
     const aloc = 'location' in a && a.location ? a.location : ''
     const bloc = 'location' in b && b.location ? b.location : ''
-    return aloc.localeCompare(bloc)
+    if (aloc !== bloc) return aloc.localeCompare(bloc)
+    // OpenAPI divergence (ADR-297): several operations share a service, several
+    // codes a route, so break on the operation, then the status code.
+    const aop = 'operation' in a ? `${a.operation.method} ${a.operation.template}` : ''
+    const bop = 'operation' in b ? `${b.operation.method} ${b.operation.template}` : ''
+    if (aop !== bop) return aop.localeCompare(bop)
+    const acode = 'statusCode' in a ? a.statusCode : 0
+    const bcode = 'statusCode' in b ? b.statusCode : 0
+    return acode - bcode
   })
 
   let observedEdges = 0
@@ -1633,6 +1658,14 @@ export function divergenceIdentity(d: Divergence): string {
       break
     case 'config-mismatch':
       parts.push(d.kind, d.field)
+      break
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+      // The operation, never its line or the spec file it sits in.
+      parts.push(d.operation.method, d.operation.template)
+      break
+    case 'spec-violated':
+      parts.push(d.operation.method, d.operation.template, String(d.statusCode))
       break
     case 'version-mismatch':
     case 'host-mismatch':

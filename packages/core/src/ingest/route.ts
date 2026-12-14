@@ -47,16 +47,31 @@ export function findRouteNodeByHttpRoute(
   httpRoute: string,
 ): string | undefined {
   const target = normalizePathTemplate(httpRoute)
-  const m = method?.toUpperCase()
   let found: string | undefined
   graph.forEachNode((id, attrs) => {
     if (found) return
     const a = attrs as RouteNode & { type?: string }
-    if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
-    if (m && a.method !== 'ALL' && a.method !== m) return
-    if (normalizePathTemplate(a.pathTemplate) === target) found = id
+    if (a.type !== NodeType.RouteNode) return
+    if (routeMatchesTemplate(a, serviceName, method, target)) found = id
   })
   return found
+}
+
+// The one rule a (service, method, template) matches a RouteNode by: the same
+// service, the same method or a route method of `ALL` (any method when `method`
+// is undefined), and the same normalizePathTemplate key. `normalisedTemplate` is
+// already reduced. SERVER spans fuse by it (above), and an OpenAPI operation
+// matches a route by it (ADR-297 decision 2, divergence-query.md §5k).
+export function routeMatchesTemplate(
+  route: RouteNode,
+  serviceName: string,
+  method: string | undefined,
+  normalisedTemplate: string,
+): boolean {
+  if (route.service !== serviceName) return false
+  const m = method?.toUpperCase()
+  if (m && route.method !== 'ALL' && route.method !== m) return false
+  return normalizePathTemplate(route.pathTemplate) === normalisedTemplate
 }
 
 // The request path of a SERVER span that names no route template (ADR-253, #1420):

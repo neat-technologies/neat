@@ -66,9 +66,13 @@ import {
 import {
   evaluateAllPolicies,
   loadPolicyFile,
+  loadPolicySources,
   PolicyViolationsLog,
   selectApplicablePolicies,
+  type PolicySources,
 } from './policy.js'
+import type { OpenApiSpec } from './openapi.js'
+import { specCoverage, type SpecCoverage } from './spec-divergences.js'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT } from './graph.js'
 import { extractFromDirectory } from './extract.js'
@@ -1011,11 +1015,25 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // edge-grain result identical.
     const epath = errorsPathFor(proj)
     const incidents = epath ? await readErrorEvents(epath) : []
+    // The OpenAPI specs `openapi` rules name (ADR-297, §5k), read here like the
+    // incidents. A policy.json or spec that fails to load leaves its specs out;
+    // the policy routes report the error.
+    let specs: SpecCoverage[] = []
+    const policyPath = ctx.policyFilePathFor(proj)
+    if (policyPath) {
+      try {
+        const sources = await loadPolicySources(policyPath)
+        specs = specCoverage(sources.policies, sources.specs)
+      } catch {
+        specs = []
+      }
+    }
     return withRef(read, computeDivergences(read.graph, {
       ...(typeFilter ? { type: typeFilter } : {}),
       ...(minConfidence !== undefined ? { minConfidence } : {}),
       ...(req.query.node ? { node: req.query.node } : {}),
       incidents,
+      ...(specs.length > 0 ? { specs } : {}),
     }))
   })
 
@@ -2171,22 +2189,34 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
 
     const policyPath = ctx.policyFilePathFor(proj)
     let policies: Policy[] = []
+    let specs: Map<string, OpenApiSpec> | undefined
     if (policyPath) {
+      let sources: PolicySources
       try {
-        policies = await loadPolicyFile(policyPath)
+        sources = await loadPolicySources(policyPath)
       } catch (err) {
         return reply.code(400).send({
           error: 'policy.json failed to parse',
           details: (err as Error).message,
         })
       }
+      // A named spec that can't be read is an error on this read, never an empty
+      // set of violations (policy-schema.md, Validation).
+      if (sources.errors.length > 0) {
+        return reply.code(400).send({
+          error: 'an OpenAPI spec a policy names failed to load',
+          details: sources.errors.map((e) => e.message).join('; '),
+        })
+      }
+      policies = sources.policies
+      specs = sources.specs
     }
 
     // No hypothetical → return current violations against the graph the
     // request reads: the live graph, or the ref's view.
     // With a hypothetical → simulate the action against a deep-copy graph
     // (avoids mutation authority concerns), evaluate, return the delta.
-    const evalCtx = { now: () => Date.now() }
+    const evalCtx = { now: () => Date.now(), ...(specs ? { specs } : {}) }
     // One set of policies, checked for one environment (ADR-280 decision 7): the
     // project's production environment, else the only one present.
     // Resolved once with the read: `?env=`, else the default (env-dimension.md §7).

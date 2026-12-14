@@ -41,6 +41,8 @@ On main, only `startWatch` (`neat watch`) wires the three `onPolicyTrigger` call
 
 - **Policy-source change (ADR-297)**: after `policy.json` or a discovered OpenAPI file changes and is reloaded.
 
+  On main, nothing reloads on a change: `startWatch` reads `policy.json` and the specs its `openapi` rules name once at startup and passes the specs to every trigger (packages/core/src/watch.ts:498, packages/core/src/watch.ts:516).
+
 **Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. When a hosted project binds several repos, the project holds the union of their policies, and two repos declaring the same policy id are one policy with the stricter `onViolation` (`block` over `alert` over `log`), each repo's rule evaluated under it (Deniz, ADR-297, 2026-12-07: "union, strictest wins"). Hosted pull requests are held to the same policies through `POST /pr-verdict` (ADR-297 decision 6). This lands with the #1920 code PRs.
 
 Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the same function; not separate triggers.
@@ -91,7 +93,7 @@ Adding a rule type means one new entry plus the schema entry from `policy-schema
 
 **`condition` (ADR-297).** A state condition (`no-path`, `no-path-avoiding`, `keeps-edge`) is evaluated on the graph it is given: a path that exists, or an edge that is missing, is one violation whose subject is that path or edge. `no-new-edge` and `no-new-node-of-type` mean something only over a base and a head, so on a single graph they raise nothing and report `gate-only` in `GET /policies/status`; the gate holds them ([`formal-proofs.md`](./formal-proofs.md) section 7).
 
-On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility` and `evaluateFieldGuard` (packages/core/src/policy.ts:422).
+On main, the table is `policyEvaluators`, keyed by `PolicyRule['type']`, with `evaluateStructural`, `evaluateOwnership`, `evaluateProvenance`, `evaluateBlastRadius`, `evaluateCompatibility`, `evaluateFieldGuard` and `evaluateOpenApi` (packages/core/src/policy.ts:500); `condition` is not on main yet. `evaluateOpenApi` (packages/core/src/policy.ts:444) reads the parsed specs from `EvaluationContext.specs` (packages/core/src/policy.ts:53), so a caller that passes none (the gate, `canPromoteFrontier`, `assess.ts`) gets no `openapi` violation; `POST /policies/check` and `neat watch` pass them.
 
 `compatibility`'s driver-engine check walks every `CONNECTS_TO` out of the ServiceNode and out of each FileNode it `CONTAINS` (Deniz, 2026-12-07, #1935; `divergence-query.md` §5l), whatever the edge's provenance, so a file-first database edge is checked like a service-level one. A violation's subject is still the service, with the edge that reached the database, one per (driver, engine) pair.
 
@@ -114,7 +116,7 @@ Hypothetical evaluation stays **pure and read-only** over the proposed graph: `e
 
 **The built-in divergence bundle (ADR-095).** The five divergence types are a standard policy bundle shipped by default: `missing-observed` is "an EXTRACTED edge with no OBSERVED twin," a `provenance` policy; the version/host/compat cases map to `compatibility` rules; structural cases to `structural` rules. The divergence engine is a built-in bundle over this evaluator, not a separate primitive (see [`divergence-query.md`](./divergence-query.md)); `get_divergences` stays a convenience view over the bundle's violations on settled provenance (the flag path).
 
-On main, `divergences.ts` computes divergences without the policy evaluator, and `DivergenceTypeSchema` has ten values (packages/types/src/divergence.ts:347).
+On main, `divergences.ts` computes divergences without the policy evaluator, and `DivergenceTypeSchema` has thirteen values (packages/types/src/divergence.ts:412).
 
 ## Authority
 

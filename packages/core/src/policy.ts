@@ -13,6 +13,7 @@ import type {
   PolicyRule,
   PolicySeverity,
   PolicyViolation,
+  RouteNode,
   ServiceNode,
 } from '@neat.is/types'
 import {
@@ -36,6 +37,9 @@ import {
 } from './compat.js'
 import { emitNeatEvent } from './events.js'
 import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
+import { normalizePathTemplate } from './identity/route.js'
+import { loadOpenApiSpec, normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
+import { OPENAPI_CHECKS, specCoverage, specFindings, specOwner } from './spec-divergences.js'
 
 // Policy evaluation engine (ADR-043). The entry point evaluateAllPolicies is
 // pure: same graph + same policies → same violations. Per-rule-type dispatch
@@ -49,6 +53,10 @@ import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
 export interface EvaluationContext {
   // Wall-clock provider. Tests pin this; production uses Date.now.
   now: () => number
+  // The OpenAPI specs the policies name, parsed (loadPolicySources), keyed by
+  // their normalised repo-relative path (ADR-297). Data, like the graph, so the
+  // evaluation stays pure. Absent, an `openapi` rule raises nothing.
+  specs?: ReadonlyMap<string, OpenApiSpec>
 }
 
 interface RuleEvaluatorArgs<T extends PolicyRule = PolicyRule> {
@@ -56,6 +64,10 @@ interface RuleEvaluatorArgs<T extends PolicyRule = PolicyRule> {
   policy: Policy
   rule: T
   ctx: EvaluationContext
+  // Every policy being evaluated. The `openapi` evaluator reads the other
+  // `openapi` rules, since a route is declared when any spec covering its
+  // service declares it.
+  policies: readonly Policy[]
 }
 
 type RuleEvaluator<T extends PolicyRule = PolicyRule> = (
@@ -422,6 +434,69 @@ function resolveFieldGuardSubject(
   }
 }
 
+// `openapi` (ADR-297, policy-evaluation.md). The OpenAPI divergences of the
+// rule's spec and service (divergence-query.md §5k, spec-divergences.ts), one
+// violation each for the checks the rule names, id
+// `${policyId}:${check}:${service}:${METHOD} ${normalised template}`. The subject
+// is the route when there is one, else the service; the message names the spec's
+// file and line. `spec-violated` findings on one route share the id, so they are
+// one violation naming every undeclared code.
+const evaluateOpenApi: RuleEvaluator<Extract<PolicyRule, { type: 'openapi' }>> = ({
+  graph,
+  policy,
+  rule,
+  ctx,
+  policies,
+}) => {
+  const specs = ctx.specs
+  if (!specs) return []
+  const file = normalizeSpecPath(rule.spec)
+  const own = specs.get(file)
+  if (!own) return []
+  const service = rule.service ?? specOwner(graph, file)
+  if (service === undefined) return []
+  const checks = new Set(rule.checks ?? OPENAPI_CHECKS)
+  // Every named spec covering the service decides whether a route is declared;
+  // only this rule's checks become its violations.
+  const coverage = specCoverage(policies, specs).map((c) => ({ ...c, checks: OPENAPI_CHECKS }))
+  const byId = new Map<string, { suffix: string; subject: PolicyViolation['subject']; message: string; codes: string[] }>()
+  for (const f of specFindings(graph, coverage)) {
+    if (f.service !== service) continue
+    const d = f.divergence
+    if (d.type !== 'spec-unimplemented' && d.type !== 'spec-undeclared' && d.type !== 'spec-violated') continue
+    const check = d.type === 'spec-unimplemented' ? 'unimplemented' : d.type === 'spec-undeclared' ? 'undeclared' : 'violated'
+    if (!checks.has(check)) continue
+    if (d.type !== 'spec-undeclared' && f.spec !== file) continue
+    const what = `${d.operation.method} ${d.operation.template}`
+    const suffix = `${check}:${service}:${d.operation.method} ${normalizePathTemplate(d.operation.template)}`
+    if (d.type === 'spec-unimplemented') {
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.source },
+        message: `${service} has no route for ${what}, which ${d.specFile}:${d.specLine} declares`,
+        codes: [],
+      })
+    } else if (d.type === 'spec-undeclared') {
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.target },
+        message: `${service} serves ${what}, which ${own.file} does not declare (paths at ${own.file}:${own.pathsLine})`,
+        codes: [],
+      })
+    } else {
+      const prev = byId.get(suffix)
+      const codes = [...(prev?.codes ?? []), `${d.statusCode} (${d.count}x)`]
+      byId.set(suffix, {
+        suffix,
+        subject: { nodeId: d.target },
+        message: `${service} answered ${what} with ${codes.join(', ')}, which ${d.specFile}:${d.specLine} does not declare`,
+        codes,
+      })
+    }
+  }
+  return [...byId.values()].map((v) => makeViolation(policy, rule, v.suffix, v.message, v.subject, ctx))
+}
+
 const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<PolicyRule, { type: K }>> } = {
   structural: evaluateStructural,
   ownership: evaluateOwnership,
@@ -429,6 +504,7 @@ const policyEvaluators: { [K in PolicyRule['type']]: RuleEvaluator<Extract<Polic
   'blast-radius': evaluateBlastRadius,
   compatibility: evaluateCompatibility,
   'field-guard': evaluateFieldGuard,
+  openapi: evaluateOpenApi,
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -467,7 +543,7 @@ function evaluateOn(graph: NeatGraph, policies: Policy[], ctx: EvaluationContext
   const out: PolicyViolation[] = []
   for (const policy of policies) {
     const evaluator = policyEvaluators[policy.rule.type] as RuleEvaluator
-    const violations = evaluator({ graph, policy, rule: policy.rule, ctx })
+    const violations = evaluator({ graph, policy, rule: policy.rule, ctx, policies })
     for (const v of violations) out.push(v)
   }
   return out
@@ -753,6 +829,23 @@ function matchPolicyToNode(
       }
       return null
     }
+    case 'openapi': {
+      // The service the spec covers is the subject; its routes sit in the region,
+      // since each must be declared in the spec. The owner is read from the graph
+      // (ADR-200), so this needs no parsed spec.
+      const service = rule.service ?? specOwner(graph, rule.spec)
+      if (service === undefined) return null
+      if (node.type === NodeType.ServiceNode && node.name === service) {
+        return { match: 'subject', reason: `this service is held to the OpenAPI spec ${rule.spec}` }
+      }
+      if (node.type === NodeType.RouteNode && (node as RouteNode).service === service) {
+        return {
+          match: 'region',
+          reason: `this route's service is held to the OpenAPI spec ${rule.spec}, which must declare it`,
+        }
+      }
+      return null
+    }
     case 'field-guard': {
       // The governed node is the rule's direct subject — its type (and, when
       // narrowed, its `kind`) is what the rule checks. The rule reads two attribute
@@ -791,6 +884,41 @@ export async function loadPolicyFile(policyPath: string): Promise<Policy[]> {
   const json = JSON.parse(raw) as unknown
   const file: PolicyFile = PolicyFileSchema.parse(json)
   return file.policies
+}
+
+// The project's policy sources (ADR-297): policy.json and the OpenAPI specs its
+// `openapi` rules name, each spec read once whatever number of rules name it.
+// `errors` holds the specs that could not be read at all; every policy read
+// reports them, never an empty set of violations (policy-schema.md, Validation).
+// `skipped` holds the parts of read specs that were skipped (a remote or escaping
+// ref). A policy.json that fails to parse throws, as loadPolicyFile does.
+export interface PolicySources {
+  policies: Policy[]
+  specs: Map<string, OpenApiSpec>
+  errors: OpenApiSpecError[]
+  skipped: OpenApiSpecError[]
+}
+
+export async function loadPolicySources(
+  policyPath: string,
+  root: string = path.dirname(policyPath),
+): Promise<PolicySources> {
+  const policies = await loadPolicyFile(policyPath)
+  const specs = new Map<string, OpenApiSpec>()
+  const errors: OpenApiSpecError[] = []
+  const skipped: OpenApiSpecError[] = []
+  const files = new Set<string>()
+  for (const p of policies) if (p.rule.type === 'openapi') files.add(normalizeSpecPath(p.rule.spec))
+  for (const file of files) {
+    const r = await loadOpenApiSpec(root, file)
+    if (r.spec) {
+      specs.set(file, r.spec)
+      skipped.push(...r.errors)
+    } else {
+      errors.push(...r.errors)
+    }
+  }
+  return { policies, specs, errors, skipped }
 }
 
 // ──────────────────────────────────────────────────────────────────────────
