@@ -50,15 +50,47 @@ export async function gateVerdict(client: HttpClient, input: GateVerdictInput): 
   if (v.stagedCount) lines.push(`  ${v.stagedCount} edge(s) this change proposed are staged, not settled; read them on the incident card, blast radius or divergences.`)
   const sections = (['sandbox', 'proofs', 'sessions'] as const).filter((k) => run[k] && Object.keys(run[k]!).length > 0)
   if (sections.length > 0) lines.push(`  Evidence recorded: ${sections.join(', ')}.`)
+  if (run.sandbox && ('n8n-workflows' in run.sandbox || 'cases' in run.sandbox)) lines.push('  Per workflow, per node and per case: call recon_evidence.')
+  const tier = evidenceTier(v)
+  lines.push(`  ${tier.line}`)
   const head = `base ${short(run.baseSha)}, head ${run.headSha ? short(run.headSha) : 'the working tree'}${run.computedAt ? `, at ${run.computedAt}` : ''}`
   return formatToolResponse({
     summary: v.passed
-      ? `The last neat gate run passed (${head}). It is clear to ship by the gate's conditions.`
+      ? `The last neat gate run passed (${head}). It is clear to ship by the gate's conditions${tier.production ? '' : ", but it wasn't checked against production traffic, so it is not an all-clear against production"}.`
       : `The last neat gate run did not pass: ${notPassing.length} condition(s) not passing (${head}). Do not ship or merge until \`neat gate\` passes.`,
     block: lines.join('\n'),
     confidence: 1,
     provenance: 'the stored neat gate run (GET /gate/verdict)',
   })
+}
+
+const EVIDENCE_ABSENT_TEXT: Record<NonNullable<GateRunRecord['verdict']['evidenceAbsent']>, string> = {
+  'no-live-graph': 'the verdict was built without a live graph',
+  'environment-required': 'the project has runtime evidence in several environments and none is production',
+}
+
+/**
+ * The verdict's evidence line in words (evidence-line.md; the tiers in action-hosted-seam.md). Checked
+ * against production only when the line says its environment is production and it counted edges.
+ * Static-only otherwise, naming a non-production environment. No line is unknown, never static-only.
+ */
+export function evidenceTier(v: GateRunRecord['verdict']): { production: boolean; line: string } {
+  const e = v.evidence
+  if (!e) {
+    const why = v.evidenceAbsent ? `: ${EVIDENCE_ABSENT_TEXT[v.evidenceAbsent]}` : ''
+    return { production: false, line: `Production evidence unknown${why}. That is not static-only; it is unverified.` }
+  }
+  const envName = e.env ?? 'unlabelled traffic'
+  if (e.production === true && !e.staticOnly) {
+    return { production: true, line: `Checked against production traffic: ${e.productionEdges} production edge(s) in scope (${envName}).` }
+  }
+  if (e.staticOnly) {
+    return { production: false, line: `Static-only: no production traffic was in scope${e.env ? ` (${e.env})` : ''}, so nothing here was checked against production.` }
+  }
+  return {
+    production: false,
+    line: `Static-only: the ${e.productionEdges} edge(s) counted are from ${e.env ? `${envName}, which isn't the production environment` : 'unlabelled traffic, not production'}; shown for information only.`,
+  }
 }
 
 // ── check_conditions (ADR-281 target 4, mcp-tools.md, formal-proofs.md section 6) ──
@@ -241,7 +273,7 @@ export const gateTools = [
   defineTool({
     name: 'gate_verdict',
     description:
-      'Did this project\'s last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, and when it ran. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored.',
+      'Did this project\'s last `neat gate` run pass? Returns the stored run: pass or fail, each condition (blast radius, tests, no new divergence, security, and any added checks) with its evidence, the base and head it compared, when it ran, and its evidence line: checked against production only when the counted environment is production (`production: true`) with production edges in scope; static-only when none were, or the count is from staging or unlabelled traffic; unknown when there is no line, which is never static-only. A static-only pass is not an all-clear against production. Read-only; to gate a change now, run `neat gate` in the checkout. Answers "no gate has run" when none is stored.',
     schema: { project: projectField },
     build: (ctx) => async (input) => gateVerdict(ctx.client, { project: ctx.projectFor(input) }),
   }),

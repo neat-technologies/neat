@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { HttpError, type HttpClient } from '../src/client.js'
-import { gateVerdict } from '../src/tools.js'
+import { evidenceTier, gateVerdict } from '../src/tools.js'
 
 // gate_verdict (mcp-tools.md, ADR-282 decision 8): the stored neat gate run, read-only.
 
@@ -89,5 +89,30 @@ describe('gate_verdict and staged proposals (ADR-310)', () => {
   it('says nothing about staging when the verdict has no count', async () => {
     const { client } = clientFor({ '/gate/verdict': run() })
     expect((await gateVerdict(client, {})).content[0]!.text).not.toContain('staged')
+  })
+})
+
+describe('gate_verdict evidence line (evidence-line.md, action-hosted-seam.md tiers)', () => {
+  const base = { conditions: [], findings: [], passed: true }
+  const line = (over: Record<string, unknown>) => ({ productionEdges: 4, otherEnvEdges: 0, hiddenRuntimeEdges: 0, building: null, staticOnly: false, ...over })
+
+  it('is checked against production only when the counted environment is production with edges in scope', () => {
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production', production: true }) })).toEqual({ production: true, line: 'Checked against production traffic: 4 production edge(s) in scope (production).' })
+  })
+
+  it('is static-only with no production edges, or a count from another environment, which it names', () => {
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production', production: true, productionEdges: 0, staticOnly: true }) }).line).toMatch(/^Static-only: no production traffic was in scope/)
+    const staging = evidenceTier({ ...base, evidence: line({ env: 'staging', production: false }) })
+    expect(staging).toEqual({ production: false, line: expect.stringContaining("from staging, which isn't the production environment") })
+    expect(evidenceTier({ ...base, evidence: line({ env: 'production' }) }).production).toBe(false)
+  })
+
+  it('is unknown with no line, never static-only, and the pass says it is not an all-clear', async () => {
+    expect(evidenceTier({ ...base, evidenceAbsent: 'environment-required' }).line).toBe(
+      'Production evidence unknown: the project has runtime evidence in several environments and none is production. That is not static-only; it is unverified.',
+    )
+    const client = { async get<T>(): Promise<T> { return { verdict: { ...base, evidence: line({ env: 'staging', production: false }) } } as T } }
+    const text = (await gateVerdict(client, {})).content[0]!.text
+    expect(text).toMatch(/passed .*not an all-clear against production/)
   })
 })

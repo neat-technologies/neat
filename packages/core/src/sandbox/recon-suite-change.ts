@@ -7,12 +7,16 @@
 
 import { createHash } from 'node:crypto'
 import {
+  CASES_LIMIT,
+  QaCaseSchema,
   QaConfigSchema,
   QaStepSchema,
   ReconAgentPassSchema,
   STEPS_LIMIT,
   type FlowProposal,
+  type QaCase,
   type QaStep,
+  type ReconCaseRefusalReason,
   type ReconFinding,
   type ReconFindingRefusalReason,
   type ReconSuite,
@@ -25,6 +29,7 @@ import { isDeniedStep, parseFlowStepName } from './flow-steps.js'
 import { reconFindingId, type ReproFinding } from './recon-repro.js'
 import { parseReconSuite, suiteDenyWords } from './recon-suite.js'
 import { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError } from './recon-suite-patch.js'
+import { overlappingFaults } from './stub-plan.js'
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
@@ -104,6 +109,93 @@ export function findingSteps(input: FindingStepsInput): FindingStepsResult {
     const k = finding!.steps.length
     add.push({ id: r.id, steps: finding!.steps.map((s, i) => ({ ...s, name: findingStepName(r.id, i, k, s) })) })
   }
+  return { add, refused }
+}
+
+// ── proposed cases (recon-suite.md section 9c, cases) ─────────────────────────────
+
+/** A committed proposed case's name: `case:<12 hex> METHOD` or `case:<12 hex> workflow`. */
+const CASE_NAME = /^(case:[0-9a-f]{12})(?: |$)/
+
+/** The case ref a name carries, or null for a case not named by a proposal. */
+export function parseCaseName(name: string): string | null {
+  return CASE_NAME.exec(name)?.[1] ?? null
+}
+
+/** A case's ref: the first 12 hex of the sha256 of the case as canonical JSON, without its name. */
+export function caseRef(c: QaCase): string {
+  const { name: _name, ...rest } = c
+  return `case:${sha256(canonicalJson(rest)).slice(0, 12)}`
+}
+
+/** A proposed case's committed name: its ref, then its method, or `workflow`. Never its path or the agent's name. */
+export function proposedCaseName(c: QaCase): string {
+  return `${caseRef(c)} ${c.workflow !== undefined ? 'workflow' : (c.request?.method ?? 'GET').toUpperCase()}`
+}
+
+export interface ProposeCasesInput {
+  // The cases as the agent wrote them, unparsed.
+  proposed: readonly unknown[]
+  // The cases `.neat/qa.json` already holds.
+  existing: readonly unknown[]
+  // The deny words of the recon.yml being changed (`flows.deny`), added to core's list.
+  denyWords: readonly string[]
+  // The n8n workflow keys the graph holds with an export, checked by the consumer.
+  workflowKeys: readonly string[]
+}
+
+export interface ProposeCasesResult {
+  add: QaCase[]
+  refused: { index: number; reason: ReconCaseRefusalReason }[]
+}
+
+/** Why a parsed case can't be committed as it is, or null when it can (section 9c, cases, points 2 to 5). */
+function unsafeCase(c: QaCase, input: ProposeCasesInput): ReconCaseRefusalReason | null {
+  if (c.request && isDeniedStep({ name: c.name, request: c.request }, input.denyWords)) return 'destructive-get'
+  if (Object.keys(c.request?.headers ?? {}).some((h) => !FINDING_STEP_HEADERS.includes(h.toLowerCase()))) return 'header'
+  const text = JSON.stringify(c)
+  if (redactSecretValues(text) !== text) return 'credential'
+  if (overlappingFaults(c.faults ?? []).length > 0) return 'overlapping-faults'
+  if (c.workflow !== undefined && !input.workflowKeys.includes(c.workflow)) return 'unknown-workflow'
+  return null
+}
+
+/**
+ * The cases an agent proposed, ready for `.neat/qa.json` (recon-suite.md section 9c, cases). Each is
+ * parsed, checked and renamed `case:<12 hex> METHOD` (or `workflow`); refusals carry the case's index
+ * and nothing of its value. In the order given, within qa.json's 100 cases. Pure.
+ */
+export function proposeCases(input: ProposeCasesInput): ProposeCasesResult {
+  const names = new Set<string>()
+  const refs = new Set<string>()
+  for (const raw of input.existing) {
+    const parsed = QaCaseSchema.safeParse(raw)
+    if (!parsed.success) continue
+    names.add(parsed.data.name)
+    refs.add(caseRef(parsed.data))
+  }
+  let room = Math.max(0, CASES_LIMIT - input.existing.length)
+  const add: QaCase[] = []
+  const refused: ProposeCasesResult['refused'] = []
+  input.proposed.forEach((raw, index) => {
+    const parsed = QaCaseSchema.safeParse(raw)
+    if (!parsed.success) {
+      refused.push({ index, reason: 'invalid' })
+      return
+    }
+    const c = parsed.data
+    const named: QaCase = { ...c, name: proposedCaseName(c) }
+    const ref = caseRef(c)
+    const reason = unsafeCase(c, input) ?? (refs.has(ref) || names.has(named.name) ? 'listed' : room === 0 ? 'qa-cases-cap' : null)
+    if (reason !== null) {
+      refused.push({ index, reason })
+      return
+    }
+    refs.add(ref)
+    names.add(named.name)
+    room--
+    add.push(named)
+  })
   return { add, refused }
 }
 
@@ -194,9 +286,24 @@ export function checkSuiteTightening(before: SuiteFiles, after: SuiteFiles): Tig
     else refuse(`checks.${name}`, 'not-a-condition')
   }
 
-  // qa.json: only `steps` changes, and only by appending.
+  // qa.json: only `steps` and `cases` change, and only by appending.
   for (const key of new Set([...Object.keys(qb), ...Object.keys(qa)])) {
-    if (key !== 'steps' && !same(qb[key], qa[key])) reasons.push(`${QA}: ${key}: not-allowed`)
+    if (key !== 'steps' && key !== 'cases' && !same(qb[key], qa[key])) reasons.push(`${QA}: ${key}: not-allowed`)
+  }
+  const cb = Array.isArray(qb.cases) ? qb.cases : []
+  const ca = Array.isArray(qa.cases) ? qa.cases : []
+  if (ca.length < cb.length || cb.some((c, i) => !same(c, ca[i]))) reasons.push(`${QA}: cases: changed`)
+  const casesBefore = new Set(cb.map((c) => parseCaseName((c as { name?: string }).name ?? '')).filter(Boolean))
+  for (const raw of ca.slice(cb.length)) {
+    const c = QaCaseSchema.parse(raw)
+    const ref = parseCaseName(c.name)
+    // Each appended case is named for its own content, once.
+    if (ref === null || c.name !== proposedCaseName(c)) reasons.push(`${QA}: cases: not-a-proposal`)
+    else if (casesBefore.has(ref)) reasons.push(`${QA}: cases: listed`)
+    else {
+      casesBefore.add(ref)
+      tightening.push({ kind: 'qa.cases', case: ref })
+    }
   }
   const sb = Array.isArray(qb.steps) ? qb.steps : []
   const sa = Array.isArray(qa.steps) ? qa.steps : []
@@ -244,12 +351,16 @@ export interface BuildSuiteChangeInput extends SuiteFiles {
   findings?: { pass: unknown; repro: readonly ReproFinding[] }
   platforms?: readonly string[]
   block?: readonly string[]
+  // Cases the agent wrote, and the n8n workflow keys the consumer checked against the graph.
+  cases?: { proposed: readonly unknown[]; workflowKeys: readonly string[] }
 }
 
 export interface BuildSuiteChangeResult {
   // Null when nothing is left to propose.
   change: ReconSuiteChange | null
   refused: ReconSuiteChange['refused']
+  // Present only when cases were proposed.
+  refusedCases?: NonNullable<ReconSuiteChange['refusedCases']>
 }
 
 /**
@@ -286,16 +397,35 @@ export function buildSuiteChange(input: BuildSuiteChangeInput): BuildSuiteChange
     })
   }
 
+  let proposedCases: ProposeCasesResult | null = null
+  if (input.cases) {
+    let held: unknown = undefined
+    try {
+      held = input.qaJson === null ? undefined : (JSON.parse(input.qaJson) as { cases?: unknown } | null)?.cases
+    } catch {
+      throw new SuitePatchError('.neat/qa.json is not valid JSON')
+    }
+    proposedCases = proposeCases({
+      proposed: input.cases.proposed,
+      existing: Array.isArray(held) ? held : [],
+      denyWords: suiteDenyWords(base),
+      workflowKeys: input.cases.workflowKeys,
+    })
+  }
+  const cases = proposedCases?.add ?? []
+  const refusedCases = proposedCases ? { refusedCases: proposedCases.refused } : {}
+
   const steps = [...flowSteps, ...found.add.flatMap((f) => f.steps)]
   const platforms = (input.platforms ?? []).filter((p) => !(base.suite.platforms ?? []).includes(p))
   const block = (input.block ?? []).filter((c) => base.suite.checks?.[c] !== 'block')
-  if (steps.length === 0 && refs.length === 0 && platforms.length === 0 && block.length === 0) {
-    return { change: null, refused: found.refused }
+  if (steps.length === 0 && refs.length === 0 && platforms.length === 0 && block.length === 0 && cases.length === 0) {
+    return { change: null, refused: found.refused, ...refusedCases }
   }
 
-  const patched = patchSuiteFiles({ reconYml: input.reconYml, qaJson: input.qaJson, steps, refs, platforms, block })
+  const patched = patchSuiteFiles({ reconYml: input.reconYml, qaJson: input.qaJson, steps, refs, platforms, block, cases })
   const reconChanged = refs.length > 0 || platforms.length > 0 || block.length > 0
-  const after: SuiteFiles = { reconYml: reconChanged ? patched.reconYml : input.reconYml, qaJson: steps.length > 0 ? patched.qaJson : input.qaJson }
+  const qaChanged = steps.length > 0 || cases.length > 0
+  const after: SuiteFiles = { reconYml: reconChanged ? patched.reconYml : input.reconYml, qaJson: qaChanged ? patched.qaJson : input.qaJson }
   const check = checkSuiteTightening({ reconYml: input.reconYml, qaJson: input.qaJson }, after)
   if (!check.ok) throw new SuitePatchError(`the change is not tightening only: ${check.reasons.join('; ')}`)
 
@@ -304,13 +434,15 @@ export function buildSuiteChange(input: BuildSuiteChangeInput): BuildSuiteChange
     change: {
       version: 1,
       files: {
-        ...(steps.length > 0 ? { qaJson: file(patched.qaJson) } : {}),
+        ...(qaChanged ? { qaJson: file(patched.qaJson) } : {}),
         ...(reconChanged ? { reconYml: file(patched.reconYml) } : {}),
       },
       basis,
       tightening: check.tightening,
       refused: found.refused,
+      ...refusedCases,
     },
     refused: found.refused,
+    ...refusedCases,
   }
 }
