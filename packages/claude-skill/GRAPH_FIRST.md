@@ -62,6 +62,10 @@ Read the answers this way:
 - Ask at service grain and you get file-grain answers: `expand`,
   `get_divergences` and `get_dependencies` reach through the files a service owns.
 - Blast-radius confidence says a dependent exists, not that it is healthy.
+- A `staged, not settled` section lists edges Sniper or Recon proposed (FRONTIER),
+  apart from the answer above it. They are not facts yet and never change the
+  answer. Each graduates when its change merges or production traffic confirms
+  it. `gate_verdict` gives only how many a change staged.
 - Incident history is newest first. A database id is `database:<engine>:<host>`,
   the host the app connects to.
 
@@ -72,6 +76,12 @@ with the live graph, and `get_recent_stale_edges` when traffic goes quiet.
 `get_dependencies` maps a node's outgoing graph; `get_observed_dependencies`
 shows only seen runtime/provider calls. `semantic_search` finds node labels,
 not arbitrary source text.
+
+After a change, run Recon, NEAT's end-to-end QA: call `recon_run`, then
+`recon_status` until it finishes, and fix what it lists. A change isn't done
+until Recon passes: `unknown`, `in-flight`, `cancelled` and `none` block like a
+failure. Its directives are for the user (a deploy, a credential, a dependency
+outside the repo): tell them rather than working around it.
 
 Trust the graph's answer by its provenance, and stop when the fault is localized,
 the failing node and what is wrong with it. Match one query to the symptom

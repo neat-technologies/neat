@@ -4,7 +4,7 @@ description: getBlastRadius BFS-walks inbound edges (the origin's dependents), s
 governs:
   - "packages/core/src/traverse.ts"
   - "packages/types/src/results.ts"
-adr: [ADR-110, ADR-038, ADR-029, ADR-031, ADR-158, ADR-263]
+adr: [ADR-110, ADR-038, ADR-029, ADR-031, ADR-158, ADR-263, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -59,6 +59,10 @@ Today only the first three fields exist. `path` and `confidence` are schema grow
 On main, `path` and `confidence` are in the schema, and the result also carries an optional `ref` (`packages/types/src/results.ts:169`, `packages/types/src/results.ts:181`).
 
 **Blast-radius confidence leaves cleanliness out (ADR-307).** A dependent reached over a failing edge is no less a dependent: the errors are evidence the call happens. So each hop's confidence is provenance x volume x recency, read from the shared `confidenceForEdge` with its cleanliness factor switched off, and the path multiplies them as before. A stopped database's callers keep the confidence of the OBSERVED chain that reaches them, rather than 0.3 per failing hop.
+
+## Staged proposals (ADR-310)
+
+The result carries an optional `staged` list next to `affectedNodes`: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the origin or an affected node. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. The walk itself still skips FRONTIER, so `affectedNodes`, `totalAffected` and each path and confidence are exactly what they are without proposals. The list is read off the same graph after the walk. Absent when nothing is staged.
 
 ## Distance is positive (issue #138)
 

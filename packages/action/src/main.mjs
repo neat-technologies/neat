@@ -15,7 +15,7 @@ import { graphStep } from './graph-step.mjs'
 import { securityStep } from './security-step.mjs'
 
 // Kept importable from here for tests and harnesses.
-export { fetchDivergences, fetchObservedBreaks } from './host.mjs'
+export { fetchDivergences, fetchEvidence, fetchObservedBreaks } from './host.mjs'
 export { runSecurityScan } from './security-step.mjs'
 
 async function main() {

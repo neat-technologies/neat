@@ -42,6 +42,21 @@ export const MCP_TOOL_NAMES = [
   // The conditions an agent states its change keeps true (ADR-281 target 4): resolved
   // and previewed by the daemon, then written to .neat/conditions.json for neat gate.
   'check_conditions',
+  // Four Recon tools (neat#1991, mcp-tools.md the Recon tools): start a run hosted or local, read
+  // a run with its directives, read the suite, and propose (and apply) mined flows.
+  'recon_run',
+  'recon_status',
+  'recon_suite_get',
+  'recon_suite_propose',
+  // The n8n and cases evidence of a run (sandbox-qa.md section 5), and cases an agent proposes
+  // through the suite proposal path (recon-suite.md section 9, qa.cases).
+  'recon_evidence',
+  'recon_cases_propose',
+  // The QA agent explore pass, local path (recon-explore.md, neat-infra#502): a bounded sandboxed
+  // session on the checkout app, one typed HTTP action at a time, ended with findings.
+  'recon_explore_start',
+  'recon_explore_http',
+  'recon_explore_end',
   // Six /neat extend tools (ADR-081, ADR-086, #387).
   'neat_list_uninstrumented',
   'neat_lookup_instrumentation',

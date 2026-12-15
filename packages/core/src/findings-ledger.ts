@@ -38,6 +38,7 @@ import {
 import type { NeatGraph } from './graph.js'
 import { EVENT_BUS_CHANNEL, emitNeatEvent, eventBus, type NeatEventEnvelope } from './events.js'
 import { appendLedgerRecords } from './ledger-write.js'
+import { cpuHold, type WorkEnd } from './cpu-hold.js'
 import { SIDECAR_URL } from './durable-incident.js'
 import { readSourceBaselines } from './extract/source-baseline.js'
 import { readErrorEvents } from './ingest.js'
@@ -90,7 +91,7 @@ export interface VulnerabilityTarget {
 
 // The repo-relative locus of a first-party file or symbol node, with no line:
 // the node itself carries the span a reader needs.
-function nodeLocus(nodeId: string): GateFindingLocus | null {
+export function nodeLocus(nodeId: string): GateFindingLocus | null {
   const symbol = parseSymbolId(nodeId)
   if (symbol) return { file: symbol.relPath.replace(/^\/+/, ''), symbol: symbol.qualname }
   const file = parseFileId(nodeId)
@@ -723,6 +724,9 @@ export function startFindingsLoop(input: FindingsLoopInput): FindingsLoopHandle 
   let running: Promise<void> | null = null
   let pending = false
   let stopped = false
+  // An evaluation is owed from its trigger on, not only while it runs, so the
+  // wait for it to start is counted as work too (cpu-hold.ts).
+  let owed: WorkEnd | null = null
 
   const cancel = (): void => {
     if (timer) {
@@ -744,10 +748,13 @@ export function startFindingsLoop(input: FindingsLoopInput): FindingsLoopHandle 
         if (!stopped) input.onError?.(err as Error)
       } finally {
         running = null
+        const settled = owed
+        owed = null
         if (pending && !stopped) {
           pending = false
           schedule()
         }
+        settled?.()
       }
     })()
     return running
@@ -755,6 +762,7 @@ export function startFindingsLoop(input: FindingsLoopInput): FindingsLoopHandle 
   const schedule = (): void => {
     if (stopped) return
     cancel()
+    owed ??= cpuHold.begin('findings')
     timer = setTimeout(() => {
       timer = null
       void run()
@@ -783,6 +791,11 @@ export function startFindingsLoop(input: FindingsLoopInput): FindingsLoopHandle 
     stop: () => {
       stopped = true
       cancel()
+      // An evaluation still running ends its own; one that never started ends here.
+      if (!running) {
+        owed?.()
+        owed = null
+      }
       eventBus.off(EVENT_BUS_CHANNEL, listener)
     },
   }

@@ -9,7 +9,7 @@ governs:
   - "packages/core/src/cli.ts"
   - "packages/core/src/cli-client.ts"
   - "packages/mcp/src/index.ts"
-adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301, ADR-304]
+adr: [ADR-060, ADR-066, ADR-115, ADR-119, ADR-125, ADR-029, ADR-039, ADR-050, ADR-027, ADR-061, ADR-095, ADR-213, ADR-215, ADR-216, ADR-220, ADR-236, ADR-242, ADR-265, ADR-297, ADR-301, ADR-304, ADR-310]
 enforcement: [lint, breaker, review]
 ---
 
@@ -66,6 +66,10 @@ Divergence = (one of seven variants, discriminated by `type`)
 On main, `DivergenceSchema` is a union of ten variants (`packages/types/src/divergence.ts:315`).
 
 Each `Divergence` carries `source`, `target`, `confidence`, `reason` (human-readable), `recommendation` (human-readable, what to do about it). The type-specific variants carry additional fields (`extracted` edge, `observed` edge, `extractedVersion`, etc.); at column grain (ADR-157 §4) the two `missing-*` variants carry `table` + `column` in place of the edge fields, with `source` and `target` both the `sql-table` node id so node scoping still resolves them, and consumers branch on which locus is present (`'column' in d`). At symbol/field grain (ADR-215 §5f) the `observed-symbol-mismatch` variant carries `mismatchKind`, the accessed `symbol`, the declaring `location` (`file:line`), a `provenance`, and the fused `incidentId` + `errorMessage`, with `source` and `target` both the code node. The `observed-failing` variant (ADR-220 §5g) carries a `failureKind`, a `provenance`, and one of two loci: the **edge locus** (`edgeType` + the `observed` edge + `spanCount`/`errorCount`/`errorRate`, `source`/`target` the edge endpoints) or the **incident locus** (`location`, `incidentId`, `errorMessage`, `incidentCount`, `httpStatusCode`, `source`/`target` both the code node); consumers branch on which is present (`'observed' in d`, or the presence of `edgeType`). On the STALE-at-onset locus (ADR-271 §5j) the `missing-observed` variant additionally carries the `stale` twin — the transitioned OBSERVED→STALE edge, keeping its `lastObserved` — beside the `extracted` edge; its presence distinguishes a went-quiet dependency from a never-run one (`'stale' in d`).
+
+### Staged proposals (ADR-310)
+
+`DivergenceResultSchema` gains an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch a node a returned divergence names. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. A staged edge never creates, removes or changes a divergence. FRONTIER is outside the settled graph the detectors compare, and the list sits beside the divergences, not among them. Absent when nothing is staged.
 
 ## Three surfaces, one query
 

@@ -144,14 +144,14 @@ export function table(rows: string[][], gap = 2): string[] {
   const cols = Math.max(...rows.map((r) => r.length))
   const widths: number[] = []
   for (let c = 0; c < cols - 1; c++) {
-    widths[c] = Math.max(...rows.map((r) => (r[c] ? visibleWidth(r[c]) : 0)))
+    widths[c] = Math.max(...rows.map((r) => (r[c] ? visibleWidth(r[c]!) : 0)))
   }
   const pad = ' '.repeat(gap)
   return rows.map((r) =>
     r
       .map((cell, c) => {
         if (c === r.length - 1) return cell // last cell runs free
-        const extra = widths[c] - visibleWidth(cell)
+        const extra = widths[c]! - visibleWidth(cell)
         return cell + ' '.repeat(Math.max(0, extra))
       })
       .join(pad),

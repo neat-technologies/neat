@@ -94,7 +94,14 @@ function buildServer(instructions: string, remote = false): {
   // the audit still sees the full manifest. build(ctx) closes each handler over
   // the resolved client / project resolver / connector deps.
   const hidden = hiddenTools(process.env, { remote })
-  const ctx: ToolContext = { client, projectFor, connectorDeps, ...(remote ? { remote: true } : {}) }
+  // The Recon tools decide hosted or local through core's recon-run (neat#1991): the env's
+  // control-plane credentials, the project's binding, and this server's daemon.
+  const recon = {
+    env: process.env,
+    ...(target.binding ? { binding: target.binding } : {}),
+    ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
+  }
+  const ctx: ToolContext = { client, projectFor, connectorDeps, recon, ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))

@@ -9,7 +9,7 @@
 // (fetch, the browser opener, the clock) is injected so the whole flow is testable with no network.
 
 import { spawn } from 'node:child_process'
-import { resolveCpUrl } from './login-sso.js'
+import { resolveHostedCreds } from './cp-creds.js'
 
 export interface HostedConnectDeps {
   env?: NodeJS.ProcessEnv
@@ -35,20 +35,6 @@ function defaultOpenBrowser(url: string): boolean {
   } catch {
     return false
   }
-}
-
-interface HostedCreds {
-  cpUrl: string
-  apiKey: string
-  projectId: string
-}
-
-function resolveCreds(env: NodeJS.ProcessEnv): HostedCreds | { error: string } {
-  const apiKey = env.NEAT_API_KEY
-  const projectId = env.NEAT_CP_PROJECT_ID
-  if (!apiKey) return { error: 'not logged in — run `neat login`, or set NEAT_API_KEY (a neat_pat_… key)' }
-  if (!projectId) return { error: 'no hosted project — run `neat login`, or set NEAT_CP_PROJECT_ID' }
-  return { cpUrl: resolveCpUrl(env).replace(/\/+$/, ''), apiKey, projectId }
 }
 
 interface ConnectionListItem {
@@ -81,7 +67,7 @@ export async function runConnectCommand(rawArgs: string[], deps: HostedConnectDe
     return help || provider ? 0 : 2
   }
 
-  const creds = resolveCreds(env)
+  const creds = resolveHostedCreds(env)
   if ('error' in creds) {
     err(`neat connect: ${creds.error}`)
     return 2

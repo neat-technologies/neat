@@ -1,4 +1,4 @@
-import type { GraphEdge } from '@neat.is/types'
+import { Provenance, type GraphEdge } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { edgeEnv, isRuntimeEdge } from './runtime-env.js'
 
@@ -25,4 +25,14 @@ export function viewForEnvironment(graph: NeatGraph, env: string): NeatGraph {
 /** The graph with no runtime edges at all: what static structure alone says. */
 export function staticView(graph: NeatGraph): NeatGraph {
   return dropping(graph, isRuntimeEdge)
+}
+
+/**
+ * The graph with only EXTRACTED and OBSERVED edges: what the code declares and what production
+ * was seen doing now, with nothing inferred, stale or staged. A Recon case's flow walks this
+ * (sandbox-qa.md section 7), so a traversal that ranks INFERRED above EXTRACTED can neither hide
+ * an EXTRACTED dependency nor reach past an INFERRED-only hop.
+ */
+export function declaredOrObservedView(graph: NeatGraph): NeatGraph {
+  return dropping(graph, (e) => e.provenance !== Provenance.EXTRACTED && e.provenance !== Provenance.OBSERVED)
 }

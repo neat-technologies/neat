@@ -286,6 +286,9 @@ export interface ServerTarget extends ResolvedBaseUrl {
   // Set when no project resolved: every tool call reports it instead of querying
   // whatever answers on loopback.
   error?: string
+  // The project's ADR-273 binding when one resolved: the Recon tools run hosted for a
+  // `hosted` project (neat#1991, recon-run.ts).
+  binding?: 'hosted' | 'local'
 }
 
 /**
@@ -322,6 +325,7 @@ export function resolveServerTarget(
       ...(authToken ? { authToken } : {}),
       line: target.line,
       notices: target.notices,
+      ...(target.project?.binding === 'hosted' || target.project?.binding === 'local' ? { binding: target.project.binding } : {}),
     }
   } catch (err) {
     if (!(err instanceof TargetResolutionError)) throw err

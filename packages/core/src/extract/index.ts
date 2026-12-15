@@ -15,7 +15,7 @@
 //   * Rule 14 — ConfigNodes record file existence only; never the contents.
 import type { NeatGraph } from '../graph.js'
 import { DEFAULT_PROJECT } from '../graph.js'
-import { promoteFrontierNodes } from '../ingest.js'
+import { graduateProposalsToExtracted, promoteFrontierNodes } from '../ingest.js'
 import { ensureCompatLoaded } from '../compat.js'
 import { countGraphDrops, type DropCounter } from './drop-count.js'
 import { emitNeatEvent } from '../events.js'
@@ -119,6 +119,11 @@ export interface ExtractOptions {
   // omitted, errors are still drained and returned in the result, just
   // not persisted.
   errorsPath?: string
+  // The pass reads the repository's default branch, the branch production deploys
+  // from: the hosted bound-repo sync (connectors/hosted-repos.ts), which clones
+  // `defaultBranch`. Only such a pass graduates a Sniper or Recon proposal to
+  // EXTRACTED (ADR-310): a PR branch, a ref view or a local working tree never does.
+  defaultBranch?: boolean
   // What this pass is extracting FROM (ADR-233) — a token that outlives the
   // directory being read: `owner/name` for a bound repo on a hosted daemon, the
   // project name locally. The retire sweep uses it to stay inside its own
@@ -340,6 +345,9 @@ async function runCountedExtractionPass(
           opts.source,
         )
   const frontiersPromoted = promoteFrontierNodes(liveGraph)
+  // A Sniper or Recon proposal whose EXTRACTED twin this pass wrote has graduated:
+  // the change it proposed is in the code now (ADR-310).
+  if (opts.defaultBranch) graduateProposalsToExtracted(liveGraph)
 
   // Post-extract policy trigger (ADR-043). Fires after frontier promotion so
   // policies see the post-pass graph (including any FRONTIER → OBSERVED edge
