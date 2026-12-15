@@ -4,7 +4,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
-import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
+import { SECURITY_SCOPE, advisoryConditionNames, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
@@ -473,6 +473,7 @@ async function runRefForm(a: {
       subject = undefined
     }
   }
+  const advisory = advisoryConditionNames(evaluated)
   const run: GateRun = {
     verdict,
     baseSha,
@@ -482,6 +483,7 @@ async function runRefForm(a: {
     ...(testsSource ? { testsSource } : {}),
     ...(reconRunId ? { reconRunId } : {}),
     ...(subject ? { subject } : {}),
+    ...(advisory.length > 0 ? { advisory } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
   if (a.deps.post) {
