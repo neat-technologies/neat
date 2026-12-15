@@ -141,6 +141,20 @@ describe('Render connector — request logs → ObservedSignal mapping (ADR-166)
     expect(createUserSignal?.callSite).toEqual({ file: 'src/routes/users.ts', line: 20 })
   })
 
+  it('gives no call site for a matched route with no source path (neat#2158)', () => {
+    const graph = newGraph()
+    const createUserRoute = routeId(NEAT_SERVICE, 'POST', '/users')
+    // RouteNode.path is optional: a route a static extractor found without its file.
+    graph.updateNodeAttributes(createUserRoute, (a) => {
+      const { path: _path, ...rest } = a as RouteNode
+      return rest as RouteNode
+    })
+    const signals = mapRenderRequestLogsToSignals(requestLogsFixture as RenderLogEntry[], buildRenderRouteIndex(graph, NEAT_SERVICE))
+    const createUserSignal = signals.find((s) => s.targetKind === 'route' && s.targetName === createUserRoute)
+    expect(createUserSignal?.callCount).toBe(1)
+    expect(createUserSignal?.callSite).toBeUndefined()
+  })
+
   it('falls back to an honest unmatched-route signal when no static route resolves', () => {
     const graph = newGraph()
     const routeIndex = buildRenderRouteIndex(graph, NEAT_SERVICE)

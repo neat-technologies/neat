@@ -339,7 +339,8 @@ async function computePrVerdict(
     const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built
     // The PR scope's evidence line (evidence-line.md §3): the same touched set, counted on the
     // live graph in the production environment. Shown, never read by `passed`.
-    const withEvidence = { ...withStaged, ...prEvidence(ctx.liveGraph, touched, ctx.productionEnv) }
+    const evidence = prEvidence(ctx.liveGraph, touched, ctx.productionEnv)
+    const withEvidence = { ...withStaged, ...evidence }
     const gate = unlinkedNote ? { ...withEvidence, coverage: { complete: true, notes: [unlinkedNote] } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
@@ -349,6 +350,10 @@ async function computePrVerdict(
       divergences,
       observedBreaks,
       tone: req.tone ?? 'loud',
+      // The comment prints the same evidence line the gate carries (evidence-line.md §4), so it
+      // says static-only, and never all clear, when no production traffic is in this PR's scope.
+      ...evidence,
+      evidenceScope: 'pr',
     })
     // The Action finds its own sticky comment by this marker. A hosted comment that carried it would be taken
     // for the Action's on a repo running both, and the two would overwrite each other. The caller stamps its

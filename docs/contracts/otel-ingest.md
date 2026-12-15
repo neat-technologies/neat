@@ -284,6 +284,8 @@ It is one receiver, not two implementations. The REST-side routes hold no ingest
 
 **Auth follows the surface, not the port.** `/v1/traces` on the REST port is checked against the ingest token (`NEAT_OTEL_TOKEN`, falling back to `NEAT_AUTH_TOKEN`), exactly as on the OTLP listener; the REST bearer check stands aside for these routes and no others. The graph token does not open ingest when a separate ingest token is set, and the ingest token does not open the graph (`one-command-cli.md` §4). `NEAT_PUBLIC_READ` does not apply: ingest is a write.
 
+**The ingest token can overlap on rotation; the graph token cannot** (neat-infra#457). When `NEAT_OTEL_TOKEN_PREVIOUS` and `NEAT_OTEL_TOKEN_PREVIOUS_UNTIL` are set beside `NEAT_OTEL_TOKEN`, every OTLP door (the HTTP listener, the gRPC listener, and the OTLP routes on the REST port) accepts the previous token too until that time, then only the current one, with no restart. Both tokens are compared in constant time. The expiry is an ISO-8601 time with `Z` or an offset. It fails closed: with no expiry, one that can't be read, or no `NEAT_OTEL_TOKEN` to be the previous one of, there is no previous token. An old token is never accepted without an end. `NEAT_AUTH_TOKEN` has no previous token, so when ingest falls back to it there is no overlap either.
+
 Until the receiver is up, the REST-side routes answer `503` with `Retry-After`, which an OTLP exporter retries, rather than a `404`, which it does not.
 
 ## HTTP receiver supports JSON and protobuf
