@@ -4,7 +4,7 @@ import path from 'node:path'
 import git from 'isomorphic-git'
 import type { GateInput, GateRunRecord, NoRegressionGateVerdict, ReconSubject, ReconSubjectKey } from '@neat.is/types'
 import { gateEvidence, gateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
-import { SECURITY_SCOPE, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
+import { SECURITY_SCOPE, advisoryConditionNames, gateFromCheckouts, type ObservedEdgeEvidence } from './pr-verdict.js'
 import { coverageNote, scanCoverage } from './extract/scan-guard.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { sandboxReplayProvider } from './sandbox/replay-provider.js'
@@ -14,6 +14,7 @@ import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
+import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
@@ -162,6 +163,8 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   }
   // Cases (sandbox-qa.md section 9): added when either side declares them, or a QA file is malformed.
   if ([base, head].some((qa) => !qa.ok || (qa.config.cases?.length ?? 0) > 0)) providers.push(sandboxCasesProvider())
+  // n8n workflows, base against head on the shared stub (sandbox-qa.md section 5); applies() keeps it out of a run with none.
+  providers.push(n8nWorkflowsProvider())
   const traffic = [await readTraffic(baseDir), await readTraffic(headDir)]
   if (traffic.some((t) => !t.ok || t.requests.length > 0)) providers.push(sandboxReplayProvider())
   // A Recon QA agent pass's findings (recon-findings.md): the agent's call is advisory, and the
@@ -470,6 +473,7 @@ async function runRefForm(a: {
       subject = undefined
     }
   }
+  const advisory = advisoryConditionNames(evaluated)
   const run: GateRun = {
     verdict,
     baseSha,
@@ -479,6 +483,7 @@ async function runRefForm(a: {
     ...(testsSource ? { testsSource } : {}),
     ...(reconRunId ? { reconRunId } : {}),
     ...(subject ? { subject } : {}),
+    ...(advisory.length > 0 ? { advisory } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
   if (a.deps.post) {
