@@ -4,7 +4,7 @@ import zlib from 'node:zlib'
 import type { Transform } from 'node:stream'
 import Fastify, { type FastifyInstance } from 'fastify'
 import protobuf from 'protobufjs'
-import { mountBearerAuth } from './auth.js'
+import { mountBearerAuth, type PreviousToken } from './auth.js'
 import { cpuHold } from './cpu-hold.js'
 import { incidentRetry, UNRESOLVED_INCIDENT_PROJECT } from './incident-retry.js'
 import {
@@ -232,6 +232,8 @@ export interface BuildOtelReceiverOptions {
   // when unset; `NEAT_OTEL_TOKEN` overrides at the call site so the REST and
   // OTLP surfaces rotate on independent schedules.
   authToken?: string
+  // The ingest token being rotated out, accepted until its expiry (neat-infra#457).
+  previousAuthToken?: PreviousToken
   // Same shape as the REST middleware: skip the request-side check when an
   // upstream reverse proxy already authenticated.
   trustProxy?: boolean
@@ -850,6 +852,7 @@ export async function buildOtelReceiver(
   }
   mountBearerAuth(app, {
     token: opts.authToken,
+    previous: opts.previousAuthToken,
     trustProxy: opts.trustProxy,
     onReject: warnRejectedOtlp,
   })

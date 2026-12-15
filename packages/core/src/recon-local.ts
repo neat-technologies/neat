@@ -24,6 +24,7 @@ import {
   type ReconVerdictQuery,
 } from '@neat.is/types'
 import { readGateRuns } from './gate-runs.js'
+import { reconFindingsPath } from './recon-explore.js'
 import { viewOfGateRun } from './recon-run.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
 import { readReconSuite } from './sandbox/recon-suite.js'
@@ -161,8 +162,12 @@ export class LocalReconRunner {
 
     const runId = this.deps.newId()
     const startedAt = this.deps.now().toISOString()
-    // Fixed arguments, no shell; the request contributes nothing here.
-    const child = this.deps.spawn(process.execPath, [cliEntry, 'gate', '--sandbox', '--json'], {
+    // Fixed arguments, no shell; the request contributes nothing here. The one optional argument is
+    // the daemon's own findings file for this project, when an explore session has kept one
+    // (recon-explore.md section 4), so every later run replays those findings with no model.
+    const findings = ledgerPath ? reconFindingsPath(ledgerPath, project) : null
+    const args = [cliEntry, 'gate', '--sandbox', '--json', ...(findings && existsSync(findings) ? ['--findings', findings] : [])]
+    const child = this.deps.spawn(process.execPath, args, {
       cwd: scanPath,
       env: { ...process.env, NEAT_RECON_RUN_ID: runId },
       detached: true,
