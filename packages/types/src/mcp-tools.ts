@@ -48,6 +48,8 @@ export const MCP_TOOL_NAMES = [
   'recon_status',
   'recon_suite_get',
   'recon_suite_propose',
+  // A person configuring recon.yml through their own agent (recon-suite.md section 10).
+  'recon_suite_configure',
   // The n8n and cases evidence of a run (sandbox-qa.md section 5), and cases an agent proposes
   // through the suite proposal path (recon-suite.md section 9, qa.cases).
   'recon_evidence',
