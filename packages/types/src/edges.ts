@@ -209,8 +209,59 @@ export const CallOptionsSchema = z.object({
 })
 export type CallOptions = z.infer<typeof CallOptionsSchema>
 
+// A Sniper or Recon proposal staged as FRONTIER in the project graph (ADR-310,
+// provenance.md): what proposed it, the run and candidate, the commit it came from,
+// the PR when there is one, and when it expires. Only ever on a FRONTIER edge; a
+// hang-sensor FRONTIER edge carries none. Optional growth (ADR-031).
+export const FrontierProposalSchema = z
+  .object({
+    proposer: z.enum(['sniper', 'recon']),
+    runId: z.string().min(1),
+    candidateId: z.string().min(1),
+    commit: z.string().min(1),
+    pr: z.object({ repo: z.string().min(1), number: z.number().int().positive() }).strict().optional(),
+    stagedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict()
+export type FrontierProposal = z.infer<typeof FrontierProposalSchema>
+
+/** At most this many edges in one staging request (rest-api.md, the proposal routes). */
+export const PROPOSAL_EDGES_LIMIT = 500
+
+// The proposal routes' bodies (rest-api.md, ADR-310): ids and the proposal context only.
+export const StageProposalRequestSchema = FrontierProposalSchema.omit({ stagedAt: true, expiresAt: true })
+  .extend({
+    edges: z
+      .array(z.object({ source: z.string().min(1), target: z.string().min(1), type: EdgeTypeSchema }).strict())
+      .min(1)
+      .max(PROPOSAL_EDGES_LIMIT),
+  })
+  .strict()
+export type StageProposalRequest = z.infer<typeof StageProposalRequestSchema>
+export const RefuseProposalRequestSchema = FrontierProposalSchema.pick({ candidateId: true }).strict()
+export const CullProposalsRequestSchema = z.object({ pr: FrontierProposalSchema.shape.pr.unwrap() }).strict()
+
+// One staged proposal as a read lists it beside a settled answer (ADR-310): never
+// part of the answer itself.
+export const StagedItemSchema = z.object({
+  edge: z.string(),
+  type: z.string(),
+  source: z.string(),
+  target: z.string(),
+  proposer: z.enum(['sniper', 'recon']),
+  runId: z.string(),
+  candidateId: z.string(),
+  pr: z.object({ repo: z.string(), number: z.number().int().positive() }).optional(),
+})
+export type StagedItem = z.infer<typeof StagedItemSchema>
+
+/** The most distinct status codes a route edge keeps before counting the rest under `other`. */
+export const ROUTE_STATUS_CODES_LIMIT = 16
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
+  proposal: FrontierProposalSchema.optional(),
   id: z.string(),
   source: z.string(),
   target: z.string(),
@@ -229,6 +280,11 @@ export const GraphEdgeSchema = z.object({
   // edges and legacy snapshots carry none; an OBSERVED edge is backfilled on its
   // next observation.
   grain: z.enum(['file', 'service']).optional(),
+  // On an OBSERVED service ──CONTAINS──▶ route edge (ADR-297, otel-ingest.md): how
+  // many serving spans answered with each HTTP response status code, clean and
+  // failing alike. At most ROUTE_STATUS_CODES_LIMIT distinct codes; any further one
+  // is counted under `other`. The runtime side of the `spec-violated` divergence.
+  statusCodes: z.record(z.string().regex(/^(?:\d{3}|other)$/), z.number().int().nonnegative()).optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.

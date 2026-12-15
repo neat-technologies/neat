@@ -215,6 +215,19 @@ export function incidentsChanged(
   return false
 }
 
+// What a violations subscriber hears about (policy-actions.md, ADR-297 decision 6):
+// the set of `alert` and `block` violations, by id. A `log` violation has no surface
+// effect, so it never enters the key. Sorted, so the key is the set and not the order
+// the daemon listed it in; a fix that swaps one violation for another at the same
+// count still changes it.
+export function notifiableViolationsKey(violations: readonly PolicyViolation[]): string {
+  return violations
+    .filter((v) => v.onViolation === 'alert' || v.onViolation === 'block')
+    .map((v) => v.id)
+    .sort()
+    .join('\n')
+}
+
 export interface RegisterResourcesOptions {
   // Poll interval for /incidents in ms. 5s by default; 0 disables polling.
   incidentsPollMs?: number
@@ -313,7 +326,8 @@ export function registerResources(
   let stopped = false
   let timer: NodeJS.Timeout | null = null
   let lastIncidents: { total: number; lastId?: string } | null = null
-  let lastViolations: { total: number; lastId?: string } | null = null
+  // null until the first poll seeds it; that first observation doesn't notify.
+  let lastViolations: string | null = null
 
   const tick = async (): Promise<void> => {
     if (stopped) return
@@ -325,7 +339,7 @@ export function registerResources(
       const events = incidents.events
       const next = {
         total: incidents.total,
-        lastId: events.length > 0 ? events[events.length - 1].id : undefined,
+        lastId: events.at(-1)?.id,
       }
       if (incidentsChanged(lastIncidents, next)) {
         await server.server.sendResourceUpdated({ uri: INCIDENTS_URI }).catch(() => {})
@@ -335,19 +349,14 @@ export function registerResources(
       // Core down — keep polling, next tick will catch up.
     }
     // Policy-violations poll. Fires the alert action's notifications/
-    // resources/updated for neat://policies/violations subscribers per
-    // ADR-044 §alert. Same change-detection shape as incidents.
+    // resources/updated for neat://policies/violations subscribers (ADR-044
+    // §alert), only when the set of alert and block violations changes.
     try {
       const polBody = await pollClient.get<{ violations: PolicyViolation[] }>(
         `${corePrefix(project)}/policies/violations`,
       )
-      const violations = polBody.violations
-      const next = {
-        total: violations.length,
-        lastId:
-          violations.length > 0 ? violations[violations.length - 1].id : undefined,
-      }
-      if (incidentsChanged(lastViolations, next)) {
+      const next = notifiableViolationsKey(polBody.violations)
+      if (lastViolations !== null && lastViolations !== next) {
         await server.server
           .sendResourceUpdated({ uri: POLICY_VIOLATIONS_URI })
           .catch(() => {})

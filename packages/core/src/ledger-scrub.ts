@@ -18,7 +18,8 @@ import { replaceLedgerViaSidecar } from './durable-incident.js'
 // errors and any other JSON row get the same value redaction (scrubLedgerRow).
 // Version 3 adds credentials written inline: unquoted keys, lower-case and
 // camelCase assignments, env-read fallbacks and error prose (#1769).
-export const LEDGER_SCRUB_VERSION = 3
+// Version 4 drops user-identity attributes (session.id, enduser.id, user.*) from incidents.
+export const LEDGER_SCRUB_VERSION = 4
 
 export function ledgerScrubMarkerPath(errorsPath: string): string {
   return `${errorsPath}.scrubbed`

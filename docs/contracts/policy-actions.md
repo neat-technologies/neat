@@ -5,7 +5,7 @@ governs:
   - "packages/core/src/policy.ts"
   - "packages/core/src/ingest.ts"
   - "packages/mcp/src/resources.ts"
-adr: [ADR-044, ADR-093, ADR-094, ADR-277, ADR-297]
+adr: [ADR-044, ADR-093, ADR-094, ADR-277, ADR-297, ADR-311]
 enforcement: [lint, review]
 ---
 
@@ -21,7 +21,7 @@ No others in MVP.
 
 Append to `policy-violations.ndjson`. No surface effect.
 
-On main, a `log` violation also has a surface effect: the MCP server sends `notifications/resources/updated` for any new violation, whatever its action (packages/mcp/src/resources.ts:347), and `PolicyViolationsLog.append` emits a `policy-violation` event for each one (packages/core/src/policy.ts:819).
+On main, the MCP server notifies only when the set of `alert` and `block` violations changes (packages/mcp/src/resources.ts:359), but `PolicyViolationsLog.append` still emits a `policy-violation` event for every new violation, `log` ones included (packages/core/src/policy.ts:819).
 
 ### `alert`
 
@@ -54,7 +54,7 @@ Override per-policy.
 
 `packages/core/src/policy.ts`. Calls `appendPolicyViolation` (persist.ts) and `emitMcpNotification`. `block` returns `false` from gating checks; never reverts state.
 
-On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:347).
+On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:359).
 
 ## `block` widens to the FRONTIER-graduation gate (ADR-093)
 
@@ -69,6 +69,8 @@ This stays a **prevention primitive, not a revert.** `block` returns `{ allowed:
 Adding new block points requires an ADR amendment. The FRONTIER-graduation gate (ADR-093) is the sanctioned generalization; other gating points (deploy, codemod, OTel auto-create) still need their own ADRs.
 
 The pre-merge no-regression gate (ADR-277) is the second sanctioned block point: an opt-in, fail-closed gate that refuses a pull request's merge when its blast radius, test suite, divergence delta or security scan does not pass. Like the graduation gate it is a prevention primitive, not a revert, and it gates a pull request in CI or at the host rather than a developer's live edits. It is off unless a repo turns it on, and when on a condition it cannot evaluate counts as not passed.
+
+Merge eligibility (ADR-311, [`no-regression-gate.md`](./no-regression-gate.md) section 6) is the third. A merge NEAT starts on its own, a Sniper fix or a change Recon passed, is refused unless its class is in core's closed set and the repo's `.neat/recon.yml`, every policy is proven, and the gate and Recon both passed for that exact subject. Like the other two, it prevents and never reverts: an ineligible change is left for a person to merge. A repo owner's own `merge-on-pass` is not this gating point.
 
 ## What the gate holds (ADR-297)
 

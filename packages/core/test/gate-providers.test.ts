@@ -7,6 +7,7 @@ import {
   GateProviderRegistry,
   gateEvidence,
   gateProviders,
+  evaluateGateProviders,
   runGateProviders,
   type GateConditionProvider,
   type GateContext,
@@ -73,6 +74,34 @@ describe('runGateProviders', () => {
     expect(r!.required).toBe(true)
   })
 
+  it("keeps a provider's reason and coverage note on the condition it files", async () => {
+    const [u, p] = await runGateProviders(
+      [
+        provider('routes', true, () => ({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })),
+        provider('steps', true, () => ({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })),
+      ],
+      ctx(),
+    )
+    expect(u!.condition).toEqual({ name: 'routes', status: 'unknown', detail: 'no plan', reason: 'no-runtime-plan' })
+    expect(p!.condition).toEqual({ name: 'steps', status: 'pass', detail: 'ok', coverage: { note: 'none declared, not applicable' } })
+    // A coverage note never decides the verdict; a reason never turns an unknown into a pass.
+    const verdict = buildGateVerdict(greenInput([
+      { condition: p!.condition, required: true },
+      { condition: u!.condition, required: false },
+    ]))
+    expect(verdict.passed).toBe(true)
+    expect(verdict.conditions.find((c) => c.name === 'steps')!.coverage).toEqual({ note: 'none declared, not applicable' })
+    expect(buildGateVerdict(greenInput([{ condition: u!.condition, required: true }])).passed).toBe(false)
+  })
+
+  it('drops a reason on a condition that is not unknown', async () => {
+    const [r] = await runGateProviders(
+      [provider('steps', true, () => ({ name: 'steps', status: 'fail', detail: 'a step failed', reason: 'build-failed' }) as GateCondition)],
+      ctx(),
+    )
+    expect(r!.condition).toEqual({ name: 'steps', status: 'fail', detail: 'a step failed' })
+  })
+
   it('names the condition after the provider, whatever name the run returns', async () => {
     const [r] = await runGateProviders([provider('boots', false, () => ok('something-else'))], ctx())
     expect(r!.condition).toEqual({ name: 'boots', status: 'pass', detail: 'ok' })
@@ -90,6 +119,106 @@ describe('runGateProviders', () => {
     await expect(runGateProviders([provider('a', true, () => ok('a')), provider('a', false, () => ok('a'))], ctx())).rejects.toThrow(
       /more than once/,
     )
+  })
+})
+
+describe("a run result's required (no-regression-gate.md section 5)", () => {
+  it('replaces the static required for that run, for a run-weighted provider, and says so', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'visual', required: false, runWeighted: true, run: async () => ({ ...ok('visual'), required: true }) },
+        { name: 'other', required: true, runWeighted: true, run: async () => ({ ...ok('other'), required: false }) },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.required)).toEqual([true, false])
+    expect(evaluated[0]!.condition.detail).toBe('ok (required in this run)')
+    expect(evaluated[1]!.condition.detail).toBe('ok (not required in this run)')
+  })
+
+  it("is ignored from any provider that isn't run-weighted", async () => {
+    const { evaluated } = await evaluateGateProviders([{ name: 'ui', required: true, run: async () => ({ ...ok('ui'), required: false }) }], ctx())
+    expect(evaluated[0]!.required).toBe(true)
+    expect(evaluated[0]!.condition.detail).toBe('ok')
+  })
+
+  it('keeps the static value when the run throws, or returns none', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'a', required: false, runWeighted: true, run: async () => { throw new Error('x') } },
+        { name: 'b', required: true, runWeighted: true, run: async () => ok('b') },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.required)).toEqual([false, true])
+    expect(evaluated[1]!.condition.detail).toBe('ok')
+  })
+})
+
+describe('applies and note (no-regression-gate.md section 5)', () => {
+  it('leaves out a provider whose applies is false, without running it', async () => {
+    let ran = false
+    const p: GateConditionProvider = { name: 'ui', required: true, applies: () => false, run: async () => { ran = true; return ok('ui') } }
+    const { evaluated } = await evaluateGateProviders([p, provider('other', true, () => ok('other'))], ctx())
+    expect(evaluated.map((e) => e.condition.name)).toEqual(['other'])
+    expect(ran).toBe(false)
+  })
+
+  it('runs a provider whose applies is true, sync or async', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'a', required: true, applies: () => true, run: async () => ok('a') },
+        { name: 'b', required: true, applies: async () => true, run: async () => ok('b') },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => e.condition.status)).toEqual(['pass', 'pass'])
+  })
+
+  it('makes a throw in applies unknown, never left out, without its message', async () => {
+    const { evaluated } = await evaluateGateProviders(
+      [{ name: 'ui', required: true, applies: () => { throw new Error('secret /home/me') }, run: async () => ok('ui') }],
+      ctx(),
+    )
+    expect(evaluated).toHaveLength(1)
+    expect(evaluated[0]!.condition).toMatchObject({ name: 'ui', status: 'unknown' })
+    expect(evaluated[0]!.condition.detail).not.toContain('secret')
+    expect(evaluated[0]!.required).toBe(true)
+  })
+
+  it('collects notes whether or not the provider applies, and drops a throwing or empty one', async () => {
+    const { evaluated, notes } = await evaluateGateProviders(
+      [
+        { name: 'ui', required: true, applies: () => false, note: () => 'UI testing: web found; UI driver not available yet', run: async () => ok('ui') },
+        { name: 'visual', required: false, note: () => { throw new Error('x') }, run: async () => ok('visual') },
+        { name: 'other', required: false, note: async () => '  ', run: async () => ok('other') },
+      ],
+      ctx(),
+    )
+    expect(notes).toEqual(['UI testing: web found; UI driver not available yet'])
+    expect(evaluated.map((e) => e.condition.name)).toEqual(['visual', 'other'])
+  })
+
+  it("puts a provider's note on the verdict's coverage notes, which never decide passed", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gate-applies-test-'))
+    const baseDir = path.join(root, 'repo-base')
+    const headDir = path.join(root, 'repo-head')
+    await fs.mkdir(baseDir, { recursive: true })
+    await fs.mkdir(headDir, { recursive: true })
+    try {
+      const verdict = await gateFromCheckouts({
+        baseDir,
+        headDir,
+        gate: { tests: 'pass', blastRadius: { maxFiles: 50, maxServices: 10 } },
+        providers: [{ name: 'ui', required: true, applies: () => false, note: () => 'UI driver not available yet', run: async () => ok('ui') }],
+        deps: { extract: emptyExtract, scanDiff: async () => cleanDiff() },
+      })
+      expect(verdict.conditions.map((c) => c.name)).not.toContain('ui')
+      expect(verdict.coverage).toEqual({ complete: true, notes: ['UI driver not available yet'] })
+      expect(verdict.passed).toBe(true)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
   })
 })
 

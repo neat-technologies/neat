@@ -19,7 +19,7 @@ Set that in your app's environment and the spans start landing.
 - **The app didn't actually start.** Instrumentation only produces data when the code runs. Confirm your service came up cleanly, a crash on boot emits no spans.
 - **You didn't exercise the external-call paths.** A span fires when your code calls a database, queue, or external host. If you started the app but never hit an endpoint that makes those calls, there's nothing to observe. Click through a real flow.
 
-Confirm spans are arriving at all by checking a node's runtime edges: `neat observed-dependencies <id>`. If it reports static dependencies but no observed ones and asks "is OTel running?", you're in this case.
+Confirm spans are arriving at all: the first time a service's spans reach the daemon, it writes `neatd: first spans from <service> (project <name>)` to `neat-out/daemon.log`. You can also check a node's runtime edges: `neat observed-dependencies <id>`. If it reports static dependencies but no observed ones and asks "is OTel running?", you're in this case.
 
 ## `npx neat.is` printed help instead of running
 
@@ -56,7 +56,7 @@ Everything the guides write as `npx neat.is <verb>` is `neat <verb>` after a glo
 
 ## Daemon won't start / port in use
 
-The daemon needs two ports: `:8080` (REST API) and `:4318` (OTLP receiver). If one's already held, the daemon can't bind it, and `neat <path>` exits with code 3.
+The daemon prefers two ports: `:8080` (REST API) and `:4318` (OTLP receiver). When they're taken, it steps to the next free pair and records it in `neat-out/daemon.json`, where the app's preload finds it. `neat up` says so (`8080/4318 were in use, so <project> is on 8081/4319`), and MCP answers note `daemon moved off 8080/4318 (port N)` in their footer. Only when no pair in the search window is free does `neat <path>` exit with code 3.
 
 **Fix:** free the port, or point NEAT at a different one. Each is independently overridable:
 

@@ -19,21 +19,13 @@
 
 import { timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { isLoopbackHost } from './loopback.js'
 
-// Hosts that count as loopback for the bind-authority gate. `0.0.0.0` is
-// explicitly not loopback — it binds on every interface, including any
-// public one the operator's box happens to have.
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-  '127.0.0.1',
-  'localhost',
-  '::1',
-  '::ffff:127.0.0.1',
-])
-
-export function isLoopbackHost(host: string | undefined | null): boolean {
-  if (!host) return false
-  return LOOPBACK_HOSTS.has(host)
-}
+// Hosts that count as loopback for the bind-authority gate come from the one
+// definition in loopback.ts, re-exported here for this module's callers.
+// `0.0.0.0` is explicitly not loopback: it binds on every interface, including
+// any public one the operator's box happens to have.
+export { isLoopbackHost }
 
 export class BindAuthorityError extends Error {
   constructor(host: string) {
@@ -76,6 +68,47 @@ export interface AuthOptions {
   // bad token leaves a signal on the daemon side instead of failing silently.
   // The hook does not change the response body or status; it only observes.
   onReject?: () => void
+  // A second token that is also accepted until `until` (epoch milliseconds), and
+  // never after (neat-infra#457). The OTLP receiver passes it during a token
+  // rotation, so an exporter still holding the old ingest token keeps sending
+  // while its own deploy picks up the new one. The REST host never sets it: the
+  // graph token rotates at once.
+  previous?: PreviousToken
+  // The clock the overlap window is read against. Tests set it.
+  now?: () => number
+}
+
+/** A rotated-out token and the moment it stops being accepted (epoch milliseconds). */
+export interface PreviousToken {
+  token: string
+  until: number
+}
+
+/**
+ * Whether `provided` is the expected bearer, or the previous one inside its window.
+ * Both comparisons are constant-time and both always run, so a reply's timing says
+ * nothing about which token a request came close to, or whether a window is open.
+ */
+export function bearerMatches(
+  provided: Buffer,
+  expected: Buffer,
+  previous: { token: Buffer; until: number } | undefined,
+  now: number,
+): boolean {
+  const same = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b)
+  const current = same(provided, expected)
+  const old = previous !== undefined && same(provided, previous.token)
+  return current || (old && previous !== undefined && now < previous.until)
+}
+
+/** A previous token as the checks hold it: undefined when it is empty, the same as the current one, or has no usable expiry. */
+export function previousTokenBuffer(
+  previous: PreviousToken | undefined,
+  current: string,
+): { token: Buffer; until: number } | undefined {
+  if (!previous || previous.token.length === 0 || previous.token === current) return undefined
+  if (!Number.isFinite(previous.until)) return undefined
+  return { token: Buffer.from(previous.token, 'utf8'), until: previous.until }
 }
 
 // Verbs the public-read split treats as reads. Everything else is a write
@@ -126,6 +159,8 @@ export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
   if (opts.trustProxy) return
 
   const expected = Buffer.from(opts.token, 'utf8')
+  const previous = previousTokenBuffer(opts.previous, opts.token)
+  const now = opts.now ?? Date.now
   const exactUnauthPaths = new Set([
     ...DEFAULT_UNAUTH_PATHS,
     ...(opts.extraUnauthenticatedSuffixes ?? []),
@@ -165,7 +200,7 @@ export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
       return
     }
     const provided = Buffer.from(header.slice('Bearer '.length).trim(), 'utf8')
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    if (!bearerMatches(provided, expected, previous, now())) {
       opts.onReject?.()
       void reply.code(401).send({ error: 'unauthorized' })
       return
@@ -180,6 +215,10 @@ export function mountBearerAuth(app: FastifyInstance, opts: AuthOptions): void {
 export interface AuthEnv {
   authToken: string | undefined
   otelToken: string | undefined
+  // The ingest token being rotated out, accepted until its expiry (neat-infra#457).
+  // Undefined unless both NEAT_OTEL_TOKEN_PREVIOUS and a readable, future-or-past
+  // NEAT_OTEL_TOKEN_PREVIOUS_UNTIL are set beside NEAT_OTEL_TOKEN.
+  otelTokenPrevious: PreviousToken | undefined
   trustProxy: boolean
   publicRead: boolean
 }
@@ -195,7 +234,25 @@ export function readAuthEnv(env: NodeJS.ProcessEnv = process.env): AuthEnv {
   return {
     authToken: t && t.length > 0 ? t : undefined,
     otelToken: ot && ot.length > 0 ? ot : t && t.length > 0 ? t : undefined,
+    otelTokenPrevious: readPreviousOtelToken(env),
     trustProxy: env.NEAT_AUTH_PROXY === 'true',
     publicRead: parseBoolEnv(env.NEAT_PUBLIC_READ),
   }
 }
+
+/**
+ * The ingest token being rotated out (neat-infra#457): `NEAT_OTEL_TOKEN_PREVIOUS`, accepted
+ * until `NEAT_OTEL_TOKEN_PREVIOUS_UNTIL`, an ISO-8601 time with an offset or `Z`. It fails
+ * closed: with no expiry, an expiry that can't be read, or no `NEAT_OTEL_TOKEN` to be the
+ * previous one of, there is no previous token. An old token is never accepted without an end.
+ * Only the ingest token has this; `NEAT_AUTH_TOKEN` rotates at once.
+ */
+export function readPreviousOtelToken(env: NodeJS.ProcessEnv = process.env): PreviousToken | undefined {
+  const token = env.NEAT_OTEL_TOKEN_PREVIOUS
+  const until = env.NEAT_OTEL_TOKEN_PREVIOUS_UNTIL
+  if (!token || token.length === 0 || !until || !env.NEAT_OTEL_TOKEN) return undefined
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(until.trim())) return undefined
+  const at = Date.parse(until.trim())
+  return Number.isFinite(at) ? { token, until: at } : undefined
+}
+

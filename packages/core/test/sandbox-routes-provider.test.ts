@@ -24,6 +24,8 @@ const ok = (over: Partial<ExecResult> = {}): ExecResult => ({ code: 0, timedOut:
 function fakeDocker(
   opts: {
     statusFor?: (path: string, side: 'base' | 'head') => number | null
+    // When set, the driver answers in its current form, with the media type.
+    typeFor?: (path: string) => string | null
     running?: boolean
     fail?: string[]
     failBaseBuild?: boolean
@@ -43,7 +45,9 @@ function fakeDocker(
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
-      return ok({ stdout: JSON.stringify(requests.map((r) => (opts.statusFor ?? (() => 200))(r.path, side))) + '\n' })
+      const status = (p: string) => (opts.statusFor ?? (() => 200))(p, side)
+      const answer = (p: string) => (opts.typeFor ? { status: status(p), type: opts.typeFor(p) } : status(p))
+      return ok({ stdout: JSON.stringify(requests.map((r) => answer(r.path))) + '\n' })
     }
     return ok()
   }
@@ -157,6 +161,35 @@ describe('the sandboxed routes provider', () => {
     expect(all.driven()).toContain('POST /a')
   })
 
+  it('never calls a route on the destructive-GET list, and counts it with the reason', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const routes: Array<[string, string]> = [['GET', '/'], ['GET', '/logout'], ['GET', '/users/:id/delete'], ['GET', '/deleted-items'], ['GET', '/cache/archive']]
+    const r = await sandboxRoutesProvider({ exec: docker.exec, denyWords: ['archive'] }).run(ctx(routes))
+    expect(r.status).toBe('pass')
+    // The driver also sends the boot probe, so read what reached it by route.
+    const driven = new Set(docker.driven())
+    expect(driven).toEqual(new Set(['GET /', 'GET /deleted-items']))
+    const ev = r.evidence as SandboxRoutesEvidence
+    expect(ev.called).toBe(2)
+    expect(ev.skippedCount).toBe(3)
+    expect(ev.skipped).toEqual([
+      { method: 'GET', pathTemplate: '/cache/archive', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/logout', reason: 'destructive-get' },
+      { method: 'GET', pathTemplate: '/users/:id/delete', reason: 'destructive-get' },
+    ])
+  })
+
+  it('with only destructive routes it boots nothing and says why', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/logout'], ['HEAD', '/cache/purge']]))
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe('2 skipped as destructive GETs, none left to call')
+    expect((r.evidence as SandboxRoutesEvidence).skippedCount).toBe(2)
+    expect(docker.calls).toEqual([])
+  })
+
   it('does not apply with no routes: it passes, says so, and boots nothing', async () => {
     await startable()
     const docker = fakeDocker()
@@ -237,6 +270,52 @@ describe('turning extracted routes into calls', () => {
   })
 })
 
+describe('locked routes (neat#2173)', () => {
+  it('lists the routes that answered 401 or 403 with no credentials, sorted, without changing the verdict', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/admin' ? 403 : p === '/account' || p.startsWith('/orders/') ? 401 : p === '/gone' ? 404 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec, methods: ['GET', 'HEAD'] }).run(
+      ctx([['GET', '/'], ['GET', '/admin'], ['HEAD', '/account'], ['GET', '/account'], ['GET', '/orders/:id'], ['GET', '/gone']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({
+      locked: [
+        { method: 'GET', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'HEAD', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'GET', pathTemplate: '/admin', status: 403, standIn: false },
+        { method: 'GET', pathTemplate: '/orders/:id', status: 401, standIn: true },
+      ],
+      lockedCount: 4,
+    })
+  })
+
+  it('keeps the list beside a failing route, and counts past the cap', async () => {
+    await startable()
+    const many = Array.from({ length: 60 }, (_, i): [string, string] => ['GET', `/locked/${String(i).padStart(2, '0')}`])
+    const docker = fakeDocker({
+      statusFor: (p, side) => (p === '/boom' ? (side === 'head' ? 500 : 200) : p.startsWith('/locked/') ? 401 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([...many, ['GET', '/boom']]))
+    expect(r.status).toBe('fail')
+    const evidence = r.evidence as SandboxRoutesEvidence
+    expect(evidence.lockedCount).toBe(60)
+    expect(evidence.locked).toHaveLength(50)
+    expect(evidence.locked?.[0]).toEqual({ method: 'GET', pathTemplate: '/locked/00', status: 401, standIn: false })
+  })
+
+  it('records none when nothing answered locked, and has no list when head could not be called', async () => {
+    await startable()
+    const open = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx([['GET', '/']]))
+    expect(open.evidence).toMatchObject({ locked: [], lockedCount: 0 })
+    const down = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['build'] }).exec }).run(ctx([['GET', '/']]))
+    expect(down.status).toBe('unknown')
+    expect(down.evidence).not.toHaveProperty('locked')
+    expect(down.evidence).not.toHaveProperty('lockedCount')
+  })
+})
+
 describe('the QA file', () => {
   it('is empty when missing, and rejected when malformed', async () => {
     expect(await readQaConfig(dir)).toEqual({ ok: true, config: {} })
@@ -247,5 +326,25 @@ describe('the QA file', () => {
     expect(await readQaConfig(dir)).toMatchObject({ ok: false })
     await fs.writeFile(path.join(dir, '.neat/qa.json'), JSON.stringify({ app: { start: 'node s.js', port: 4000 } }))
     expect(await readQaConfig(dir)).toMatchObject({ ok: true, config: { app: { port: 4000 } } })
+  })
+
+  it('records the GET templates that answered 2xx HTML on head, for a UI run (recon-ui.md section 3)', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/gone' ? 404 : 200),
+      typeFor: (p) => (p.startsWith('/api') ? 'application/json' : p === '/plain' ? null : 'text/html'),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(
+      ctx([['GET', '/shop'], ['GET', '/'], ['GET', '/api/items'], ['GET', '/gone'], ['GET', '/plain'], ['HEAD', '/head-only']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({ pageTemplates: ['/', '/shop'], pageTemplateCount: 2 })
+  })
+
+  it('records no page templates from a driver that answers statuses only', async () => {
+    await startable()
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
+    expect(r.evidence).toMatchObject({ pageTemplates: [], pageTemplateCount: 0 })
   })
 })

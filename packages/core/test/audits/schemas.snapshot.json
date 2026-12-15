@@ -32,7 +32,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {
@@ -62,6 +73,39 @@
                   "min"
                 ]
               }
+            }
+          }
+        }
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
             }
           }
         }
@@ -312,6 +356,60 @@
                             ]
                           }
                         },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
+                          }
+                        },
                         "provenance": {
                           "_enum": [
                             "EXTRACTED",
@@ -404,6 +502,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -624,6 +732,60 @@
                             ]
                           }
                         },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
+                          }
+                        },
                         "provenance": {
                           "_enum": [
                             "EXTRACTED",
@@ -716,6 +878,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -972,6 +1144,60 @@
                             ]
                           }
                         },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
+                          }
+                        },
                         "provenance": {
                           "_enum": [
                             "EXTRACTED",
@@ -1064,6 +1290,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1345,6 +1581,60 @@
                           ]
                         }
                       },
+                      "proposal": {
+                        "_optional": {
+                          "_object": {
+                            "candidateId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "commit": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "expiresAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            },
+                            "pr": {
+                              "_optional": {
+                                "_object": {
+                                  "number": {
+                                    "_number": [
+                                      "int",
+                                      "min"
+                                    ]
+                                  },
+                                  "repo": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            "proposer": {
+                              "_enum": [
+                                "recon",
+                                "sniper"
+                              ]
+                            },
+                            "runId": {
+                              "_string": [
+                                "min"
+                              ]
+                            },
+                            "stagedAt": {
+                              "_string": [
+                                "datetime"
+                              ]
+                            }
+                          }
+                        }
+                      },
                       "provenance": {
                         "_enum": [
                           "EXTRACTED",
@@ -1437,6 +1727,16 @@
                         }
                       },
                       "source": "_string",
+                      "statusCodes": {
+                        "_optional": {
+                          "_record": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        }
+                      },
                       "target": "_string",
                       "type": {
                         "_enum": [
@@ -1825,6 +2125,60 @@
                             ]
                           }
                         },
+                        "proposal": {
+                          "_optional": {
+                            "_object": {
+                              "candidateId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "commit": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "expiresAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              },
+                              "pr": {
+                                "_optional": {
+                                  "_object": {
+                                    "number": {
+                                      "_number": [
+                                        "int",
+                                        "min"
+                                      ]
+                                    },
+                                    "repo": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "proposer": {
+                                "_enum": [
+                                  "recon",
+                                  "sniper"
+                                ]
+                              },
+                              "runId": {
+                                "_string": [
+                                  "min"
+                                ]
+                              },
+                              "stagedAt": {
+                                "_string": [
+                                  "datetime"
+                                ]
+                              }
+                            }
+                          }
+                        },
                         "provenance": {
                           "_enum": [
                             "EXTRACTED",
@@ -1917,6 +2271,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -2083,7 +2447,18 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "observedEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
+      "otherEnvEdges": {
         "_optional": {
           "_number": [
             "int",
@@ -2120,6 +2495,39 @@
                   "min"
                 ]
               }
+            }
+          }
+        }
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
             }
           }
         }
@@ -2362,6 +2770,60 @@
                       ]
                     }
                   },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "provenance": {
                     "_enum": [
                       "EXTRACTED",
@@ -2454,6 +2916,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -2674,6 +3146,60 @@
                       ]
                     }
                   },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "provenance": {
                     "_enum": [
                       "EXTRACTED",
@@ -2766,6 +3292,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3022,6 +3558,60 @@
                       ]
                     }
                   },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "provenance": {
                     "_enum": [
                       "EXTRACTED",
@@ -3114,6 +3704,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3395,6 +3995,60 @@
                     ]
                   }
                 },
+                "proposal": {
+                  "_optional": {
+                    "_object": {
+                      "candidateId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "commit": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "expiresAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      },
+                      "pr": {
+                        "_optional": {
+                          "_object": {
+                            "number": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            },
+                            "repo": {
+                              "_string": [
+                                "min"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "proposer": {
+                        "_enum": [
+                          "recon",
+                          "sniper"
+                        ]
+                      },
+                      "runId": {
+                        "_string": [
+                          "min"
+                        ]
+                      },
+                      "stagedAt": {
+                        "_string": [
+                          "datetime"
+                        ]
+                      }
+                    }
+                  }
+                },
                 "provenance": {
                   "_enum": [
                     "EXTRACTED",
@@ -3487,6 +4141,16 @@
                   }
                 },
                 "source": "_string",
+                "statusCodes": {
+                  "_optional": {
+                    "_record": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                },
                 "target": "_string",
                 "type": {
                   "_enum": [
@@ -3875,6 +4539,60 @@
                       ]
                     }
                   },
+                  "proposal": {
+                    "_optional": {
+                      "_object": {
+                        "candidateId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "commit": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "expiresAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        },
+                        "pr": {
+                          "_optional": {
+                            "_object": {
+                              "number": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
+                              },
+                              "repo": {
+                                "_string": [
+                                  "min"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "proposer": {
+                          "_enum": [
+                            "recon",
+                            "sniper"
+                          ]
+                        },
+                        "runId": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "stagedAt": {
+                          "_string": [
+                            "datetime"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "provenance": {
                     "_enum": [
                       "EXTRACTED",
@@ -3967,6 +4685,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -4174,6 +4902,9 @@
             ]
           }
         }
+      },
+      "dependencyNode": {
+        "_optional": "_string"
       },
       "env": {
         "_optional": "_string"
@@ -4423,6 +5154,60 @@
           ]
         }
       },
+      "proposal": {
+        "_optional": {
+          "_object": {
+            "candidateId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "commit": {
+              "_string": [
+                "min"
+              ]
+            },
+            "expiresAt": {
+              "_string": [
+                "datetime"
+              ]
+            },
+            "pr": {
+              "_optional": {
+                "_object": {
+                  "number": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "repo": {
+                    "_string": [
+                      "min"
+                    ]
+                  }
+                }
+              }
+            },
+            "proposer": {
+              "_enum": [
+                "recon",
+                "sniper"
+              ]
+            },
+            "runId": {
+              "_string": [
+                "min"
+              ]
+            },
+            "stagedAt": {
+              "_string": [
+                "datetime"
+              ]
+            }
+          }
+        }
+      },
       "provenance": {
         "_enum": [
           "EXTRACTED",
@@ -4515,6 +5300,16 @@
         }
       },
       "source": "_string",
+      "statusCodes": {
+        "_optional": {
+          "_record": {
+            "_number": [
+              "int",
+              "min"
+            ]
+          }
+        }
+      },
       "target": "_string",
       "type": {
         "_enum": [
@@ -5296,6 +6091,21 @@
                 }
               }
             },
+            "outbound": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "expression",
+                      "no-url"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
             "qualname": "_string",
             "relPath": "_string",
             "service": "_string",
@@ -5710,6 +6520,9 @@
           }
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "exceptionType": {
         "_optional": "_string"
       },
@@ -6051,6 +6864,14 @@
           }
         }
       },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "policies": {
         "_optional": {
           "_array": {
@@ -6182,6 +7003,39 @@
       },
       "spanId": {
         "_optional": "_string"
+      },
+      "staged": {
+        "_optional": {
+          "_array": {
+            "_object": {
+              "candidateId": "_string",
+              "edge": "_string",
+              "pr": {
+                "_optional": {
+                  "_object": {
+                    "number": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    },
+                    "repo": "_string"
+                  }
+                }
+              },
+              "proposer": {
+                "_enum": [
+                  "recon",
+                  "sniper"
+                ]
+              },
+              "runId": "_string",
+              "source": "_string",
+              "target": "_string",
+              "type": "_string"
+            }
+          }
+        }
       },
       "traceId": {
         "_optional": "_string"
@@ -6660,7 +7514,10 @@
                       ]
                     }
                   },
-                  "stale": "_boolean"
+                  "stale": "_boolean",
+                  "unobservedKind": {
+                    "_optional": "_boolean"
+                  }
                 }
               },
               "node": "_string",
@@ -6697,8 +7554,19 @@
           ]
         }
       },
+      "env": {
+        "_optional": "_string"
+      },
       "fixRecommendation": {
         "_optional": "_string"
+      },
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
       },
       "ref": {
         "_optional": {
@@ -6787,7 +7655,18 @@
           "min"
         ]
       },
+      "env": {
+        "_optional": "_string"
+      },
       "origin": "_string",
+      "otherEnvEdges": {
+        "_optional": {
+          "_number": [
+            "int",
+            "min"
+          ]
+        }
+      },
       "ref": {
         "_optional": {
           "_object": {

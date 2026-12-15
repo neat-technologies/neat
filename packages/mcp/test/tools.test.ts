@@ -505,19 +505,11 @@ describe('getObservedDependencies', () => {
 describe('getIncidentHistory', () => {
   it('returns events newest first with trace and span ids', async () => {
     const { client } = clientFor({
-      '/incidents/database:payments-db': {
+      '/incidents/database:payments-db?limit=20': {
         count: 2,
         total: 2,
+        // The route answers newest first (api.ts, incidentHistoryHandler).
         events: [
-          {
-            id: 'trace-1:span-1',
-            timestamp: '2026-05-01T15:00:00.000Z',
-            service: 'service-b',
-            traceId: 'trace-1',
-            spanId: 'span-1',
-            errorMessage: 'older',
-            affectedNode: 'database:payments-db',
-          },
           {
             id: 'trace-2:span-2',
             timestamp: '2026-05-01T15:30:00.000Z',
@@ -525,6 +517,15 @@ describe('getIncidentHistory', () => {
             traceId: 'trace-2',
             spanId: 'span-2',
             errorMessage: 'SCRAM-SERVER-FIRST-MESSAGE',
+            affectedNode: 'database:payments-db',
+          },
+          {
+            id: 'trace-1:span-1',
+            timestamp: '2026-05-01T15:00:00.000Z',
+            service: 'service-b',
+            traceId: 'trace-1',
+            spanId: 'span-1',
+            errorMessage: 'older',
             affectedNode: 'database:payments-db',
           },
         ],
@@ -543,7 +544,7 @@ describe('getIncidentHistory', () => {
 
   it('surfaces exceptionType and the fused deploy context, in parity with `neat incidents` (ADR-237/240/241)', async () => {
     const { client } = clientFor({
-      '/incidents/service:recommendation': {
+      '/incidents/service:recommendation?limit=20': {
         count: 1,
         total: 1,
         events: [
@@ -589,16 +590,38 @@ describe('getIncidentHistory', () => {
       affectedNode: 'database:payments-db',
     }))
     const { client } = clientFor({
-      '/incidents/database:payments-db': { count: 5, total: 5, events },
+      '/incidents/database:payments-db?limit=2': { count: 5, total: 5, events },
     })
     const res = await getIncidentHistory(client, { nodeId: 'database:payments-db', limit: 2 })
     expect(res.content[0].text).toContain('has 5 recorded incidents')
     expect(res.content[0].text).toContain('showing the 2 most recent')
   })
 
+  it('keeps the route order, so limit 5 lists the five newest, newest first (#1976)', async () => {
+    // What the route returns for ?limit=5 out of nine: the five newest, newest first.
+    const events = [8, 7, 6, 5, 4].map((i) => ({
+      id: `t:${i}`,
+      timestamp: `2026-05-01T15:0${i}:00.000Z`,
+      service: 's',
+      traceId: `trace-${i}`,
+      spanId: `span-${i}`,
+      errorMessage: `e${i}`,
+      affectedNode: 'service:s',
+    }))
+    const { client, capture } = clientFor({
+      '/incidents/service:s?limit=5': { count: 5, total: 9, events, omitted: 4 },
+    })
+    const text = (await getIncidentHistory(client, { nodeId: 'service:s', limit: 5 })).content[0].text
+    expect(capture.paths).toContain('/incidents/service%3As?limit=5')
+    expect(text).toContain('has 9 recorded incidents; showing the 5 most recent')
+    const order = ['e8', 'e7', 'e6', 'e5', 'e4'].map((m) => text.indexOf(`: ${m}`))
+    expect(order.every((at) => at > 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
   it('returns a friendly message for an empty list', async () => {
     const { client } = clientFor({
-      '/incidents/service:service-a': { count: 0, total: 0, events: [] },
+      '/incidents/service:service-a?limit=20': { count: 0, total: 0, events: [] },
     })
     const res = await getIncidentHistory(client, { nodeId: 'service:service-a' })
     expect(res.content[0].text).toContain('No incidents recorded')
@@ -817,7 +840,7 @@ describe('project routing', () => {
         total: 0,
         dependencies: [],
       },
-      '/projects/alpha/incidents/service:a': { count: 0, total: 0, events: [] },
+      '/projects/alpha/incidents/service:a?limit=20': { count: 0, total: 0, events: [] },
       '/projects/alpha/search?q=foo': { query: 'foo', provider: 'substring', matches: [] },
       '/projects/alpha/graph/diff?against=snap.json': {
         base: { exportedAt: '2026-01-01' },
@@ -1108,6 +1131,15 @@ describe('neatListUninstrumented', () => {
     expect(getCapture.paths[0]).toBe('/extend/list-uninstrumented')
   })
 
+  it('names the service a library comes from in a monorepo (#1972)', async () => {
+    const { client } = postClientFor(
+      { '/extend/list-uninstrumented': { libraries: [{ library: '@prisma/client', coverage: 'first-party', service: 'service-b' }] } },
+      {},
+    )
+    const text = (await neatListUninstrumented(client, {})).content[0].text
+    expect(text).toContain('@prisma/client (service-b) [first-party]')
+  })
+
   it('returns a friendly message when everything is covered', async () => {
     const { client } = postClientFor({ '/extend/list-uninstrumented': { libraries: [] } }, {})
     const res = await neatListUninstrumented(client, {})
@@ -1205,6 +1237,23 @@ describe('neatDescribeProjectInstrumentation', () => {
     expect(text).toContain('.env.neat:      present')
     expect(text).toContain('@opentelemetry/sdk-node@^0.50.0')
     expect(getCapture.paths[0]).toBe('/extend/describe')
+  })
+
+  it("lists each service's OTel deps in a monorepo (#1972)", async () => {
+    const { client } = postClientFor(
+      {
+        '/extend/describe': {
+          hookFiles: ['service-a/otel-init.cjs'],
+          envNeat: false,
+          installedDeps: { '@opentelemetry/api': '^1.9.0' },
+          byService: { 'service-a': { '@opentelemetry/api': '^1.9.0' }, 'service-b': {} },
+        },
+      },
+      {},
+    )
+    const text = (await neatDescribeProjectInstrumentation(client, {})).content[0].text
+    expect(text).toContain('service-a: @opentelemetry/api@^1.9.0')
+    expect(text).toContain('service-b: (no OTel deps)')
   })
 
   it('tells the agent to run neat init when no hook files exist', async () => {
@@ -1422,6 +1471,29 @@ describe('expandNode (ADR-189)', () => {
     expect(text).toContain('symptom-only')
   })
 
+  it('names the owned file a service neighbour is reached through (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/expand/service:service-b?direction=down': {
+        origin: 'service:service-b',
+        direction: 'down',
+        node: { id: 'service:service-b', classification: 'primary-failure', context: emptyCtx },
+        neighbours: [
+          {
+            node: 'database:postgresql:localhost',
+            edgeType: EdgeType.CONNECTS_TO,
+            provenance: Provenance.OBSERVED,
+            classification: 'symptom-only',
+            context: { ...emptyCtx, errorsFromCallers: 40, callCount: 40 },
+            via: 'file:service-b:index.js',
+          },
+        ],
+      },
+    })
+    const res = await expandNode(client, { nodeId: 'service:service-b', direction: 'down' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('database:postgresql:localhost: symptom-only via CONNECTS_TO (OBSERVED) from file:service-b:index.js')
+  })
+
   it('degrades a missing node to a friendly message', async () => {
     const res = await expandNode(errorClient(new HttpError(404, '404')), {
       nodeId: 'service:ghost',
@@ -1455,6 +1527,32 @@ describe('relate (ADR-189)', () => {
     const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
     expect(text).toContain('service:checkout → service:shipping')
     expect(text).toContain('carries the failure end to end')
+  })
+
+  it('reads an inbound path the way the header arrow does (#1971)', async () => {
+    const { client } = clientFor({
+      '/graph/relate?a=database%3Apostgresql%3Alocalhost&b=service%3Aservice-a': {
+        a: 'database:postgresql:localhost',
+        b: 'service:service-a',
+        related: true,
+        direction: 'b->a',
+        paths: [
+          {
+            nodes: ['database:postgresql:localhost', 'file:service-b:index.js', 'service:service-b', 'file:service-a:index.js', 'service:service-a'],
+            edgeTypes: [EdgeType.CONNECTS_TO, EdgeType.CONTAINS, EdgeType.CALLS, EdgeType.CONTAINS],
+            provenance: [Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED, Provenance.OBSERVED],
+            grain: ['DatabaseNode', 'file', 'service', 'file', 'service'],
+            carriesSignal: true,
+          },
+        ],
+      },
+    })
+    const res = await relate(client, { a: 'database:postgresql:localhost', b: 'service:service-a' })
+    const text = res.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n')
+    expect(text).toContain('service:service-a → database:postgresql:localhost: a path exists and the path carries the failure end to end')
+    expect(text).toContain(
+      'service:service-a → file:service-a:index.js → service:service-b → file:service-b:index.js → database:postgresql:localhost  [CONTAINS, CALLS, CONTAINS, CONNECTS_TO]',
+    )
   })
 
   it('reports an unreachable pair with the honest label', async () => {
@@ -1750,7 +1848,7 @@ describe('get_divergences block lines (#1156)', () => {
 })
 
 describe('getIncidentCard', () => {
-  it('prints the grade and every factor so the number can be audited (ADR-238)', async () => {
+  it('prints the grade and every factor in plain words so the number can be audited (ADR-238, #1976)', async () => {
     const factor = (value: number | null, weight: number) => ({ value, weight, evidence: ['x'] })
     const { client } = clientFor({
       '/graph/incident-card/symbol:api/auth.ts#validateSession': {
@@ -1774,10 +1872,15 @@ describe('getIncidentCard', () => {
     })
     const res = await getIncidentCard(client, { nodeId: 'symbol:api/auth.ts#validateSession' })
     const text = res.content[0].text
-    expect(text).toContain('grade: 0.00 (out) = Γ 0 [failed: locusResolves] · C 0.61')
+    expect(text).toContain(
+      'fix-readiness: 0.00, not enough evidence to act on, held at zero because no code location resolved. Weighted score 0.61 from',
+    )
     expect(text).toContain('kind 1.00')
     expect(text).toContain('tests n/a')
-    expect(text).toContain('priors p1')
+    // The prior-set version and the formula symbols stay on the card, off the reader's line.
+    expect(text).not.toContain('priors')
+    expect(text).not.toContain('p1')
+    expect(text).not.toContain('Γ')
   })
 
   it('renders a node-composed card without printing null for the incident fields (ADR-244)', async () => {
@@ -1821,7 +1924,7 @@ describe('deploy context from the workload node (ADR-243)', () => {
 
   it('get_incident_history shows the context read off the node, on its incident', async () => {
     const { client } = clientFor({
-      [`/incidents/${svc}`]: { count: 1, total: 1, events: [crash] },
+      [`/incidents/${svc}?limit=20`]: { count: 1, total: 1, events: [crash] },
       [`/graph/node/${svc}`]: { node: { id: svc, type: 'ServiceNode', name: 'recommendation',
         observedDeployContext: { ...ctx, incidentId: crash.id, observedAt: crash.timestamp } } },
     })
@@ -1992,6 +2095,35 @@ describe('investigate (ADR-258)', () => {
     expect(text).toContain('resolved "proxy timeouts" → service:frontend-proxy (other matches: infra:container:frontend-proxy)')
   })
 
+  it('resolves a symptom the search index misses through ask (#1970)', async () => {
+    const q = 'why is /data returning 500s'
+    const { client, capture } = clientFor({
+      [`/search?q=${encodeURIComponent(q)}`]: { query: q, matches: [] },
+      [`/graph/ask?q=${encodeURIComponent(q)}`]: {
+        matched: [{ nodeId: 'route:service-a:GET /data', label: 'GET /data', via: 'token', score: 0.65 }],
+      },
+      '/graph/incident-card/route:service-a:GET /data': nodeCard('route:service-a:GET /data'),
+    })
+    const text = (await investigate(client, { target: q })).content[0].text
+    expect(text).not.toContain("Couldn't resolve")
+    expect(text).toContain(`resolved "${q}" → route:service-a:GET /data`)
+    expect(capture.paths.some((p) => p.startsWith('/graph/ask'))).toBe(true)
+  })
+
+  it('a symptom nothing resolves still starts from the lead culprit when something is failing (#1970)', async () => {
+    const q = 'why is everything returning 500s'
+    const { client } = clientFor({
+      [`/search?q=${encodeURIComponent(q)}`]: { query: q, matches: [] },
+      [`/graph/ask?q=${encodeURIComponent(q)}`]: { matched: [] },
+      '/incidents/lead': benchLead,
+      '/graph/incident-card/service:frontend': failingCard('service:frontend'),
+    })
+    const text = (await investigate(client, { target: q })).content[0].text
+    expect(text).not.toContain("Couldn't resolve")
+    expect(text).toContain(`"${q}" names no failing node (no text match); starting from NEAT's lead culprit service:frontend`)
+    expect(text).toContain('SERVICE frontend gRPC UNAVAILABLE')
+  })
+
   it('reports an unresolved target instead of erroring the agent to the shell', async () => {
     const { client } = clientFor({
       '/search?q=nonexistent': { query: 'nonexistent', matches: [] },
@@ -2059,5 +2191,114 @@ describe('sessionIncidentLead (ADR-260, ranked by core ADR-264)', () => {
     const { client } = clientFor({ '/projects/alpha/incidents/lead': lead([]) }, capture)
     await sessionIncidentLead(client, 'alpha')
     expect(capture.paths).toContain('/projects/alpha/incidents/lead')
+  })
+})
+
+describe('staged proposals are listed apart from the settled answer (ADR-310)', () => {
+  const staged = [
+    { edge: 'CALLS:FRONTIER:file:shop:src/pay.ts->service:ledger', type: 'CALLS', source: 'file:shop:src/pay.ts', target: 'service:ledger', proposer: 'sniper' as const, runId: 'run_1', candidateId: 'cand_1', pr: { repo: 'acme/shop', number: 42 } },
+  ]
+  const stagedHeader = 'staged, not settled (1): proposed by Sniper or Recon and not part of the answer above'
+  const stagedLine = '• CALLS file:shop:src/pay.ts → service:ledger [sniper run run_1, acme/shop#42]'
+
+  it('blast radius prints them after the settled dependents', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': {
+        origin: 'service:shop',
+        totalAffected: 1,
+        affectedNodes: [{ nodeId: 'service:web', distance: 1, edgeProvenance: Provenance.OBSERVED, confidence: 0.9 }],
+        staged,
+      },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain(stagedHeader)
+    expect(text).toContain(stagedLine)
+    expect(text.indexOf('service:web')).toBeLessThan(text.indexOf(stagedHeader))
+    expect(text).toContain('1 dependent node would break')
+  })
+
+  it('blast radius with no settled dependents still shows what is staged', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': { origin: 'service:shop', totalAffected: 0, affectedNodes: [], staged },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain('service:shop has no settled dependents')
+    expect(text).toContain(stagedLine)
+  })
+
+  it('divergences print them after the divergences, and alone when there are none', async () => {
+    const d = {
+      type: 'missing-observed', source: 'service:shop', target: 'service:ledger', edgeType: 'CALLS',
+      extracted: { provenance: Provenance.EXTRACTED }, confidence: 0.8, reason: 'r', recommendation: 'x',
+    }
+    const some = clientFor({ '/graph/divergences': { totalAffected: 1, divergences: [d], observedEdges: 5, staged } })
+    const text = (await getDivergences(some.client, {})).content[0].text
+    expect(text.indexOf('recommendation: x')).toBeLessThan(text.indexOf(stagedHeader))
+    const none = clientFor({ '/graph/divergences': { totalAffected: 0, divergences: [], observedEdges: 5, staged } })
+    const alone = (await getDivergences(none.client, {})).content[0].text
+    expect(alone).toContain('No divergences found. Proposals are staged against these nodes')
+    expect(alone).toContain(stagedLine)
+  })
+
+  it('the incident card prints them after its settled fields', async () => {
+    const { client } = clientFor({
+      '/graph/incident-card/service:shop': {
+        kind: 'incident', id: 't:s', at: '2026-12-13T00:00:00.000Z', incidentKind: '5xx', service: 'shop',
+        affectedNode: 'service:shop', message: '500', locus: null, rootCause: null, headline: 'SERVICE shop 500', staged,
+      },
+    })
+    const text = (await getIncidentCard(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain(stagedHeader)
+    expect(text).toContain(stagedLine)
+  })
+
+  it('the incident card puts them after every settled line, the grade included', async () => {
+    const factor = (value: number | null, weight: number) => ({ value, weight, evidence: ['x'] })
+    const { client } = clientFor({
+      '/graph/incident-card/service:shop': {
+        kind: 'incident', id: 't:s', at: '2026-12-13T00:00:00.000Z', incidentKind: '5xx', service: 'shop',
+        affectedNode: 'service:shop', message: '500', locus: null, rootCause: null, headline: 'SERVICE shop 500', staged,
+        deployContext: { fault: 'crash-loop', waitingReason: 'CrashLoopBackOff', restartCount: 3 },
+        grade: {
+          G: 0, gamma: 0, C: 0.5, band: 'out', priorsVersion: 'p1',
+          gates: { policyNotBlock: { passed: true, evidence: [] }, notSymptomOnly: { passed: true, evidence: [] }, locusResolves: { passed: false, evidence: ['locus'] } },
+          factors: { evidence: factor(null, 3), locus: factor(null, 2), tests: factor(null, 2), reach: factor(null, 1.5), kind: factor(1, 1.5), chain: factor(null, 1), recur: factor(null, 1), div: factor(null, 1) },
+          urgency: { value: null, reason: 'r' },
+        },
+      },
+    })
+    const text = (await getIncidentCard(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text.indexOf('fix-readiness')).toBeLessThan(text.indexOf(stagedHeader))
+    expect(text.indexOf('crash-loop')).toBeLessThan(text.indexOf(stagedHeader))
+  })
+
+  it('lists the first ten and counts the rest, with the full count in the header', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => ({ ...staged[0]!, edge: `e${i}`, target: `service:t${i}` }))
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': { origin: 'service:shop', totalAffected: 0, affectedNodes: [], staged: many },
+    })
+    const text = (await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text
+    expect(text).toContain('staged, not settled (23)')
+    expect(text).toContain('service:t9 [')
+    expect(text).not.toContain('service:t10 [')
+    expect(text).toContain('and 13 more')
+  })
+
+  it('divergences with no telemetry keep the EXTRACTED-only provenance when only staged edges remain', async () => {
+    const { client } = clientFor({ '/graph/divergences': { totalAffected: 0, divergences: [], observedEdges: 0, staged } })
+    const text = (await getDivergences(client, {})).content[0].text
+    expect(text).toContain('EXTRACTED only (0 OBSERVED edges)')
+    expect(text).toContain(stagedLine)
+  })
+
+  it('prints nothing when a read carries no staged list', async () => {
+    const { client } = clientFor({
+      '/graph/blast-radius/service:shop': {
+        origin: 'service:shop',
+        totalAffected: 1,
+        affectedNodes: [{ nodeId: 'service:web', distance: 1, edgeProvenance: Provenance.OBSERVED, confidence: 0.9 }],
+      },
+    })
+    expect((await getBlastRadius(client, { nodeId: 'service:shop' })).content[0].text).not.toContain('staged')
   })
 })

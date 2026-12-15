@@ -1,12 +1,14 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { GraphEdge, ServiceNode, SymbolNode, WorkflowNode } from '@neat.is/types'
+import type { FrontierNode, GraphEdge, RouteNode, ServiceNode, SymbolNode, WorkflowNode } from '@neat.is/types'
 import {
   EdgeType,
   NodeType,
   Provenance,
   confidenceForExtracted,
   extractedEdgeId,
+  frontierId,
+  routeId,
   serviceId,
   symbolId,
   workflowId,
@@ -19,6 +21,8 @@ import { declared } from '../declare.js'
 import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
 import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
+import { stepHosts, webhookRoute } from './hosts.js'
+import { upsertRouteNode } from '../route-node.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
 // extraction"). A workflow export becomes:
@@ -142,6 +146,8 @@ export async function addN8nWorkflows(
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
         const crmAccess = crmAccessOf(step)
+        const calls = stepHosts(step)
+        const outbound = calls && 'unknown' in calls ? { target: 'unknown' as const, reason: calls.unknown } : undefined
         declared(graph, 'node', sid)
         const stepNode: SymbolNode = {
           id: sid,
@@ -155,14 +161,50 @@ export async function addN8nWorkflows(
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
           ...(crmAccess ? { crmAccess } : {}),
+          ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound'])
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
         edgesAdded += addEdge(written, graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
         edgesAdded += addEdge(written, graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
+
+        // Where the step calls out: a literal host, or the curated vendor table's, as a
+        // FrontierNode. Promotion at the end of the pass rewires one a discovered service
+        // answers to that service (frontier-promotion.md).
+        if (calls && 'hosts' in calls) {
+          for (const host of calls.hosts) {
+            const fid = frontierId(host)
+            declared(graph, 'node', fid)
+            if (!graph.hasNode(fid)) {
+              const frontier: FrontierNode = { id: fid, type: NodeType.FrontierNode, name: host, host }
+              graph.addNode(fid, frontier)
+              nodesAdded++
+            }
+            edgesAdded += addEdge(written, graph, sid, fid, EdgeType.CALLS, relPath, line, mark)
+          }
+        }
+        // A webhook trigger with a literal path is a route of the owning service that calls it.
+        const hook = webhookRoute(step)
+        if (hook) {
+          const rid = routeId(owner.name, hook.method, hook.template)
+          const route: RouteNode = {
+            id: rid,
+            type: NodeType.RouteNode,
+            name: `${hook.method} ${hook.template}`,
+            service: owner.name,
+            method: hook.method,
+            pathTemplate: hook.template,
+            line,
+            framework: 'n8n',
+            discoveredVia: 'static',
+          }
+          if (upsertRouteNode(graph, route)) nodesAdded++
+          edgesAdded += addEdge(written, graph, owner.nodeId, rid, EdgeType.CONTAINS, relPath, line)
+          edgesAdded += addEdge(written, graph, rid, sid, EdgeType.CALLS, relPath, line, mark)
+        }
       }
 
       // Connections. A target that names no step in this workflow gets no edge.

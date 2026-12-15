@@ -3,7 +3,7 @@ name: rest-api
 description: Routes serve at /X, the daemon's own project (ADR-096); the /projects/:project/X mount still ships but is legacy per ADR-229. JSON errors. Live graphology only — no graph.json reads at request time. Inbound bodies are Zod-validated. Outbound responses are always JSON objects (never bare arrays) per ADR-061's envelope rule.
 governs:
   - "packages/core/src/api.ts"
-adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297]
+adr: [ADR-040, ADR-026, ADR-061, ADR-110, ADR-116, ADR-132, ADR-136, ADR-189, ADR-190, ADR-261, ADR-297, ADR-309, ADR-310]
 enforcement: [lint, review]
 ---
 
@@ -34,9 +34,10 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | Path | Returns | Response shape |
 |------|---------|----------------|
 | `GET /health` | receiver health + project name, and the incident sink's held and lost counts (#1678, `otel-ingest.md` §When an incident can't be stored) | `{ ok, project, uptimeMs, incidentSink: { pending, dropped, failing } }` |
-| `GET /graph` | full snapshot plus process-local hosted source evidence, one entry per bound repository ([source-baseline.md](./source-baseline.md)) | `{ nodes, edges, sourceBaselines }` |
+| `GET /graph` | full snapshot, every environment's runtime edges unless `?env=` names one ([env-dimension.md](./env-dimension.md) §7), plus process-local hosted source evidence, one entry per bound repository ([source-baseline.md](./source-baseline.md)) | `{ nodes, edges, sourceBaselines }` |
 | `GET /source-baselines` | the source evidence alone, the same entries `GET /graph` carries, for a reader that needs only the commit ([source-baseline.md](./source-baseline.md)). Takes `?ref=<key>` like `/graph` | `{ sourceBaselines }` |
 | `GET /graph/node/:id` | single node by id | `{ node: GraphNode }` |
+| `GET /graph/evidence` | the evidence line ([evidence-line.md](./evidence-line.md)): production edges in scope, runtime edges of other environments left out, runtime edges the ref hides, an incomplete layer's counts, `staticOnly`. Takes `?env=` and `?ref=`; 409 with the environment refusal | `EvidenceLine` (+ `ref` on a view) |
 | `GET /graph/edges/:id` | inbound + outbound edges from a node | `{ inbound: GraphEdge[], outbound: GraphEdge[] }` |
 | `GET /graph/file-sessions/:nodeId` | which recorded agent sessions touched a file and what they did to it, most recent first ([`agent-sessions.md`](./agent-sessions.md) §8). Skip-layer read; 404 for a node not in the graph, an empty list for a file no session touched. With recording off (`NEAT_RECORD_SESSIONS` unset) or on a public-read daemon it answers `{ count: 0, sessions: [] }` without looking the node up. Backs `get_file_sessions` | `{ count, sessions: SessionTouchSummary[] }` (FileSessionsResponse) |
 | `GET /graph/session-files/:nodeId` | the files one recorded agent session touched and what it did to each, the inverse of the above, under the same 404 and empty-answer rules | `{ count, files: SessionFileTouch[] }` (SessionFilesResponse) |
@@ -58,9 +59,15 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 | `GET /incidents?limit=N&since=<ISO8601>` | recent ErrorEvents (bounded, see note); `since` keeps those stamped at or after it, before the limit applies (ADR-261) | `{ count, total, events: ErrorEvent[], omitted? }` |
 | `GET /graph/changes?at=<ISO8601>&from=<nodeId>` | what changed since the system was last healthy (ADR-270): object specs, served flags and newly erroring edges against the latest healthy baseline written before `at`; `at` defaults to the onset of the incident lead's top node; `from` ranks by undirected graph distance. Reads this project's own baseline only, never a caller-supplied path (#693). 400 on an unparseable `at`, 404 on an unknown `from` | `ChangesSinceHealthy` (`{ at, base, from?, changes, provenance }`) |
 | `GET /incidents/lead` | the incident lead (ADR-264): culprit candidates ranked by onset (new / rising, then steady, then quiet), then incidents in the window, then recency; traffic sources listed apart with the callees whose calls failed. A ranked row may be a **silent cause candidate** (ADR-271): a declared node emitting no incident of its own that the failing victims depend on through declared topology and whose signal went quiet at onset, carried with `silent: true` + `dependents` and ranked by the in-window volume it explains. The one ranking `ask`, the MCP session lead, the search hook and `investigate`'s fallback read | `IncidentLead` (`{ window, total, ranked, trafficSources }`) |
-| `GET /incidents/:nodeId?limit=N` | recent ErrorEvents filtered to a node, newest first (bounded, see note) | `{ count, total, events: ErrorEvent[], omitted? }` |
+| `GET /incidents/:nodeId?limit=N` | recent ErrorEvents filtered to a node, newest first (bounded, see note). An incident belongs to a node when it was recorded there (its `affectedNode`, the node's service, a finer node it owns, or for a route the incidents its service recorded while serving it, by `http.route` and method) or when its `dependencyNode` is the node (ADR-306): a database's history lists the failing calls that were reaching it, each still attributed to its caller | `{ count, total, events: ErrorEvent[], omitted? }` |
 | `GET /graph/incident-history/:nodeId?limit=N` | same handler as `/incidents/:nodeId`, under the graph-query name that mirrors the MCP `get_incident_history` tool (ADR-116) | `{ count, total, events: ErrorEvent[], omitted? }` |
 | `GET /feed?limit=N&before=<cursor>` | the project feed: one newest-first page across the incident ledger (`errors.ndjson`), the findings ledger (`findings.ndjson`), the extractions ledger (`extractions.ndjson`) and the gate-runs ledger (`gate-runs.ndjson`, one `gate-verdict` item per stored `neat gate` run with a `computedAt`, keyed to its head sha, or its base sha for a working-tree run), for the hosted News page through the control plane's GET-only proxy. Items carry identifiers, kinds and counts only, never a message, snippet or source. `limit` is 1 to 200 (default 50). `before` is the opaque `next` of the previous page; items strictly older than it are returned, ordered by time then id, descending. Incidents and gate runs come from the newest 4 MiB of their ledgers, read from the tail, so a busy project's feed still shows its latest incidents. Older incidents are past the feed's reach, and `GET /incidents` serves them. A missing ledger is empty. A ledger that can't be read (a corrupt row, or an oversized findings or extractions ledger) is listed in `unavailable` and its items are left out, so one bad source never fails the page. A malformed `limit` or cursor is a 400 | `FeedPage`: `{ items: FeedItem[], next?: string, unavailable?: FeedItemType[] }`, `FeedItem` = `{ id, type: 'incident' \| 'finding' \| 'gate-verdict' \| 'extraction', at, summary, ref }` |
+| `GET /recon/flows/proposal` | the Recon flow proposal for the project, mined from its sequence ledger (the flow proposal read below); never writes `recon.yml` or `qa.json`. 403 on a public-read daemon, 409 with no scan path, no production environment, or a malformed `recon.yml` or `qa.json` | `FlowProposal` |
+| `GET /recon/runs/current` | the local Recon run in flight, else the newest stored gate run, as a Recon run (the Recon run routes below). 403 on a public-read daemon, 404 when there's none, 409 with no scan path | `ReconRunView` |
+| `GET /recon/verdict` | one subject's Recon verdict, exact on `owner`, `name`, `commit`, `digest` and `scope` (the Recon run routes below). 400 on a malformed query, 403 on a public-read daemon, 409 with no scan path | `ReconVerdictAnswer` |
+| `GET /recon/subject` | the checkout's Recon subject: repository, `HEAD`, `clean`, `pushed` and `subjectDigest`, never a path (the Recon run routes below). 403 on a public-read daemon, 409 with no scan path or outside a git checkout | `ReconSubject` |
+| `GET /recon/explore/:sessionId` | one explore session: its state, times, action counts and, for a boot that failed, the reason ([`recon-explore.md`](./recon-explore.md)). 403 on a public-read daemon, 404 for an unknown session, 409 with no scan path | `ReconExploreSessionView` |
+| `GET /recon/suite` | the checkout's `.neat/recon.yml` as read, with `reconFileHash` (the Recon run routes below). 403 on a public-read daemon, 409 with no scan path | `ReconSuiteReadAnswer` |
 | `GET /gate/verdict` | the latest stored `neat gate` run (ADR-282 decision 8): the newest row of the project's `gate-runs.ndjson`, read from its tail. 404 `{ error: 'no gate has run' }` when none is stored; 503 when the ledger can't be read | `GateRunRecord`: `{ verdict, baseSha?, headSha?, computedAt?, sandbox?, proofs?, sessions?, testsSource? }` |
 | `GET /stale-events?limit=N&edgeType=X` | recent STALE transitions | `{ count, total, events: StaleEvent[] }` |
 | `GET /logs?source=X&service=Y&limit=N&since=Z` | recent `LogEntry` records from the bounded per-`(project, source)` store: `source` repeatable, defaults to all (ADR-132) | `{ count, total, logs: LogEntry[] }` |
@@ -114,9 +121,16 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | Path | Effect | Response shape |
 |------|--------|----------------|
 | `POST /graph/scan` | re-runs static-extraction pass | `{ nodesAdded, edgesAdded, durationMs }` |
+| `POST /graph/proposals` | stages a Sniper or Recon proposal as FRONTIER (the proposal routes below) | `201 { staged, notStaged }` |
+| `POST /graph/proposals/refuse` | refuses a candidate, dropping its staged proposals | `{ dropped }` |
+| `POST /graph/proposals/cull` | culls a closed PR's staged proposals | `{ dropped }` |
 | `POST /graph/sessions` | an agent submits its own session ([`agent-sessions.md`](./agent-sessions.md) §8): the body is a `SubmittedSession`, validated against `SubmittedSessionSchema` (`@neat.is/types`; ISO 8601 timestamps with a zone, bounded strings and touch list), scrubbed, and ingested into the local agent-session layer as the `mcp` agent. Touches to files not in the graph are counted, never minted. 403 with recording off or on a public-read daemon, 400 on a body the schema rejects, 413 past 8 MiB. Backs `submit_session` | `201 { project, sessionNodeId, agent, sessionId, filesLinked, touchesOutsideGraph }` (SubmitSessionResult) |
 | `POST /gate/conditions/check` | the daemon half of `check_conditions` (ADR-281 target 4, [`mcp-tools.md`](./mcp-tools.md)): body `{ conditions, dir? }`, 1 to 50 conditions in the `--conditions` shape, each validated against `StatedConditionSchema` (`@neat.is/types`; node and edge types must be schema types). Node references resolve to ids (an id to itself, a name only when exactly one node has it), and each condition is previewed over the live graph without Lean: `no-path` and `keeps-edge` hold or fail with a witness (the shortest path, or the missing edge), the base-relative kinds say `gate` with how many matching edges or nodes the graph has now. With `dir`, `dirInProject` says whether it lies inside this project. Writes nothing. 400 on a body that isn't 1 to 50 entries | `{ project, resolved?, previews, problems, dirInProject? }` (ConditionsCheckResponse); `resolved` only when `problems` is empty |
 | `POST /gate/runs` | stores one `neat gate` run (ADR-282 decision 8): the body is a `GateRunRecord`, validated, appended to the project's `gate-runs.ndjson`. Writes the ledger only, never the graph. 400 on a body the schema rejects, 413 past 256 KiB | `201 { stored: true, project }` |
+| `POST /recon/runs` | starts a local Recon run, `neat gate --sandbox --json` in the project's checkout, spawned from fixed arguments with no shell; the body is `{ scope? }` only (the Recon run routes below). One run per project at a time. 400 on any other body, 403 on a public-read daemon, 409 with no scan path, outside a git checkout, or with a run in flight (answering that run), 503 when the daemon can't find its CLI | `202` `ReconRunView` |
+| `POST /recon/explore` | starts an explore session for the user's coding agent ([`recon-explore.md`](./recon-explore.md)): the checkout's app booted in the local sandbox with the stub and no route out, for a bounded time; the body is `{ minutes? }` (1 to 30) only. One session per project. 400 on any other body, 403 on a public-read daemon, 409 with no scan path or a malformed `recon.yml` | `202 { started: true, session }`, or `200 { started: false, session }` with the live one (`ReconExploreSessionView`) |
+| `POST /recon/explore/:sessionId/actions` | carries out one typed action (`ReconExploreActionSchema`) from the session's one action container on the app's network, and returns what the app answered without keeping it ([`recon-explore.md`](./recon-explore.md) section 3). 400 on a malformed action, 404 for an unknown session, 409 while booting or once ended, 422 for a destructive GET under the deny list, 429 past the action cap, 501 for a browser action, 502 when the container couldn't carry it out | `{ result: ReconExploreHttpResult, session }` |
+| `POST /recon/explore/:sessionId/end` | ends the session, tearing down everything it booted, and keeps its findings (`{ findings }` in `ReconAgentPassSchema`'s shape and nothing else) in the project's findings file beside the gate ledger ([`recon-explore.md`](./recon-explore.md) section 4). 400 on any other body, 404 for an unknown session, 409 when the findings file is there and malformed | `ReconExploreEndAnswer` |
 | `POST /policies/check` | dry-run policy evaluation; body `{ hypotheticalAction? }`. With `?ref=<key>` it evaluates on that ref's view ([`ref-views.md`](./ref-views.md) §6) and the answer carries the `ref` block | `{ allowed, violations: PolicyViolation[], env? }`. Evaluated for the project's default environment ([`env-dimension.md`](./env-dimension.md) §7) and `env` says which (absent for `unknown`); several environments with none of them production answers `409` `{ code: 'environment_required', environments }` |
 | `POST /snapshot` | merges an incoming snapshot from `neat sync` (ADR-074 §1); body `{ snapshot: <persisted graph> }` at any `schemaVersion` the daemon can migrate forward (`persistence.md` §Forward-only migrations): newer than the daemon answers 400. The body may be gzipped (`Content-Encoding: gzip`) or plain; other encodings answer 415, a broken gzip body 400. 413 past 30 MiB on the wire or 64 MiB of JSON after inflation ([`sync.md`](./sync.md) §3, #1963) | `{ project, nodesAdded, edgesAdded, nodeCount, edgeCount }` |
 | `POST /pr-verdict` | the hosted PR verdict (ADR-235): clones a PR's base and head commits, extracts each into a scratch graph, diffs them, reads OBSERVED from this project's graph, renders with neat-action's renderer. Body `{ owner, name, baseSha, headSha, cloneUrl, changedFiles?, tone? }`. `400` bad body, `422` + `stage` clone/extract failed, `429` one already running, `504` over the limit. The live graph is only read | `{ project, marker, body, base: { sha, nodes, edges }, head: { … }, changedFiles, observedBreaks, divergences, durationMs }` |
@@ -125,8 +139,10 @@ All recency is emitted raw; no "N× in 7d" / "last seen 14m ago" string is ever 
 | `GET /refs` | the retained static layers with key, status and age. No graph content. The read routes ref-views.md §6 lists take `?ref=<key>` and answer from that layer's view with a `ref` block in the body; an unknown, evicted, building or failed ref is a `404` or `409` with a fixed `code`, never the live graph | `{ refs: [...] }` |
 | `POST /v1/traces` | OTLP/HTTP trace ingest, relayed to the OTLP receiver ([`otel-ingest.md`](./otel-ingest.md) §One receiver, two doors). Gated by the ingest token (`NEAT_OTEL_TOKEN`), not the REST bearer | the receiver's own reply: OTLP `{ partialSuccess }`, JSON or protobuf to match the request |
 | `POST /projects/:project/v1/traces` | the project-scoped form of the same ingest; `404` for a project this daemon does not host | as above |
+| `POST /cpu-hold` | the daemon's own request to itself, held open while it has work between requests ([`daemon.md`](./daemon.md) §Work between requests, ADR-309). Mounted once, for the process, and only doing anything when `NEAT_CPU_HOLD_URL` is set. Gated by a key this process made at start, not the REST bearer; `404` without it, `410` for a hold that is not open. Reads and writes no graph | `200` with headers and no body, ended by the daemon when the work is done |
+| `POST /cpu-hold/helper` | holds CPU for as long as a helper on the same instance keeps the request open, for at most 5 minutes (same section). Gated by `NEAT_INCIDENT_DURABLE_TOKEN`; `404` without it or with the hold off | `200` with headers once the CPU is held, no body |
 
-On a durable hosted tenant, `POST /snapshot` and `POST /graph/scan` answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
+On a durable hosted tenant, `POST /snapshot`, `POST /graph/scan` and the three proposal routes below answer only after the snapshot sidecar has committed the graph they produced, and answer `503` with `Retry-After` when it hasn't ([`persistence.md`](./persistence.md) §Durable hosted tenants, ADR-302).
 
 On main, the `/graph/scan` route returns `{ project, scanned, nodesAdded, edgesAdded, nodeCount, edgeCount }` and answers `409` when the project has no scan path (packages/core/src/api.ts:1544).
 
@@ -136,9 +152,9 @@ Six surgical instrumentation tools. Three read-only, three operative (file-scope
 
 | Path | Description | Response shape |
 |------|-------------|----------------|
-| `GET /extend/list-uninstrumented` | Libraries needing instrumentation beyond the bundle (first-party, third-party, gap) | `{ libraries: LibraryCoverageResult[] }` |
+| `GET /extend/list-uninstrumented` | Libraries needing instrumentation beyond the bundle (first-party, third-party, gap), read from each known service's `package.json` (ServiceNode `repoPath`) and the project root's; a library from a service's manifest carries `service`. 404 naming where it looked when no `package.json` exists at the root or in any service directory (#1972) | `{ libraries: LibraryCoverageResult[] }` |
 | `GET /extend/lookup?library=X&version=Y` | Registry entry for a specific library | `LibraryCoverageResult` or 404 |
-| `GET /extend/describe` | Current OTel hook state: hook files, .env.neat, installed OTel deps | `ProjectInstrumentationState` |
+| `GET /extend/describe` | Current OTel hook state: hook files, .env.neat, installed OTel deps, read from the same manifests as `/extend/list-uninstrumented`, with `byService` for each service that has its own `package.json`. Same 404 when there is none (#1972) | `ProjectInstrumentationState` |
 | `POST /extend/apply` | Install instrumentation pkg + splice registration into hook file; body `{ library, instrumentation_package, version, registration_snippet }` | `ExtensionApplyResult` |
 | `POST /extend/dry-run` | Preview what apply would do; same body as apply | `ExtensionDiff` |
 | `POST /extend/rollback` | Undo last apply for a library; body `{ library }` | `{ undone: boolean, message: string }` |
@@ -207,5 +223,87 @@ While debug mode is on (`neat debug on`, [`cli-surface.md`](./cli-surface.md) §
 Mostly read-only. Two write-side endpoints (`/graph/scan`, `/policies/check`) trigger producers but don't mutate the graph directly.
 
 On main, `/snapshot` replaces the project's static layer with the incoming snapshot through `replaceStaticLayer` (ADR-300, [`sync.md`](./sync.md) §1), and the other write routes write ledgers, files or scratch graphs.
+
+**The proposal routes (ADR-310, neat#1988).** Registered in `api.ts` and listed in the endpoint table above. Their bodies are `StageProposalRequestSchema`, `RefuseProposalRequestSchema` and `CullProposalsRequestSchema` (`@neat.is/types`).
+- **A `POST` to `/graph/proposals`** stages a Sniper or Recon proposal as FRONTIER ([`provenance.md`](./provenance.md)) through `stageProposal`. Body `{ proposer, runId, candidateId, commit, pr?, edges: [{ source, target, type }] }`, validated against `FrontierProposalSchema`'s fields. At most 500 edges: more is a 400, never a truncation. An edge that isn't staged comes back in `notStaged` with its reason: `unknown-node` (the graph doesn't hold an endpoint), `already-observed`, or `already-staged` (another owner's FRONTIER edge, which keeps its own context). Answers `201 { staged: string[], notStaged: [{ source, target, type, reason }] }`.
+- **A `POST` to `/graph/proposals/refuse`** refuses a candidate (`refuseCandidate`). Body `{ candidateId }`. Drops every proposal staged under it. Answers `200 { dropped: number }`. The caller decides refusal with `refusesCandidate` (ADR-310): a NEAT-side `unknown` never calls this route.
+- **A `POST` to `/graph/proposals/cull`** culls a closed PR's proposals (`cullProposals`). Body `{ pr: { repo, number } }`. Expiry is culled by the reconcile sweep, not here. Answers `200 { dropped: number }`.
+- **Status codes, all three:** 401 without the REST bearer, 403 on a public-read daemon, 400 on a body the schema rejects (more than 500 edges included), and on a durable hosted tenant 503 with `Retry-After` until the sidecar has committed (above).
+- **Idempotent, so a retry is safe.** A 503 asks the caller to retry, and the change may already be in memory. So staging the same `(candidateId, edge)` again stages it once and returns the same id in `staged`. Refusing or culling again drops 0 and answers 200.
+
+They change the graph only through `ingest/frontier.ts`, the FRONTIER writer, and only proposal-bearing FRONTIER edges: a settled edge, a node, or a hang-sensor FRONTIER edge is never written or dropped through them.
+- **The caller** is the hosted control plane (neat-infra K1, #497), on a Sniper or Recon run's staging, refusal and PR-closed events, through three new `DaemonClient` methods in neat-infra that use its existing direct-POST pattern (`triggerRepoSync`, `prVerdict`, `requestGraphRef`).
+- **Mounting and auth.** They are registered through `registerRoutes` like every route, so they answer at the root and on the legacy `/projects/:project` mount (ADR-229). They sit behind the daemon's REST bearer like every write route.
+- **Bodies** carry ids and the proposal context only: never source, a diff, a body, or anything from the change beyond node ids.
+
+**The flow proposal read (Recon D3, neat#1984).** Registered in `api.ts` and listed in the endpoint table above.
+- **A `GET` to `/recon/flows/proposal`** answers `200` with a `FlowProposal` ([`recon-flows.md`](./recon-flows.md) §5) for the project. It's the daemon's half of J1's `recon_suite_propose` (neat#1991): it proposes and never writes `.neat/recon.yml` or `.neat/qa.json`.
+- **What it reads:**
+  - the project's sequence ledger, through `readSessionSteps`, for the production environment (`environmentFor`, recon-flows.md §2);
+  - the project checkout's `.neat/recon.yml`, read once, with `flows.deny` and `testData` from it as base's (recon-suite.md §5);
+  - the current `.neat/qa.json` step count;
+  - the ledger's refused-session counts.
+
+  It mines with `mineFlows` and builds the answer with `proposeFlows`. The same ledger and files give the same answer. The answer's `basis` (`{ qaSteps, reconFileHash }`) and `sessions` are recon-flows.md §5's: a consumer applies nothing when the basis no longer matches the files.
+- **Status codes:**
+  - `401` without the REST bearer, like every route;
+  - `403` on a public-read daemon. Mined journeys come from real sessions, so they're withheld from anonymous readers, as the session layer is;
+  - `409` when the project has no scan path, when runtime evidence sits in several environments and none is production (nothing is mined, recon-flows.md §2), or when `.neat/recon.yml` or `.neat/qa.json` is malformed. The body names the reason and, for a malformed file, the file and key path, never a value.
+- **It holds only what recon-flows.md §6 allows:** flow ids, methods, route templates, status classes and session counts. Never a session hash, a concrete path, a parameter value, a body or a header.
+
+**The Recon run, suite and subject routes (J1, neat#1991).** Registered in `api.ts` and listed in the endpoint table above. They are the daemon's half of the Recon MCP tools ([`mcp-tools.md`](./mcp-tools.md), Recon tools). All four sit behind the REST bearer, answer `403` on a public-read daemon (Recon is the project owner's), and answer `409` when the project has no scan path.
+
+- **A `POST` to `/recon/runs`** starts a local Recon run: `neat gate --sandbox --json` in the project's checkout, in the user's Docker (Deniz, #1991, 2026-12-13).
+  - **Findings from explore sessions** (draft, [`recon-explore.md`](./recon-explore.md) section 4). When the project's findings file exists beside the gate ledger (`recon-findings.<project>.json`), the fixed arguments end with `--findings <that file>`, so the run adds `recon-agent` and `recon-repro` ([`recon-findings.md`](./recon-findings.md)). The path is the daemon's own and never comes from a request.
+  - **The body** is `{ scope?: 'blast-radius' | 'full' }`, with extra fields refused (`400`).
+  - **No caller input reaches a shell.** The daemon spawns its own Node (`process.execPath`) on its own CLI entry, with fixed arguments (`gate --sandbox --json`), in the project's scan path, with no shell. Nothing from the body or the request goes into the arguments, the environment or the working directory. The only variable the daemon adds is the run id it generated, `NEAT_RECON_RUN_ID`.
+  - **One at a time per project.** While a run is in flight, a second `POST` gets `409` with that run.
+  - **Scope.** `neat gate --sandbox` checks the whole suite until D4's selection reaches it, so a local run is recorded as `full` whatever was asked; a `full` pass answers a `blast-radius` question (neat-infra recon-runs.md rule 3).
+  - **The deadline** is the resolved suite's `budgets.minutes` (recon-suite.md §5), capped at 30. At the deadline the daemon ends the process group, and the run is `unknown` with reason `budget`.
+  - **The record.** The CLI posts its `GateRunRecord` to the gate-runs route as every `neat gate` does, carrying `reconRunId`. A run whose process exits without a record carrying its id is `unknown` with reason `worker-lost`. Docker missing is the sandbox condition's own `sandbox-unavailable`. None of these is ever a pass.
+  - **A daemon restart** forgets the run in flight; its record still lands in the ledger when the process finishes.
+  - It answers `202` with the run as a `ReconRunView` (`where: 'local'`, `status: 'running'`).
+- **A `GET` to `/recon/runs/current`** answers the run in flight, else the newest stored gate run, as a `ReconRunView`, with the verdict computed as neat-infra recon-runs.md rule 7 computes it. `404` when neither exists.
+- **A `GET` to `/recon/verdict`**, with `owner`, `name`, `commit`, `digest` and `scope` in the query (`owner` and `name` left out for a checkout without a GitHub origin, matching a run that has none), answers this subject's verdict, the local twin of the control plane's verdict read (neat-infra `recon-api.md`):
+  - it answers `{ verdict, blocks, runId?, scope?, completedAt? }`, where `verdict` is `passed`, `failed`, `unknown`, `in-flight`, `cancelled` or `none`, and `blocks` is false only for `passed` (recon-runs.md rule 8: a cancelled run blocks, and the subject keeps no verdict from it);
+  - the lookup is exact on repository, commit, digest and scope, against the run in flight and the stored runs whose `subject` carries them. The newest finished run on that subject decides. A `full` run answers a `blast-radius` question, and never the reverse (recon-runs.md rules 2, 3 and 5);
+  - a run on any other subject is never the answer;
+  - `400` on a short SHA, a malformed digest or an unknown scope.
+- **`GateRunRecord` gains three optional fields:**
+  - `reconRunId`, the id the daemon handed in (`^[0-9a-f]{16}$`), absent on a run nobody started through the route;
+  - `subject: { owner, name, commit, subjectDigest, scope }`, of the checkout the gate ran on, as the subject read gives it, with the run's scope;
+  - `directives: ReconDirective[]` (incident-card.md §7, D9).
+
+  A record without them reads as before.
+- **A `GET` to `/recon/subject`** answers `{ owner, name, commit, clean, pushed, subjectDigest }` for the checkout:
+  - `owner` and `name` come from the `origin` remote, and are `null` when it isn't a GitHub repository;
+  - `commit` is `HEAD`'s full SHA, in lowercase hex;
+  - `clean` is true exactly when the file set below is empty;
+  - `pushed` says a remote branch contains `HEAD`.
+
+  **`subjectDigest`** is neat-infra recon-runs.md rule 1's file-hash set, in one byte encoding, so every implementation gives the same digest for the same tree. Only the digest leaves the daemon, never a path or a file hash. `409` when the scan path isn't inside a git checkout.
+  - **The set.** It is taken over the whole repository the scan path sits in, not the scan path alone. Git decides which paths are in it, so eol attributes, clean filters, symbolic links and submodules are judged as git judges them:
+    - **changed or deleted:** the paths `git -c core.fileMode=false diff HEAD --name-only -z --no-renames --ignore-submodules=dirty` names. That compares the working tree with `HEAD` itself, not the index, so an edit staged and then reverted is out. A chmod alone is out. A symbolic link counts when its target string changed, and a submodule when its checked-out commit changed, never for edits inside it. A rename is its old path (deleted) plus its new one;
+    - **untracked:** the paths `git ls-files -z --others --exclude-standard` names, files git doesn't ignore.
+
+    `git status --porcelain=v2` isn't used for membership, because it also reports index-versus-`HEAD` changes: a tree whose files all equal `HEAD`, with an edit staged and then reverted, would read as dirty.
+  - **A path** is spelled as git spells it under `-z` (`git status -z`, `git ls-files -z`): relative to the repository root, `/`-separated, with no `./` and no C-quoting, whatever `core.quotepath` says.
+  - **Each path's hash** is lowercase hex sha256:
+    - of the file's raw working-tree bytes, for a regular file;
+    - of the link's target string as git stores it, for a symbolic link, never the file it points to;
+    - of the checked-out commit's 40-character lowercase SHA as text, for a submodule;
+    - or the literal `deleted`, for a path gone from the working tree.
+  - **The digest** is lowercase hex sha256 over the lines `<path>\0<hash>\n`, one per path, sorted bytewise over the path's UTF-8 bytes (not by UTF-16 code units). An empty set gives sha256 of the empty string (`e3b0c442...b855`), which the control plane reads as a clean commit.
+  - **Untracked files are machine-local.** Which untracked files count depends on the repository's `.gitignore`, `.git/info/exclude` and the user's global `core.excludesFile`, so a dirty tree's digest belongs to the machine that computed it. A hosted run always checks out a clean commit, whose digest is the empty set's, so a local dirty-tree pass never answers for the hosted check.
+- **A `GET` to `/recon/suite`** answers `{ present, suite?, malformed?, reconFileHash }` for the checkout's `.neat/recon.yml`:
+  - `suite` is the file's keys, parsed (recon-suite.md §3);
+  - `malformed` is the reason when the file is malformed, naming the file and key path, never a value;
+  - `reconFileHash` is sha256 over the bytes read, as the flow proposal's basis takes it.
+  - with `?dir=<absolute path>`, `dirInProject` says whether that path is inside the daemon's project (as the conditions check judges it) and in the same git working tree as the scan path, whose root is where `recon.yml` and `qa.json` are read. A nested repository's root is never that. `recon_suite_propose` writes only when it is.
+
+  Keys the file leaves out come from the default preset (recon-suite.md §4), which a run resolves.
+
+**`?env=` on the graph reads (neat-infra#529).** The evidence read is in the endpoint table above.
+- **`?env=` on every view-capable read.** Every read that takes `?ref=` also takes `?env=`, resolved once where the read picks its graph ([`env-dimension.md`](./env-dimension.md) §7). With no `env`, the derived reads and the evidence read use the default environment and say which, and the raw reads (`/graph`, `/graph/node/:id`, `/source-baselines`, the agent-session reads and the security reads) stay every environment's. A value given twice is a 400. A narrowed answer carries `otherEnvEdges`. `/graph/edges/:id` takes neither parameter.
 
 Full rationale: [ADR-040](../decisions.md#adr-040--rest-api-contract). Amendment rationale: [ADR-061](../decisions.md#adr-061--rest-api-path-canonicalization--response-envelope-rule).

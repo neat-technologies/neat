@@ -13,6 +13,7 @@ import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
 import { NeatQueryStripSpanProcessor, stripClientEnabled, stripQueryEnabled } from './privacy.js'
+import { NeatSessionIdSpanProcessor } from './session.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -136,6 +137,10 @@ export function wire(deps: WireDeps): void {
   // server spans, before export, unless NEAT_OTEL_STRIP_QUERY=0 or
   // NEAT_OTEL_STRIP_CLIENT=0 (#1965). It strips in onStart and again in onEnd,
   // and goes first in the processor list so its onEnd runs before the exporter's.
+  // session.id from baggage onto each span, the one key a Recon flow is tied by
+  // (recon-flows.md section 1). It sets the attribute at start, so it needs no place
+  // ahead of the exporter.
+  delegate.addSpanProcessor(new NeatSessionIdSpanProcessor())
   const query = stripQueryEnabled()
   const client = stripClientEnabled()
   if (query || client) {
