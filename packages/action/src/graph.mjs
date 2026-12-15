@@ -302,6 +302,74 @@ function observedTraffic(b) {
 const FUSION_NOTE =
   '<sub>Fused view — the static graph (EXTRACTED) weighted against production traffic (OBSERVED) from the connected NEAT host. Observed-break checks ran live against that host.</sub>'
 
+// The two tiers a PR with no findings lands in when it wasn't checked against
+// production (neat-infra#527). Neither is green, and neither changes with the tone.
+const NOT_CHECKED_COPY = {
+  'static-only': '## ⚪ NEAT — static-only check',
+  unverified: '## ⚪ NEAT — production evidence unknown',
+}
+
+const STATIC_NOTE =
+  '<sub>Static view — this PR was compared against the extracted graph (EXTRACTED) only. Once production traffic (OBSERVED) is in scope, NEAT checks it against what production runs.</sub>'
+
+const EVIDENCE_ABSENT_WORDS = {
+  'no-live-graph': 'this check ran without a live graph to count against',
+  'environment-required': 'the project has several environments and none is named production',
+}
+
+// An environment's name as it goes into a comment: one line, no backticks, bounded.
+// It comes from telemetry labels, so it is never trusted to be tidy.
+const envLabel = (env) => fence(String(env).replace(/[`\r\n]/g, '').trim().slice(0, 64) || 'unnamed')
+
+// What the verdict was checked against, from the evidence line (evidence-line.md §4).
+// The renderer prints the line's fields and never counts edges itself.
+//   checked     — production edges were in scope, counted in the project's production
+//                 environment (the line's `production`, decided by the host)
+//   static-only — no production edges in scope (`staticOnly`), or edges counted in an
+//                 environment that isn't production (staging, unlabelled traffic, or a
+//                 host that doesn't say); that count is shown for information only
+//   unverified  — no line at all; its absence is never read as static-only
+// `scope` says what the count covers: the PR's touched set (the daemon's verdict) or
+// the whole connected project (the Action, which reads the project's line).
+function evidenceNote({ evidence, evidenceAbsent, evidenceScope }) {
+  if (!evidence || typeof evidence.staticOnly !== 'boolean') {
+    const why = Object.hasOwn(EVIDENCE_ABSENT_WORDS, evidenceAbsent ?? '')
+      ? EVIDENCE_ABSENT_WORDS[evidenceAbsent]
+      : 'the connected NEAT host did not report an evidence line'
+    return {
+      kind: 'unverified',
+      line: `**Production evidence unknown:** ${why}. Nothing here was checked against production traffic, so this is not a green result.`,
+    }
+  }
+  const n = evidence.productionEdges
+  const scope = evidenceScope === 'project' ? 'on the connected project' : "in this PR's scope"
+  if (!evidence.staticOnly && evidence.production === true) {
+    return {
+      kind: 'checked',
+      line: `Checked against ${n.toLocaleString('en-US')} observed edge${plural(n)} ${scope} in production.`,
+    }
+  }
+  // Not production: name where the count came from, so staging traffic never reads
+  // as production evidence.
+  const where =
+    evidence.env === undefined
+      ? 'traffic with no environment label'
+      : `the ${envLabel(evidence.env)} environment`
+  const none =
+    evidenceScope === 'project'
+      ? 'No production traffic is connected for this project'
+      : 'No production traffic reaches what this PR touches'
+  const info = evidence.staticOnly
+    ? evidence.production === true
+      ? ''
+      : ` (counted in ${where})`
+    : `. NEAT counted ${n.toLocaleString('en-US')} observed edge${plural(n)} ${scope} in ${where}, shown for information only: it is not production evidence`
+  return {
+    kind: 'static-only',
+    line: `**Static-only check.** ${none}${info}, so nothing here was checked against production. This is not a green result.`,
+  }
+}
+
 const TONE_COPY = {
   loud: {
     green: '## ✅ NEAT — all clear',
@@ -369,8 +437,12 @@ export function renderVerdict({
   tone = 'loud',
   sniperDispatchUrl = '',
   graphDiffUrl = '',
+  evidence,
+  evidenceAbsent,
+  evidenceScope = 'pr',
 }) {
   const copy = TONE_COPY[tone] ?? TONE_COPY.loud
+  const checked = evidenceNote({ evidence, evidenceAbsent, evidenceScope })
 
   // Dedupe: a removed route/table that is an observed break is a 🔴 finding, so
   // don't also list it as a 🟠 static "removed reference."
@@ -407,8 +479,17 @@ export function renderVerdict({
     ...staticConcerns,
   ]
 
+  // Green needs production evidence to have been checked against. With none in
+  // scope, or with no evidence line, a PR with no findings is not green (ADR-282:
+  // an unknown never passes; neat-infra#527).
   const tier =
-    observedBreaks.length > 0 ? 'red' : findings.length > 0 ? 'yellow' : 'green'
+    observedBreaks.length > 0
+      ? 'red'
+      : findings.length > 0
+        ? 'yellow'
+        : checked.kind === 'checked'
+          ? 'green'
+          : checked.kind
 
   const actionLinks = []
   if (sniperDispatchUrl)
@@ -421,9 +502,24 @@ export function renderVerdict({
     L.push(
       copy.green,
       '',
-      'Nothing this PR touches is observed in production, and it introduces no new divergences.',
+      'Nothing this PR touches breaks what is observed in production, and it introduces no new divergences.',
+      '',
+      checked.line,
       '',
       FUSION_NOTE,
+    )
+    return { marker: MARKER, body: L.join('\n'), tier }
+  }
+
+  if (tier === 'static-only' || tier === 'unverified') {
+    L.push(
+      NOT_CHECKED_COPY[tier],
+      '',
+      checked.line,
+      '',
+      'The static check found no new divergences and no removed routes or tables.',
+      '',
+      STATIC_NOTE,
     )
     return { marker: MARKER, body: L.join('\n'), tier }
   }
@@ -441,7 +537,9 @@ export function renderVerdict({
     L.push('', ...findings.map((f) => f.detail))
     L.push('', '</details>')
     if (actionLinks.length) L.push('', ...actionLinks)
-    L.push('', FUSION_NOTE)
+    // A yellow verdict says what it was checked against too: its findings may be
+    // all there is only because no production traffic was in scope.
+    L.push('', checked.line, '', checked.kind === 'checked' ? FUSION_NOTE : STATIC_NOTE)
     return { marker: MARKER, body: L.join('\n'), tier }
   }
 
@@ -484,6 +582,9 @@ export function renderVerdict({
   }
   L.push('', '</details>')
   if (actionLinks.length) L.push('', ...actionLinks)
+  // A red verdict rests on observed breaks, so it says how much production
+  // evidence was in scope only when the line has a count to give.
+  if (checked.kind === 'checked') L.push('', checked.line)
   L.push('', FUSION_NOTE)
   return { marker: MARKER, body: L.join('\n'), tier }
 }
