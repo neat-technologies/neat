@@ -133,6 +133,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
       accounts: [...(b.testData?.accounts ?? [])],
       seeds: [...(b.testData?.seeds ?? [])],
       ...(b.testData?.database ? { database: b.testData.database } : {}),
+      ...(b.testData?.seed ? { seed: b.testData.seed } : {}),
     },
     autoMerge: { classes },
   }
