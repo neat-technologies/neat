@@ -50,6 +50,14 @@ describe('the run CA', () => {
     expect((await fs.stat(path.join(dir, 'stub.key'))).mode & 0o777).toBe(0o444)
   })
 
+  it('still signs a leaf when the run has no external host, naming only the stub itself', async () => {
+    const dir = await tmp()
+    await run('sh', ['-c', caScript([], dir)])
+    await run('openssl', ['verify', '-CAfile', path.join(dir, 'ca.pem'), path.join(dir, 'stub.pem')])
+    const text = (await run('openssl', ['x509', '-in', path.join(dir, 'stub.pem'), '-noout', '-ext', 'subjectAltName'])).stdout
+    expect(text).toContain('DNS:neat-stub')
+  })
+
   it('refuses a host that is not a hostname, so nothing reaches the shell', () => {
     expect(() => caScript(['api.stripe.com; rm -rf /'])).toThrow()
     expect(() => caScript(['10.0.0.1'])).toThrow()

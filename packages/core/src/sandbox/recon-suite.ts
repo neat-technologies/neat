@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
 import {
+  RECON_YML_STARTER,
   ReconSuiteSchema,
   type ReconSuite,
   type ReconSuitePreset,
@@ -55,6 +56,26 @@ export async function readReconSuite(dir: string): Promise<ReconSuiteRead> {
   }
   const parsed = parseReconSuite(text)
   return { ...parsed, text }
+}
+
+/**
+ * Give a repository its starter suite file (recon-suite.md section 10), the preset written out with
+ * every key commented: `neat init` calls it. Only at the root of a git working tree (or a directory
+ * outside git), where Recon reads the file; a project inside a larger repository gets none. Never
+ * overwrites: a file that is there, readable or not, is left alone. Returns the path written, or null.
+ */
+export async function ensureReconSuiteStarter(dir: string): Promise<string | null> {
+  const root = await gitRootOf(dir)
+  if (path.resolve(root) !== path.resolve(dir)) return null
+  const file = path.join(root, RECON_SUITE_PATH)
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  try {
+    await fs.writeFile(file, RECON_YML_STARTER, { encoding: 'utf8', flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null
+    throw err
+  }
+  return file
 }
 
 export interface ResolveReconSuiteInput {
@@ -133,6 +154,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
       accounts: [...(b.testData?.accounts ?? [])],
       seeds: [...(b.testData?.seeds ?? [])],
       ...(b.testData?.database ? { database: b.testData.database } : {}),
+      ...(b.testData?.seed ? { seed: b.testData.seed } : {}),
     },
     autoMerge: { classes },
   }
