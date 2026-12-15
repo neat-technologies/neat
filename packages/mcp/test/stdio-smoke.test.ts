@@ -91,9 +91,9 @@ describe('MCP server stdio smoke', () => {
     // tools + policy_read), security_fix_plan (#1716), gate_verdict (ADR-282),
     // check_conditions (ADR-281 target 4), the two opt-in session tools
     // (ADR-287), the four Recon tools (neat#1991), the three explore tools
-    // (neat-infra#502), and recon_evidence and recon_cases_propose. The default surface is smaller because ops and sessions are
+    // (neat-infra#502), recon_evidence, recon_cases_propose and recon_suite_configure. The default surface is smaller because ops and sessions are
     // opt-in; this server runs with NEAT_MCP_TOOLS=all to assert the full manifest.
-    expect(names).toHaveLength(49)
+    expect(names).toHaveLength(50)
   })
 
   it('drives a read wrapper to the core and surfaces the unreachable core as isError', async () => {
