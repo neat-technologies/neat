@@ -43,7 +43,7 @@ enforcement: [lint, review]
 
 `buildGateVerdict` is bound to the gate model by `test/formal-gate-conformance.test.ts` and the Lean-generated `test/fixtures/formal/gate-verdict.golden.json`, which CI regenerates and diffs.
 
-`evaluateAllPolicies` is bound to the policy spec the same way (ADR-297, section 7). On main there is no such test.
+`evaluateAllPolicies` is bound to the policy spec the same way (ADR-297, section 7). On main, `test/formal-policy-conformance.test.ts` checks the structural, ownership and provenance rules on 300 generated graphs; there is no `condition` rule yet.
 
 ## 4. Honesty
 
@@ -146,6 +146,6 @@ The encoding stays TypeScript and trusted (ADR-281 decision 5), including the ma
 
 **The policy conformance test.** A test generates graphs and checks `evaluateAllPolicies` against `Policy.lean`'s `spec*` for every encoded rule type, and against `Conditions.lean` for `condition` rules, on the pattern of `formal-gate-conformance.test.ts`. The encoding carries agent-session nodes in a mask `Policy.lean` skips, as `policy.ts` skips agent-session endpoints, so the two agree on session edges. The header of `Policy.lean` cites this contract.
 
-On main, `evaluateProvenance` skips agent-session endpoints (`packages/core/src/policy.ts:185`) while `specEdge` skips only the dependency mask (`packages/core/lean/NeatProofs/Policy.lean:60`), and `Policy.lean` cites `docs/contracts/policies.md`, which does not exist.
+On main, the encoding carries the session mask (`packages/core/src/formal/encode.ts:102`) and `specEdge` skips it as `evaluateProvenance` skips agent-session endpoints (`packages/core/lean/NeatProofs/Policy.lean:66`, `packages/core/src/policy.ts:185`). The conformance test covers the three encoded rule types; its `condition` half comes with that rule type.
 
 **Where Lean runs.** At the gate. Daemon reads use the TypeScript evaluator ([`policy-evaluation.md`](./policy-evaluation.md)), and `GET /policies/status` shows the proof status from the latest stored gate run when there is one.

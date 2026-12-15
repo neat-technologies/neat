@@ -97,7 +97,7 @@ path, a header, a body or anything else from the finding's text, because the age
 
 ## 6. Not built, and not decided here
 
-- The agent pass itself, its tool container and its trigger (neat-infra `recon-agents.md`).
+- The agent pass's hosted path, its tool container on the runner and its trigger (neat-infra `recon-agents.md`). The local path, a session on the user's own Docker that keeps findings for the local run's `--findings`, is [`recon-explore.md`](./recon-explore.md), a draft.
 - `recon_run` taking a pass's findings (`mcp-tools.md`, neat#1991).
 - Browser-action replay.
 - Holding a finding's steps between attempts on a hosted run (neat-infra#501).

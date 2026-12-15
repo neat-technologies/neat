@@ -183,7 +183,7 @@ export async function proveNoPath(input: NoPathInput, opts: ProveOptions = {}): 
 
 // ── no new policy violation ─────────────────────────────────────────────────
 
-type Encodable = Extract<PolicyRule, { type: 'structural' | 'provenance' | 'ownership' }>
+export type Encodable = Extract<PolicyRule, { type: 'structural' | 'provenance' | 'ownership' }>
 
 function isEncodable(rule: PolicyRule): rule is Encodable {
   return rule.type === 'structural' || rule.type === 'provenance' || rule.type === 'ownership'
@@ -219,7 +219,7 @@ export function holdingOf(policies: readonly Policy[]): PolicyHolding {
 
 const label = (p: Policy): string => `${p.id} (${p.rule.type})`
 
-function ruleLiteral(t: Tables, rule: Encodable): string {
+export function ruleLiteral(t: Tables, rule: Encodable): string {
   switch (rule.type) {
     case 'structural':
       return `.structural ${t.types.of(rule.fromNodeType)} ${t.kinds.of(rule.edgeType)} ${t.types.of(rule.toNodeType)}`
