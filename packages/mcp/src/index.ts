@@ -10,6 +10,7 @@ import { setBindingLine, withMovedPortNote } from './format.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
 import { createConnectorDeps } from './connectors.js'
+import { makeClientFor } from './dir-client.js'
 import { readHttpTransportConfig, startHttpTransport } from './http-transport.js'
 
 // ADR-273 — what this server talks to, resolved once at start: the project this
@@ -101,7 +102,9 @@ function buildServer(instructions: string, remote = false): {
     ...(target.binding ? { binding: target.binding } : {}),
     ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
   }
-  const ctx: ToolContext = { client, projectFor, connectorDeps, recon, ...(remote ? { remote: true } : {}) }
+  // Over HTTP a tool's dir is the caller's, not this machine's, so it never routes there.
+  const clientFor = remote ? undefined : makeClientFor({ client, unresolved: target.error !== undefined })
+  const ctx: ToolContext = { client, projectFor, connectorDeps, recon, ...(clientFor ? { clientFor } : {}), ...(remote ? { remote: true } : {}) }
   for (const def of allTools) {
     if (hidden.has(def.name)) continue
     server.tool(def.name, def.description, def.schema, def.build(ctx))

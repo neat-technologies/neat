@@ -77,6 +77,12 @@ try {
 
 `neat init` never overwrites an existing `.env.neat`, so a `NODE_OPTIONS` line pointing at your own file stays as you wrote it.
 
+## Traces only, and a line when an export fails
+
+NEAT reads traces, so the preload sets `OTEL_LOGS_EXPORTER=none` and `OTEL_METRICS_EXPORTER=none` unless the app has set them. An app with its own logs or metrics pipeline sets them itself.
+
+If an export fails (a rejected ingest token, an unreachable endpoint), the preload prints one `[neat]` warning with the error, then stays quiet. It never prints the token. Set `OTEL_LOG_LEVEL=error` to see every failure from the SDK's own logger instead.
+
 ## Sampling
 
 The preload doesn't set a sampler, so the SDK reads the standard variables. By default every trace is kept. To keep a fraction of new traces while honouring an incoming caller's decision:
