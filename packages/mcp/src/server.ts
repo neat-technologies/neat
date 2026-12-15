@@ -13,6 +13,7 @@ import { runWithBindingLine } from './format.js'
 import { registerResources } from './resources.js'
 import { hiddenTools, sessionLeadEnabled } from './session-surface.js'
 import { allTools, sessionIncidentLead, type ToolContext } from './tools.js'
+import type { ReconToolDeps } from './tools/recon-deps.js'
 
 export { createHttpClient, HttpError, ProjectNotFoundError, RequestTimeoutError, type HttpClient } from './client.js'
 
@@ -51,6 +52,8 @@ export interface NeatMcpServerOptions {
   env?: NodeJS.ProcessEnv
   /** How often the incidents resource polls, in ms. */
   incidentsPollMs?: number
+  /** The Recon tools' hosted-or-local inputs (neat#1991): env, binding and daemon. Absent, the ones that need it answer not configured. */
+  recon?: ReconToolDeps
 }
 
 export interface NeatMcpServer {
@@ -77,6 +80,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     client,
     projectFor,
     connectorDeps: options.connectorDeps ?? null,
+    ...(options.recon ? { recon: options.recon } : {}),
     ...(remote ? { remote: true } : {}),
   }
   for (const def of allTools) {

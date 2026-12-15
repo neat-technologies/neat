@@ -201,7 +201,9 @@ function nearestAssignmentValue(
     }
   }
   visit(scope)
-  return best ? best.value : null
+  // `best` is assigned inside visit's closure, which TypeScript's narrowing doesn't follow.
+  const found = best as { pos: number; value: Parser.SyntaxNode } | null
+  return found ? found.value : null
 }
 
 export function pythonDbapiEndpointsFromFile(

@@ -13,22 +13,115 @@ import { z } from 'zod'
 import { ProvenanceSchema } from './edges.js'
 import { ScanCoverageSchema } from './coverage.js'
 import { EvidenceAbsentSchema, EvidenceLineSchema } from './evidence-line.js'
+import { ReconDirectiveSchema } from './recon-directive.js'
 
 // The four built-in conditions. A condition provider (core's gate-providers.ts) can add
 // conditions under other names, so a condition's `name` is any non-empty string.
 export const GateConditionNameSchema = z.enum(['blast-radius', 'tests', 'no-new-divergence', 'security'])
 export type GateConditionName = z.infer<typeof GateConditionNameSchema>
 
+// The kinds of change NEAT may merge on its own (no-regression-gate.md section 6, ADR-311). One
+// class, Deniz's pick on 2026-12-13: a dependency bump the deterministic applier wrote that
+// clears an advisory. A repo opts in by listing it in `.neat/recon.yml` (recon-suite.md).
+export const GateChangeClassSchema = z.enum(['advisory-bump'])
+export type GateChangeClass = z.infer<typeof GateChangeClassSchema>
+
 export const GateStatusSchema = z.enum(['pass', 'fail', 'unknown'])
 export type GateStatus = z.infer<typeof GateStatusSchema>
 
-export const GateConditionSchema = z.object({
-  name: z.string().min(1),
-  status: GateStatusSchema,
-  // One line of human-facing evidence for the status (e.g. "2 new divergences",
-  // "advisories disabled", "4 files, 1 service within ceiling 50/10").
-  detail: z.string(),
-})
+// Why a condition (or a Recon run) is `unknown`, from one closed set (neat#1932, ruled by
+// Deniz 2026-12-07; `quarantined` from Recon D5, ruled 2026-12-13; `worker-lost` and
+// `teardown-failed` from neat-infra recon-runs.md rule 8; `no-run-spans`, `sink-truncated`,
+// `fault-unproven`, `capacity` and `service-exited` for Recon's run checks, decided by the
+// orchestrator on 2026-12-13; `stub-missed-host` for Recon D9 and `stub-unread-body` for D6's
+// side effects, decided the same day; `visual-unproven` for Recon J4's UI drivers, decided the
+// same day). This is the one list: the
+// control plane's run reasons are these strings. The side says whose cause it is, which
+// decides the check run's conclusion: `failure` for the repo's, `action_required` with a
+// re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
+export const GateUnknownReasonSchema = z.enum([
+  // The repo's side.
+  'no-runtime-plan',
+  'no-test-command',
+  'build-failed',
+  'repo-timeout',
+  'quarantined',
+  'capacity',
+  'service-exited',
+  'finding-refused',
+  // NEAT's side.
+  'sandbox-unavailable',
+  'budget',
+  'allowance',
+  'superseded',
+  'worker-lost',
+  'teardown-failed',
+  'no-run-spans',
+  'sink-truncated',
+  'fault-unproven',
+  'stub-missed-host',
+  'stub-unread-body',
+  'visual-unproven',
+  'test-data-unavailable',
+])
+export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
+
+export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo' | 'neat'>> = {
+  'no-runtime-plan': 'repo',
+  'no-test-command': 'repo',
+  'build-failed': 'repo',
+  'repo-timeout': 'repo',
+  quarantined: 'repo',
+  capacity: 'repo',
+  'service-exited': 'repo',
+  'finding-refused': 'repo',
+  'sandbox-unavailable': 'neat',
+  budget: 'neat',
+  allowance: 'neat',
+  superseded: 'neat',
+  'worker-lost': 'neat',
+  'teardown-failed': 'neat',
+  'no-run-spans': 'neat',
+  'sink-truncated': 'neat',
+  'fault-unproven': 'neat',
+  'stub-missed-host': 'neat',
+  'stub-unread-body': 'neat',
+  'visual-unproven': 'neat',
+  'test-data-unavailable': 'neat',
+}
+
+// What a check that ran could not cover. `note` is one line; `covered` of `total` is the
+// measure when the check has one (Recon D2: production edges a run exercised).
+export const GateCoverageNoteSchema = z
+  .object({
+    note: z.string().min(1),
+    covered: z.number().int().min(0).optional(),
+    total: z.number().int().min(0).optional(),
+  })
+  .refine((c) => c.covered === undefined || c.total === undefined || c.covered <= c.total, {
+    message: 'covered cannot exceed total',
+    path: ['covered'],
+  })
+export type GateCoverageNote = z.infer<typeof GateCoverageNoteSchema>
+
+export const GateConditionSchema = z
+  .object({
+    name: z.string().min(1),
+    status: GateStatusSchema,
+    // One line of human-facing evidence for the status (e.g. "2 new divergences",
+    // "advisories disabled", "4 files, 1 service within ceiling 50/10").
+    detail: z.string(),
+    // Only on an `unknown` condition: why, from the closed set above.
+    reason: GateUnknownReasonSchema.optional(),
+    // What a check that ran could not cover ({ note: 'none extracted, not applicable' },
+    // { note: 'production edges exercised', covered: 37, total: 40 }). Shown beside the
+    // status and never read by `passed` (no-regression-gate.md section 5).
+    coverage: GateCoverageNoteSchema.optional(),
+  })
+  .refine((c) => c.reason === undefined || c.status === 'unknown', {
+    message: 'reason is only set on an unknown condition',
+    path: ['reason'],
+  })
 export type GateCondition = z.infer<typeof GateConditionSchema>
 
 export const GateFindingKindSchema = z.enum(['vulnerability', 'divergence', 'observed-break', 'observed-edge'])
@@ -73,6 +166,9 @@ export const NoRegressionGateVerdictSchema = z.object({
   // How much of the base and head the verdict covered (coverage.ts). Incomplete
   // coverage is a note and never changes `passed` (ADR-282 decision 3).
   coverage: ScanCoverageSchema.optional(),
+  // How many FRONTIER edges the change's proposal has staged in the project graph
+  // (ADR-310). Only the count: a verdict may be posted on a public PR. Never affects `passed`.
+  stagedCount: z.number().int().nonnegative().optional(),
   // The PR scope's evidence line (evidence-line.md §3, §4), present only when the verdict was
   // built with a live graph and a production environment resolved. Shown, never read by `passed`.
   evidence: EvidenceLineSchema.optional(),
@@ -100,6 +196,24 @@ export type GateInput = z.infer<typeof GateInputSchema>
 export const GateEvidenceSectionSchema = z.enum(['sandbox', 'proofs', 'sessions'])
 export type GateEvidenceSection = z.infer<typeof GateEvidenceSectionSchema>
 
+// A Recon run's scope (neat-infra recon-runs.md rule 3): `blast-radius` for a pull request,
+// `full` for what ships. A `full` pass answers a `blast-radius` question, never the reverse.
+export const ReconScopeSchema = z.enum(['blast-radius', 'full'])
+export type ReconScope = z.infer<typeof ReconScopeSchema>
+
+// The subject a Recon verdict speaks for (recon-runs.md rule 1): the repository, a full commit,
+// the digest of the files that differ from it (rest-api.md, GET /recon/subject), and the scope.
+export const ReconSubjectKeySchema = z
+  .object({
+    owner: z.string().min(1).nullable(),
+    name: z.string().min(1).nullable(),
+    commit: z.string().regex(/^[0-9a-f]{40}$/),
+    subjectDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    scope: ReconScopeSchema,
+  })
+  .strict()
+export type ReconSubjectKey = z.infer<typeof ReconSubjectKeySchema>
+
 // The latest stored gate run, as GET /gate/verdict serves it (404 when no gate has run).
 // The verdict is always there; the rest is present when the run knew it. Each evidence
 // section is keyed by the name of the provider that produced it.
@@ -116,5 +230,18 @@ export const GateRunRecordSchema = z.object({
   // provider ran the suite, 'attested' when the caller handed the outcome in
   // (`neat gate --tests`). Absent when neither did, and the condition is unknown.
   testsSource: z.enum(['attested', 'provider']).optional(),
+  // A local Recon run (rest-api.md, the Recon run routes): the id the daemon handed the run
+  // in NEAT_RECON_RUN_ID, absent on a gate nobody started through POST /recon/runs.
+  reconRunId: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+  // The checkout the gate ran on, as GET /recon/subject gives it, with the run's scope, so
+  // GET /recon/verdict can find this subject's verdict (neat-infra recon-runs.md rules 1-3).
+  subject: ReconSubjectKeySchema.optional(),
+  // What the run hands the user to fix on the repo's side (incident-card.md section 7, D9).
+  directives: z.array(ReconDirectiveSchema).optional(),
+  // The conditions that ran as non-required providers in this run (no-regression-gate.md
+  // section 5), by name. Every other condition was required. A hosted Recon worker reports these
+  // as `agent` conditions and the rest as `oracle` ones, so the control plane reads the gate's
+  // own split (neat-infra recon-runs rule 7). Absent when every condition was required.
+  advisory: z.array(z.string().min(1)).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>

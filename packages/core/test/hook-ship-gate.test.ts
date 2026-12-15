@@ -22,9 +22,11 @@ let fakeCli: string
 const FAKE = `
 const fs = require('node:fs')
 fs.writeFileSync(process.env.FAKE_GATE_LOG, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }))
-if (process.env.FAKE_GATE_OUT) process.stdout.write(process.env.FAKE_GATE_OUT)
+const reconOut = process.argv[2] === 'recon-hook' ? process.env.FAKE_RECON_OUT : undefined
+if (reconOut) process.stdout.write(reconOut)
+else if (process.env.FAKE_GATE_OUT) process.stdout.write(process.env.FAKE_GATE_OUT)
 if (process.env.FAKE_GATE_ERR) process.stderr.write(process.env.FAKE_GATE_ERR)
-process.exit(Number(process.env.FAKE_GATE_CODE || 0))
+process.exit(reconOut ? 0 : Number(process.env.FAKE_GATE_CODE || 0))
 `
 
 beforeEach(async () => {
@@ -67,7 +69,7 @@ function run(command: string, env: Record<string, string> = {}, tool = 'Bash'): 
     FAKE_GATE_LOG: path.join(home, 'gate-call.json'),
     ...env,
   }
-  for (const k of ['NEAT_SHIP_BLOCK', 'NEAT_SHIP_GATE']) if (!(k in env)) delete childEnv[k]
+  for (const k of ['NEAT_SHIP_BLOCK', 'NEAT_SHIP_GATE', 'NEAT_SHIP_RECON']) if (!(k in env)) delete childEnv[k]
   return new Promise((resolve, reject) => {
     const child = execFile('node', [HOOK], { env: childEnv }, (err, stdout) => {
       if (err) return reject(err)
@@ -183,5 +185,70 @@ describe('applyShipGate', () => {
     expect((await fs.stat(shipBlockFlagPath())).isFile()).toBe(true)
     await applyShipGate({ cli: fakeCli })
     await expect(fs.stat(shipBlockFlagPath())).rejects.toThrow()
+  })
+})
+
+describe("the ship-gate hook's Recon mode (cli-surface.md, neat#1991)", () => {
+  const recon = (decision: unknown) => ({ NEAT_SHIP_RECON: '1', FAKE_GATE_CODE: '0', FAKE_GATE_OUT: JSON.stringify(decision) })
+  const runView = { where: 'local', runId: '0123456789abcdef', status: 'running', verdict: 'in-flight', blocks: true, subject: { scope: 'full' }, conditions: [], directives: [] }
+
+  it('asks `neat recon-hook` with the command as one argument, never `neat gate`, and clears a pass on this subject', async () => {
+    const cmd = 'cd app && git push origin main'
+    const o = await run(cmd, recon({ decision: 'passed', scope: 'full', runId: 'r1' }))
+    expect(o?.hookSpecificOutput?.additionalContext).toMatch(/^NEAT Recon passed for exactly this change \(scope full\), run r1\. Clear to push\./)
+    const call = JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8'))
+    expect(call.argv).toEqual(['recon-hook', 'push', '--command', cmd])
+  })
+
+  it('says a run in flight blocks, and a missing verdict starts a run, both as the strong nudge', async () => {
+    const flight = (await run('gh pr merge 12', recon({ decision: 'in-flight', scope: 'full', runId: 'r2' })))!.hookSpecificOutput!.additionalContext!
+    expect(flight.split('\n')[0]).toBe('NEAT RECON IS STILL RUNNING. Do not merge this change yet.')
+    const started = (await run('git push', recon({ decision: 'started', scope: 'blast-radius', view: runView })))!.hookSpecificOutput!.additionalContext!
+    expect(started.split('\n')[0]).toBe('NEAT RECON HAS NOT PASSED for this change. Do not push this change.')
+    expect(started).toContain('one has started (scope blast-radius): run 0123456789abcdef')
+    expect(started).toContain('This is a nudge')
+  })
+
+  it('lists the failing conditions and the directives, and starts nothing for a change that already failed', async () => {
+    const note = (await run('git push', recon({
+      decision: 'not-passed',
+      scope: 'full',
+      verdict: 'failed',
+      runId: 'r3',
+      view: { ...runView, runId: 'r3', status: 'completed', verdict: 'failed', conditions: [{ name: 'routes', status: 'fail', source: 'oracle' }], directives: [{ code: 'dns', nodes: ['service:api'], locus: null }] },
+    })))!.hookSpecificOutput!.additionalContext!
+    expect(note).toContain('  - routes: fail')
+    expect(note).toContain('  - [dns] service:api')
+    expect(note).toContain('No run was started')
+  })
+
+  it('fails closed when the helper gives no answer, and denies when ship blocking is on', async () => {
+    const broken = (await run('git push', { NEAT_SHIP_RECON: '1', FAKE_GATE_CODE: '1', FAKE_GATE_ERR: 'boom' }))!.hookSpecificOutput!.additionalContext!
+    expect(broken.split('\n')[0]).toBe('NEAT RECON COULD NOT RUN, so this change has not passed. Do not push it.')
+    const denied = await run('git push', { ...recon({ decision: 'could-not-run', why: 'no daemon' }), NEAT_SHIP_BLOCK: '1' })
+    expect(denied?.hookSpecificOutput?.permissionDecision).toBe('deny')
+    expect(denied?.hookSpecificOutput?.permissionDecisionReason).toContain('no daemon')
+  })
+
+  it("runs the plain gate for a hosted project, says why, and never denies for that alone", async () => {
+    const hosted = { NEAT_SHIP_RECON: '1', FAKE_RECON_OUT: JSON.stringify({ decision: 'hosted' }) }
+    const pass = await run('git push', { ...hosted, ...out(0, passingRun) })
+    const note = pass!.hookSpecificOutput!.additionalContext!
+    expect(note.split('\n')[0]).toBe("Hosted Recon verdicts aren't available yet, so this ran the local gate (`neat gate`) instead.")
+    expect(note).toMatch(/NEAT gate passed .*Clear to push/)
+    expect(JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8')).argv).toEqual(['gate', '--json'])
+    expect(pass!.hookSpecificOutput!.permissionDecision).toBeUndefined()
+    const blocked = await run('git push', { ...hosted, NEAT_SHIP_BLOCK: '1', ...out(1, failingRun) })
+    expect(blocked!.hookSpecificOutput!.permissionDecision).toBe('deny')
+    expect(blocked!.hookSpecificOutput!.permissionDecisionReason).toMatch(/^Hosted Recon verdicts aren't available yet[\s\S]*NEAT GATE DID NOT PASS/)
+  })
+
+  it('reads the opt-in flag, and NEAT_SHIP_RECON=0 goes back to `neat gate`', async () => {
+    await fs.mkdir(path.join(home, 'hooks'), { recursive: true })
+    await fs.writeFile(path.join(home, 'hooks', 'ship-recon-enabled'), '1\n')
+    await run('git push', { FAKE_GATE_CODE: '0', FAKE_GATE_OUT: JSON.stringify({ decision: 'passed', scope: 'blast-radius' }) })
+    expect(JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8')).argv[0]).toBe('recon-hook')
+    await run('git push', { NEAT_SHIP_RECON: '0', ...out(0, passingRun) })
+    expect(JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8')).argv).toEqual(['gate', '--json'])
   })
 })

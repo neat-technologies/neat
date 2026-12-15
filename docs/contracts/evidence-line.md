@@ -18,6 +18,7 @@ Scoped on neat-infra#529 (D2 of the project, branch and environment selectors ep
 One pure function in core's queries layer, `evidenceLine` (`packages/core/src/evidence-line.ts`). It reads the graph it's given and writes nothing. The same graph, environment and scope always give the same answer:
 
 - `env`: the environment counted;
+- `production`: `true` when `env` is the project's production environment (its `productionEnv`, else `production`), decided here so a reader never needs the project's settings. Only then are the counted edges production evidence (action-hosted-seam.md, "The comment's tier"). Optional in the schema so a line from an older host parses; a reader treats it absent as not production;
 - `productionEdges`: how many production edges are in scope (section 2);
 - `otherEnvEdges`: the runtime edges of other environments the count left out (env-dimension.md §7), so narrowing to one environment is never silent;
 - `hiddenRuntimeEdges`: the runtime edges the ref view left out ([`ref-views.md`](./ref-views.md) §5, rule 3), and `0` off a view;
@@ -29,7 +30,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 ## 2. A production edge
 
 - **The definition.** A production edge is a live OBSERVED edge in the environment counted (`isRuntimeEdgeIn`) that is behaviour: a traffic edge (`isTrafficEdge`), or a CONTAINS edge to a served operation (a route, a GraphQL operation, a gRPC method or a websocket channel). STALE, INFERRED, FRONTIER and EXTRACTED edges never count. A call-site CONTAINS edge to a file or a symbol attributes a call that is already counted, so it doesn't count.
-- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They move there unchanged from `recon-coverage.ts` on `recon-wip`. After the next sync of main into `recon-wip`, `recon-coverage.ts` imports them, and [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one.
+- **One owner.** `isBehaviourEdge` and `productionSet(graph, env, scope?)` in `packages/core/src/production-edges.ts`. They moved there unchanged from `recon-coverage.ts`, which now imports them and keeps no copy, so [`recon-coverage.md`](./recon-coverage.md) §1's production set is this one. `recon-oracles.ts` reads it from here too.
 - **In a scope.** With a node set, an edge counts when its source or its target is in the set.
 
 ## 3. What is in scope, by view
@@ -48,7 +49,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 ## 5. Not in this contract
 
 - How the line is drawn, its words and its placement: D1's shell (the infra seat) and K4's renderers.
-- What the PR comment's tier is when `staticOnly` is true: K4 (neat-infra#527, "never all clear without production evidence").
+- What the PR comment's tier is when `staticOnly` is true, or when the line is absent: [`action-hosted-seam.md`](./action-hosted-seam.md), "The comment's tier" (K4, neat-infra#527: never all clear without production evidence).
 - Coverage of a Recon run (`recon-coverage.md`), which reads the same production set.
 
 ## Evidence
@@ -59,6 +60,7 @@ The shape is `EvidenceLine` (`@neat.is/types`). It holds counts and the environm
 - unlabelled edges beside production, counted in `otherEnvEdges`;
 - a PR scope, and a named environment with no evidence (static-only);
 - a branch view composed by `composeView` with hidden runtime edges and an incomplete layer, taken from the view;
+- `production` only for the project's production environment;
 - `prEvidence`: the production environment, the project's `productionEnv`, and `environment-required` when none resolves;
 - narrowing keeps every node and every static, EXTRACTED and FRONTIER edge;
 - the reads: `/graph` whole unless `env` is named, a derived read defaulting and saying what it left out, `/graph/evidence`, the 409, `productionEnv`, `/graph/edges/:id` ignoring `env`, and a repeated `env`.

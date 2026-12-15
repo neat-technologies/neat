@@ -81,6 +81,13 @@ function buildServer(instructions: string, remote = false): NeatMcpServer {
     remote,
     connectorDeps,
     env: process.env,
+    // The Recon tools decide hosted or local through core's recon-run (neat#1991): the env's
+    // control-plane credentials, the project's binding, and this server's daemon.
+    recon: {
+      env: process.env,
+      ...(target.binding ? { binding: target.binding } : {}),
+      ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
+    },
     ...(process.env.NEAT_RESOURCE_POLL_MS ? { incidentsPollMs: Number(process.env.NEAT_RESOURCE_POLL_MS) } : {}),
   })
 }
