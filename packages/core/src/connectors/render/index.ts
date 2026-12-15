@@ -71,7 +71,8 @@ export function buildRenderRouteIndex(graph: NeatGraph, serviceName: string): Re
       method: route.method.toUpperCase(),
       normalizedPath: normalizePathTemplate(route.pathTemplate),
       routeNodeId: route.id,
-      path: route.path,
+      // Typed optional on RouteNode; passed on as it was (no runtime change).
+      path: route.path!,
       line: route.line,
     })
   })

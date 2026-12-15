@@ -39,6 +39,8 @@ export interface StubPlanInput {
   aliases: Iterable<string>
   /** The base checkout's fixtures (readStubFixtures). */
   fixtures: readonly StubFixture[]
+  /** Hosts from a static index the run serves too: the n8n workflow index's (sandbox-qa.md section 8). */
+  extraHosts?: readonly string[]
 }
 
 
@@ -88,6 +90,12 @@ export function planStub(graph: NeatGraph, input: StubPlanInput): StubPlanResult
         seen.set(host, entry)
       }
     }
+  }
+  for (const raw of input.extraHosts ?? []) {
+    const host = hostOfFrontier(raw).toLowerCase()
+    if (booted.has(host)) continue
+    if (!isAliasable(host)) unservable.add(host)
+    else if (!seen.has(host)) seen.set(host, {})
   }
   const fixtures: StubFixture[] = []
   for (const f of input.fixtures) {

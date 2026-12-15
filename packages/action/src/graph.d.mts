@@ -34,6 +34,17 @@ export interface RenderedComment {
   body: string
 }
 
+/** The fields of an evidence line (evidence-line.md) the verdict comment prints. */
+export interface VerdictEvidence {
+  env?: string
+  /** The host's word that `env` is the project's production environment. Absent is not production. */
+  production?: boolean
+  productionEdges: number
+  staticOnly: boolean
+}
+
+export type VerdictTier = 'red' | 'yellow' | 'green' | 'static-only' | 'unverified'
+
 export const MARKER: string
 export function loadGraph(path: string): ActionGraph
 export function graphFromExport(raw: unknown): ActionGraph
@@ -66,4 +77,10 @@ export function renderVerdict(input: {
   tone?: 'loud' | 'professional'
   sniperDispatchUrl?: string
   graphDiffUrl?: string
-}): RenderedComment
+  /** The evidence line the verdict was checked against. Absent is never read as static-only. */
+  evidence?: VerdictEvidence
+  /** Why `evidence` is absent, when known. */
+  evidenceAbsent?: string
+  /** What `evidence` counts: the PR's touched set (default) or the whole project. */
+  evidenceScope?: 'pr' | 'project'
+}): RenderedComment & { tier: VerdictTier }
