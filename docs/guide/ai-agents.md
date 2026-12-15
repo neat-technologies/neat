@@ -115,6 +115,7 @@ Recon runs a change in a sandbox and judges it against the base. Runs are local,
 | `recon_suite_get` | Reads `.neat/recon.yml`, the suite's committed policy. |
 | `recon_suite_propose` | Proposes user flows mined from real sessions, and can write them into `qa.json` and `recon.yml`. It never commits. |
 | `recon_evidence` | A local run's n8n and cases evidence: each workflow and node (regressed, held, not judged, not run) with base and head item counts, each case with where it went, and each coverage note. A node or host the stub can't serve isn't tested. |
+| `recon_suite_configure` | Configures Recon as you ask: sets or removes keys in `.neat/recon.yml` (budgets, platforms, which checks block or warn, test data, auto-merge), keeping comments. Every repo starts with a pre-configured file from `neat init`. It never commits. |
 | `recon_cases_propose` | Checks cases you wrote (request, n8n webhook or workflow cases), names each for its content, and can write them into `qa.json`. It never commits. |
 
 In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.

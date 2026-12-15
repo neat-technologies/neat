@@ -223,3 +223,15 @@ Checked locally on 2026-12-13, before this contract, with a draft of the schema 
 
 - No real history of a committed `qa.json` exists in this repo, so the base-and-head rule hasn't been replayed on real pull requests. The cases above are written ones. A replay on real repositories runs once Recon suites exist in the wild.
 - Nothing here needs the hosted runner (neat-infra#499).
+
+
+## 10. Pre-configured, and configured by the person
+
+Decided by Sinan, 2026-12-15 (neat-infra#579): "recon.yml should come pre-configured, but talking to the sniper or your own Claude with the MCP should allow the person to configure their own."
+
+- **The starter file.** `RECON_YML_STARTER` (`@neat.is/types`, `recon-suite-starter.ts`) is `version: 1` with every other key written out as a comment, each with what it does and its default. It parses to `{ version: 1 }`, which resolves to the preset alone with the preset's hash (section 5): writing it changes no run. One copy, read by `neat init` and by the hosted console.
+- **`neat init` writes it.** At the root of a git working tree (or a directory outside git), where Recon reads the file, `neat init` creates `.neat/recon.yml` from the starter when there is none, and says to commit it. It never overwrites a file that is there, readable or not, and a project inside a larger repository gets none. A write that fails never fails init: a missing file is the preset (section 7). `--dry-run` says it would.
+- **The person's own agent configures it** with `recon_suite_configure` (mcp-tools.md), which sets or removes keys as a document edit and refuses a result that wouldn't parse. It can loosen as well as tighten, because the person asked: section 5 still holds, so a loosening applies only once merged. It never commits.
+- **Hosted, the console's chat configures it** through the control plane's suite-file pull request (neat-infra `recon-suite-file`): owners and admins only, a pull request, never a write to a branch. A repository with no file is shown the starter, so the first edit commits a pre-configured file.
+- **Section 9 is unchanged.** Recon's own agents still propose tightening only; this section is a person's request.
+
