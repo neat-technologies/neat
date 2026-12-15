@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterEach } from 'vitest'
-import { spawn, execSync } from 'node:child_process'
+import { describe, it, expect, afterEach } from 'vitest'
+import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -22,10 +22,8 @@ import { addSpanProcessorFirst } from '../src/wire.js'
 const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
 
-// Always rebuild: these tests run the preload from dist, and it must be this source.
-beforeAll(() => {
-  execSync('npm run build', { cwd: PKG_ROOT, stdio: 'ignore' })
-}, 120000)
+// These tests run the preload from dist. test/build.global.ts builds it from this source before any file runs;
+// rebuilding here raced the other preload tests (#2163).
 
 describe('templateServerPath', () => {
   it('replaces the concrete path with the route template once the route is known', () => {
