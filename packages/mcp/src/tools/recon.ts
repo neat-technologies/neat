@@ -1037,7 +1037,7 @@ export const reconTools = [
       dir: z.string().optional().describe('An absolute path inside your git working tree, where the files are written.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => reconSuitePropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+    build: (ctx) => async (input) => reconSuitePropose(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_suite_configure',
@@ -1048,7 +1048,7 @@ export const reconTools = [
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/recon.yml is written. Without it, the new text is returned.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => reconSuiteConfigure(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+    build: (ctx) => async (input) => reconSuiteConfigure(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_evidence',
@@ -1071,7 +1071,7 @@ export const reconTools = [
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => reconCasesPropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+    build: (ctx) => async (input) => reconCasesPropose(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_explore_start',
