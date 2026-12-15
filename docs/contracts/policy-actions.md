@@ -21,7 +21,7 @@ No others in MVP.
 
 Append to `policy-violations.ndjson`. No surface effect.
 
-On main, a `log` violation also has a surface effect: the MCP server sends `notifications/resources/updated` for any new violation, whatever its action (packages/mcp/src/resources.ts:347), and `PolicyViolationsLog.append` emits a `policy-violation` event for each one (packages/core/src/policy.ts:819).
+On main, the MCP server notifies only when the set of `alert` and `block` violations changes (packages/mcp/src/resources.ts:359), but `PolicyViolationsLog.append` still emits a `policy-violation` event for every new violation, `log` ones included (packages/core/src/policy.ts:819).
 
 ### `alert`
 
@@ -54,7 +54,7 @@ Override per-policy.
 
 `packages/core/src/policy.ts`. Calls `appendPolicyViolation` (persist.ts) and `emitMcpNotification`. `block` returns `false` from gating checks; never reverts state.
 
-On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:347).
+On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:359).
 
 ## `block` widens to the FRONTIER-graduation gate (ADR-093)
 
