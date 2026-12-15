@@ -65,11 +65,15 @@ export function caScript(hosts: readonly string[], certsDir = `${STUB_DIR}/certs
   ].join('\n')
 }
 
-/** The stub image's Dockerfile. The build is the only step with network (section 1). */
-export function stubDockerfile(): string {
+/**
+ * The stub image's Dockerfile. The build is the only step with network (section 1). `base`, when a
+ * caller gives one, is an image that is DRIVER_IMAGE with openssl already installed, for a machine
+ * whose builds can't reach apt; the install step is then left out. The daemon never sets it.
+ */
+export function stubDockerfile(base?: string): string {
   return [
-    `FROM ${DRIVER_IMAGE}`,
-    'RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*',
+    `FROM ${base ?? DRIVER_IMAGE}`,
+    ...(base ? [] : ['RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*']),
     `COPY stub-entry.cjs plan.json ca.sh ${STUB_DIR}/`,
     `RUN mkdir -p ${STUB_DIR}/certs && sh ${STUB_DIR}/ca.sh && chmod 0444 ${STUB_DIR}/stub-entry.cjs ${STUB_DIR}/plan.json`,
     `USER ${STUB_USER}`,
@@ -79,9 +83,9 @@ export function stubDockerfile(): string {
 }
 
 /** Write the stub's build context: its Dockerfile, the entry, the plan and the CA script. */
-export async function writeStubContext(dir: string, plan: StubPlan, entryPath: string): Promise<void> {
+export async function writeStubContext(dir: string, plan: StubPlan, entryPath: string, base?: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, 'Dockerfile'), stubDockerfile())
+  await fs.writeFile(path.join(dir, 'Dockerfile'), stubDockerfile(base))
   await fs.copyFile(entryPath, path.join(dir, 'stub-entry.cjs'))
   await fs.writeFile(path.join(dir, 'plan.json'), JSON.stringify(plan))
   await fs.writeFile(path.join(dir, 'ca.sh'), caScript(plan.hosts.map((h) => h.host)))
@@ -133,11 +137,11 @@ export function caCopyArgs(container: string, dest: string): string[] {
 }
 
 /** The stub, built and started on `network`, its CA copied out. Null when it couldn't be. */
-export async function startStub(exec: Exec, network: string, plan: StubPlan, id: string, scratch: string): Promise<{ name: string; image: string; caPath: string } | null> {
+export async function startStub(exec: Exec, network: string, plan: StubPlan, id: string, scratch: string, base?: string): Promise<{ name: string; image: string; caPath: string } | null> {
   const entry = stubEntryPath()
   if (!entry) return null
   const ctx = path.join(scratch, 'stub')
-  await writeStubContext(ctx, plan, entry)
+  await writeStubContext(ctx, plan, entry, base)
   const image = `neat-stub-${id}`
   const built = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag: image, id, timeoutMs: 600_000 })
   if (built.code !== 0) return null

@@ -76,6 +76,7 @@
     "start": "node dist/server.cjs",
     "test": "vitest run",
     "lint": "eslint src test",
+    "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
