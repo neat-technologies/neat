@@ -1,5 +1,6 @@
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
-import { sendAll, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import type { AppRequest, BootFailure } from './app.js'
+import { sendToSide } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readTraffic, type RecordedRequest } from './traffic.js'
 
@@ -79,20 +80,27 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
           return result('unknown', 'no recorded traffic, so there was nothing to replay', { ...none, outcome: 'no-traffic' })
         }
 
+        // One app, or the compose topology's root service (sandbox-qa.md section 5).
         const appOptions = { exec, limits, installScripts: options.installScripts }
-        const base = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, requests))
+        const base = await sendToSide(exec, ctx.baseDir, requests, appOptions)
         for (const n of base.notes) notes.add(n)
         if (!base.ok) {
-          return result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
-            ...none,
-            outcome: 'base-not-bootable',
-            baseFailure: base.failure,
-          })
+          return {
+            ...result('unknown', `base could not be booted in the sandbox to compare against: ${base.detail}`, {
+              ...none,
+              outcome: 'base-not-bootable',
+              ...(base.failure ? { baseFailure: base.failure } : {}),
+            }),
+            ...(base.reason ? { reason: base.reason } : {}),
+          }
         }
-        const head = await withSandboxedApp(ctx.headDir, appOptions, (app) => sendAll(app, requests))
+        const head = await sendToSide(exec, ctx.headDir, requests, appOptions)
         for (const n of head.notes) notes.add(n)
         if (!head.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure })
+          return {
+            ...result('unknown', `the app could not be booted in the sandbox: ${head.detail}`, { ...none, outcome: head.failure ?? 'not-ready' }),
+            ...(head.reason ? { reason: head.reason } : {}),
+          }
         }
         if (base.value === null || head.value === null) {
           return result('unknown', 'the apps booted, but the recorded requests could not be sent', { ...none, outcome: 'calls-failed' })

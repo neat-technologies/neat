@@ -7791,3 +7791,179 @@ With the hold on, the host's request log and the daemon's own `cpu held` lines a
 - A daemon that cannot reach its own address says so once and runs as it would have without the hold.
 - The host's request log gains one `POST /cpu-hold` line per hold, and each is a request the host counts.
 - The loops that take no hold run late on an idle instance. They act when the process next has CPU, which on a hosted daemon is within the minute.
+
+## ADR-310: Sniper and Recon stage their proposals as FRONTIER in the project graph, with proposal context and three exits
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, every recommended option on the D7 scope accepted ([neat-infra#509](https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159); scope: [neat#1988](https://github.com/NEAT-Technologies/neat/issues/1988#issuecomment-7663053342)). Amends ADR-094 and ADR-226 for the future face of FRONTIER, and candidate-assessment.md §5 for persistence.
+
+### Contracts
+
+- `provenance.md`: the FRONTIER section, proposals from Sniper and Recon.
+- `lifecycle.md`: the proposal exits table.
+- `candidate-assessment.md` §5: persisted staging.
+- `incident-card.md` §5, `get-blast-radius.md`, `divergence-query.md`, `no-regression-gate.md` §3 and `sandbox-qa.md` §2: the `staged` list, and the verdict's `stagedCount`.
+
+### Context
+
+FRONTIER (ADR-094, ADR-226) has a future face, "a PR's would-be edges", and three exits: graduate, refused and culled. On main:
+- **On copies only.** That face is staged only on in-memory copies inside `neat assess` (`extract/candidate-stage.ts`).
+- **No proposal context, no cull.** A staged edge carries no proposal context, and nothing culls one (provenance.md, "On main").
+
+Recon fixes things in Sniper's sandboxes and re-runs on each fix (the Recon epic, neat-infra#509). Agents and the gate need to see those proposals next to what is settled, without either one being mistaken for the other.
+
+### Decision
+
+1. **Persisted.** A Sniper fix's added edges, and the edges a Recon run observed on that fix that production lacks, are staged as FRONTIER in the project graph through `stageFrontierEdge`.
+2. **Proposal context.** Each carries a `proposal` object, set only on FRONTIER: proposer (`sniper` or `recon`), run id, candidate id, commit, the PR when there is one, staged time, and an expiry of 14 days after staging. A hang-sensor FRONTIER edge carries none and keeps its own lifecycle.
+3. **No plain nodes.** An edge to a node the project graph doesn't hold isn't staged; the run's evidence lists it.
+4. **Graduation.** A proposal graduates:
+   - to EXTRACTED when extraction of a default-branch commit writes its twin. Only the hosted sync's default-branch extraction graduates today. If proposals ever reach a local graph, graduation there requires a clean working tree at the tip of the remote default branch, so an uncommitted or unpushed change never graduates a proposal.
+   - to OBSERVED when production's twin arrives (`promoteFrontierEdges`).
+
+   A passing Recon run alone graduates nothing.
+5. **Refusal.** A Recon run on the candidate that fails, an `unknown` with a repo-side reason, or a policy `block`, drops the candidate's staged edges. An `unknown` with a NEAT-side reason (`allowance`, `sandbox-unavailable`, `superseded` and the rest) refuses nothing: NEAT's outage says nothing about the change, so the proposal stays staged until a later run decides it or it expires. An `unknown` with no reason refuses nothing either (orchestrator, 2026-12-13): a proposal that isn't graduated stays staged until it expires, so nothing unproven lands and the fail-closed rule still holds. `refusesCandidate` in `ingest/frontier.ts` is the one place this is decided.
+6. **Cull.** The PR closing unmerged, or the expiry passing, drops the edge in the existing sweep.
+7. **Visibility.** Settled traversal is unchanged. The incident card, blast radius and divergences gain an optional `staged` list next to the settled answer. The gate verdict reports only its candidate's `stagedCount`, never a run id or PR reference, because a verdict may be public. No new tool. The agent-facing change goes into the pinned index (neat#2007) when its code merges.
+8. **Schema growth.** `proposal` on `GraphEdge`, `staged` on the three reads and `stagedCount` on the verdict are optional growth under ADR-031. `SCHEMA_VERSION` doesn't move and nothing is migrated, as with `lastError` (ADR-236).
+9. **Both graduations are ungated.** They follow settled facts: the merge's extraction, and production traffic. lifecycle.md's "does not graduate until the policy gate passes" governs FRONTIER without a proposal.
+
+### Evidence
+
+Light and local, on real `@neat.is/otel-node` spans (the #1961 shop's captured OTLP, neat#2008):
+- **Settled answers unchanged.** With two proposal edges staged through `stageFrontierEdge` on the live graph, root cause, blast radius, transitive dependencies and divergences answered exactly as without them. The only differing field was `lastObservedAgeMs`, which is read from the wall clock between the two calls.
+- **Graduation on production traffic.** A run-observed edge (`file:service-b:index.js` CONNECTS_TO the database) staged on a static graph graduated when the captured production spans arrived: `promoteFrontierEdges` returned 1, and no FRONTIER edge was left.
+- **The EXTRACTED mapping exists.** `promoteCandidate` already maps a staged edge to its EXTRACTED twin.
+
+Pending: graduation to EXTRACTED on a real merge, refusal and cull on the control plane's run and PR events (neat-infra K1, K2), and the same flow on `neat-is-stg`.
+
+### Consequences
+
+- Sniper's and Recon's proposals are visible to every agent, labelled as staged, and never change a settled answer.
+- A proposal that never lands leaves nothing behind once its PR closes or 14 days pass.
+
+## ADR-311: A merge NEAT starts needs merge eligibility, and a flaky check is quarantined, not passed
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D5, every recommended option, with the auto-merge set his own pick: "auto-merge on a green Recon is limited to a dependency bump the deterministic applier wrote that clears an advisory. It is a closed set in core that `recon.yml` can only narrow" (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1986.
+
+### Contracts
+
+- `no-regression-gate.md` section 6 (new): change classes and merge eligibility.
+- `sandbox-qa.md` section 5 (Flakes) and section 1 (the image kept for the re-run).
+- `policy-actions.md` (block scope: merge eligibility is the third gating point).
+- `formal-proofs.md` section 5 (a Sniper fix states its conditions).
+
+### Context
+
+Recon blocks a change until it passes, and Sniper writes fixes. Neither could merge on its own: Sniper's output is an artifact, a draft or a ready pull request (neat-infra `sniper-execution.md` rule 8), and the action's `merge-on-pass` is a repo owner's opt-in for their own pull requests. `policy-actions.md` allows a new block point only with an ADR. Nothing in either repo knew what kind of change a pull request is, or what to do with a check that fails and then passes.
+
+### Decision
+
+1. **A merge NEAT starts on its own is gated by merge eligibility.** That covers a Sniper fix, or a change Recon passed, merged with no person asking. It is eligible only when all of these hold:
+   - the gate passed;
+   - Recon passed for the same subject;
+   - every policy is proven, and not held heuristically;
+   - for a Sniper fix, at least one stated condition is proven;
+   - its change class is in core's set and in the repo's `recon.yml`.
+
+   One function (`mergeEligibility`) decides it, for the action and the control plane alike. A repo owner's `merge-on-pass` is not changed.
+2. **One change class, `advisory-bump`.** It is a change of npm manifests and lockfiles only, whose manifests are byte-equal to the applier's manifest edit of the base for the advisories it clears, and whose security diff removes at least one advisory and adds none. The set is closed in core. A repo turns a class on by listing it in `recon.yml`, a reviewed change, and can list only classes in core's set. Auto-merge is off until it does (Deniz, 2026-12-13, ruled on #2023, recorded on neat#1989).
+3. **A failing required check is re-run once,** against the same subject and image. Failing twice is `fail`. Failing and then passing is `unknown` with reason `quarantined`. It blocks, it is recorded and shown, and an owner can move it to `warn` in a reviewed `recon.yml` change, for any check but `tests`.
+
+### Evidence
+
+Checked locally on 2026-12-13 against the real `demo/service-a/package.json` (axios `^1.7.0`), with a hand-written advisory card for axios fixed in 1.7.4 and the lockfile regeneration stubbed, because the class never compares lockfile bytes.
+
+- **The applier's manifest edit is reproducible.** Two runs of `applyFixAction` wrote byte-equal manifests (`^1.7.0` to `^1.7.4`), so "byte-equal to the applier's edit" is a test a gate can run.
+- **The predicate holds on six cases.** It accepted the applier's own edit and rejected five other changes:
+  - a bump past the fixed version (`^1.8.0`);
+  - the fixed bump plus an unrelated dependency bump;
+  - the fixed bump plus a code change;
+  - a changed range operator (`~1.7.4`);
+  - the same edit, reformatted.
+- **Already covered elsewhere.** `security-apply.test.ts` covers the applier's edits (direct, operator kept, transitive override) and its re-verification by `scan_diff`.
+
+**Pending, not claimed.**
+
+- **The flake rate on a real suite.** Twenty runs of one commit's sandbox `tests` need Docker. Pending the hosted runner (K3, neat-infra#499): it isn't run on a laptop (ruled by the orchestrator for Deniz, 2026-12-13). It would show how often one re-run hides a real failure.
+- **Lean's time inside a 30-minute run,** cold and warm. That's on neat-is-stg.
+
+### Consequences
+
+- Once a repo opts in, NEAT can merge a security bump with no person in the loop, and nothing else, until Deniz widens the set. A repo that hasn't opted in gets no NEAT-started merges.
+- A flaky check stays visible, and it never turns a run green by passing on a second try.
+- Not built: the class, eligibility, the re-run and the record. The proven-not-heuristic marker waits on #1920's code. The Recon verdict lookup waits on neat-infra#497.
+
+## ADR-312: A Recon failure goes to Sniper only with a locus in the repo and a code cause; anything else is a directive for the user
+
+### Status
+
+Accepted. Ruled by Deniz on 2026-12-13, Recon D9, every recommended option (https://github.com/NEAT-Technologies/neat-infra/issues/509#issuecomment-7663103159). Scope and options on neat#1990.
+
+### Contracts
+
+`incident-card.md` section 7 (new).
+
+### Context
+
+Recon finds failures, and Sniper fixes code. A failure whose cause is the user's own (a stopped database, a workload that can't pull its image, a host that doesn't resolve) is not code Sniper can fix: sending it there burns attempts and still leaves the user without the one thing they must do. The card already says where a failure surfaced (`locus`, null when unknown), what caused it (`rootCause`), and since ADR-306, which dependency a failing call was reaching. neat-infra's `recon-runs.md` rule 11 already fixes what a directive looks like: `{ code, graph ids, locus }` from a closed set of codes.
+
+### Decision
+
+1. **A fix needs a locus in the repo and a code root cause** (D9 decision 1). Everything else is a directive.
+2. **A user-owned root cause is a directive first.** A database, infra, config or frontier node is checked before the locus, so a caller's file never pulls a user-owned cause into Sniper. A failing call to an unobserved dependency is the directive `dependency-unreachable` (ADR-306), unless a `version-mismatch`, `compat-violation` or `observed-symbol-mismatch` divergence implicates the caller's code (D9 decision 2).
+3. **No new node kinds.** Directive codes fire on signals the graph already holds: a deploy fault, a connector incident, `ENOTFOUND`, a 401, 402 or 403 from a dependency the repo doesn't own, a `config-mismatch` divergence (D9 decision 3). A code joins the closed set with its signal, never before it.
+4. **Core owns the codes** in `@neat.is/types`, and the control plane renders a template per code (D9 decision 4).
+5. **Inside a Recon run, the stub's facts come first.** A failing call the stub answered with an injected fault tests the app's handling of that fault, so it is a fix, even when the fault is a 401 or a timeout at a vendor. A failing call to a booted service that isn't up is the repo's, under that service's own reason (`service-exited`, `build-failed` or `capacity`). A failing call to a host that is neither stubbed nor booted (`ENOTFOUND`, `EAI_AGAIN`, or a refused connection) is NEAT's sandbox gap, neither a fix nor a directive, reported as `unknown` with `stub-missed-host`. Directives are only for what the user can fix, so `dns` applies to production cards and to a host the run was meant to resolve. This came from the infra seat's cross-review on #2027, and follows from D9 decision 1 (a fix needs a code cause) and the stub's `--internal` network (neat#2015).
+
+### Evidence
+
+Checked locally on 2026-12-13 with a draft of the rule in a throwaway test. It composed incident cards with `buildIncidentCard` and classified each against a known cause:
+
+- **The stopped-database shop** (the #1961 two-service shop), on the real `@neat.is/otel-node` spans in `fixtures/otel-node-shop`, healthy then failing. All four distinct incidents were directives: `dependency-unreachable` on `database:postgresql:localhost`. They were service-a's two 500s, service-b's `connection to localhost:5433 failed`, and `postgresql call failed`. The true cause was the stopped database. Every card's root cause was the database, through the chain ADR-306 built.
+  - A first draft treated any divergence as implicating the caller. It sent three of the four to `no-locus`, because the cards carried `missing-extracted` divergences, which say what static analysis missed and nothing about the failure. That's why decision 2 names the three implicating types.
+- **A code fault.** The shop's real healthy spans, with one service-a SERVER span turned into a `TypeError` by hand (semi-synthetic). It came out as a fix in `service-a/index.js`, with the locus INFERRED at file grain.
+- **Three k8s deploy faults** (`image-pull`, `scaled-to-zero`, `crash-loop`), from the connector's fixtures. These are mock list shapes that mirror the bench's faults, not a capture. All three were `deploy-fault` directives on the workload's service.
+
+Eight of eight went the way the true cause says.
+
+**Not exercised:**
+- step 0 (injected faults, booted services that aren't up, hosts neither stubbed nor booted), which needs the stub and the compose boot (neat#2015);
+- steps 3 and 4 (`dns`, `auth`, `billing`), for want of a fixture with those failures;
+- the SREGym pass-0 set, whose cards aren't stored anywhere I found. Re-running it needs a k8s cluster, which waits for neat-is-stg.
+
+### Consequences
+
+- Sniper gets only failures it can act on, and the user gets each one NEAT can't fix as a code, the graph ids and a locus.
+- A code bug that surfaces at a dependency (a query the database rejects) goes to the user, until the driver's error class reaches the span.
+- `secret-missing` waits on the k8s connector classifying a container blocked by a missing secret.
+
+## ADR-313: Recon QAs programmatic flows first: n8n fixtures, two triggers, vendor answer packs and a seeded Postgres
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-13, through the orchestrator, on the scope neat-15 posted for programmatic flows (neat-infra#509, neat#1911). It settles ADR-294's open point on repo-supplied fixtures.
+
+### Contracts
+
+`sandbox-qa.md` (§6 not built, §10 programmatic flows). Builds on ADR-294 (n8n in the sandbox against a stub), ADR-293 (n8n in the graph) and sandbox-qa §8 and §9 (the stub, and cases).
+
+### Context
+
+Many repos ship QA automations rather than pages: n8n workflows, webhooks and API-to-API jobs, often with many vendor nodes and a database. What exists: ADR-294's contract for `n8n-workflows` (not built), the shared stub with faults and recipient counts, and the `cases` check. The stub answers every request no fixture matches with `{}` (ADR-294 decision 3). A vendor node that reads fields from its reply is likely to error on that, on base and head alike, which is never a fail but gives no coverage either; this is expected, not yet measured, and the packs' first PR measures it. Postgres isn't HTTP, so the stub can't stand in for it.
+
+### Decision
+
+1. **R1, fixtures.** n8n runs read the repo's answers from the same `.neat/stubs.json` apps use, from base only, so a change can't rewrite the answers it is tested against.
+2. **R2, triggers.** Both are built together. A webhook trigger runs n8n as a server (`n8n start`) on the run's internal network, and a case sends its request to `/webhook/<path>` like any case. In server mode only webhook-triggered workflows are activated, so a schedule, cron or polling trigger never fires on its own during a run. A case may name a workflow instead of a request (`workflow: <key>`), run with `n8n execute`, for schedule, polling and manual triggers.
+3. **R3, vendor answer packs.** NEAT keeps small, versioned answer packs for common vendor hosts (for example Google with its OAuth token endpoint, Slack and Stripe). They stay honest: a pack answer is NEAT's stand-in shape, never production data; the coverage note names the hosts and nodes a pack answered; and a pass that rests on pack answers is never presented as tested against the real vendor. A repo fixture (R1) always wins over a pack.
+4. **R4, Postgres.** Postgres is a real container in the sandbox, seeded from the repo's test data (neat#1989), with cases like any other service. No production data enters.
+
+### Consequences
+
+- The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
+- Electron and the other UI work stay live and resume after this.
+- A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.

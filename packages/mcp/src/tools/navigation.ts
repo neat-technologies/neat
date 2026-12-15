@@ -29,6 +29,7 @@ import { flagMismatchPhrase, configMismatchPhrase } from '@neat.is/core/incident
 import {
   emptyWithReadiness,
   projectPath,
+  stagedLines,
   withMissingNodeFallback,
   type SearchResponse,
 } from './shared.js'
@@ -56,6 +57,13 @@ export async function getBlastRadius(
     input.project,
     async () => {
       const result = await client.get<BlastRadiusResult>(path)
+      const staged = stagedLines(result.staged)
+      if (result.totalAffected === 0 && staged.length > 0) {
+        return formatToolResponse({
+          summary: `${result.origin} has no settled dependents. Proposals are staged against it (below).`,
+          block: staged.join('\n'),
+        })
+      }
       if (result.totalAffected === 0) {
         return emptyWithReadiness(
           client,
@@ -77,7 +85,7 @@ export async function getBlastRadius(
       const provenances = [...new Set(sorted.map((n) => n.edgeProvenance))]
       return formatToolResponse({
         summary: `Blast radius for ${result.origin}: ${result.totalAffected} dependent node${result.totalAffected === 1 ? '' : 's'} would break if it changed.`,
-        block: blockLines.join('\n'),
+        block: [...blockLines, ...staged].join('\n'),
         confidence: Number.isFinite(minConfidence) ? minConfidence : undefined,
         provenance: provenances.length ? provenances : undefined,
       })
@@ -700,6 +708,16 @@ export async function getDivergences(
     // against (#1528): say so, rather than presenting a code-only result as a
     // production finding. `observedEdges` is absent from an older daemon.
     const noTelemetry = result.observedEdges === 0
+    const staged = stagedLines(result.staged)
+    if (result.totalAffected === 0 && staged.length > 0) {
+      return formatToolResponse({
+        summary: noTelemetry
+          ? `No divergences found, but ${NO_TELEMETRY}, so only the declared (EXTRACTED) view was checked. Proposals are staged against these nodes (below).`
+          : 'No divergences found. Proposals are staged against these nodes (below).',
+        block: staged.join('\n'),
+        ...(noTelemetry ? { provenance: 'EXTRACTED only (0 OBSERVED edges)' } : {}),
+      })
+    }
     if (result.totalAffected === 0) {
       return emptyWithReadiness(
         client,
@@ -723,6 +741,7 @@ export async function getDivergences(
       blockLines.push(`    reason: ${d.reason}`)
       blockLines.push(`    recommendation: ${d.recommendation}`)
     }
+    blockLines.push(...staged)
     const maxConfidence = result.divergences.reduce((m, d) => Math.max(m, d.confidence), 0)
     return formatToolResponse({
       summary,

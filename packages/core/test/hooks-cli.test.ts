@@ -299,3 +299,30 @@ describe('neat hooks — print flags & argv', () => {
     }
   })
 })
+
+describe('neat hooks --apply --recon (cli-surface.md, the ship gate; neat#1991)', () => {
+  it('turns Recon mode on and installs the ship-gate hook, keeps a block setting, and only --no-recon turns it off', async () => {
+    await withTmpEnv(async ({ home, settings }) => {
+      await fs.mkdir(path.join(home, 'hooks'), { recursive: true })
+      await fs.writeFile(path.join(home, 'hooks', 'ship-block-enabled'), '1\n')
+      expect(await runHooksCommand(['--apply', '--recon'])).toBe(0)
+      expect(await fs.readFile(path.join(home, 'hooks', 'ship-recon-enabled'), 'utf8')).toBe('1\n')
+      expect(await fs.readFile(path.join(home, 'hooks', 'ship-block-enabled'), 'utf8')).toBe('1\n')
+      const entries = JSON.parse(await fs.readFile(settings, 'utf8')).hooks.PreToolUse as Array<{ hooks: Array<{ command: string }> }>
+      expect(entries.some((e) => e.hooks.some((h) => h.command.includes('neat-ship-gate.mjs')))).toBe(true)
+      // A plain --apply leaves it as it is.
+      expect(await runHooksCommand(['--apply'])).toBe(0)
+      await expect(fs.stat(path.join(home, 'hooks', 'ship-recon-enabled'))).resolves.toBeTruthy()
+      expect(await runHooksCommand(['--apply', '--no-recon'])).toBe(0)
+      await expect(fs.stat(path.join(home, 'hooks', 'ship-recon-enabled'))).rejects.toThrow()
+    })
+  })
+
+  it('refuses --recon without --apply, and with --no-recon', async () => {
+    await withTmpEnv(async ({ home }) => {
+      expect(await runHooksCommand(['--recon'])).toBe(2)
+      expect(await runHooksCommand(['--apply', '--recon', '--no-recon'])).toBe(2)
+      await expect(fs.stat(path.join(home, 'hooks', 'ship-recon-enabled'))).rejects.toThrow()
+    })
+  })
+})

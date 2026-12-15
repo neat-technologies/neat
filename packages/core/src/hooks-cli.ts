@@ -130,6 +130,10 @@ export interface HooksOptions {
   // Grep/Glob/grep-Bash until `neat ask` has run this session; plain `--apply`
   // keeps the default nudge. Optional — absent/false is the default nudge.
   gate?: boolean
+  // The ship gate's Recon mode (cli-surface.md, neat#1991): `true` turns it on (and installs the
+  // ship-gate hook if it isn't), `false` turns it off, absent leaves it as it is. Opt-in only:
+  // a plain --apply, `neat skill --apply` and `neat init` never change it.
+  recon?: boolean
 }
 
 export interface HookApplyReport {
@@ -215,6 +219,11 @@ export function shipBlockFlagPath(): string {
   return path.join(neatHome(), 'hooks', 'ship-block-enabled')
 }
 
+/** The flag that turns on the ship gate's Recon mode (cli-surface.md, neat#1991). Opt-in only. */
+export function shipReconFlagPath(): string {
+  return path.join(neatHome(), 'hooks', 'ship-recon-enabled')
+}
+
 function shipGateConfigPath(): string {
   return path.join(neatHome(), 'hooks', 'ship-gate.json')
 }
@@ -280,6 +289,22 @@ export async function applyShipGate(opts: { block?: boolean; cli?: string } = {}
   return { scriptPath, settingsFile, block: !!opts.block, alreadyPresent }
 }
 
+/**
+ * Turn the ship gate's Recon mode on or off. On installs the ship-gate hook too (keeping its
+ * block setting as it is), since Recon mode is a mode of that hook.
+ */
+export async function applyShipRecon(on: boolean): Promise<void> {
+  const flag = shipReconFlagPath()
+  if (!on) {
+    await fs.rm(flag, { force: true })
+    return
+  }
+  const block = await fs.stat(shipBlockFlagPath()).then(() => true, () => false)
+  await applyShipGate({ block })
+  await fs.mkdir(path.dirname(flag), { recursive: true })
+  await fs.writeFile(flag, '1\n', 'utf8')
+}
+
 export async function runHooks(opts: HooksOptions): Promise<{ exitCode: number }> {
   if (opts.printHook) {
     process.stdout.write(await readSkillAsset(`hooks/${HOOK_FILENAME}`))
@@ -301,13 +326,28 @@ export async function runHooks(opts: HooksOptions): Promise<{ exitCode: number }
     return { exitCode: 0 }
   }
 
+  if (opts.recon !== undefined && !opts.apply) {
+    console.error('neat hooks: --recon and --no-recon go with --apply')
+    return { exitCode: 2 }
+  }
+
   if (opts.apply) {
     let report: HookApplyReport
     try {
       report = await applyHooks({ gate: opts.gate })
+      if (opts.recon !== undefined) await applyShipRecon(opts.recon)
     } catch (err) {
       console.error(`neat hooks: ${(err as Error).message}`)
       return { exitCode: 1 }
+    }
+    if (opts.recon === true) {
+      console.log('neat hooks: Recon mode is on for the ship-gate hook. Before a git push or gh pr merge, it checks')
+      console.log("  this change's Recon verdict and starts a run when there's none; it never runs Docker itself.")
+      console.log('  Turn it off with `neat hooks --apply --no-recon`, or NEAT_SHIP_RECON=0.')
+      console.log('')
+    } else if (opts.recon === false) {
+      console.log('neat hooks: Recon mode is off; the ship-gate hook runs `neat gate`.')
+      console.log('')
     }
 
     const mode = report.gate ? 'GATE (deny search until you ask the graph)' : 'nudge (search still runs)'
@@ -346,6 +386,9 @@ function usage(): void {
   console.log('  --gate           with --apply, enable hard-gate mode: DENY Grep/Glob/grep-Bash')
   console.log('                   until `neat ask` has run this session (default is nudge-only).')
   console.log('                   Toggle off at run time with NEAT_SEARCH_GATE=0.')
+  console.log('  --recon          with --apply, turn on the ship-gate hook\'s Recon mode: before a git push')
+  console.log('                   or gh pr merge, it checks this change\'s Recon verdict (opt-in)')
+  console.log('  --no-recon       with --apply, turn Recon mode off')
   console.log('  --print-hook     print the hook script to stdout')
   console.log('  --print-guide    print the agent-agnostic graph-first guidance to stdout')
   console.log('  --print-settings print the settings.json PreToolUse block --apply would add')
@@ -358,6 +401,10 @@ function usage(): void {
 // Parse this command family's own argv and dispatch. Mirrors runConnectorCommand
 // — a config command, not a locked query verb.
 export async function runHooksCommand(args: string[]): Promise<number> {
+  const conflict = (): number => {
+    console.error('neat hooks: --recon and --no-recon together')
+    return 2
+  }
   const opts: HooksOptions = {
     apply: false,
     printHook: false,
@@ -372,6 +419,14 @@ export async function runHooksCommand(args: string[]): Promise<number> {
         break
       case '--gate':
         opts.gate = true
+        break
+      case '--recon':
+        if (opts.recon === false) return conflict()
+        opts.recon = true
+        break
+      case '--no-recon':
+        if (opts.recon === true) return conflict()
+        opts.recon = false
         break
       case '--print-hook':
         opts.printHook = true

@@ -249,6 +249,10 @@ The method's `GrpcMethodNode` then carries `streaming: true` (EXTRACTED from the
 
 Latency does **not** feed edge confidence: ADR-066 grading still reads `spanCount` / `errorCount` / recency only ([provenance.md](./provenance.md)), and `confidenceForObservedSignal` is unchanged. The latency percentiles and the alert flag are read by traversal and the `observed-dependencies` surface ([rest-api.md](./rest-api.md)), not by the confidence grader.
 
+## A served request with a session key adds a row to the sequence ledger (neat#1984)
+
+A SERVER span carrying the `session.id` attribute, whose request matches a route template, adds one row to the project's sequence ledger: the salted hash of the session id, the method, the route, the status class, the time and the environment. Nothing else from the span is stored. A span without `session.id`, or whose path matches no route, adds nothing. The ledger's caps, the miner and what flows become are [`recon-flows.md`](./recon-flows.md). It is written from `ingest/` through the ledger writer, like the errors ledger.
+
 ## Exception data from span events
 
 `OtlpSpan` is extended with `events: Array<{ name, timeUnixNano, attributes }>`. When a span has an `events[]` entry with `name === 'exception'`, the parser extracts `exception.type`, `exception.message`, and `exception.stacktrace` from its attributes.
@@ -279,6 +283,8 @@ The second door exists because some hosts route exactly one port per service. A 
 It is one receiver, not two implementations. The REST-side routes hold no ingest logic: each hands the request's raw bytes and headers to the receiver and relays its reply. Everything this contract says about the HTTP receiver (JSON and protobuf, decompression, the non-blocking reply, `partialSuccess`, the project-scoped 404) is therefore true at both doors by construction, and a change to the receiver cannot land on one and miss the other.
 
 **Auth follows the surface, not the port.** `/v1/traces` on the REST port is checked against the ingest token (`NEAT_OTEL_TOKEN`, falling back to `NEAT_AUTH_TOKEN`), exactly as on the OTLP listener; the REST bearer check stands aside for these routes and no others. The graph token does not open ingest when a separate ingest token is set, and the ingest token does not open the graph (`one-command-cli.md` §4). `NEAT_PUBLIC_READ` does not apply: ingest is a write.
+
+**The ingest token can overlap on rotation; the graph token cannot** (neat-infra#457). When `NEAT_OTEL_TOKEN_PREVIOUS` and `NEAT_OTEL_TOKEN_PREVIOUS_UNTIL` are set beside `NEAT_OTEL_TOKEN`, every OTLP door (the HTTP listener, the gRPC listener, and the OTLP routes on the REST port) accepts the previous token too until that time, then only the current one, with no restart. Both tokens are compared in constant time. The expiry is an ISO-8601 time with `Z` or an offset. It fails closed: with no expiry, one that can't be read, or no `NEAT_OTEL_TOKEN` to be the previous one of, there is no previous token. An old token is never accepted without an end. `NEAT_AUTH_TOKEN` has no previous token, so when ingest falls back to it there is no overlap either.
 
 Until the receiver is up, the REST-side routes answer `503` with `Retry-After`, which an OTLP exporter retries, rather than a `404`, which it does not.
 

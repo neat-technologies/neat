@@ -6,6 +6,7 @@ import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { readQaConfig } from '../src/sandbox/qa-config.js'
+import { QaStepSchema } from '@neat.is/types'
 import { gradeStep, sandboxStepsProvider, type SandboxStepsEvidence } from '../src/sandbox/steps-provider.js'
 
 // The sandboxed QA steps (#1777), with Docker stood in for by a scripted `Exec`. The app
@@ -190,6 +191,88 @@ describe('the sandboxed steps provider', () => {
   })
 })
 
+describe('accepted Recon flow steps (recon-flows.md section 5)', () => {
+  const A = 'flow:aaaaaaaaaaaa'
+  const B = 'flow:bbbbbbbbbbbb'
+  const qa = {
+    steps: [
+      { name: 'health', request: { path: '/health' } },
+      { name: `${A} 1/2 GET /a`, request: { path: '/a' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${A} 2/2 GET /b`, request: { path: '/b' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${B} 1/2 GET /c`, request: { path: '/c' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+      { name: `${B} 2/2 GET /d`, request: { path: '/d' }, expect: { class: ['2xx', '3xx', '4xx'] } },
+    ],
+  }
+
+  it('walks only the selected flows, plus every plain step, and says which ran', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B], selected: [B] } }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/c', '/d'])
+    expect((r.evidence as SandboxStepsEvidence).flows).toEqual({ ran: [B], skipped: [A] })
+  })
+
+  it('passes, boots nothing, and says why, when the selection leaves out every flow and no plain step is declared', async () => {
+    await repo({ steps: qa.steps.filter((st) => st.name !== 'health') })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B], selected: [] } }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(r.detail).toBe("no accepted flow in this change's selection")
+    expect(r.coverage).toEqual({ note: "no accepted flow in this change's selection", covered: 0, total: 2 })
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({ outcome: 'no-selected-flows', flows: { ran: [], skipped: [A, B] } })
+    expect(docker.calls).toEqual([])
+  })
+
+  it("skips a flow whole when base's deny words now match one of its steps, and says so", async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B] }, denyWords: ['b'] }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/c', '/d'])
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({ flows: { ran: [B], skipped: [] }, denied: [{ ref: A, reason: 'destructive-get' }] })
+  })
+
+  it('passes, boots nothing, and says why, when the deny list skips every step', async () => {
+    await repo({ steps: [{ name: 'sign out', request: { path: '/logout' } }, ...qa.steps.filter((st) => st.name.startsWith(A))] })
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] }, denyWords: ['a'] }).run(ctx())
+    expect(r.status).toBe('pass')
+    // One plain step plus a flow of two: three steps, in the unit `covered` counts.
+    expect(r.coverage).toEqual({ note: '3 steps skipped as destructive GETs under the deny list, none left to run', covered: 0, total: 3 })
+    expect((r.evidence as SandboxStepsEvidence)).toMatchObject({
+      outcome: 'all-denied',
+      denied: [{ ref: 'step:sign out', reason: 'destructive-get', steps: 1 }, { ref: A, reason: 'destructive-get', steps: 2 }],
+    })
+    expect(docker.calls).toEqual([])
+  })
+
+  it('with no selection walks every accepted flow', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A, B] } }).run(ctx())
+    expect(docker.sent.map((x) => x.path)).toEqual(['/health', '/a', '/b', '/c', '/d'])
+  })
+
+  it('is unknown, and boots nothing, when a flow step names a flow flows.add does not accept', async () => {
+    await repo(qa)
+    const docker = fakeDocker()
+    const r = await sandboxStepsProvider({ exec: docker.exec, flows: { accepted: [A] } }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toBe(`.neat/qa.json: a QA step is named after ${B}, which flows.add does not accept`)
+    expect(docker.calls).toEqual([])
+  })
+
+  it('reads flow steps base-then-head, so a head that edits a base flow step is malformed', async () => {
+    await baseQa(qa)
+    const loosened = { ...qa, steps: qa.steps.map((st) => (st.name === `${A} 2/2 GET /b` ? { ...st, expect: { class: ['2xx', '3xx', '4xx', '5xx'] } } : st)) }
+    await repo(loosened)
+    const r = await sandboxStepsProvider({ exec: fakeDocker().exec, flows: { accepted: [A, B] } }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toBe(`.neat/qa.json: ${A}'s QA steps are missing or repeat a position (a change that edits an accepted flow's step repeats it)`)
+  })
+})
+
 describe('grading a step', () => {
   const step = { name: 's', request: { path: '/' } }
   it('passes any status below 400 when none is named', () => {
@@ -198,6 +281,19 @@ describe('grading a step', () => {
   })
   it('lets a step expect an error status', () => {
     expect(gradeStep({ ...step, expect: { status: 401 } }, { status: 401, contains: null }).status).toBe('pass')
+  })
+  it('passes a status in an expected class, and fails one outside it', () => {
+    const unseeded = { ...step, expect: { class: ['2xx', '3xx', '4xx'] as const } }
+    expect(gradeStep(unseeded as never, { status: 404, contains: null }).status).toBe('pass')
+    expect(gradeStep(unseeded as never, { status: 503, contains: null })).toMatchObject({ status: 'fail', reason: 'answered 503, expected 2xx or 3xx or 4xx' })
+    const seeded = { ...step, expect: { class: ['2xx'] as const } }
+    expect(gradeStep(seeded as never, { status: 201, contains: null }).status).toBe('pass')
+    expect(gradeStep(seeded as never, { status: 404, contains: null }).status).toBe('fail')
+  })
+  it('takes expect.class instead of expect.status, never with it', () => {
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['2xx'] } }).success).toBe(true)
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['2xx'], status: 200 } }).success).toBe(false)
+    expect(QaStepSchema.safeParse({ ...step, expect: { class: ['6xx'] } }).success).toBe(false)
   })
 })
 

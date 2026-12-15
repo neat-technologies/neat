@@ -31,11 +31,11 @@ Or edit `~/.claude/settings.json` by hand:
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The thirty-one tools
+## The thirty-six tools
 
-NEAT exposes thirty-one tools by default, in three groups. Six more read-only operational tools are opt-in (`NEAT_MCP_TOOLS=ops`) and not counted here.
+NEAT exposes thirty-six tools by default, in four groups. Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
 
-### Twenty-one read tools, query the graph
+### Twenty-two read tools, query the graph
 
 These are the same questions the [CLI query verbs](./querying.md) answer, handed to the agent as callable tools:
 
@@ -62,6 +62,7 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
 | `security_fix_plan` | The upgrade plan to clear your reachable vulnerabilities: per dependency, the bump that fixes the most. |
 | `gate_verdict` | Did the last `neat gate` run pass? The stored verdict, each condition with its evidence, and the base and head it compared. |
+| `check_conditions` | State the conditions your change keeps true, check them now against the graph, and save them where `neat gate` reads them. |
 
 For `ask`, phrases such as “talks to,” “connects to,” “uses,” “hits,” “calls,”
 “reads from,” and “writes to” request dependencies. Add “actually,” “in
@@ -102,6 +103,30 @@ These are the headless half of `neat connect`: an agent pastes a provider API to
 | `neat_connect` | Connect a provider by pasting its API token. NEAT verifies it against the provider, seals it, and pulls the provider into the graph as OBSERVED. |
 | `neat_connection_status` | List connected providers and each connection's status, connecting, healthy, error, needs reconnect. |
 | `neat_disconnect` | Disconnect a provider and drop its stored connections. |
+
+### Recon tools, QA for each change
+
+Recon runs a change in a sandbox and judges it against the base. Runs are local, in your Docker: hosted Recon isn't available yet (it waits on the hosted run API), and a hosted project's run says so rather than passing. Only `passed` is clear.
+
+| Tool | What it does |
+| --- | --- |
+| `recon_run` | Starts a run for this change and answers at once. |
+| `recon_status` | The run's verdict, whether it blocks, each condition, and the directives: what the user must fix outside the repo. |
+| `recon_suite_get` | Reads `.neat/recon.yml`, the suite's committed policy. |
+| `recon_suite_propose` | Proposes user flows mined from real sessions, and can write them into `qa.json` and `recon.yml`. It never commits. |
+| `recon_evidence` | A local run's n8n and cases evidence: each workflow and node (regressed, held, not judged, not run) with base and head item counts, each case with where it went, and each coverage note. A node or host the stub can't serve isn't tested. |
+| `recon_cases_propose` | Checks cases you wrote (request, n8n webhook or workflow cases), names each for its content, and can write them into `qa.json`. It never commits. |
+
+In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
+
+A few rules that change what an answer means:
+
+- **Seeded test data.** `testData.database: seeded` with `testData.seed: <file>.sql` in base's `.neat/recon.yml` gives Recon's cases a Postgres filled from that file. Only cases get it, and only base's setting counts. A database that doesn't start or a seed that doesn't load makes those cases `unknown` with `test-data-unavailable`, which blocks: NEAT never runs them without the data.
+- **Production or static-only.** `gate_verdict` and the PR comment call a change checked against production only when the evidence line's `production` is `true` and production edges were in scope. With none, or with a count from staging or unlabelled traffic, it is static-only and never an all-clear. A verdict with no evidence line is unknown, which isn't static-only either.
+
+### When NEAT wakes your agent for a job
+
+On the customer runner, a `neat-sniper` issue in your repository starts one job, and its kind decides the prompt, the budget, the outcomes it may report and the NEAT tools its key reaches: `sniper-fix` (fix one finding, with the investigation, navigation, policy, security, gate and Recon tools), `cve-patch` (move one dependency, with security, navigation and gate) and `recon-explore` (explore the sandboxed app and write nothing, with Recon). A pushed fix is reported `tested` only when NEAT's re-test of that commit passed, and `failed` when it failed, which opens no pull request. Anything else, including no re-test asked for, is `untested`, and the pull request says so: untested is never a pass.
 
 ## A worked example
 

@@ -1,4 +1,4 @@
-import { EnvironmentRequiredError, envField, resolveEnvironment } from './runtime-env.js'
+import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
 import { readProductionEnv } from './project-environments.js'
@@ -8,7 +8,7 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from 'fastify'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import zlib from 'node:zlib'
 import type { Readable, Transform } from 'node:stream'
 import cors from '@fastify/cors'
@@ -22,14 +22,25 @@ import type {
   ProjectListEntry,
 } from '@neat.is/types'
 import {
+  CullProposalsRequestSchema,
   DivergenceTypeSchema,
   NodeType,
+  RefuseProposalRequestSchema,
+  StageProposalRequestSchema,
   PoliciesCheckBodySchema,
   PolicySeveritySchema,
   Provenance,
   RefBuildBodySchema,
 } from '@neat.is/types'
-import type { RefBlock, RefErrorCode, RefListEntry } from '@neat.is/types'
+import { ReconAgentPassSchema, ReconExploreActionSchema, ReconExploreStartBodySchema, ReconRunStartBodySchema, ReconVerdictQuerySchema, type RefBlock, type RefErrorCode, type RefListEntry, type ReconSuitePreset } from '@neat.is/types'
+import { readReconSuite, resolveReconSuite } from './sandbox/recon-suite.js'
+import { gitRootOf } from './formal/gate-providers.js'
+import { readQaConfig } from './sandbox/qa-config.js'
+import { LocalReconRunner, ReconRunnerUnavailableError } from './recon-local.js'
+import { ReconExploreFindingsFileError, ReconExploreSessions, ReconExploreSuiteError } from './recon-explore.js'
+import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
+import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
+import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
 import { ConditionsCheckRequestSchema, EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
@@ -86,7 +97,7 @@ import { mountDebugRecorder } from './debug-recorder.js'
 import { changesSinceHealthy, failureOnset } from './healthy-baseline.js'
 import { incidentLead, isRecoveredK8sIncident } from './incident-lead.js'
 import { computeGraphDiff, loadSnapshotForDiff } from './diff.js'
-import { replaceStaticLayer, SnapshotValidationError } from './ingest.js'
+import { cullProposals, refuseCandidate, replaceStaticLayer, SnapshotValidationError, stageProposal } from './ingest.js'
 import { linkN8nCrmSteps } from './extract/n8n/crm.js'
 import { GRAPH_COMMIT_RETRY_AFTER_SECONDS, graphCommitterFromEnv, type GraphCommitter } from './durable-graph.js'
 import { SCHEMA_VERSION, migrateSnapshot, type PersistedGraph } from './persist.js'
@@ -273,6 +284,12 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
+  // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
+  reconRunner?: LocalReconRunner
+  // The explore sessions behind /recon/explore (recon-explore.md, neat-infra#502). One per daemon,
+  // shared by both mounts, so its one-session-per-project limit holds across them.
+  reconExplore?: ReconExploreSessions
   // ADR-302: commits a graph write before it is acknowledged, on a durable hosted
   // tenant. Absent, it comes from the environment (NEAT_GRAPH_DURABLE=1); `null`
   // turns it off. A local daemon has none and acknowledges as before.
@@ -593,6 +610,8 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  reconRunner: LocalReconRunner
+  reconExplore: ReconExploreSessions
   // ADR-302: set on a durable hosted tenant only.
   graphCommit?: GraphCommitter
   // #871 — the poll executor the manual trigger runs; defaults to
@@ -623,6 +642,10 @@ async function committed(ctx: RouteContext, proj: ProjectContext, reply: Fastify
 // same handlers run when the URL names a project explicitly.
 // One scan diff at a time per daemon (two scratch extractions each).
 let scanDiffBusy = false
+
+// The flow proposal reads only a resolved suite's flows and testData; budgets, personas and
+// platforms come from the preset and play no part, so the read passes this neutral one.
+const PROPOSAL_PRESET: ReconSuitePreset = { budgets: { minutes: 0, fixAttempts: 0 }, personas: [], platforms: [] }
 
 function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   const { registry, startedAt, errorsPathFor, staleEventsPathFor } = ctx
@@ -797,9 +820,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
     if (!read) return
     const ref = read.view?.ref
+    // Whether the counted environment is the project's production one is decided here, so a
+    // reader (the Action) never needs the project's `productionEnv` (action-hosted-seam.md).
+    const productionEnv = await readProductionEnv(proj.scanPath)
     const line = evidenceLine({
       graph: read.whole,
       env: read.env as string,
+      productionEnv,
       ...(ref
         ? {
             view: {
@@ -1897,6 +1924,245 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
+  // The proposal routes (rest-api.md, ADR-310, neat#1988): the control plane stages, refuses
+  // and culls Sniper and Recon proposals as FRONTIER edges. They write only through
+  // ingest/frontier.ts and only proposal-bearing FRONTIER edges. Idempotent, so a retry after
+  // a 503 is safe. A public-read daemon refuses them.
+  const proposalWrite = async <T>(
+    req: FastifyRequest<{ Params: { project?: string }; Body: unknown }>,
+    reply: FastifyReply,
+    schema: { safeParse: (b: unknown) => { success: true; data: T } | { success: false; error: { issues: unknown[] } } },
+    write: (proj: ProjectContext, body: T) => object,
+    code: number,
+  ): Promise<unknown> => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not take proposals' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const parsed = schema.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid proposal request', issues: parsed.error.issues })
+    const out = write(proj, parsed.data)
+    if (!(await committed(ctx, proj, reply))) return reply
+    return reply.code(code).send(out)
+  }
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals', (req, reply) =>
+    proposalWrite(req, reply, StageProposalRequestSchema, (proj, { edges, ...origin }) => {
+      // The same edge twice in one body is staged, and listed, once.
+      const unique = [...new Map(edges.map((e) => [`${e.type}\u0000${e.source}\u0000${e.target}`, e])).values()]
+      return stageProposal(proj.graph, unique, origin)
+    }, 201),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/refuse', (req, reply) =>
+    proposalWrite(req, reply, RefuseProposalRequestSchema, (proj, { candidateId }) => ({ dropped: refuseCandidate(proj.graph, candidateId) }), 200),
+  )
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/graph/proposals/cull', (req, reply) =>
+    proposalWrite(req, reply, CullProposalsRequestSchema, (proj, { pr }) => ({ dropped: cullProposals(proj.graph, { pr }) }), 200),
+  )
+
+  // The Recon run, verdict, subject and suite routes (rest-api.md, neat#1991): the daemon's half of
+  // the Recon MCP tools and the ship-gate hook's Recon mode. Recon is the project owner's, so a
+  // public-read daemon serves none of them.
+  const reconRefusal = (proj: { scanPath?: string; name: string }, reply: FastifyReply): FastifyReply | null => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    return null
+  }
+
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/recon/runs', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const body = ReconRunStartBodySchema.safeParse(req.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: 'the body is { scope?: "blast-radius" | "full" } and nothing else' })
+    try {
+      const { started, view } = await ctx.reconRunner.start(proj.name, proj.scanPath!, proj.paths.gateRunsPath)
+      return started ? reply.code(202).send(view) : reply.code(409).send({ error: 'a Recon run is already in flight for this project', run: view })
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      if (err instanceof ReconRunnerUnavailableError) return reply.code(503).send({ error: err.message })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/runs/current', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const run = await ctx.reconRunner.current(proj.name, proj.paths.gateRunsPath)
+    if (!run) return reply.code(404).send({ error: 'no Recon run yet', project: proj.name })
+    return reply.send(run)
+  })
+
+  scope.get<{ Params: { project?: string }; Querystring: Record<string, string | undefined> }>('/recon/verdict', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const q = req.query
+    const query = ReconVerdictQuerySchema.safeParse({ owner: q.owner, name: q.name, commit: q.commit, subjectDigest: q.digest, scope: q.scope })
+    if (!query.success) {
+      return reply.code(400).send({ error: 'the query is owner, name, a full lowercase commit, a 64-hex digest and scope blast-radius or full' })
+    }
+    return reply.send(await ctx.reconRunner.verdict(proj.name, proj.paths.gateRunsPath, query.data))
+  })
+
+  scope.get<{ Params: { project?: string } }>('/recon/subject', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    try {
+      return reply.send(await readSubject(proj.scanPath!))
+    } catch (err) {
+      if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
+      throw err
+    }
+  })
+
+  // The explore session routes (recon-explore.md section 5, neat-infra#502): a bounded sandboxed
+  // session on the checkout's app for the user's coding agent, one typed action at a time. What an
+  // action returns goes straight back in the reply and is kept nowhere.
+  const SESSION_ID = /^[0-9a-f]{16}$/
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/recon/explore', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const body = ReconExploreStartBodySchema.safeParse(req.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: 'the body is { minutes?: 1 to 30 } and nothing else' })
+    try {
+      const { started, session } = await ctx.reconExplore.start(proj.name, proj.scanPath!, proj.graph, body.data.minutes)
+      return reply.code(started ? 202 : 200).send({ started, session })
+    } catch (err) {
+      if (err instanceof ReconExploreSuiteError) return reply.code(409).send({ error: err.message })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string; sessionId: string } }>('/recon/explore/:sessionId', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const session = SESSION_ID.test(req.params.sessionId) ? ctx.reconExplore.get(proj.name, req.params.sessionId) : null
+    if (!session) return reply.code(404).send({ error: 'no such explore session' })
+    return reply.send(session)
+  })
+
+  const ACT_STATUS = { 'unknown-session': 404, booting: 409, ended: 409, 'not-built': 501, limit: 429, 'destructive-get': 422, 'action-failed': 502 } as const
+  const ACT_ERROR = {
+    'unknown-session': 'no such explore session',
+    booting: 'the session is still booting the app',
+    ended: 'the session has ended',
+    'not-built': 'browser actions are not built yet; only http is carried out',
+    limit: 'the session has used all its actions; end it with your findings',
+    'destructive-get': 'refused: a destructive GET under the deny list, so it was not sent',
+    'action-failed': 'the action container could not carry the request out',
+  } as const
+  scope.post<{ Params: { project?: string; sessionId: string }; Body: unknown }>('/recon/explore/:sessionId/actions', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    if (!SESSION_ID.test(req.params.sessionId)) return reply.code(404).send({ error: ACT_ERROR['unknown-session'], code: 'unknown-session' })
+    const action = ReconExploreActionSchema.safeParse(req.body)
+    // The issue's path names the field and the rule, never the value sent.
+    if (!action.success) {
+      const issue = action.error.issues[0]
+      return reply.code(400).send({ error: `the action does not match its shape${issue ? ` at ${issue.path.join('.') || 'the body'}: ${issue.message}` : ''}` })
+    }
+    const done = await ctx.reconExplore.act(proj.name, req.params.sessionId, action.data)
+    if (!done.ok) {
+      return reply.code(ACT_STATUS[done.error]).send({ error: ACT_ERROR[done.error], code: done.error, ...(done.session ? { session: done.session } : {}) })
+    }
+    return reply.send({ result: done.result, session: done.session })
+  })
+
+  scope.post<{ Params: { project?: string; sessionId: string }; Body: unknown }>('/recon/explore/:sessionId/end', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    if (!SESSION_ID.test(req.params.sessionId)) return reply.code(404).send({ error: 'no such explore session' })
+    const pass = ReconAgentPassSchema.safeParse(req.body ?? { findings: [] })
+    if (!pass.success) {
+      const issue = pass.error.issues[0]
+      return reply.code(400).send({ error: `the body is { findings } in recon-findings.md's shape${issue ? `; at ${issue.path.join('.') || 'the body'}: ${issue.message}` : ''}` })
+    }
+    try {
+      const answer = await ctx.reconExplore.end(proj.name, req.params.sessionId, pass.data, proj.paths.gateRunsPath)
+      if (!answer) return reply.code(404).send({ error: 'no such explore session' })
+      return reply.send(answer)
+    } catch (err) {
+      if (err instanceof ReconExploreFindingsFileError) return reply.code(409).send({ error: `${err.message}, so it was left as it is and nothing was kept` })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string }; Querystring: { dir?: string } }>('/recon/suite', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const read = await readReconSuite(proj.scanPath!)
+    const reconFileHash = createHash('sha256').update(read.text ?? '').digest('hex')
+    // With ?dir=, whether that path is inside this daemon's project: recon_suite_propose writes
+    // there only when it is, as check_conditions does (formal/conditions-check.ts dirInProject).
+    // The dir must also be in the same git working tree as the scan path: recon.yml and qa.json are
+    // read at that tree's root, so a nested repository's root is never where they live.
+    const dir = req.query.dir
+    const inProject =
+      typeof dir === 'string'
+        ? { dirInProject: dirInProject(dir, proj.scanPath) === true && (await gitRootOf(dir)) === (await gitRootOf(proj.scanPath!)) }
+        : {}
+    if (!read.ok) return reply.send({ present: true, malformed: read.reason, reconFileHash, ...inProject })
+    return reply.send({ present: read.present, ...(read.present ? { suite: read.suite } : {}), reconFileHash, ...inProject })
+  })
+
+  // The flow proposal read (rest-api.md, recon-flows.md section 5, neat#1984): the daemon's half
+  // of J1's recon_suite_propose. It proposes and never writes recon.yml or qa.json. Mined
+  // journeys come from user sessions, so a public-read daemon withholds them.
+  scope.get<{ Params: { project?: string } }>('/recon/flows/proposal', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve mined flows' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    if (!proj.scanPath) return reply.code(409).send({ error: 'scan path not configured for this project', project: proj.name })
+    let env: string
+    try {
+      env = environmentFor(proj.graph, { productionEnv: await readProductionEnv(proj.scanPath) })
+    } catch (err) {
+      if (err instanceof EnvironmentRequiredError) return refuseEnvironment(reply, err)
+      throw err
+    }
+    const suiteRead = await readReconSuite(proj.scanPath)
+    if (!suiteRead.ok) return reply.code(409).send({ error: suiteRead.reason })
+    const qa = await readQaConfig(proj.scanPath)
+    if (!qa.ok) return reply.code(409).send({ error: qa.reason })
+    const ledger = proj.paths.sessionsPath
+    const rows = ledger ? await readSessionSteps(ledger, env) : []
+    // One checkout, so its recon.yml is both sides of the resolver; only flows and testData are read.
+    const { suite } = resolveReconSuite({ preset: PROPOSAL_PRESET, base: suiteRead, head: suiteRead })
+    return proposeFlows({
+      env,
+      flows: mineFlows(rows),
+      suite,
+      refused: ledger ? await refusedSessions(ledger, env) : { rate: 0, cap: 0 },
+      qaStepCount: qa.config.steps?.length ?? 0,
+      sessions: new Set(rows.map((r) => r.session)).size,
+      reconFileHash: createHash('sha256').update(suiteRead.text ?? '').digest('hex'),
+    })
+  })
+
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
   // policy.json; /policies/violations is the persistent log; /policies/check
   // is dry-run evaluation. All dual-mounted via registerRoutes.
@@ -2449,6 +2715,10 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
   const refs = opts.refs ?? new RefRegistry()
   if (!opts.refs) app.addHook('onClose', async () => refs.clear())
 
+  // Every explore session ends with the daemon, so nothing it booted outlives it (recon-explore.md section 2).
+  const reconExplore = opts.reconExplore ?? new ReconExploreSessions()
+  app.addHook('onClose', async () => reconExplore.closeAll())
+
   const routeCtx: RouteContext = {
     registry,
     refs,
@@ -2466,6 +2736,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    reconRunner: opts.reconRunner ?? new LocalReconRunner(),
+    reconExplore,
     ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
   }

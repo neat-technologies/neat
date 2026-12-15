@@ -91,6 +91,12 @@ describe('runGateCommand usage', () => {
     expect(await runGateCommand([...base, '--sandbox', '--steps', '/nonexistent/steps.json'])).toBe(2)
   })
 
+  it('exits 2 on --findings without --sandbox, or with a file that cannot be read (recon-findings.md section 5)', async () => {
+    const base = ['--base', '/tmp', '--head', '/tmp', '--max-files', '10', '--max-services', '10']
+    expect(await runGateCommand([...base, '--findings', '/tmp/findings.json'])).toBe(2)
+    expect(await runGateCommand([...base, '--sandbox', '--findings', '/nonexistent/findings.json'])).toBe(2)
+  })
+
   it('exits 2 when a checkout is not a directory', async () => {
     expect(
       await runGateCommand([
@@ -230,6 +236,51 @@ describe('runGateCommand, the ref form', () => {
     expect(run.verdict.passed).toBe(true)
     // The scratch checkout is gone afterwards.
     expect(await fs.readdir(tmpRoot)).toEqual([])
+  })
+
+  it('records a sandbox run on the working tree with its Recon subject, as full, and the run id the daemon handed it', async () => {
+    const subject = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
+    const run = async (env: NodeJS.ProcessEnv, args: string[]) => {
+      const out: string[] = []
+      await runGateCommand(['--json', '--sandbox', ...args], {
+        cwd: repo,
+        tmpRoot,
+        out: (s) => out.push(s),
+        err: () => undefined,
+        env,
+        readSubject: async () => subject,
+        gate: async () => greenVerdict(),
+      })
+      return JSON.parse(out.join(''))
+    }
+    const started = await run({ NEAT_RECON_RUN_ID: '0123456789abcdef' }, [])
+    expect(started.reconRunId).toBe('0123456789abcdef')
+    expect(started.subject).toEqual({ owner: 'acme', name: 'shop', commit: 'a'.repeat(40), subjectDigest: 'd'.repeat(64), scope: 'full' })
+    // An id that isn't the daemon's shape is ignored; a ref head isn't the working tree, so it has no subject.
+    const odd = await run({ NEAT_RECON_RUN_ID: '../../etc' }, [])
+    expect(odd.reconRunId).toBeUndefined()
+    const ref = await run({}, ['--head', 'feature'])
+    expect(ref.subject).toBeUndefined()
+  })
+
+  it('records no subject when the working tree moved during the run', async () => {
+    const before = { owner: 'acme', name: 'shop', commit: 'a'.repeat(40), clean: false, pushed: false, subjectDigest: 'd'.repeat(64) }
+    let reads = 0
+    const out: string[] = []
+    const errs: string[] = []
+    await runGateCommand(['--json', '--sandbox'], {
+      cwd: repo,
+      tmpRoot,
+      out: (s) => out.push(s),
+      err: (s) => errs.push(s),
+      env: { NEAT_RECON_RUN_ID: '0123456789abcdef' },
+      readSubject: async () => (reads++ === 0 ? before : { ...before, subjectDigest: 'e'.repeat(64) }),
+      gate: async () => greenVerdict(),
+    })
+    const run = JSON.parse(out.join(''))
+    expect(run.subject).toBeUndefined()
+    expect(run.reconRunId).toBe('0123456789abcdef')
+    expect(errs.join('')).toContain('working tree changed during the run')
   })
 
   it('materializes an explicit --head ref and records its sha', async () => {
@@ -388,7 +439,9 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
       },
     })
     expect(code).toBe(0)
-    expect(seen).toEqual([['tests', 'routes', 'stated-conditions']])
+    // The oracles, ui and visual are always registered; each decides whether it applies
+    // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
+    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
   })
 
   it('registers proven-policies when the head has a policy.json', async () => {
