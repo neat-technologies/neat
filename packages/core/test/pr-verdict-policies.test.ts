@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import { LeanUnavailableError } from '../src/formal/lean.js'
-import { createPrVerdictRunner, PrVerdictError, type PrVerdictDeps, type PrVerdictRequest } from '../src/pr-verdict.js'
+import { createPrVerdictRunner, PROVE_RESERVE_MS, type PrVerdictDeps, type PrVerdictRequest } from '../src/pr-verdict.js'
 
 // ADR-297 decision 6 (#2188): the hosted POST /pr-verdict holds the head's policy.json and
 // .neat/conditions.json the way `neat gate` does, through the same proof providers, as a
@@ -76,7 +76,7 @@ describe('the hosted verdict holds policies (#2188)', () => {
     expect(out.gate.conditions.map((c) => c.name)).toEqual(BUILTINS)
   })
 
-  it('adds a required proven-policies that fails closed when the proof cannot run', async () => {
+  it('adds a required proven-policies that is unknown with prover-unavailable when Lean cannot run', async () => {
     const run = createPrVerdictRunner({
       cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
       prove: noLean,
@@ -84,7 +84,9 @@ describe('the hosted verdict holds policies (#2188)', () => {
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
     expect(out.gate.conditions.map((c) => c.name)).toEqual([...BUILTINS, 'proven-policies'])
     const proof = out.gate.conditions.find((c) => c.name === 'proven-policies')!
-    expect(proof).toMatchObject({ status: 'unknown', detail: 'Lean toolchain unavailable: offline' })
+    expect(proof).toMatchObject({ status: 'unknown', reason: 'prover-unavailable', detail: 'Lean toolchain unavailable: offline' })
+    // Unknown, never fail. It is still required, so the verdict does not pass on it.
+    expect(proof.status).not.toBe('fail')
     expect(out.gate.passed).toBe(false)
   })
 
@@ -104,7 +106,7 @@ describe('the hosted verdict holds policies (#2188)', () => {
       prove: noLean,
     })
     const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
-    expect(out.gate.conditions.find((c) => c.name === 'stated-conditions')).toMatchObject({ status: 'unknown' })
+    expect(out.gate.conditions.find((c) => c.name === 'stated-conditions')).toMatchObject({ status: 'unknown', reason: 'prover-unavailable' })
     expect(out.gate.passed).toBe(false)
 
     // A git working tree above the checkouts, with conditions of its own: the clone has no
@@ -116,9 +118,9 @@ describe('the hosted verdict holds policies (#2188)', () => {
     expect(out2.gate.conditions.map((c) => c.name)).toEqual(BUILTINS)
   })
 
-  it('gives the proofs what is left of the deadline and names the stage when they outlast it', async () => {
-    // A clock that jumps to 50ms before the deadline once the head is extracted, so only the
-    // prove stage's own timer can end this verdict, and a Lean that never answers.
+  // A clock that jumps to `left` ms before the deadline once the head is extracted, so the
+  // proofs start with only that much of the verdict's time.
+  function lateRunner(left: number, prove: PrVerdictDeps['prove']) {
     let offset = 0
     let start: number | undefined
     const timeoutMs = 60_000
@@ -127,33 +129,62 @@ describe('the hosted verdict holds policies (#2188)', () => {
       start ??= t
       return t
     }
-    const checks: Array<number | undefined> = []
-    const run = createPrVerdictRunner({
+    return createPrVerdictRunner({
       cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
       timeoutMs,
       now,
       extract: (async (g: never, dir: string, opts: never) => {
         const { extractFromDirectory } = await import('../src/extract.js')
         const r = await extractFromDirectory(g, dir, opts)
-        if (dir.includes(`${path.sep}head${path.sep}`)) offset = start! + timeoutMs - 50 - Date.now()
+        if (dir.includes(`${path.sep}head${path.sep}`)) offset = start! + timeoutMs - left - Date.now()
         return r
       }) as never,
-      prove: {
-        lean: async () => ({}) as never,
-        check: (_env, _src, t) => {
-          checks.push(t)
-          return new Promise(() => {})
-        },
+      prove,
+    })
+  }
+
+  it('answers with prover-unavailable, not a 504, when the proofs outlast the deadline', async () => {
+    // 150ms of proof budget past the reserve, and a Lean install that never finishes.
+    const run = lateRunner(PROVE_RESERVE_MS + 150, { lean: () => new Promise(() => {}) })
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+    expect(out.gate.conditions.map((c) => c.name)).toEqual([...BUILTINS, 'proven-policies'])
+    expect(out.gate.conditions.find((c) => c.name === 'proven-policies')).toMatchObject({ status: 'unknown', reason: 'prover-unavailable' })
+    // The other conditions ran and stand.
+    expect(out.gate.conditions.find((c) => c.name === 'tests')).toMatchObject({ status: 'pass' })
+  })
+
+  it('caps Lean at what is left, and a check stopped at that cap is prover-unavailable', async () => {
+    const checks: Array<number | undefined> = []
+    const run = lateRunner(PROVE_RESERVE_MS + 150, {
+      lean: async () => ({}) as never,
+      check: async (_env, _src, t) => {
+        checks.push(t)
+        return { ok: false, output: '', nonStandardAxioms: [], timedOut: true }
       },
     })
-    const err = (await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } }).catch((e) => e)) as PrVerdictError
-    expect(err).toBeInstanceOf(PrVerdictError)
-    expect(err.status).toBe(504)
-    expect(err.stage).toBe('prove')
-    expect(err.message).toContain('during prove')
-    // Lean was handed at most what was left, not the verdict's whole budget.
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
     expect(checks.length).toBe(1)
-    expect(checks[0]).toBeLessThanOrEqual(50)
+    expect(checks[0]).toBeLessThanOrEqual(150)
+    expect(out.gate.conditions.find((c) => c.name === 'proven-policies')).toMatchObject({ status: 'unknown', reason: 'prover-unavailable' })
+  })
+
+  it('does not start the proofs when the reserve is all that is left', async () => {
+    let called = false
+    const run = lateRunner(PROVE_RESERVE_MS - 100, { lean: async () => { called = true; return {} as never } })
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+    expect(called).toBe(false)
+    expect(out.gate.conditions.find((c) => c.name === 'proven-policies')).toMatchObject({ status: 'unknown', reason: 'prover-unavailable' })
+  })
+
+  it('keeps plain unproven, without the reason, when Lean ran and could not decide', async () => {
+    const run = createPrVerdictRunner({
+      cloneCommit: clones(APP_ONLY, { ...WITH_DB, 'policy.json': OWNED_ROUTES }),
+      prove: { lean: async () => ({}) as never, check: async () => ({ ok: false, output: '', nonStandardAxioms: [], timedOut: false }) },
+    })
+    const out = await run(request(), { liveGraph: makeGraph(), gate: { tests: 'pass' } })
+    const proof = out.gate.conditions.find((c) => c.name === 'proven-policies')!
+    expect(proof.status).toBe('unknown')
+    expect(proof.reason).toBeUndefined()
   })
 })
 

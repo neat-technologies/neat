@@ -30,6 +30,8 @@ export interface ProofResult {
   leanSource?: string
   /** Why Lean could not run, when it could not: a missing toolchain, not a claim it rejected. */
   leanUnavailable?: string
+  /** Set when Lean's check was stopped at its time limit, so a caller that set the limit can say so. */
+  leanTimedOut?: true
 }
 
 export interface ProveOptions {
@@ -73,7 +75,7 @@ function theoremLine(name: string, statement: string, proof = 'by decide +kernel
 }
 
 function finish(
-  base: Omit<ProofResult, 'leanSha256' | 'leanSource' | 'leanUnavailable'>,
+  base: Omit<ProofResult, 'leanSha256' | 'leanSource' | 'leanUnavailable' | 'leanTimedOut'>,
   source: string,
   opts: ProveOptions,
   check?: LeanCheck | { unavailable: string },
@@ -83,6 +85,7 @@ function finish(
     leanSha256: sha(source),
     ...(opts.keepSource ? { leanSource: source } : {}),
     ...(check && 'unavailable' in check ? { leanUnavailable: check.unavailable } : {}),
+    ...(check && !('unavailable' in check) && check.timedOut ? { leanTimedOut: true as const } : {}),
   }
 }
 

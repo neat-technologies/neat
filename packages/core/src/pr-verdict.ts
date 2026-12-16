@@ -90,7 +90,7 @@ export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> 
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
 const MAX_CHANGED_FILES = 3000
 
-export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head' | 'prove'
+export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head'
 
 export interface PrVerdictRequest {
   owner: string
@@ -182,6 +182,70 @@ export interface PrVerdictContext {
 }
 
 export type PrVerdictRunner = (req: PrVerdictRequest, ctx: PrVerdictContext) => Promise<PrVerdictResult>
+
+/** Time kept back from the proofs for what the verdict does after them. */
+export const PROVE_RESERVE_MS = 5_000
+
+const PROVER_LATE = "the prover didn't finish within the verdict's deadline on this host"
+
+/** Every proof condition unknown because the prover couldn't run (no-regression-gate.md section 5). */
+function proverUnavailable(providers: readonly GateConditionProvider[], detail: string): EvaluatedCondition[] {
+  return providers.map((p) => ({
+    condition: { name: p.name, status: 'unknown', reason: 'prover-unavailable', detail },
+    required: p.required,
+    ...(p.section ? { section: p.section } : {}),
+  }))
+}
+
+/**
+ * Run the proof providers that apply to the head within `budgetMs`. Lean's own check is
+ * capped at the budget, and the whole run (installing Lean included) is raced against it.
+ * Out of time, each proof condition is unknown with `prover-unavailable`, never a failure
+ * and never a 504. Lean that ran and couldn't decide, or refuted, keeps its meaning.
+ */
+async function holdProofs(
+  headDir: string,
+  ctx: Parameters<typeof evaluateGateProviders>[1],
+  budgetMs: number,
+  given: ProveOptions | undefined,
+): Promise<{ evaluated: EvaluatedCondition[]; notes: string[] }> {
+  // The clone is the repository's root, so its conditions file is read there and never
+  // from a directory above the checkout.
+  const conditionsFile = path.join(headDir, CONDITIONS_FILE)
+  const hasConditions = await fs.stat(conditionsFile).then((st) => st.isFile(), () => false)
+  const budget = Math.floor(budgetMs)
+  const capped = given?.timeoutMs === undefined || budget < given.timeoutMs
+  const prove: ProveOptions = { ...given, timeoutMs: Math.max(1, Math.min(given?.timeoutMs ?? budget, budget)) }
+  const providers = await formalGateProviders({ headDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
+  if (providers.length === 0) return { evaluated: [], notes: [] }
+  if (budget <= 0) return { evaluated: proverUnavailable(providers, PROVER_LATE), notes: [] }
+
+  const work = evaluateGateProviders(providers, ctx)
+  work.catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), budget)
+  })
+  let out: Awaited<typeof work> | null
+  try {
+    out = await Promise.race([work, late])
+  } catch (err) {
+    // evaluateGateProviders turns a provider's throw into an unknown condition, so this is
+    // NEAT's own error around them.
+    return { evaluated: proverUnavailable(providers, `the proofs couldn't run: ${(err as Error).message}`.slice(0, 300)), notes: [] }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+  if (out === null) return { evaluated: proverUnavailable(providers, PROVER_LATE), notes: [] }
+  // Lean stopped at the deadline's cap is the prover running out of time, not a claim it
+  // couldn't decide. A limit the caller set itself keeps its plain `unproven` meaning.
+  const evaluated = out.evaluated.map((e) => {
+    const timedOut = (e.evidence as { leanTimedOut?: unknown } | undefined)?.leanTimedOut === true
+    if (!capped || !timedOut || e.condition.status !== 'unknown') return e
+    return { ...e, condition: { ...e.condition, reason: 'prover-unavailable' as const, detail: PROVER_LATE } }
+  })
+  return { evaluated, notes: out.notes }
+}
 
 /**
  * A runner that computes one verdict at a time. A request that arrives while one is running is refused with
@@ -327,17 +391,17 @@ async function computePrVerdict(
 
     // The head's policies and stated conditions (ADR-297 decision 6), held the way `neat gate`
     // holds them: the proof providers that apply to the head, over the same two scratch graphs.
-    // Lean's own check gets what is left of the deadline, and the stage gives up at it.
-    const proveLeft = Math.max(1, deadline - now())
-    const prove: ProveOptions = { ...deps.prove, timeoutMs: Math.min(deps.prove?.timeoutMs ?? proveLeft, proveLeft) }
-    // The clone is the repository's root, so its conditions file is read there and never
-    // from a directory above the checkout.
-    const conditionsFile = path.join(headDir, CONDITIONS_FILE)
-    const { evaluated: extra, notes: providerNotes } = await stage('prove', async () => {
-      const hasConditions = await fs.stat(conditionsFile).then((st) => st.isFile(), () => false)
-      const providers = await formalGateProviders({ headDir, headConditions: hasConditions ? { file: conditionsFile } : null, prove })
-      return evaluateGateProviders(providers, { baseDir, headDir, baseGraph, headGraph, changedPaths })
-    })
+    // The proofs get what is left of the deadline less a reserve for the rest of the verdict.
+    // A prover that can't run in that time, whether installing Lean or checking, leaves each
+    // proof condition unknown with `prover-unavailable`, and the verdict is still answered:
+    // the other conditions ran and stand (#2193).
+    const { evaluated: extra, notes: providerNotes } = await holdProofs(headDir, {
+      baseDir,
+      headDir,
+      baseGraph,
+      headGraph,
+      changedPaths,
+    }, deadline - now() - PROVE_RESERVE_MS, deps.prove)
     const built = buildGateVerdict({
       introducedDivergences,
       securityDiff,
