@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
-import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, GATE_STOP_MARGIN_MS, progressWatch, STALLED_PREFIX, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -344,6 +344,99 @@ describe('recon worker (recon-worker.md)', () => {
     const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
     expect(code).toBe(1)
     expect(cp.callbacks().filter((b) => b.completed)).toHaveLength(1)
+  })
+
+  describe('progress and the stall guard (neat#2208)', () => {
+    /** A gate that writes these stderr lines, then answers with a verdict. */
+    const gateWithLines = (lines: string[], seen: Array<{ env?: NodeJS.ProcessEnv }> = []): ExecFn => async (cmd, args, opts) => {
+      if (cmd === 'git') return { code: 0, stdout: args[0] === 'show' ? '' : '', timedOut: false }
+      seen.push({ env: opts.env })
+      for (const l of lines) opts.onStderrLine?.(l)
+      return { code: 1, stdout: JSON.stringify(record()) + '\n', timedOut: false }
+    }
+
+    it('asks the gate for progress and a deadline that leaves time to print and call back', async () => {
+      const cp = fakeCp()
+      const seen: Array<{ env?: NodeJS.ProcessEnv }> = []
+      await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gateWithLines([], seen) })
+      const env = seen[0]!.env!
+      expect(env.NEAT_GATE_PROGRESS).toBe('1')
+      expect(Number(env.NEAT_GATE_DEADLINE)).toBe(T0 + 30 * 60_000 - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS)
+    })
+
+    it('sends a progress callback on each change of stage, with counts only when both are sound', async () => {
+      const cp = fakeCp()
+      const lines = [
+        'NEAT-PROGRESS {"stage":"extract:base"}',
+        'some other stderr line',
+        'NEAT-PROGRESS {"stage":"check:tests","done":1,"total":9}',
+        'NEAT-PROGRESS {"stage":"check:tests:build"}',
+        'NEAT-PROGRESS {"stage":"check:routes","done":12,"total":9}',
+        'NEAT-PROGRESS {"stage":"Not A Stage"}',
+        'NEAT-PROGRESS not json',
+      ]
+      const code = await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gateWithLines(lines) })
+      expect(code).toBe(0)
+      const progress = cp.callbacks().filter((b) => b.progress).map((b) => [b.phase, b.progress])
+      expect(progress).toEqual([
+        ['exercise', { stage: 'extract:base' }],
+        ['exercise', { stage: 'check:tests', done: 1, total: 9 }],
+        ['exercise', { stage: 'check:tests:build' }],
+        ['exercise', { stage: 'check:routes' }],
+      ])
+      // Revisions stay chained through the progress callbacks, and the run still completes.
+      const revs = cp.callbacks().map((b) => b.revision)
+      expect(revs).toEqual(revs.map((_, i) => 3 + i))
+      expect(cp.callbacks().at(-1)).toMatchObject({ completed: true })
+    })
+
+    it('stops sending progress when the control plane refuses it, and the run goes on', async () => {
+      const cp = fakeCp((c) => (JSON.parse(c.body || '{}').progress ? { status: 400, body: { error: 'extra field' } } : { status: 200, body: {} }))
+      const lines = ['NEAT-PROGRESS {"stage":"extract:base"}', 'NEAT-PROGRESS {"stage":"extract:head"}', 'NEAT-PROGRESS {"stage":"check:tests","done":1,"total":2}']
+      const code = await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gateWithLines(lines) })
+      expect(code).toBe(0)
+      expect(cp.callbacks().filter((b) => b.progress)).toHaveLength(1)
+      expect(cp.callbacks().at(-1)).toMatchObject({ completed: true })
+      expect(cp.callbacks().at(-1).conditions).toBeDefined()
+    })
+
+    it('throttles a stage that keeps reporting, and the stall guard names the last stage', async () => {
+      let t = 0
+      const sent: string[] = []
+      const watch = progressWatch({ now: () => t, send: async (p) => (sent.push(p.stage), true), stallMs: 1_000, everyMs: 100, pollMs: 5 })
+      watch.line('NEAT-PROGRESS {"stage":"check:tests:run"}')
+      t = 50
+      watch.line('NEAT-PROGRESS {"stage":"check:tests:run"}')
+      t = 150
+      watch.line('NEAT-PROGRESS {"stage":"check:tests:run"}')
+      await new Promise((r) => setTimeout(r, 0))
+      expect(sent).toEqual(['check:tests:run', 'check:tests:run'])
+      t = 1_200
+      await new Promise((r) => setTimeout(r, 30))
+      expect(watch.stalled.aborted).toBe(true)
+      expect(watch.stalledAt()).toBe('check:tests:run')
+      await watch.close()
+    })
+
+    it('a stalled gate ends the run unknown with worker:stalled:<stage>, never a verdict of its own', async () => {
+      let t = T0
+      const cp = fakeCp()
+      const exec: ExecFn = async (cmd, _args, opts) => {
+        if (cmd === 'git') return { code: 0, stdout: '', timedOut: false }
+        opts.onStderrLine?.('NEAT-PROGRESS {"stage":"check:tests:build"}')
+        t += 17 * 60_000
+        await new Promise<void>((resolve) => opts.signal?.addEventListener('abort', () => resolve(), { once: true }))
+        return { code: null, stdout: '', timedOut: true }
+      }
+      const code = await runReconWorker(dispatch({ budgets: { deadlineAt: new Date(T0 + 60 * 60_000).toISOString() } }), 't', { ...base, now: () => t, fetch: cp.doFetch, exec })
+      expect(code).toBe(0)
+      expect(cp.callbacks().at(-1)).toEqual({
+        revision: expect.any(Number),
+        completed: true,
+        reason: 'sandbox-unavailable',
+        conditions: [{ name: `${STALLED_PREFIX}check:tests:build`, status: 'unknown', source: 'oracle' }],
+      })
+    }, 15_000)
   })
 })
 

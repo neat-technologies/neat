@@ -10,6 +10,7 @@
 // file or the gate's environment.
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { PROGRESS_PREFIX, PROGRESS_STAGE, type GateProgress } from './gate-progress.js'
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -67,7 +68,29 @@ export const CALLBACK_RESERVE_MS = 60_000
 export const ARTIFACT_MAX_BYTES = 25 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 30_000
 
-export type ExecFn = (cmd: string, args: readonly string[], opts: { cwd?: string; timeoutMs: number; env?: NodeJS.ProcessEnv }) => Promise<{ code: number | null; stdout: string; timedOut: boolean }>
+/** How long the gate is given, past its own deadline, to tear its sandbox down and print its verdict. */
+export const GATE_STOP_MARGIN_MS = 90_000
+/**
+ * No progress from the gate for this long ends the run, naming the stage it was in (neat#2208). Longer
+ * than anything that reports only when it starts: extraction (the 15-minute scan budget for both
+ * sides) and each capped sandbox step (10 minutes).
+ */
+export const STALL_MS = 16 * 60_000
+/** At most one progress callback this often, plus one on each change of stage. */
+export const PROGRESS_EVERY_MS = 15_000
+/** The condition a stalled run carries, `worker:stalled:<stage>`: unknown, so the run never passes on it. */
+export const STALLED_PREFIX = 'worker:stalled:'
+
+export interface ExecOptions {
+  cwd?: string
+  timeoutMs: number
+  env?: NodeJS.ProcessEnv
+  /** Each line the child writes to stderr. Absent, stderr is not read. */
+  onStderrLine?: (line: string) => void
+  /** Ends the child early, the way a timeout does. */
+  signal?: AbortSignal
+}
+export type ExecFn = (cmd: string, args: readonly string[], opts: ExecOptions) => Promise<{ code: number | null; stdout: string; timedOut: boolean }>
 export type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
 export interface WorkerDeps {
@@ -227,24 +250,39 @@ export function testDataAsk(suiteText: string | null): { names: string[]; databa
 
 const execDefault: ExecFn = (cmd, args, opts) =>
   new Promise((resolve) => {
-    const child = nodeSpawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'ignore'], shell: false })
+    const child = nodeSpawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', opts.onStderrLine ? 'pipe' : 'ignore'], shell: false })
     let stdout = ''
     let timedOut = false
     child.stdout?.on('data', (d: Buffer) => {
       if (stdout.length < 64 * 1024 * 1024) stdout += d.toString('utf8')
     })
-    const timer = setTimeout(() => {
+    if (opts.onStderrLine && child.stderr) {
+      let partial = ''
+      child.stderr.on('data', (d: Buffer) => {
+        partial += d.toString('utf8')
+        const lines = partial.split('\n')
+        partial = lines.pop() ?? ''
+        if (partial.length > 64 * 1024) partial = ''
+        for (const line of lines) opts.onStderrLine!(line)
+      })
+    }
+    // SIGTERM first, so a gate can remove its sandbox (sandbox/cleanup.ts), then SIGKILL.
+    let hard: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
       timedOut = true
-      child.kill('SIGKILL')
-    }, Math.max(1, opts.timeoutMs))
-    child.on('error', () => {
+      child.kill('SIGTERM')
+      hard = setTimeout(() => child.kill('SIGKILL'), 15_000)
+    }
+    const timer = setTimeout(stop, Math.max(1, opts.timeoutMs))
+    opts.signal?.addEventListener('abort', stop, { once: true })
+    const done = (code: number | null) => {
       clearTimeout(timer)
-      resolve({ code: null, stdout, timedOut })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
+      if (hard) clearTimeout(hard)
+      opts.signal?.removeEventListener('abort', stop)
       resolve({ code, stdout, timedOut })
-    })
+    }
+    child.on('error', () => done(null))
+    child.on('close', (code) => done(code))
   })
 
 function defaultCliEntry(): string | undefined {
@@ -384,8 +422,33 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const budget = left() - CALLBACK_RESERVE_MS
     if (budget <= 0) return finish({ completed: true, reason: 'budget' })
     // Fixed arguments, no shell. The gate's environment carries no credential of the run.
-    const env = { ...gitEnv(), ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}), NEAT_TELEMETRY: '0' }
-    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, '--json'], { cwd: repo, timeoutMs: budget, env })
+    // The gate reports where it is (NEAT_GATE_PROGRESS) and stops its checks at its own deadline
+    // (NEAT_GATE_DEADLINE), early enough to print a verdict before this process has to stop it.
+    const gateDeadline = deadline - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS
+    const env = {
+      ...gitEnv(),
+      ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+      NEAT_TELEMETRY: '0',
+      NEAT_GATE_PROGRESS: '1',
+      NEAT_GATE_DEADLINE: String(gateDeadline),
+    }
+    const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
+    const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, '--json'], {
+      cwd: repo,
+      timeoutMs: budget,
+      env,
+      onStderrLine: watch.line,
+      signal: watch.stalled,
+    })
+    await watch.close()
+    if (watch.stalledAt() !== null) {
+      // No progress for STALL_MS: the run ends unknown, naming the stage the gate was in.
+      return finish({
+        completed: true,
+        reason: 'sandbox-unavailable',
+        conditions: [{ name: `${STALLED_PREFIX}${watch.stalledAt()}`, status: 'unknown', source: 'oracle' }],
+      })
+    }
     if (gate.timedOut) return finish({ completed: true, reason: 'budget' })
     const line = gate.stdout.trim().split('\n').at(-1) ?? ''
     let parsed: GateRunRecord
@@ -416,6 +479,74 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * The gate's progress, read from its stderr (`NEAT-PROGRESS {json}`, gate-progress.ts), sent on as
+ * progress callbacks: one on each change of stage, and at most one per PROGRESS_EVERY_MS otherwise.
+ * A callback the control plane refuses turns progress off for the run; the run goes on. With no
+ * progress for STALL_MS, `stalled` aborts, and `stalledAt` names the last stage.
+ */
+export function progressWatch(opts: {
+  now: () => number
+  send: (p: GateProgress) => Promise<boolean>
+  stallMs?: number
+  everyMs?: number
+  pollMs?: number
+}): { line: (l: string) => void; stalled: AbortSignal; stalledAt: () => string | null; close: () => Promise<void> } {
+  const stallMs = opts.stallMs ?? STALL_MS
+  const everyMs = opts.everyMs ?? PROGRESS_EVERY_MS
+  const abort = new AbortController()
+  let on = true
+  let stage = 'exercise'
+  let heardAt = opts.now()
+  let sentAt = -Infinity
+  let sentStage: string | null = null
+  let latest: GateProgress | null = null
+  let chain: Promise<void> = Promise.resolve()
+  let stalledAt: string | null = null
+  const flush = (): void => {
+    if (!on || !latest) return
+    const p = latest
+    latest = null
+    sentAt = opts.now()
+    sentStage = p.stage
+    chain = chain.then(async () => {
+      if (on && !(await opts.send(p))) on = false
+    })
+  }
+  const poll = setInterval(() => {
+    if (opts.now() - heardAt >= stallMs && stalledAt === null) {
+      stalledAt = stage
+      abort.abort()
+    } else if (latest && opts.now() - sentAt >= everyMs) {
+      flush()
+    }
+  }, opts.pollMs ?? 5_000)
+  poll.unref?.()
+  return {
+    line: (l) => {
+      if (!l.startsWith(PROGRESS_PREFIX)) return
+      let p: GateProgress
+      try {
+        p = JSON.parse(l.slice(PROGRESS_PREFIX.length)) as GateProgress
+      } catch {
+        return
+      }
+      if (typeof p?.stage !== 'string' || !PROGRESS_STAGE.test(p.stage)) return
+      const counted = Number.isInteger(p.done) && Number.isInteger(p.total) && p.done! >= 0 && p.done! <= p.total!
+      latest = counted ? { stage: p.stage, done: p.done!, total: p.total! } : { stage: p.stage }
+      stage = p.stage
+      heardAt = opts.now()
+      if (p.stage !== sentStage || opts.now() - sentAt >= everyMs) flush()
+    },
+    stalled: abort.signal,
+    stalledAt: () => stalledAt,
+    close: async () => {
+      clearInterval(poll)
+      await chain
+    },
   }
 }
 
