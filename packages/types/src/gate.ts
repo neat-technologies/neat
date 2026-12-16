@@ -50,6 +50,7 @@ export const GateUnknownReasonSchema = z.enum([
   'capacity',
   'service-exited',
   'finding-refused',
+  'failing-on-base',
   // NEAT's side.
   'sandbox-unavailable',
   'budget',
@@ -77,6 +78,7 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   capacity: 'repo',
   'service-exited': 'repo',
   'finding-refused': 'repo',
+  'failing-on-base': 'repo',
   'sandbox-unavailable': 'neat',
   budget: 'neat',
   allowance: 'neat',
