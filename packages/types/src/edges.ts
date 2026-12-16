@@ -256,6 +256,16 @@ export const StagedItemSchema = z.object({
 })
 export type StagedItem = z.infer<typeof StagedItemSchema>
 
+// The plane an OBSERVED edge was seen on (#1979): `otel` for span ingest, or
+// `connector:<provider>` for a connector poll, `<provider>` being the connector's
+// own id (`kubernetes`, `gcp-lb`). Typed, not a free string, so a caller cannot
+// invent its own spelling of a plane.
+export type ObservedVia = 'otel' | `connector:${string}`
+export const ObservedViaSchema = z.union([
+  z.literal('otel'),
+  z.string().regex(/^connector:[a-z0-9][a-z0-9._-]*$/),
+]) as z.ZodType<ObservedVia>
+
 /** The most distinct status codes a route edge keeps before counting the rest under `other`. */
 export const ROUTE_STATUS_CODES_LIMIT = 16
 
@@ -280,6 +290,13 @@ export const GraphEdgeSchema = z.object({
   // edges and legacy snapshots carry none; an OBSERVED edge is backfilled on its
   // next observation.
   grain: z.enum(['file', 'service']).optional(),
+  // Which plane observed the edge (#1979): `otel` for span ingest, `connector:<name>`
+  // for a connector poll (`connector:k8s`, `connector:gcp-lb`). Sorted and merged on
+  // every observation, so an edge both planes saw lists both. Present on an OBSERVED
+  // edge written since this field landed; absent on EXTRACTED edges and on an edge
+  // last observed before it, which a reader treats as unknown, never as either plane.
+  // Additive optional growth (schema.md §Growth).
+  observedVia: z.array(ObservedViaSchema).max(16).optional(),
   // On an OBSERVED service ──CONTAINS──▶ route edge (ADR-297, otel-ingest.md): how
   // many serving spans answered with each HTTP response status code, clean and
   // failing alike. At most ROUTE_STATUS_CODES_LIMIT distinct codes; any further one

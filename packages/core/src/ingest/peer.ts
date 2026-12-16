@@ -159,10 +159,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       datastoreId,
       ts,
       isError,
-      callSiteEvidence,
-      durationMs,
-      errorDetail,
-      s.env,
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
     )
     resolvedViaAddress = true
   }
@@ -195,10 +192,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
       grpcMethodNodeId,
       ts,
       isError,
-      callSiteEvidence,
-      durationMs,
-      errorDetail,
-      s.env,
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
     )
     resolvedViaAddress = true
   }
@@ -214,10 +208,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         targetId,
         ts,
         isError,
-        callSiteEvidence,
-        durationMs,
-        errorDetail,
-        s.env,
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
       )
       // The route grain rides alongside the service grain, the way the gRPC
       // method does above: both edges are minted.
@@ -230,10 +221,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
           routeId,
           ts,
           isError,
-          callSiteEvidence,
-          durationMs,
-          errorDetail,
-          s.env,
+          { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
         )
       }
       resolvedViaAddress = true
@@ -248,10 +236,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         frontierNodeId,
         ts,
         isError,
-        callSiteEvidence,
-        durationMs,
-        errorDetail,
-        s.env,
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
       )
       resolvedViaAddress = true
     }
@@ -294,10 +279,7 @@ export function ingestPeerSpan(s: SpanIngest): void {
         sourceId,
         ts,
         isError,
-        fallbackEvidence,
-        durationMs,
-        errorDetail,
-        s.env,
+        { evidence: fallbackEvidence, durationMs, errorDetail, env: s.env },
       )
     }
   }
