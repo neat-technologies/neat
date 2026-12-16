@@ -52,6 +52,10 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "@neat.is/types": "^0.13.1",
+    "graphology": "^0.25.4",
+    "ignore": "^7.0.0",
+    "semver": "^7.6.0",
+    "yaml": "^2.5.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
