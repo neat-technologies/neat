@@ -74,12 +74,18 @@ export type BootFailure =
   | 'build-failed'
   | 'build-timed-out'
   | 'start-failed'
+  // The app's container started and exited before it answered: the repo's app (neat#2214).
+  | 'app-exited'
+  // The sandbox's own network, or a container beside the app, couldn't be started: NEAT's.
+  | 'sandbox-failed'
   | 'not-ready'
 
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
- * no Docker is NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are
- * the repo's. Other failures carry no reason.
+ * no Docker, a sandbox network or sidecar that couldn't start, and a container Docker couldn't
+ * start are NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are the
+ * repo's, and so is an app that exits before it answers (`service-exited`, neat#2214). Other
+ * failures carry no reason.
  */
 export function bootFailureReason(failure: BootFailure): GateUnknownReason | undefined {
   switch (failure) {
@@ -92,6 +98,11 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason | und
     case 'no-plan':
     case 'no-start-command':
       return 'no-runtime-plan'
+    case 'app-exited':
+      return 'service-exited'
+    case 'sandbox-failed':
+    case 'start-failed':
+      return 'sandbox-unavailable'
     default:
       return undefined
   }
@@ -333,13 +344,13 @@ export async function withSandboxedApp<T>(
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
-    if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
+    if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     let runImage = image
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
       const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
-      if (!before) return fail('start-failed', 'the containers beside the app could not be started')
+      if (!before) return fail('sandbox-failed', 'the containers beside the app could not be started')
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
       extraEnv = before.env ?? {}
@@ -366,7 +377,7 @@ export async function withSandboxedApp<T>(
       const [state, exitCode] = running.stdout.trim().split(/\s+/)
       if (state !== 'true') {
         const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
-        return fail('start-failed', `the app ${exited} before it answered (${startedBy})`)
+        return fail('app-exited', `the app ${exited} before it answered (${startedBy})`)
       }
       const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
       if (probe && probe[0] && probe[0].status !== null) {

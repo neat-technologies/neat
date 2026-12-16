@@ -213,7 +213,9 @@ describe('the sandboxed routes provider', () => {
     const docker = fakeDocker({ running: false })
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
     expect(r.status).toBe('unknown')
-    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('start-failed')
+    // The repo's app exited: the repo's side (neat#2214).
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('app-exited')
+    expect(r.reason).toBe('service-exited')
     expect(docker.calls.some((c) => c[1] === 'network' && c[2] === 'rm')).toBe(true)
     expect(docker.calls.some((c) => c[1] === 'rmi')).toBe(true)
   })
@@ -224,6 +226,13 @@ describe('the sandboxed routes provider', () => {
     const r = await sandboxRoutesProvider({ exec: fakeDocker({ running: false, exitCode: 1 }).exec }).run(ctx([['GET', '/']]))
     expect(r.status).toBe('unknown')
     expect(r.detail).toMatch(/the app exited with code 1 before it answered \(the repo's Dockerfile's own command.*no start script or \.neat\/qa\.json start was found\)/)
+  })
+
+  it("is NEAT's side when the sandbox network can't be made", async () => {
+    await startable()
+    const r = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['network'] }).exec }).run(ctx([['GET', '/']]))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('sandbox-failed')
   })
 
   it('is unknown when Docker is missing or the image does not build', async () => {
