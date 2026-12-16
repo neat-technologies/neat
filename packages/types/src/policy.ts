@@ -120,6 +120,23 @@ export const FieldGuardRuleSchema = z.object({
 })
 export type FieldGuardRule = z.infer<typeof FieldGuardRuleSchema>
 
+// rule.type === 'openapi' (ADR-297): "this service implements its OpenAPI
+// spec, and serves nothing the spec doesn't declare." `spec` is the spec's
+// repo-relative path and is required: a spec counts only once a policy names it.
+// `service` defaults to the spec's owner, the nearest discovered service that
+// contains the file (ADR-200). `checks` defaults to all three; each is the
+// matching divergence type (divergence-query.md §5k) turned into a violation.
+export const OpenApiCheckSchema = z.enum(['unimplemented', 'undeclared', 'violated'])
+export type OpenApiCheck = z.infer<typeof OpenApiCheckSchema>
+
+export const OpenApiRuleSchema = z.object({
+  type: z.literal('openapi'),
+  spec: z.string().min(1),
+  service: z.string().min(1).optional(),
+  checks: z.array(OpenApiCheckSchema).min(1).optional(),
+})
+export type OpenApiRule = z.infer<typeof OpenApiRuleSchema>
+
 // rule.type === 'condition' (ADR-297 decision 7): a standing condition in the
 // check_conditions language, the same schema as a `.neat/conditions.json` element, with
 // nodes named by id. The daemon evaluates the state kinds (no-path, no-path-avoiding,
@@ -138,6 +155,7 @@ export const PolicyRuleSchema = z.discriminatedUnion('type', [
   OwnershipRuleSchema,
   BlastRadiusRuleSchema,
   FieldGuardRuleSchema,
+  OpenApiRuleSchema,
   ConditionRuleSchema,
 ])
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>

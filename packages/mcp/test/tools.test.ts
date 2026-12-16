@@ -1900,6 +1900,62 @@ describe('get_divergences block lines (#1156)', () => {
     expect(text).toContain('declared 3 replicas, observed 1 ready')
   })
 
+  it('names the operation, where the spec declares it and each side\'s provenance on the OpenAPI types (ADR-297)', async () => {
+    const common = {
+      source: 'service:users',
+      reason: 'r',
+      recommendation: 'rec',
+      specFile: 'services/users/openapi.yaml',
+      specProvenance: 'declared',
+    }
+    const { client } = clientFor({
+      '/graph/divergences': {
+        totalAffected: 3,
+        computedAt: '2026-12-14T00:00:00.000Z',
+        divergences: [
+          {
+            ...common,
+            type: 'spec-violated',
+            target: 'route:users:GET /v1/users/:id',
+            confidence: 0.9,
+            operation: { method: 'GET', template: '/v1/users/{id}', operationId: 'getUser' },
+            specLine: 6,
+            routeProvenance: 'OBSERVED',
+            statusCode: 418,
+            count: 2,
+          },
+          {
+            ...common,
+            type: 'spec-unimplemented',
+            target: 'service:users',
+            confidence: 0.8,
+            operation: { method: 'DELETE', template: '/v1/users/{id}' },
+            specLine: 11,
+          },
+          {
+            ...common,
+            type: 'spec-undeclared',
+            target: 'route:users:POST /v1/admin/reset',
+            confidence: 0.7,
+            operation: { method: 'POST', template: '/v1/admin/reset' },
+            specLine: 4,
+            routeProvenance: 'EXTRACTED',
+          },
+        ],
+      },
+    })
+    const text = (await getDivergences(client, {})).content[0].text
+    expect(text).toContain(
+      '[spec-violated] service:users — GET /v1/users/{id} (getUser) answered 418 2x (OBSERVED), not declared at services/users/openapi.yaml:6 — confidence 0.90',
+    )
+    expect(text).toContain(
+      '[spec-unimplemented] service:users — DELETE /v1/users/{id} declared at services/users/openapi.yaml:11, no route serves it — confidence 0.80',
+    )
+    expect(text).toContain(
+      '[spec-undeclared] service:users — route POST /v1/admin/reset (EXTRACTED) is not declared in services/users/openapi.yaml (paths at line 4) — confidence 0.70',
+    )
+  })
+
   it('still names a divergence type the switch has no case for', async () => {
     // Stands in for the next DivergenceType added to the union. The default
     // arm keeps it visible to an agent rather than silently blank.

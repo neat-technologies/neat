@@ -35,6 +35,7 @@ import {
   deployHintLines,
   flagMismatchPhrase,
   healthyChangePhrase,
+  specDivergencePhrase,
 } from './incidents-render.js'
 import type { NeatGraph } from './graph.js'
 import { stagedTouching } from './staged.js'
@@ -162,6 +163,7 @@ function promoteCauseLocus(
 export function divergenceSummary(d: Divergence): string {
   if (d.type === 'flag-mismatch') return flagMismatchPhrase(d)
   if (d.type === 'config-mismatch') return configMismatchPhrase(d)
+  if (d.type === 'spec-unimplemented' || d.type === 'spec-undeclared' || d.type === 'spec-violated') return specDivergencePhrase(d)
   if (d.type === 'observed-symbol-mismatch' || d.source === d.target) {
     const symbol = 'symbol' in d && d.symbol ? d.symbol : d.source
     const at = 'location' in d && d.location ? ` at ${d.location}` : ''

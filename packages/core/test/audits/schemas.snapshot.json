@@ -2522,6 +2522,137 @@
                     "_literal": "config-mismatch"
                   }
                 }
+              },
+              "spec-unimplemented": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-unimplemented"
+                  }
+                }
+              },
+              "spec-undeclared": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-undeclared"
+                  }
+                }
+              },
+              "spec-violated": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "count": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "statusCode": {
+                    "_number": [
+                      "int"
+                    ]
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-violated"
+                  }
+                }
               }
             }
           }
@@ -5014,6 +5145,137 @@
             "target": "_string",
             "type": {
               "_literal": "config-mismatch"
+            }
+          }
+        },
+        "spec-unimplemented": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-unimplemented"
+            }
+          }
+        },
+        "spec-undeclared": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-undeclared"
+            }
+          }
+        },
+        "spec-violated": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "count": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "statusCode": {
+              "_number": [
+                "int"
+              ]
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-violated"
             }
           }
         }
@@ -7511,6 +7773,36 @@
                         }
                       }
                     },
+                    "openapi": {
+                      "_object": {
+                        "checks": {
+                          "_optional": {
+                            "_array": {
+                              "_enum": [
+                                "undeclared",
+                                "unimplemented",
+                                "violated"
+                              ]
+                            }
+                          }
+                        },
+                        "service": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
+                        "spec": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "type": {
+                          "_literal": "openapi"
+                        }
+                      }
+                    },
                     "condition": {
                       "_object": {
                         "condition": {
@@ -7771,6 +8063,7 @@
           "compatibility",
           "condition",
           "field-guard",
+          "openapi",
           "ownership",
           "provenance",
           "structural"

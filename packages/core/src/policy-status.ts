@@ -10,7 +10,9 @@ import {
   type PolicyViolation,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
-import { evaluateAllPolicies, resolveOnViolation } from './policy.js'
+import path from 'node:path'
+import { evaluateAllPolicies, loadPolicySpecs, resolveOnViolation } from './policy.js'
+import type { OpenApiSpec } from './openapi.js'
 import { mutationCount } from './ref-registry.js'
 
 // Policy reads answer with the violations the live graph has now (policy-evaluation.md,
@@ -20,7 +22,7 @@ import { mutationCount } from './ref-registry.js'
 
 /** The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. */
 export type PolicySources =
-  | { ok: true; policies: Policy[]; hash: string }
+  | { ok: true; policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> }
   | { ok: false; error: string; details: string }
 
 /**
@@ -47,7 +49,18 @@ export async function readPolicySources(policyPath: string | null | undefined): 
   if (!parsed.success) {
     return { ok: false, error: 'policy.json failed to parse', details: parsed.error.message }
   }
-  return { ok: true, policies: parsed.data.policies, hash: createHash('sha256').update(raw).digest('hex') }
+  const policies = parsed.data.policies
+  const hash = createHash('sha256').update(raw)
+  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
+  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
+  // error on this read, never an empty set of violations (policy-schema.md, Validation).
+  // The parsed specs join the hash, so editing a spec moves the cache.
+  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
+  if (named.errors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  }
+  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
+  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
 }
 
 export interface CurrentViolations {
@@ -64,13 +77,13 @@ const cache = new WeakMap<NeatGraph, { mutation: number; hash: string; result: C
  */
 export function currentPolicyViolations(
   graph: NeatGraph,
-  sources: { policies: Policy[]; hash: string },
+  sources: { policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> },
   now: () => number = Date.now,
 ): CurrentViolations {
   const mutation = mutationCount(graph)
   const hit = cache.get(graph)
   if (hit && hit.mutation === mutation && hit.hash === sources.hash) return hit.result
-  const violations = evaluateAllPolicies(graph, sources.policies, { now }, 'all').sort((a, b) =>
+  const violations = evaluateAllPolicies(graph, sources.policies, { now, ...(sources.specs ? { specs: sources.specs } : {}) }, 'all').sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   )
   const result = { violations, evaluatedAt: new Date(now()).toISOString() }

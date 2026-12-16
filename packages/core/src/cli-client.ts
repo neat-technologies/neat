@@ -31,7 +31,7 @@ import type {
 import { Provenance } from '@neat.is/types'
 import { gzipSync } from 'node:zlib'
 import * as style from './style.js'
-import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase } from './incidents-render.js'
+import { configMismatchPhrase, deployContextsFor, deployHintLines, flagMismatchPhrase, specDivergencePhrase } from './incidents-render.js'
 
 // ──────────────────────────────────────────────────────────────────────────
 // REST client
@@ -773,6 +773,11 @@ function formatDivergenceLine(d: Divergence): string {
     case 'config-mismatch':
       // Config drift (ADR-265): both sides with their sources, no verdict.
       return `  • [${d.type}] ${d.source} → ${d.target} (${d.kind}) — ${configMismatchPhrase(d)} — confidence ${d.confidence.toFixed(2)}`
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+    case 'spec-violated':
+      // OpenAPI divergence (ADR-297): the policy-named spec against the routes.
+      return `  • [${d.type}] ${d.source} — ${specDivergencePhrase(d)} — confidence ${d.confidence.toFixed(2)}`
   }
 }
 

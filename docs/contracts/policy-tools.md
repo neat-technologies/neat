@@ -29,7 +29,7 @@ check_policies({
   On main, it reads `GET /policies/violations` and `GET /policies/status` (packages/mcp/src/tools/policy.ts), says when no policy is configured rather than calling the code clean, and reports a `policy.json` the daemon can't read as an error (#2175).
 - **`hypotheticalAction` provided** → dry-run evaluation, returns violations that would result.
 
-  On main, `POST /policies/check` evaluates the graph the request reads and does not apply the action (packages/core/src/api.ts:1689).
+  On main, `POST /policies/check` evaluates the graph the request reads and does not apply the action, with the OpenAPI specs the `openapi` rules name, and answers 400 naming a spec that fails to load (packages/core/src/api.ts:2196).
 
 The audit's two-tool split (`evaluate_policy` + `get_policy_violations`) is rejected per CLAUDE.md framing.
 
@@ -48,7 +48,7 @@ OpenAPI divergences reach the agent through `get_divergences` ([`divergence-quer
 | `GET /policies/status` | ADR-297: one row per policy: `policyId`, `name`, `ruleType`, `onViolation`, `source` (`policy.json` or a spec path), `status` (`pass`, `fail`, `gate-only` or `error`), `violations` (a count), `evaluatedAt`, and `proof` (`proven`, `refuted` or `unproven`) from the latest stored gate run when there is one |
 | `POST /policies/check` | dry-run; body `{ hypotheticalAction }` → `{ allowed, violations }` |
 
-On main, both routes are served (#2175). A status row is `pass` or `fail`: `gate-only` arrives with the `condition` rule type, and `error` with OpenAPI sources, since a `policy.json` that fails to parse fails the whole read with a 400 instead. `proof` is read from the latest stored run's `proven-policies` result, by the `encoded` ids it records ([`formal-proofs.md`](./formal-proofs.md)), and is absent for a run stored before those were.
+On main, both routes are served (#2175). A status row is `pass` or `fail`: `gate-only` arrives with the `condition` rule type, and no row is `error` yet, since a `policy.json` or a named OpenAPI spec that fails to load fails the whole read with a 400 instead. `proof` is read from the latest stored run's `proven-policies` result, by the `encoded` ids it records ([`formal-proofs.md`](./formal-proofs.md)), and is absent for a run stored before those were.
 
 The audit's `/policy/violations` (singular) is rejected. `/policies` is the resource root with `/violations` as a sub-resource.
 
