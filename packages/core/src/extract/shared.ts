@@ -181,6 +181,27 @@ export function isTestPath(filePath: string): boolean {
   return /\.(spec|test|cy)\.(?:tsx?|jsx?|mjs|cjs|py)$/i.test(base)
 }
 
+/** Directories whose contents are test material, by name, anywhere under the owner's directory. */
+const FIXTURE_DIRS = new Set(['test', 'tests', 'fixtures', '__fixtures__'])
+
+/**
+ * Whether a file is test material (static-extraction.md, neat#2220): a test path (`isTestPath`), or a
+ * file under a `test`, `tests`, `fixtures` or `__fixtures__` directory. `relPath` is relative to the
+ * file's owner (the service's directory, or the scan root), so a scan rooted inside such a directory
+ * still reads what it holds. Route, `.proto`, service and n8n workflow discovery all skip it.
+ */
+export function isTestOrFixturePath(relPath: string): boolean {
+  if (isTestPath(relPath)) return true
+  const dirs = relPath.replace(/\\/g, '/').split('/').slice(0, -1)
+  return dirs.some((d) => FIXTURE_DIRS.has(d.toLowerCase()))
+}
+
+/** Whether a directory, relative to the scan root, is test material or under it: service discovery skips it. */
+export function isTestOrFixtureDir(relDir: string): boolean {
+  if (relDir === '' || relDir === '.') return false
+  return isTestOrFixturePath(`${relDir.replace(/\\/g, '/').replace(/\/+$/, '')}/_`)
+}
+
 // ADR-065 #4 — `.env.template` exclusion. Matches:
 //   .env.template / .env.example / .env.sample
 //   .env.*.template / .env.*.example / .env.*.sample

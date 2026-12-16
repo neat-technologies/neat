@@ -10,7 +10,7 @@ import {
   grpcMethodId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { IGNORED_DIRS, isPythonVenvDir, isTestPath, type DiscoveredService } from './shared.js'
+import { IGNORED_DIRS, isPythonVenvDir, isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { snippet, toPosix } from './calls/shared.js'
 import { declared } from './declare.js'
@@ -230,7 +230,7 @@ export async function addGrpcMethods(
     for (const protoPath of protoPaths) {
       // ADR-065 #1 — test-scope exclusion. A `.proto` under a test tree isn't the
       // service's declared contract surface.
-      if (isTestPath(protoPath)) continue
+      if (isTestOrFixturePath(path.relative(service.dir, protoPath))) continue
       claimed.add(path.resolve(protoPath))
       await mintMethodsFromProto(
         graph,
@@ -253,7 +253,7 @@ export async function addGrpcMethods(
   // one id).
   const rootProtos = await walkProtoFiles(scanPath)
   for (const protoPath of rootProtos) {
-    if (isTestPath(protoPath)) continue
+    if (isTestOrFixturePath(path.relative(scanPath, protoPath))) continue
     if (claimed.has(path.resolve(protoPath))) continue
     await mintMethodsFromProto(
       graph,

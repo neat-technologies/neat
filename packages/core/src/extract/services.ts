@@ -11,8 +11,7 @@ import {
   isPythonVenvDir,
   readJson,
   type DiscoveredService,
-  type PackageJson,
-} from './shared.js'
+  type PackageJson, isTestOrFixtureDir } from './shared.js'
 import { discoverPythonService, pythonToPackage } from './python.js'
 import { discoverGoService } from './go.js'
 import { splitGoBinaries } from './go-binaries.js'
@@ -361,6 +360,10 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
       scanPath,
       { maxDepth: parseScanDepth(), ig },
       async (dir) => {
+        // A manifest or Dockerfile under a test or fixture directory declares an example app a test reads, not a
+        // service the repo runs (static-extraction.md, neat#2220). Read relative to the scan root, so a scan
+        // rooted inside such a directory still discovers what it holds.
+        if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
         if (await exists(path.join(dir, 'package.json'))) {
           candidateDirs.push(dir)
         } else if (
