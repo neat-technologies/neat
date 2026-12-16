@@ -54,6 +54,10 @@ describe('which workspaces a blast-radius run tests', () => {
     const nested = [ws('outer', 'apps'), ws('inner', 'apps/inner')]
     expect(scopeWorkspaces(nested, ['apps/inner/a.ts'])).toMatchObject({ test: ['inner'] })
     expect(scopeWorkspaces([ws('a;rm -rf', 'a')], ['a/x.ts'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/plain package name/) })
+    // pnpm reads `name...` as name and its dependents: never a plain name.
+    expect(scopeWorkspaces([ws('core...', 'a')], ['a/x.ts'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/plain package name/) })
+    expect(scopeWorkspaces([ws('a..b', 'a')], ['a/x.ts'])).toMatchObject({ kind: 'full' })
+    expect(scopeWorkspaces([ws('@x/core.js', 'a')], ['a/x.ts'])).toMatchObject({ kind: 'workspaces' })
   })
 
   it('builds each script through the package manager, runs every test, and fails when any did', () => {

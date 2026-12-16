@@ -14,8 +14,11 @@ export type GateScope = 'blast-radius' | 'full'
 /** Above this many reached workspaces with tests, a blast-radius run is full. */
 export const MAX_SCOPED_WORKSPACES = 5
 
-/** A package name safe to put on a command line: what npm accepts, nothing a shell reads. */
-const PLAIN_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
+/**
+ * A package name safe to put on a command line: what npm accepts, nothing a shell reads, and no
+ * `..` or trailing `.`, which pnpm's `--filter` would read as a selector (`name...` is its dependents).
+ */
+const PLAIN_NAME = /^(?!.*\.\.)(?!.*\.$)(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 
 export type PackageManagerName = 'npm' | 'pnpm' | 'yarn'
 
