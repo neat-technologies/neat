@@ -612,4 +612,14 @@ describe('n8n workflows inside a discovered service (ADR-293 decision 3)', () =>
     )
     expect(graph.hasNode(serviceId(path.basename(dir)))).toBe(false)
   })
+
+  it('leaves out workflows under test and fixture directories, which tests read and nothing runs', async () => {
+    for (const rel of ['test/fixtures/n8n-cloud/n8n-kit/workflows/kit.json', 'tests/agent.json', '__fixtures__/agent.json']) {
+      await writeJson(dir, rel, { ...agent, id: `fx${rel.length}` })
+    }
+    const graph = getGraph()
+    await extractFromDirectory(graph, dir)
+    const files = graph.filterNodes((_, a) => (a as WorkflowNode).type === NodeType.WorkflowNode).map((id) => (graph.getNodeAttributes(id) as WorkflowNode).file)
+    expect(files).toEqual(['flows/agent.json'])
+  })
 })
