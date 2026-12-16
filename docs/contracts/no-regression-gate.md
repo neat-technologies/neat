@@ -110,7 +110,7 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   On main, `GateRunRecord` also carries an optional `testsSource` (`attested` or `provider`) (`packages/types/src/gate.ts:94-107`).
 - **Coverage notes.** A check that ran but couldn't fully evaluate is not a fail (Deniz, 2026-11-29). It says what it couldn't cover in the condition's optional `coverage`, `{ note, covered?, total? }` (`GateCoverageNoteSchema` in `gate.ts`): `note` is one line, and `covered` of `total` is the measure when the check has one, with `covered` never above `total`. It is shown beside the status and never read by `passed` (Recon D2 decision 6, ruled by Deniz 2026-12-13, neat-infra#509). A check with nothing to cover returns `pass` with a note, never `unknown`: `routes` with no route to call is the first case ([`sandbox-qa.md`](./sandbox-qa.md) section 5). `coverage` on a condition is a different thing from the verdict's `coverage` (section 3), which says how much of the two checkouts extraction read.
 - **Why a condition is unknown.** An `unknown` condition may carry a `reason` from a closed set (`GateUnknownReasonSchema` in `gate.ts`), and only an `unknown` one may; the schema refuses it on `pass` or `fail`. Each reason has a side, in `GATE_UNKNOWN_REASON_SIDE`:
-  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`, `finding-refused`;
+  - the repo's: `no-runtime-plan`, `no-test-command`, `build-failed`, `repo-timeout`, `quarantined`, `capacity`, `service-exited`, `finding-refused`, `failing-on-base`;
   - NEAT's: `sandbox-unavailable`, `budget`, `allowance`, `superseded`, `worker-lost`, `teardown-failed`, `no-run-spans`, `sink-truncated`, `fault-unproven`, `stub-missed-host`, `stub-unread-body`, `visual-unproven`, `test-data-unavailable`, `prover-unavailable`.
 
   The five Recon run checks added (decided by the orchestrator, 2026-12-13, for Recon D1, D2 and D6):
@@ -126,6 +126,8 @@ A check that needs more than the two graphs (running the repo's tests, booting t
   - `test-data-unavailable` (NEAT): a case needed the run's seeded database and it couldn't be provided: it didn't become ready, or its seed didn't load. It never falls back to no database. The name and side match neat-infra's recon-test-data rule 9, where a run with no database is `action_required` with Re-run ([`sandbox-qa.md`](./sandbox-qa.md) section 10, neat#2165).
 
   - `prover-unavailable` (NEAT): the Lean toolchain couldn't be installed or run in time on this host, so the proof didn't run; NEAT's to fix. It is set on `proven-policies` and `stated-conditions` when Lean is unavailable, and on the hosted `POST /pr-verdict` when the proofs outlast what is left of the verdict's deadline. A proof Lean ran and couldn't decide stays `unknown` without it, and a refuted one fails (neat#2193, ruled by the orchestrator, 2026-12-16).
+
+  - `failing-on-base` (repo): the repo's own tests fail on base as they do on head, so the run can't tell whether the change broke any (sandbox-qa.md section 5, neat#2214). The suite is the repo's to fix, and a re-run can't change it.
 
   These are condition reasons. A Recon run ends `unknown` with one of them only when one of its conditions did, so neat-infra's declared copy of the list (below) carries them too.
 
