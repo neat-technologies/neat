@@ -1,7 +1,7 @@
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { SandboxLimits } from './docker.js'
+import { buildImage, SANDBOX_LABEL, type Exec, type SandboxLimits } from './docker.js'
 import { DRIVER_IMAGE } from './app.js'
 import type { StubPlan } from './stub-plan.js'
 
@@ -48,7 +48,10 @@ export function stubEntryPath(): string | null {
 export function caScript(hosts: readonly string[], certsDir = `${STUB_DIR}/certs`): string {
   // A hostname only: an IP literal can't be an alias (section 8), and nothing else reaches the shell.
   for (const h of hosts) if (!HOSTNAME.test(h) || /^[0-9.]+$/.test(h)) throw new Error('a stub host is not a hostname')
-  const san = hosts.map((h) => `DNS:${h}`).join(',')
+  // A run with no external host (an n8n case whose only service is the seeded database) still
+  // gets a stub for its log; openssl refuses an empty subjectAltName, so the leaf names the stub's
+  // own CN, which no service is ever reached by.
+  const san = hosts.length > 0 ? hosts.map((h) => `DNS:${h}`).join(',') : 'DNS:neat-stub'
   return [
     'set -eu',
     `cd ${certsDir}`,
@@ -62,11 +65,15 @@ export function caScript(hosts: readonly string[], certsDir = `${STUB_DIR}/certs
   ].join('\n')
 }
 
-/** The stub image's Dockerfile. The build is the only step with network (section 1). */
-export function stubDockerfile(): string {
+/**
+ * The stub image's Dockerfile. The build is the only step with network (section 1). `base`, when a
+ * caller gives one, is an image that is DRIVER_IMAGE with openssl already installed, for a machine
+ * whose builds can't reach apt; the install step is then left out. The daemon never sets it.
+ */
+export function stubDockerfile(base?: string): string {
   return [
-    `FROM ${DRIVER_IMAGE}`,
-    'RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*',
+    `FROM ${base ?? DRIVER_IMAGE}`,
+    ...(base ? [] : ['RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*']),
     `COPY stub-entry.cjs plan.json ca.sh ${STUB_DIR}/`,
     `RUN mkdir -p ${STUB_DIR}/certs && sh ${STUB_DIR}/ca.sh && chmod 0444 ${STUB_DIR}/stub-entry.cjs ${STUB_DIR}/plan.json`,
     `USER ${STUB_USER}`,
@@ -76,9 +83,9 @@ export function stubDockerfile(): string {
 }
 
 /** Write the stub's build context: its Dockerfile, the entry, the plan and the CA script. */
-export async function writeStubContext(dir: string, plan: StubPlan, entryPath: string): Promise<void> {
+export async function writeStubContext(dir: string, plan: StubPlan, entryPath: string, base?: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, 'Dockerfile'), stubDockerfile())
+  await fs.writeFile(path.join(dir, 'Dockerfile'), stubDockerfile(base))
   await fs.copyFile(entryPath, path.join(dir, 'stub-entry.cjs'))
   await fs.writeFile(path.join(dir, 'plan.json'), JSON.stringify(plan))
   await fs.writeFile(path.join(dir, 'ca.sh'), caScript(plan.hosts.map((h) => h.host)))
@@ -127,4 +134,22 @@ export function stubControlArgs(name: string, action: 'case' | 'log' | 'reset' |
 /** Copy the run's CA out of the built stub image, for the services' trust layers. */
 export function caCopyArgs(container: string, dest: string): string[] {
   return ['cp', `${container}:${STUB_DIR}/certs/ca.pem`, dest]
+}
+
+/** The stub, built and started on `network`, its CA copied out. Null when it couldn't be. */
+export async function startStub(exec: Exec, network: string, plan: StubPlan, id: string, scratch: string, base?: string): Promise<{ name: string; image: string; caPath: string } | null> {
+  const entry = stubEntryPath()
+  if (!entry) return null
+  const ctx = path.join(scratch, 'stub')
+  await writeStubContext(ctx, plan, entry, base)
+  const image = `neat-stub-${id}`
+  const built = await buildImage(exec, { contextDir: ctx, dockerfile: path.join(ctx, 'Dockerfile'), tag: image, id, timeoutMs: 600_000 })
+  if (built.code !== 0) return null
+  const name = `neat-stub-${id}`
+  const args = stubRunArgs({ image, name, network, plan })
+  args.splice(1, 0, '--label', `${SANDBOX_LABEL}=${id}`)
+  if ((await exec('docker', args, { timeoutMs: 60_000 })).code !== 0) return null
+  const caPath = path.join(scratch, 'ca.pem')
+  if ((await exec('docker', caCopyArgs(name, caPath), { timeoutMs: 30_000 })).code !== 0) return null
+  return { name, image, caPath }
 }

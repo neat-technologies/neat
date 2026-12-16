@@ -266,6 +266,9 @@ export const ObservedViaSchema = z.union([
   z.string().regex(/^connector:[a-z0-9][a-z0-9._-]*$/),
 ]) as z.ZodType<ObservedVia>
 
+/** The most distinct status codes a route edge keeps before counting the rest under `other`. */
+export const ROUTE_STATUS_CODES_LIMIT = 16
+
 export const GraphEdgeSchema = z.object({
   declaredBy: DeclaredBySchema,
   proposal: FrontierProposalSchema.optional(),
@@ -294,6 +297,11 @@ export const GraphEdgeSchema = z.object({
   // last observed before it, which a reader treats as unknown, never as either plane.
   // Additive optional growth (schema.md §Growth).
   observedVia: z.array(ObservedViaSchema).max(16).optional(),
+  // On an OBSERVED service ──CONTAINS──▶ route edge (ADR-297, otel-ingest.md): how
+  // many serving spans answered with each HTTP response status code, clean and
+  // failing alike. At most ROUTE_STATUS_CODES_LIMIT distinct codes; any further one
+  // is counted under `other`. The runtime side of the `spec-violated` divergence.
+  statusCodes: z.record(z.string().regex(/^(?:\d{3}|other)$/), z.number().int().nonnegative()).optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.

@@ -14,6 +14,11 @@ export type EvidenceBuilding = z.infer<typeof EvidenceBuildingSchema>
 export const EvidenceLineSchema = z.object({
   // The environment counted. Absent for `unknown`, as every answer's `env` is (env-dimension.md §7).
   env: z.string().optional(),
+  // True when `env` is the project's production environment (its `productionEnv`, else
+  // `production`). Only then are the counted edges production evidence, and only then may a
+  // PR comment be green (action-hosted-seam.md, neat-infra#527). Optional so a line from a host
+  // before this field still parses; a reader treats it absent as not production.
+  production: z.boolean().optional(),
   // Production edges in scope: live OBSERVED behaviour edges of `env` (evidence-line.md §2).
   productionEdges: z.number().int().nonnegative(),
   // Runtime edges of other environments in scope that the count left out (env-dimension.md §7).
