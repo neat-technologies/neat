@@ -66,12 +66,55 @@ describe('the sandboxed tests provider', () => {
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('passed')
   })
 
-  it('fails when the tests exit non-zero', async () => {
+  // Head's run first, then base's (neat#2214): answer each test run in turn.
+  function runsInTurn(codes: number[], over: Partial<Record<string, ExecResult>> = {}) {
+    const calls: string[][] = []
+    let n = 0
+    const exec: Exec = async (cmd, args) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'run') return ok({ code: codes[n++] ?? 0 })
+      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+      return over[args[0]!] ?? ok()
+    }
+    return { exec, calls, runs: () => n }
+  }
+
+  it('fails when the tests exit non-zero on head and pass on base', async () => {
     await nodeApp()
-    const docker = fakeDocker({ run: ok({ code: 1 }), inspect: ok({ stdout: 'false\n' }) })
+    const docker = runsInTurn([1, 0])
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('fail')
     expect(r.detail).toContain('exit 1')
+    expect(r.detail).toContain('they pass on base')
+    expect((r.evidence as SandboxTestsEvidence).base).toEqual({ outcome: 'passed', exitCode: 0 })
+  })
+
+  it('is unknown, already failing, when the tests fail on base too, never a fail on head', async () => {
+    await nodeApp()
+    const docker = runsInTurn([1, 2])
+    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/tests fail on base too \(exit 2 on base, 1 on head\)/)
+    expect((r.evidence as SandboxTestsEvidence).outcome).toBe('failing-on-base')
+  })
+
+  it("is unknown when head's tests fail and base's can't be run to compare", async () => {
+    await nodeApp()
+    let builds = 0
+    const docker = runsInTurn([1], {})
+    const exec: Exec = async (cmd, args, o) => (args[0] === 'build' && ++builds === 2 ? ok({ code: 1 }) : docker.exec(cmd, args, o))
+    const r = await sandboxTestsProvider({ exec }).run(ctx())
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/base's could not be run to compare: the sandbox image did not build/)
+    expect((r.evidence as SandboxTestsEvidence).outcome).toBe('base-unrun')
+  })
+
+  it('never runs base when head passes', async () => {
+    await nodeApp()
+    const docker = runsInTurn([0, 1])
+    const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
+    expect(r.status).toBe('pass')
+    expect(docker.runs()).toBe(1)
   })
 
   it('is unknown without Docker, and builds nothing', async () => {

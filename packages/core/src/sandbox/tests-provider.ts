@@ -19,7 +19,7 @@ import {
 } from './docker.js'
 import { planTests, type SandboxRuntime } from './runtime.js'
 
-// The gate's `tests` condition, computed by running the head checkout's own tests in a Docker
+// The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
 // network access; the tests then run with none. The container and the image are removed
 // afterwards, and the only things that leave are the status, the exit code and the timings.
@@ -39,6 +39,10 @@ export type SandboxTestsOutcome =
   | 'timed-out'
   | 'out-of-memory'
   | 'no-tests-ran'
+  // Head's tests failed and so did base's: already failing, not this change (neat#2214).
+  | 'failing-on-base'
+  // Head's tests failed and base's couldn't be run to a result to compare.
+  | 'base-unrun'
 
 // What is stored with the gate run. Identifiers and numbers only, never test output: a
 // verdict is posted on public pull requests, and output can quote source or a secret.
@@ -48,6 +52,8 @@ export interface SandboxTestsEvidence {
   exitCode: number | null
   buildMs: number | null
   runMs: number | null
+  // Base's run, only when head's tests failed and base was run to compare (neat#2214).
+  base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
 }
 
 export interface SandboxTestsOptions {
@@ -77,12 +83,13 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     section: 'sandbox',
     async run(ctx) {
       const notes = new Set<string>()
-      const out = await (async (): Promise<GateProviderResult> => {
+      // One checkout's tests, to a result. Head always; base only when head's fail (below).
+      const side = async (dir: string): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
         }
-        const planned = await planTests(ctx.headDir, { installScripts: options.installScripts })
+        const planned = await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
           return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'no-plan' })
         }
@@ -101,7 +108,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           await fs.writeFile(dockerfile, labelled.dockerfile)
           const contextDir = path.join(scratch, 'context')
           try {
-            await copyBuildContext(ctx.headDir, contextDir)
+            await copyBuildContext(dir, contextDir)
           } catch (err) {
             if (!(err instanceof BuildContextError)) throw err
             return result('unknown', `the tests could not run: ${err.message}`, {
@@ -164,10 +171,41 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           await fs.rm(scratch, { recursive: true, force: true })
           release()
         }
-      })()
+      }
+      const out = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir))
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
+  }
+}
+
+/**
+ * Head's result, held against base's when head's tests fail (sandbox-qa.md section 5, neat#2214).
+ * A suite that fails on base too, the same way or not, says nothing about this change: that is
+ * `unknown`, already failing, never a fail on head. A base that can't be run to a result leaves
+ * the failure unattributed, so it is `unknown` as well. Only a base that passes makes head's
+ * failure a `fail`. Head's own pass and unknowns are returned as they are, and base never runs.
+ */
+export async function compareWithBase(head: GateProviderResult, runBase: () => Promise<GateProviderResult>): Promise<GateProviderResult> {
+  if (head.status !== 'fail') return head
+  const h = head.evidence as SandboxTestsEvidence
+  const base = await runBase()
+  const b = base.evidence as SandboxTestsEvidence | undefined
+  const evidence: SandboxTestsEvidence = { ...h, base: { outcome: b?.outcome ?? 'no-plan', exitCode: b?.exitCode ?? null } }
+  if (base.status === 'pass') return { ...head, detail: `${head.detail}; they pass on base`, evidence }
+  if (base.status === 'fail') {
+    return {
+      name: head.name,
+      status: 'unknown',
+      detail: `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
+      evidence: { ...evidence, outcome: 'failing-on-base' },
+    }
+  }
+  return {
+    name: head.name,
+    status: 'unknown',
+    detail: `tests failed on head (exit ${h.exitCode ?? '?'}), and base's could not be run to compare: ${base.detail}`,
+    evidence: { ...evidence, outcome: 'base-unrun' },
   }
 }
