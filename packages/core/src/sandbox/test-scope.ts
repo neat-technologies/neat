@@ -121,16 +121,28 @@ export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: 
   if (test.length === 0) return { kind: 'full', why: 'no reached workspace has a test script' }
   if (test.length > MAX_SCOPED_WORKSPACES) return { kind: 'full', why: `${test.length} reached workspaces have tests, over the cap of ${MAX_SCOPED_WORKSPACES}` }
   if (test.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
-  // What the tested workspaces depend on, built first, dependencies before dependents.
+  // Every workspace a tested one depends on, through any chain, built first in dependency order,
+  // tested or not: a dependent imports its dependency's build, so leaving a tested dependency
+  // unbuilt would fail its dependents on base and head alike and hide the regression they're
+  // here to catch. A tested workspace no other tested one depends on isn't built.
+  const needed = new Set<string>()
+  const collect = (n: string): void => {
+    for (const d of byName.get(n)?.deps ?? []) {
+      if (needed.has(d)) continue
+      needed.add(d)
+      collect(d)
+    }
+  }
+  for (const n of test) collect(n)
   const build: string[] = []
   const seen = new Set<string>()
   const visit = (n: string): void => {
     if (seen.has(n)) return
     seen.add(n)
     for (const d of byName.get(n)?.deps ?? []) visit(d)
-    if (!test.includes(n) && byName.get(n)?.hasBuild) build.push(n)
+    if (needed.has(n) && byName.get(n)?.hasBuild) build.push(n)
   }
-  for (const n of test) visit(n)
+  for (const n of [...needed].sort()) visit(n)
   if (build.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
   return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length }
 }

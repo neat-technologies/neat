@@ -29,7 +29,8 @@ const repo = [
 describe('which workspaces a blast-radius run tests', () => {
   it('tests the workspace holding a change and every workspace that depends on it, building their dependencies first', () => {
     expect(scopeWorkspaces(repo, ['packages/mcp/src/tools/recon.ts'])).toEqual({ kind: 'workspaces', test: ['@x/mcp'], build: ['@x/types', '@x/core'], total: 4 })
-    expect(scopeWorkspaces(repo, ['packages/core/src/a.ts'])).toEqual({ kind: 'workspaces', test: ['@x/core', '@x/mcp', 'neat.is'], build: ['@x/types'], total: 4 })
+    // core is tested and mcp and neat.is import its build, so it's built too, after types (neat-c7's review).
+    expect(scopeWorkspaces(repo, ['packages/core/src/a.ts'])).toEqual({ kind: 'workspaces', test: ['@x/core', '@x/mcp', 'neat.is'], build: ['@x/types', '@x/core'], total: 4 })
   })
 
   it('runs full when a changed file is outside every workspace, or the list was cut, or nothing changed', () => {
@@ -42,6 +43,11 @@ describe('which workspaces a blast-radius run tests', () => {
     expect(scopeWorkspaces(repo, ['packages/docs/readme.md'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/no reached workspace has a test script/) })
     const many = Array.from({ length: MAX_SCOPED_WORKSPACES + 1 }, (_, i) => ws(`w${i}`, `w/${i}`, i === 0 ? [] : ['w0']))
     expect(scopeWorkspaces(many, ['w/0/x.ts'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/over the cap of 5/) })
+  })
+
+  it('builds a dependency chain in order and never builds a tested leaf', () => {
+    const chain = [ws('a', 'a'), ws('b', 'b', ['a']), ws('c', 'c', ['b']), ws('d', 'd', ['c'])]
+    expect(scopeWorkspaces(chain, ['b/x.ts'])).toEqual({ kind: 'workspaces', test: ['b', 'c', 'd'], build: ['a', 'b', 'c'], total: 4 })
   })
 
   it('gives a nested workspace its own files, and refuses a name a shell would read', () => {
