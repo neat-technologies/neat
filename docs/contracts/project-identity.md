@@ -73,6 +73,18 @@ On main, the level-4 notice reads "<name> has no .neat/project.json yet — run 
 
   On main, a hosted project with no profile for its `org` falls back to the active profile rather than erroring (packages/core/src/project-resolve.ts:221).
 
+### The committed id and the hosted project's id (#1964)
+
+On main, two ids exist for a hosted project and they are not the same value, by design:
+
+- `.neat/project.json`'s `projectId` is the repo's NEAT identity (`prj_` + ULID), minted by `neat init` and never changed afterwards. `neat project set-hosted` writes only `binding.json`; it leaves `project.json` as it is.
+- The control plane mints its own id for a hosted project (`prj_` + 20 hex characters), the one `cli-credential` returns as `project.id` and every `/me/projects/:id/*` route takes. It does not fit the `projectId` format, so it never goes into `project.json`. The control plane links the two through its project's `neatProjectId`, which `neat project promote` sets on register and `neat project clone` reads; a project created in the console and reached with `neat login` + `set-hosted` has no such link, and nothing on this side needs one.
+- Routing a hosted binding uses neither id: it goes through the login profile named by `org` (its endpoint and token, §4), and `neat sync` targets the hosted daemon by `--to` and the project name. The local id in the binding line is the committed identity, not the hosted one.
+
+`set-hosted` says this when it flips a binding to hosted, and warns when no login profile by the `org` name exists on the machine, since the route then falls back to the active login (packages/core/src/project-cli.ts, `hostedRoutingNotes`).
+
+`project.json` is safe to commit: it holds the id, the name and the schema version, no secret and nothing machine-specific. Committing it is what keeps the id stable across machines. A teammate or a second worktree that checks out a committed `project.json` keeps that id on `neat init` (a re-init never re-mints). A checkout made **before** the file was committed has none, so its `init` mints a different id and the two files conflict when both are committed; commit `.neat/project.json` once, right after the first `init`, and have other checkouts pull it before running `init`. On one machine, a second worktree registered under the same `--project` name is refused by the legacy name-keyed registry (see [`init.md`](./init.md), Project naming) until registration moves to the projectId-keyed index; passing a different `--project` there renames the committed file's `name`, so use the default (the directory name) instead.
+
 ## 5. Honest routing — local-only commands on a hosted binding fail
 
 Commands that act on this machine (`neat up`, `neat watch`, the bare-`<path>` orchestrator, `neat init --apply`'s daemon start, the SDK installers' daemon wiring) are local-only (client-profiles.md §5). On a project whose binding is `hosted` they **exit non-zero** with:
