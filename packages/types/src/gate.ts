@@ -238,5 +238,10 @@ export const GateRunRecordSchema = z.object({
   subject: ReconSubjectKeySchema.optional(),
   // What the run hands the user to fix on the repo's side (incident-card.md section 7, D9).
   directives: z.array(ReconDirectiveSchema).optional(),
+  // The conditions that ran as non-required providers in this run (no-regression-gate.md
+  // section 5), by name. Every other condition was required. A hosted Recon worker reports these
+  // as `agent` conditions and the rest as `oracle` ones, so the control plane reads the gate's
+  // own split (neat-infra recon-runs rule 7). Absent when every condition was required.
+  advisory: z.array(z.string().min(1)).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>

@@ -41,6 +41,7 @@
     "start": "node dist/index.cjs",
     "test": "vitest run --passWithNoTests",
     "lint": "eslint src",
+    "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {

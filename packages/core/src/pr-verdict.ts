@@ -339,7 +339,8 @@ async function computePrVerdict(
     const withStaged = stagedCount > 0 ? { ...built, stagedCount } : built
     // The PR scope's evidence line (evidence-line.md §3): the same touched set, counted on the
     // live graph in the production environment. Shown, never read by `passed`.
-    const withEvidence = { ...withStaged, ...prEvidence(ctx.liveGraph, touched, ctx.productionEnv) }
+    const evidence = prEvidence(ctx.liveGraph, touched, ctx.productionEnv)
+    const withEvidence = { ...withStaged, ...evidence }
     const gate = unlinkedNote ? { ...withEvidence, coverage: { complete: true, notes: [unlinkedNote] } } : withEvidence
 
     const { marker, body: rendered } = renderVerdict({
@@ -349,6 +350,10 @@ async function computePrVerdict(
       divergences,
       observedBreaks,
       tone: req.tone ?? 'loud',
+      // The comment prints the same evidence line the gate carries (evidence-line.md §4), so it
+      // says static-only, and never all clear, when no production traffic is in this PR's scope.
+      ...evidence,
+      evidenceScope: 'pr',
     })
     // The Action finds its own sticky comment by this marker. A hosted comment that carried it would be taken
     // for the Action's on a repo running both, and the two would overwrite each other. The caller stamps its
@@ -648,6 +653,18 @@ export interface GateVerdictInput {
  * that cannot be evaluated is `unknown`, and `passed` is true only when all four are `pass`
  * (fail-closed). observed-break findings ride the list but never affect a condition or `passed`.
  */
+/** The four built-in conditions' names. A provider under one of them replaces it and always counts. */
+export const BUILTIN_CONDITION_NAMES: readonly string[] = ['blast-radius', 'tests', 'no-new-divergence', 'security']
+
+/**
+ * The conditions a run listed without counting toward `passed`: non-required providers that
+ * added a condition of their own (no-regression-gate.md section 5). A provider that replaced a
+ * built-in always counts, whatever its `required` says.
+ */
+export function advisoryConditionNames(evaluated: readonly EvaluatedCondition[]): string[] {
+  return [...new Set(evaluated.filter((e) => !e.required && !BUILTIN_CONDITION_NAMES.includes(e.condition.name)).map((e) => e.condition.name))]
+}
+
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
   const counted = input.introducedDivergences.filter(isCountedDivergence)

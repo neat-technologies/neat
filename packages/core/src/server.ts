@@ -113,6 +113,7 @@ async function main(): Promise<void> {
     const otelApp = await buildOtelReceiver({
       onSpan,
       authToken: auth.otelToken,
+        previousAuthToken: auth.otelTokenPrevious,
       trustProxy: auth.trustProxy,
     })
     otelReceiver = otelApp
@@ -126,6 +127,7 @@ async function main(): Promise<void> {
         host,
         port: grpcPort,
         authToken: auth.otelToken,
+        previousAuthToken: auth.otelTokenPrevious,
         trustProxy: auth.trustProxy,
       })
       console.log(`neat-core OTLP/gRPC receiver on ${grpcReceiver.address}`)
