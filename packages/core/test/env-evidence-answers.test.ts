@@ -196,8 +196,11 @@ describe('ADR-280 slice one: no query answer changes for a single-environment pr
     const unknown = await answersFor('unknown')
     const production = await answersFor('production')
     if (process.env.RECORD_ENV_EVIDENCE_ANSWERS === '1') {
+      // Recorded in the form it is compared in: `production` with its environment
+      // taken off, so re-recording after the slice (to take in a new field, #1979)
+      // still writes main's pre-slice shape.
       await fs.mkdir(path.dirname(FIXTURE), { recursive: true })
-      await fs.writeFile(FIXTURE, stable({ unknown, production }) + '\n')
+      await fs.writeFile(FIXTURE, stable({ unknown, production: withoutEvidenceEnv(production, 'production') }) + '\n')
       return
     }
     const before = JSON.parse(await fs.readFile(FIXTURE, 'utf8')) as { unknown: unknown; production: unknown }

@@ -7,6 +7,7 @@ import {
 } from './project-identity.js'
 import { resolveProject, TargetResolutionError } from './project-resolve.js'
 import { discoverDaemons } from './registry.js'
+import { getActiveProfile, resolveProfile } from './profiles.js'
 import { runProjectClone } from './project-clone.js'
 import { promoteProject, resolvePromoteCreds } from './project-promote.js'
 
@@ -187,6 +188,9 @@ export async function runProjectCommand(argv: string[], deps: ProjectCliDeps = {
   if (binding.binding === 'local' && live.length === 0) {
     out('neat project: start its daemon here with `neat up`')
   }
+  if (binding.binding === 'hosted') {
+    for (const line of await hostedRoutingNotes(name, identity!.projectId, binding.org!)) out(line)
+  }
   out(
     bindingLine({
       name,
@@ -197,4 +201,27 @@ export async function runProjectCommand(argv: string[], deps: ProjectCliDeps = {
     }),
   )
   return 0
+}
+
+// What set-hosted changed and didn't (#1964). The projectId in .neat/project.json
+// is this repo's NEAT identity and stays as it is; the control plane's project
+// has its own id, and the CLI reaches it through the login profile named by
+// --org (its endpoint and token), never by either id. Says so, and warns when
+// no profile by that name exists here — the hosted route then falls back to
+// whichever login is active (project-resolve.ts, hostedProfileFor).
+export async function hostedRoutingNotes(name: string, projectId: string, org: string): Promise<string[]> {
+  const notes = [
+    `neat project: ${projectId} is ${name}'s NEAT identity (.neat/project.json) and is unchanged; the hosted project keeps its own id in the console.`,
+    `neat project: commands reach the hosted project through the login profile "${org}" (its endpoint and token), not by project id.`,
+  ]
+  const profile = await resolveProfile(org).catch(() => undefined)
+  if (!profile) {
+    const active = await getActiveProfile().catch(() => undefined)
+    notes.push(
+      `neat project: warning: no login profile named "${org}" on this machine, so commands use ${
+        active ? `the active login "${active.name}" (${active.endpoint})` : 'no login and will fail'
+      } until you run \`neat login --name ${org}\`.`,
+    )
+  }
+  return notes
 }

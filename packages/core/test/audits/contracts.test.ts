@@ -3004,24 +3004,33 @@ describe('Policy contracts (ADRs 042-045)', () => {
     // MCP coupling. Notification side effects belong to the alert action,
     // wired in #117 (the policy MCP surface).
   })
-  it('watch.ts wires onPolicyTrigger into ingest, extract, and stale paths (ADR-043)', () => {
-    // Static scan: the daemon loads policies once, builds a PolicyViolationsLog,
-    // and threads onPolicyTrigger into makeSpanHandler / startStalenessLoop /
-    // the post-flush re-extract path. Without this wiring the engine is
-    // dormant in production — every contract assertion would still pass
+  it('watch.ts and daemon.ts wire the policy loop into ingest, extract, and stale paths (ADR-043, ADR-297)', () => {
+    // Static scan: one policy loop (policy-triggers.ts) loads policy.json,
+    // evaluates and appends to PolicyViolationsLog; watch and every neatd slot
+    // start it and thread its trigger into the span handlers, the staleness
+    // loop and the post-extract path. Without this wiring the engine is
+    // dormant in production: every contract assertion would still pass
     // because the function exists, but no policy.json would ever evaluate
     // outside POST /policies/check.
+    const loopTs = readFileSync(join(CORE_SRC, 'policy-triggers.ts'), 'utf8')
+    expect(loopTs).toMatch(/PolicyFileSchema\.parse\s*\(/)
+    expect(loopTs).toMatch(/PolicyViolationsLog/)
+    expect(loopTs).toMatch(/evaluateAllPolicies\s*\(/)
+    // Reloaded on a change to policy.json (policy-schema.md, Loading).
+    expect(loopTs).toMatch(/watchFile\s*\(/)
+    for (const file of ['watch.ts', 'daemon.ts']) {
+      const src = readFileSync(join(CORE_SRC, file), 'utf8')
+      expect(src, file).toMatch(/startPolicyTriggers\s*\(/)
+      expect(src, file).toMatch(/startStalenessLoop\([^)]*\{[\s\S]*onPolicyTrigger/m)
+    }
     const watchTs = readFileSync(join(CORE_SRC, 'watch.ts'), 'utf8')
-    expect(watchTs).toMatch(/loadPolicyFile\s*\(/)
-    expect(watchTs).toMatch(/PolicyViolationsLog/)
-    expect(watchTs).toMatch(/evaluateAllPolicies\s*\(/)
-    expect(watchTs).toMatch(/onPolicyTrigger/)
-    // Wired into the three trigger paths: makeSpanHandler call(s), the
-    // staleness-loop options object, and at least one direct invocation
-    // after the watch-driven flush() to cover post-extract.
     const onSpanHandlerCount = (watchTs.match(/makeSpanHandler\(\{[^}]*onPolicyTrigger/g) ?? []).length
     expect(onSpanHandlerCount).toBeGreaterThanOrEqual(1)
-    expect(watchTs).toMatch(/startStalenessLoop\([^)]*\{[\s\S]*onPolicyTrigger/m)
+    // Both neatd span paths (service-routed and project-scoped) carry it.
+    const daemonTs = readFileSync(join(CORE_SRC, 'daemon.ts'), 'utf8')
+    const spanCalls = daemonTs.split(/await handleSpan\(/).slice(1).map((c) => c.slice(0, c.indexOf('span,\n')))
+    expect(spanCalls).toHaveLength(2)
+    for (const call of spanCalls) expect(call).toMatch(/onPolicyTrigger: slot\.schedulePolicies/)
   })
 
   it('alert action appends + emits notifications/resources/updated (ADR-044)', () => {
@@ -9367,6 +9376,7 @@ describe('REST API canonicalization (ADR-061)', () => {
         Incidents: types.IncidentsResponseSchema,
         StaleEvents: types.StaleEventsResponseSchema,
         PoliciesViolations: types.PoliciesViolationsResponseSchema,
+        PolicyStatus: types.PolicyStatusResponseSchema,
         GraphNode: types.GraphNodeResponseSchema,
         GraphEdges: types.GraphEdgesResponseSchema,
         Health: types.HealthResponseSchema,
@@ -9410,6 +9420,10 @@ describe('REST API canonicalization (ADR-061)', () => {
     })
     it('GET /policies/violations response parses through PoliciesViolationsResponseSchema (ADR-061 #3)', async () => {
       await expectShape('/policies/violations', schemas.PoliciesViolations)
+    })
+
+    it('GET /policies/status response parses through PolicyStatusResponseSchema (ADR-297)', async () => {
+      await expectShape('/policies/status', schemas.PolicyStatus)
     })
     it('GET /graph/node/:id response parses through GraphNodeResponseSchema (ADR-061 #3)', async () => {
       await expectShape('/graph/node/service:service-b', schemas.GraphNode)

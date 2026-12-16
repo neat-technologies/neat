@@ -136,6 +136,16 @@ export function getConnectorStatus(
   }
 }
 
+/**
+ * Drop connector `id`'s record, so it reads `idle` again. `connectors/hosted.ts`
+ * calls this when a brokered connection stops (disconnected, or restarted on a
+ * newly picked project), so a restart doesn't show the old run's state and a
+ * disconnected provider leaves nothing behind (connectors.md §8.2).
+ */
+export function forgetConnectorStatus(id: string): void {
+  records.delete(id)
+}
+
 /** Drop every recorded status. Test-only — the daemon never clears mid-run. */
 export function resetConnectorStatus(): void {
   records.clear()
