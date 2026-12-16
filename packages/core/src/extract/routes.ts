@@ -16,7 +16,7 @@ import {
   routeId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { isTestPath, type DiscoveredService } from './shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
@@ -2692,7 +2692,8 @@ export async function expressMountPrefixes(
 
   for (const f of files) {
     if (!JS_ROUTE_EXTENSIONS.has(path.extname(f.path))) continue
-    if (isTestPath(f.path)) continue
+    // Test material, read relative to the service (static-extraction.md, neat#2220): a fixture's routes aren't the service's.
+    if (isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const rel = toPosix(path.relative(serviceDir, f.path))
     try {
       const tree = parseSource(jsParser, f.content)
@@ -2886,7 +2887,8 @@ export async function addRoutes(
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion. A test that spins up a router isn't
       // the service's declared route surface.
-      if (isTestPath(file.path)) continue
+      // Fixtures under a test or fixture directory too, read relative to the service (neat#2220).
+      if (isTestOrFixturePath(path.relative(service.dir, file.path))) continue
       const ext = path.extname(file.path)
       const isPy = ext === '.py'
       const isGo = ext === '.go'
