@@ -9,8 +9,9 @@ import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeContainer, rem
 import { planStub } from './stub-plan.js'
 import { readStubFixtures } from './stubs.js'
 import { startStub, trustLayerDockerfile } from './stub-container.js'
+import { VENDOR_PACKS, type VendorPack } from './packs/index.js'
 import {
-  isCovered,
+  nodeCoverage,
   judgeN8nWorkflows,
   N8N_IMAGE,
   N8N_USER,
@@ -23,6 +24,7 @@ import {
   withWebhookIds,
   stepHostsInGraph,
   type ExportNode,
+  type PackUse,
   type PlannedWorkflow,
   type WorkflowJudged,
   type WorkflowRun,
@@ -115,6 +117,8 @@ export async function readExports(graph: NeatGraph, dir: string): Promise<SideEx
 export interface N8nRunOptions {
   exec?: Exec
   limits?: Partial<SandboxLimits>
+  /** NEAT's vendor answer packs (sandbox-qa.md section 10). Every shipped pack unless a test gives its own. */
+  packs?: readonly VendorPack[]
 }
 
 type SideResult = { ok: true; runs: Map<string, WorkflowRun> } | { ok: false; detail: string }
@@ -133,7 +137,7 @@ async function runSide(graph: NeatGraph, exports: SideExport[], stubHosts: strin
   let networkMade = false
   try {
     // No booted service: the stub serves the index's hosts and base's fixtures only.
-    const plan = planStub(graph, { services: [], aliases: [], fixtures, extraHosts: stubHosts })
+    const plan = planStub(graph, { services: [], aliases: [], fixtures, extraHosts: stubHosts, packs: options.packs ?? VENDOR_PACKS })
     if (!plan.ok) return { ok: false, detail: plan.reason }
     if (!(await createInternalNetwork(exec, network))) return { ok: false, detail: 'the run network could not be created' }
     networkMade = true
@@ -206,7 +210,7 @@ export async function runN8nWorkflows(ctx: GateContext, options: N8nRunOptions =
   if (!base.ok) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `base: ${base.detail}` }
   const head = await runSide(ctx.headGraph, headExports, stubHosts, fixtures.fixtures, options)
   if (!head.ok) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `head: ${head.detail}` }
-  const served = new Set(stubHosts)
+  const answers = { hosts: new Set(stubHosts), fixtureHosts: new Set(fixtures.fixtures.map((f) => f.host.toLowerCase())), packs: options.packs ?? VENDOR_PACKS }
   const judged: WorkflowJudged[] = []
   const headByKey = new Map(headExports.map((e) => [e.w.key, e]))
   for (const b of baseExports) {
@@ -214,12 +218,20 @@ export async function runN8nWorkflows(ctx: GateContext, options: N8nRunOptions =
     if (!h) continue
     // Covered on both sides: a node either side can't serve is never judged.
     const covered = new Set<string>()
+    const packs = new Map<string, PackUse[]>()
     const headNodes = new Map(h.nodes.map((n) => [n.name, n]))
     for (const n of b.nodes) {
       const hn = headNodes.get(n.name)
-      if (hn && isCovered(n, baseIndex.get(b.w.key)?.get(n.name), served) && isCovered(hn, headIndex.get(h.w.key)?.get(n.name), served)) covered.add(n.name)
+      if (!hn) continue
+      const onBase = nodeCoverage(n, baseIndex.get(b.w.key)?.get(n.name), answers)
+      const onHead = nodeCoverage(hn, headIndex.get(h.w.key)?.get(n.name), answers)
+      if (!onBase.covered || !onHead.covered) continue
+      covered.add(n.name)
+      // The packs either side rests on: a node is named with every pack its answers may have come from.
+      const uses = new Map([...(onBase.packs ?? []), ...(onHead.packs ?? [])].map((u) => [u.ref, u]))
+      if (uses.size > 0) packs.set(n.name, [...uses.values()].sort((x, y) => x.ref.localeCompare(y.ref)))
     }
-    judged.push({ key: b.w.key, name: b.w.name, base: base.runs.get(b.w.key) ?? null, head: head.runs.get(h.w.key) ?? null, covered, ...nodeNamesOf(b.nodes, h.nodes) })
+    judged.push({ key: b.w.key, name: b.w.name, base: base.runs.get(b.w.key) ?? null, head: head.runs.get(h.w.key) ?? null, covered, packs, ...nodeNamesOf(b.nodes, h.nodes) })
   }
   return judgeN8nWorkflows(judged)
 }
