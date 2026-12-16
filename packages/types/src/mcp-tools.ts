@@ -17,6 +17,8 @@ export const MCP_TOOL_NAMES = [
   // pull side), so the entry point does not require a node id in hand.
   'investigate',
   'semantic_search',
+  // What the graph holds, by kind: its services by default (neat#2218).
+  'list_nodes',
   'get_graph_diff',
   'get_recent_stale_edges',
   'check_policies',
