@@ -131,8 +131,9 @@ describe('the verdict, base against head', () => {
     const base = run('success', { A: ok, B: ok })
     expect(judgeN8nWorkflows([{ key: 'k', name: 'W', base, head: run('error', { A: ok, B: { ran: true, items: 0 } }, 'B'), covered: new Set(['A', 'B']) , nodeCount: 2 }]).status).toBe('fail')
     const unjudged = judgeN8nWorkflows([{ key: 'k', name: 'W', base, head: run('error', { A: ok, B: { ran: true, items: 0 } }, 'B'), covered: new Set(['A']) , nodeCount: 2 }])
-    expect(unjudged.status).toBe('pass')
-    expect(unjudged.detail).toMatch(/not judged/)
+    // It errored at a node the stub can't serve, and nothing else was compared: never a pass.
+    expect(unjudged.status).toBe('unknown')
+    expect(unjudged.detail).toMatch(/nothing was compared.*errored on head at a node the stub can't serve/)
   })
 
   it('fails a covered node that stops running or changes its item count; never an uncovered one', () => {
@@ -154,7 +155,17 @@ describe('the verdict, base against head', () => {
 
   it("counts a workflow that couldn't start as not judged, never a pass of it", () => {
     const r = judgeN8nWorkflows([{ key: 'k', name: 'W', base: run('not-started', {}), head: run('success', {}), covered: new Set() , nodeCount: 2 }])
-    expect(r.detail).toMatch(/^0 of 1 workflows compared/)
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/nothing was compared \(0 of 1 workflows ran\).*could not start/)
+  })
+
+  it('is unknown, never a pass, when no covered node ran on base, however many workflows held', () => {
+    const r = judgeN8nWorkflows([
+      { key: 'k', name: 'W', base: run('success', { A: ok }), head: run('success', { A: ok }), covered: new Set(), nodeCount: 1 },
+      { key: 'h', name: 'Hooked', base: run('not-startable', {}), head: run('not-startable', {}), covered: new Set(), nodeCount: 3 },
+    ])
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/^no covered workflow node ran on base, so nothing was compared \(1 of 2 workflows ran\)/)
   })
 })
 

@@ -262,6 +262,9 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   const judged: N8nWorkflowEvidence[] = []
   let nodesCovered = 0
   let nodesTotal = 0
+  // Covered nodes that ran on base and were compared with head: the check's evidence. With none,
+  // nothing was judged, and that is never a pass (sandbox-qa.md section 5).
+  let compared = 0
   for (const w of workflows) {
     const label = `${w.name} (${w.key})`
     nodesTotal += w.nodeCount
@@ -308,6 +311,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
         }
         continue
       }
+      compared++
       if (!h?.ran) failures.push(`${label}: ${node} ran on base and not on head`)
       else if (h.items !== b.items) failures.push(`${label}: ${node} gave ${b.items} items on base and ${h.items} on head`)
       else continue
@@ -323,6 +327,10 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     return { name, status: 'fail', detail: `${failures.length} regression${failures.length === 1 ? '' : 's'}: ${tail(failures)}${unknowns.length > 0 ? ` (${unknowns.length} not judged)` : ''}`, coverage, evidence }
   }
   const ran = workflows.filter((w) => w.base && w.head && !['not-started', 'not-startable'].includes(w.base.status) && !['not-started', 'not-startable'].includes(w.head.status)).length
+  if (compared === 0) {
+    const why = unknowns.length > 0 ? `: ${tail(unknowns)}` : ''
+    return { name, status: 'unknown', detail: `no covered workflow node ran on base, so nothing was compared (${ran} of ${workflows.length} workflows ran)${why}`, coverage, evidence }
+  }
   const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
   return { name, status: 'pass', detail, coverage, evidence }
 }
