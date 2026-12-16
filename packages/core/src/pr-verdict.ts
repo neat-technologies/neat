@@ -69,6 +69,7 @@ import { makeGraph, type NeatGraph } from './graph.js'
 import { stagedCountForCommit } from './staged.js'
 import { getObservedDependencies } from './traverse.js'
 import { gateProviders, evaluateGateProviders, type EvaluatedCondition, type GateConditionProvider } from './gate-providers.js'
+import { reportStage } from './gate-progress.js'
 import { CONDITIONS_FILE, formalGateProviders } from './formal/gate-providers.js'
 import type { ProveOptions } from './formal/proofs.js'
 
@@ -872,6 +873,9 @@ export interface GateCheckoutsInput {
   // the verdict is what it would be without them (ADR-291 ruling 3).
   observedInto?: (nodeIds: string[]) => Promise<ObservedEdgeEvidence[]>
   deps?: GateCheckoutsDeps
+  // The run's deadline (epoch ms, neat#2208): checks not started in time, or still running at it,
+  // are unknown with `budget`, and the verdict is still built. Absent, checks run to their own limits.
+  deadline?: number
 }
 
 /**
@@ -889,8 +893,11 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
 
   const baseGraph = makeGraph()
   const headGraph = makeGraph()
+  reportStage('extract:base')
   await extract(baseGraph, input.baseDir, extractOpts)
+  reportStage('extract:head')
   await extract(headGraph, input.headDir, extractOpts)
+  reportStage('compare')
 
   const introducedDivergences = newDivergences(
     computeDivergences(baseGraph).divergences,
@@ -911,13 +918,18 @@ export async function gateFromCheckouts(input: GateCheckoutsInput): Promise<NoRe
   }
 
   const providers = input.providers ?? gateProviders.list()
-  const { evaluated: extra, notes: providerNotes } = await evaluateGateProviders(providers, {
-    baseDir: input.baseDir,
-    headDir: input.headDir,
-    baseGraph,
-    headGraph,
-    changedPaths,
-  })
+  const { evaluated: extra, notes: providerNotes } = await evaluateGateProviders(
+    providers,
+    {
+      baseDir: input.baseDir,
+      headDir: input.headDir,
+      baseGraph,
+      headGraph,
+      changedPaths,
+    },
+    input.deadline !== undefined ? { deadline: input.deadline } : {},
+  )
+  reportStage('verdict')
   input.onEvaluated?.(extra)
 
   let observedEdges: ObservedEdgeEvidence[] = []
