@@ -95,6 +95,7 @@ describe('the sandboxed tests provider', () => {
     const r = await sandboxTestsProvider({ exec: docker.exec }).run(ctx())
     expect(r.status).toBe('unknown')
     expect(r.detail).toMatch(/tests fail on base too \(exit 2 on base, 1 on head\)/)
+    expect(r.reason).toBe('failing-on-base')
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('failing-on-base')
   })
 
@@ -106,6 +107,8 @@ describe('the sandboxed tests provider', () => {
     const r = await sandboxTestsProvider({ exec }).run(ctx())
     expect(r.status).toBe('unknown')
     expect(r.detail).toMatch(/base's could not be run to compare: the sandbox image did not build/)
+    // Base's own reason: a build that failed is the repo's side.
+    expect(r.reason).toBe('build-failed')
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('base-unrun')
   })
 
@@ -246,7 +249,35 @@ describe('planning a test run', () => {
   it('has no plan for a Python checkout with no tests, or for an unknown runtime', async () => {
     expect(await planTests(dir)).toMatchObject({ ok: false })
     await write('requirements.txt', 'flask\n')
-    expect(await planTests(dir)).toEqual({ ok: false, reason: 'no Python tests were found' })
+    expect(await planTests(dir)).toEqual({ ok: false, reason: 'no Python tests were found', noTests: true })
   })
 
+})
+
+describe('the reason on each unknown (neat#2214)', () => {
+  it('maps every unknown outcome to its closed-list reason, and passes and fails carry none', async () => {
+    const { TESTS_UNKNOWN_REASON } = await import('../src/sandbox/tests-provider.js')
+    expect(TESTS_UNKNOWN_REASON).toEqual({
+      'no-docker': 'sandbox-unavailable',
+      'no-plan': 'no-runtime-plan',
+      'no-test-command': 'no-test-command',
+      'no-tests-ran': 'no-test-command',
+      'build-failed': 'build-failed',
+      'context-failed': 'build-failed',
+      'build-timed-out': 'repo-timeout',
+      'timed-out': 'repo-timeout',
+      'out-of-memory': 'capacity',
+      'failing-on-base': 'failing-on-base',
+    })
+  })
+
+  it('carries sandbox-unavailable without Docker, and no-test-command with no tests', async () => {
+    await nodeApp()
+    const noDocker = await sandboxTestsProvider({ exec: fakeDocker({ version: ok({ code: 1 }) }).exec }).run(ctx())
+    expect(noDocker).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    await write('package.json', JSON.stringify({ scripts: {} }))
+    const none = await sandboxTestsProvider({ exec: fakeDocker().exec }).run(ctx())
+    expect(none.status).toBe('unknown')
+    expect(['no-test-command', 'no-runtime-plan']).toContain(none.reason)
+  })
 })

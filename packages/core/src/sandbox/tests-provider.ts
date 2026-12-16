@@ -1,3 +1,4 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { holdResources } from './cleanup.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { randomBytes } from 'node:crypto'
@@ -33,6 +34,7 @@ export type SandboxTestsOutcome =
   | 'failed'
   | 'no-docker'
   | 'no-plan'
+  | 'no-test-command'
   | 'build-failed'
   | 'context-failed'
   | 'build-timed-out'
@@ -65,17 +67,36 @@ export interface SandboxTestsOptions {
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
 const PYTHON_NO_TESTS_EXIT = 5
 
+/** The reason each unknown outcome carries (no-regression-gate.md section 5). */
+export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnknownReason>> = {
+  'no-docker': 'sandbox-unavailable',
+  'no-plan': 'no-runtime-plan',
+  'no-test-command': 'no-test-command',
+  'no-tests-ran': 'no-test-command',
+  'build-failed': 'build-failed',
+  'context-failed': 'build-failed',
+  'build-timed-out': 'repo-timeout',
+  'timed-out': 'repo-timeout',
+  'out-of-memory': 'capacity',
+  'failing-on-base': 'failing-on-base',
+}
+
 const seconds = (ms: number): string => `${Math.max(1, Math.round(ms / 1000))}s`
 
 export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
 
+  // Every unknown carries its reason from the closed list (no-regression-gate.md section 5), so a
+  // host can show whose it is (neat#2214).
   const result = (
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxTestsEvidence,
-  ): GateProviderResult => ({ name: 'tests', status, detail, evidence })
+  ): GateProviderResult => {
+    const reason = status === 'unknown' ? TESTS_UNKNOWN_REASON[evidence.outcome] : undefined
+    return { name: 'tests', status, detail, evidence, ...(reason ? { reason } : {}) }
+  }
 
   return {
     name: 'tests',
@@ -91,7 +112,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         }
         const planned = await planTests(dir, { installScripts: options.installScripts })
         if (!planned.ok) {
-          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: 'no-plan' })
+          return result('unknown', `the tests could not run: ${planned.reason}`, { ...blank, outcome: planned.noTests ? 'no-test-command' : 'no-plan' })
         }
         const { plan } = planned
         const id = randomBytes(6).toString('hex')
@@ -198,13 +219,16 @@ export async function compareWithBase(head: GateProviderResult, runBase: () => P
     return {
       name: head.name,
       status: 'unknown',
+      reason: 'failing-on-base',
       detail: `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
       evidence: { ...evidence, outcome: 'failing-on-base' },
     }
   }
+  // Base's own reason: a NEAT-side cause there (no Docker) reads as NEAT's, a repo-side one as the repo's.
   return {
     name: head.name,
     status: 'unknown',
+    ...(base.status === 'unknown' && base.reason ? { reason: base.reason } : {}),
     detail: `tests failed on head (exit ${h.exitCode ?? '?'}), and base's could not be run to compare: ${base.detail}`,
     evidence: { ...evidence, outcome: 'base-unrun' },
   }

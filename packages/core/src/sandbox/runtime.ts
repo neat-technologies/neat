@@ -24,7 +24,7 @@ export interface SandboxPlan {
   testCommand: string[]
 }
 
-export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; reason: string }
+export type SandboxPlanResult = { ok: true; plan: SandboxPlan } | { ok: false; reason: string; noTests?: true }
 export type SandboxImagePlanResult = { ok: true; plan: SandboxImagePlan } | { ok: false; reason: string }
 
 export interface PlanOptions {
@@ -192,6 +192,6 @@ export async function planTests(dir: string, opts: PlanOptions = {}): Promise<Sa
   const image = await planImage(dir, opts)
   if (!image.ok) return image
   const { runtime, dockerfile, testCommand, noTestsReason } = image.plan
-  if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found' }
+  if (testCommand === null) return { ok: false, reason: noTestsReason ?? 'no tests were found', noTests: true }
   return { ok: true, plan: { runtime, dockerfile, testCommand } }
 }
