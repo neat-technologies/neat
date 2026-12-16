@@ -117,8 +117,10 @@ The Node installer's apply phase may write only to:
 
 - `<package-dir>/package.json`: dependency additions, no version bumps on existing entries.
   On main, the Node installer emits a `kind: 'upgrade'` edit when an existing entry's range doesn't intersect the expected one (`needsVersionUpgrade`, packages/core/src/installers/javascript.ts:792), and source-edit writes `otel-init.{cjs,mjs,ts}`.
+  On main, an added dependency lands in sorted position among the existing ones (before the first name that sorts after it, so an unsorted list keeps its order), and the file keeps its own indentation, line endings and trailing newline (`applyDependencyEdits`, packages/core/src/installers/javascript.ts; #1964).
 - `<package-dir>/otel-init.{js,ts}`: generated SDK setup.
 - `<package-dir>/.env.neat`: by attachment, `OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `NEAT_OTEL_INSTRUMENTATIONS` when the service needs instrumentations outside the auto bundle (`<package>#<export>`, comma-separated, loaded by the preload), and `NODE_OPTIONS`, with no endpoint (the preload resolves the project's daemon itself); under `--source-edit`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as an advisory default the generated `otel-init` overrides from `neat-out/daemon.json`, and `OTEL_EXPORTER_OTLP_PROTOCOL` (`renderEnvNeat`, `installers/templates.ts`).
+  On main, the attachment `.env.neat` also carries, as comments only, what a deployed service needs for a hosted project: `NODE_OPTIONS` and a distinct `OTEL_SERVICE_NAME` on every deployed service or process, plus `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces` and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>` from the project's cli-credential, the lines the console prints (#1964). No endpoint or token is ever written as a value.
 
 Any other write from an installer module is a contract violation. The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
 
@@ -131,6 +133,7 @@ Per-write idempotency (ADR-069 §6):
 - `otel-init.{js,ts}` already adjacent to the entry → log `already instrumented`, skip the file write **and** the entry-point injection.
 - Entry's first non-shebang line already matches the injection pattern → skip the injection (covers cases where the user pre-instrumented).
 - `.env.neat` already present → preserve it; never overwrite.
+  On main, an existing `.env.neat` with no `NODE_OPTIONS` (the shape `--apply` wrote before attachment, typically pinning `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/...`) is still preserved, and the attachment plan carries a warning that `neat init` and `neat <path>` print before writing anything: the file, the endpoint it pins, and the fix (delete or rename it and re-run, or add the `NODE_OPTIONS` line by hand). A file that has `NODE_OPTIONS` is never flagged, whatever else the user changed in it (`staleEnvNeatWarning`, packages/core/src/installers/javascript.ts; #1964). Replacing such a file automatically would amend this rule and is left to a decision.
 - Dep already in `package.json` at any version → no-op.
   On main, see the `'upgrade'` edit above (packages/core/src/installers/javascript.ts:792).
 
