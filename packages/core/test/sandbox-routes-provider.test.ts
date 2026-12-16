@@ -270,6 +270,52 @@ describe('turning extracted routes into calls', () => {
   })
 })
 
+describe('locked routes (neat#2173)', () => {
+  it('lists the routes that answered 401 or 403 with no credentials, sorted, without changing the verdict', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/admin' ? 403 : p === '/account' || p.startsWith('/orders/') ? 401 : p === '/gone' ? 404 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec, methods: ['GET', 'HEAD'] }).run(
+      ctx([['GET', '/'], ['GET', '/admin'], ['HEAD', '/account'], ['GET', '/account'], ['GET', '/orders/:id'], ['GET', '/gone']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({
+      locked: [
+        { method: 'GET', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'HEAD', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'GET', pathTemplate: '/admin', status: 403, standIn: false },
+        { method: 'GET', pathTemplate: '/orders/:id', status: 401, standIn: true },
+      ],
+      lockedCount: 4,
+    })
+  })
+
+  it('keeps the list beside a failing route, and counts past the cap', async () => {
+    await startable()
+    const many = Array.from({ length: 60 }, (_, i): [string, string] => ['GET', `/locked/${String(i).padStart(2, '0')}`])
+    const docker = fakeDocker({
+      statusFor: (p, side) => (p === '/boom' ? (side === 'head' ? 500 : 200) : p.startsWith('/locked/') ? 401 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([...many, ['GET', '/boom']]))
+    expect(r.status).toBe('fail')
+    const evidence = r.evidence as SandboxRoutesEvidence
+    expect(evidence.lockedCount).toBe(60)
+    expect(evidence.locked).toHaveLength(50)
+    expect(evidence.locked?.[0]).toEqual({ method: 'GET', pathTemplate: '/locked/00', status: 401, standIn: false })
+  })
+
+  it('records none when nothing answered locked, and has no list when head could not be called', async () => {
+    await startable()
+    const open = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx([['GET', '/']]))
+    expect(open.evidence).toMatchObject({ locked: [], lockedCount: 0 })
+    const down = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['build'] }).exec }).run(ctx([['GET', '/']]))
+    expect(down.status).toBe('unknown')
+    expect(down.evidence).not.toHaveProperty('locked')
+    expect(down.evidence).not.toHaveProperty('lockedCount')
+  })
+})
+
 describe('the QA file', () => {
   it('is empty when missing, and rejected when malformed', async () => {
     expect(await readQaConfig(dir)).toEqual({ ok: true, config: {} })
