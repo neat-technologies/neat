@@ -19,6 +19,7 @@ import {
   type SandboxLimits,
 } from './docker.js'
 import { holdResources, type SandboxResources } from './cleanup.js'
+import { reportStep } from '../gate-progress.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
@@ -356,6 +357,7 @@ export async function withSandboxedApp<T>(
       extraEnv = before.env ?? {}
     }
     const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
+    reportStep('boot')
     const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined

@@ -1,5 +1,6 @@
 import type { GateCondition, GateEvidenceSection, GateRunRecord } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
+import { markDeadlineOverrun, MIN_CHECK_START_MS, reportCheck } from './gate-progress.js'
 
 // The condition-provider seam for the no-regression gate (ADR-277). The gate's four
 // built-in conditions are computed from the base and head graphs in pr-verdict.ts.
@@ -100,10 +101,30 @@ export async function runGateProviders(
  * provider is asked for its note, then whether it applies, then run. A provider that doesn't
  * apply is left out; one that throws in `applies` or `run` is `unknown`.
  */
+export interface EvaluateOptions {
+  /**
+   * The run's deadline (epoch ms, neat#2208). A check isn't started with less than a minute left,
+   * and one still running when it comes is stopped: each is `unknown` with `budget`, and the
+   * checks already done keep their outcomes.
+   */
+  deadline?: number
+  now?: () => number
+  /** Below this much time left, no check starts. MIN_CHECK_START_MS unless a test sets it. */
+  minStartMs?: number
+}
+
 export async function evaluateGateProviders(
   providers: readonly GateConditionProvider[],
   ctx: GateContext,
+  opts: EvaluateOptions = {},
 ): Promise<{ evaluated: EvaluatedCondition[]; notes: string[] }> {
+  const now = opts.now ?? Date.now
+  const left = (): number => (opts.deadline === undefined ? Infinity : opts.deadline - now())
+  let stopped = false
+  const outOfTime = (p: GateConditionProvider, detail: string): EvaluatedCondition => ({
+    condition: { name: p.name, status: 'unknown', reason: 'budget', detail },
+    required: p.required,
+  })
   const seen = new Set<string>()
   for (const p of providers) {
     if (seen.has(p.name)) throw new Error(`gate provider: "${p.name}" given more than once`)
@@ -111,7 +132,8 @@ export async function evaluateGateProviders(
   }
   const out: EvaluatedCondition[] = []
   const notes: string[] = []
-  for (const p of providers) {
+  for (const [i, p] of providers.entries()) {
+    reportCheck(p.name, i + 1, providers.length)
     if (p.note) {
       try {
         const line = await p.note(ctx)
@@ -126,8 +148,20 @@ export async function evaluateGateProviders(
       out.push({ condition: { name: p.name, status: 'unknown', detail: `the ${p.name} check errored, so it could not run` }, required: p.required })
       continue
     }
+    if (stopped || left() < (opts.minStartMs ?? MIN_CHECK_START_MS)) {
+      stopped = true
+      markDeadlineOverrun()
+      out.push(outOfTime(p, `the ${p.name} check was not started: the run's time ran out`))
+      continue
+    }
     try {
-      const result = await p.run(ctx)
+      const result = await withinDeadline(p.run(ctx), left())
+      if (result === null) {
+        stopped = true
+        markDeadlineOverrun()
+        out.push(outOfTime(p, `the ${p.name} check was stopped at the run's deadline`))
+        continue
+      }
       const weighted = p.runWeighted === true && typeof result.required === 'boolean'
       // The provider's name wins over whatever `run` returned. Its reason (only on an
       // unknown, as the schema holds) and its coverage note ride along unchanged.
@@ -149,6 +183,21 @@ export async function evaluateGateProviders(
     }
   }
   return { evaluated: out, notes }
+}
+
+/** The run's result, or null when the time left runs out first. Infinity means no deadline. */
+async function withinDeadline<T>(work: Promise<T>, leftMs: number): Promise<T | null> {
+  if (!Number.isFinite(leftMs)) return work
+  work.catch(() => undefined)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, leftMs))
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /**

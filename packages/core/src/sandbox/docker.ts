@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
+import { reportStep } from '../gate-progress.js'
 
 // The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
 // so a test can stand in for the docker binary; the runtime path always spawns the real
@@ -179,6 +180,7 @@ export function buildImage(
   exec: Exec,
   opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
 ): Promise<ExecResult> {
+  reportStep('build')
   return exec(
     'docker',
     ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${opts.id}`, '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir],
@@ -228,6 +230,7 @@ export async function runInSandbox(
   exec: Exec,
   opts: { image: string; name: string; command: string[]; limits: SandboxLimits },
 ): Promise<SandboxRunResult> {
+  reportStep('run')
   try {
     const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs })
     let outOfMemory = false
