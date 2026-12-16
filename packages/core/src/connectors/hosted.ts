@@ -21,6 +21,8 @@ import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
 import { cpuHold } from '../cpu-hold.js'
+import type { HostedConnectorStatusEntry } from '@neat.is/types'
+import { forgetConnectorStatus, getConnectorStatus, recordConnectorPoll, recordConnectorSkip, sanitizePollError } from './status.js'
 import { decodeRailwayTargetRef } from './railway/target-ref.js'
 import { PROVIDER_DISPATCH, getPushProviderDispatch, type PushProviderDispatch } from './registry.js'
 
@@ -334,11 +336,26 @@ async function provisionHostedPushProvider(
   dispatch: PushProviderDispatch,
   input: StartHostedConnectorsInput,
 ): Promise<void> {
-  const { deps, projectDir, onSkip, onProvisioned } = input
+  const { deps, projectDir } = input
   const provider = summary.provider
+  // Every outcome is recorded for GET /connectors (connectors.md §8.2) as well as reported to the caller: a
+  // drain that couldn't be checked is a skip, a failed check or provision an error tick, a confirmed one ok.
+  const id = hostedStatusId(provider)
+  const onSkip = (p: string, reason: string): void => {
+    recordConnectorSkip(id, reason)
+    input.onSkip?.(p, reason)
+  }
+  const failed = (p: string, reason: string): void => {
+    recordConnectorPoll(id, { outcome: 'error', at: new Date().toISOString(), error: sanitizePollError(reason) })
+    input.onSkip?.(p, reason)
+  }
+  const onProvisioned = (p: string, note?: string): void => {
+    recordConnectorPoll(id, { outcome: 'ok', at: new Date().toISOString(), signalsLastPoll: 0 })
+    input.onProvisioned?.(p, note)
+  }
   const mapped = hostedPushOptions(provider, summary, deps)
   if ('skip' in mapped) {
-    onSkip?.(provider, mapped.skip)
+    onSkip(provider, mapped.skip)
     return
   }
   let cred: DeliveredCredential
@@ -348,7 +365,7 @@ async function provisionHostedPushProvider(
       deps,
     )
   } catch (err) {
-    onSkip?.(provider, `credential delivery failed — ${(err as Error).message}`)
+    onSkip(provider, `credential delivery failed — ${(err as Error).message}`)
     return
   }
   const credentials = pushCredentialRecord(provider, cred, deps)
@@ -359,16 +376,16 @@ async function provisionHostedPushProvider(
 
   const validation = await dispatch.validate({ credentials, options, ...seam })
   if (!validation.ok) {
-    onSkip?.(provider, `drain delivery test failed — ${validation.reason}`)
+    failed(provider, `drain delivery test failed — ${validation.reason}`)
     return
   }
   if (alreadyProvisioned) {
-    onProvisioned?.(provider, 'drain already provisioned — delivery re-validated')
+    onProvisioned(provider, 'drain already provisioned — delivery re-validated')
     return
   }
   const result = await dispatch.provision({ credentials, options, ...seam })
   if (!result.ok) {
-    onSkip?.(provider, `drain provisioning failed — ${result.reason}`)
+    failed(provider, `drain provisioning failed — ${result.reason}`)
     return
   }
   await writePushHandle(projectDir, provider, {
@@ -376,7 +393,7 @@ async function provisionHostedPushProvider(
     options: result.options ?? {},
     provisionedAt: new Date().toISOString(),
   })
-  onProvisioned?.(provider, result.note)
+  onProvisioned(provider, result.note)
 }
 
 /**
@@ -448,6 +465,50 @@ interface RunningConnection {
   signature: string
   /** Tears down every loop this connection drives. */
   stop: () => void
+  /** The connectors this connection drives, polling or not: what GET /connectors lists (§8.2). */
+  entries: HostedEntry[]
+}
+
+/** One connector a brokered connection drives, as GET /connectors lists it (connectors.md §8.2). */
+interface HostedEntry {
+  provider: string
+  connector: string
+  kind: 'pull' | 'push'
+}
+
+/** The tracker id a hosted connector records under. */
+function hostedStatusId(connector: string): string {
+  return `hosted:${connector}`
+}
+
+/** Each project's running connections, keyed by project then provider: the set GET /connectors lists. */
+const runningByProject = new Map<string, Map<string, RunningConnection>>()
+
+/** Stop a connection's loops and forget its recorded status, so a restart reads `idle` again (§8.2). */
+function stopConnection(rc: RunningConnection): void {
+  rc.stop()
+  for (const e of rc.entries) forgetConnectorStatus(hostedStatusId(e.connector))
+}
+
+/**
+ * The hosted connectors `project` runs, each with its live status from the tracker (connectors.md §8.2).
+ * Empty on a local daemon and before the first discovery pass. A push drain has no poll cadence, so it never
+ * reads `stale`: its state is its last confirmed outcome.
+ */
+export function listHostedConnectorStatus(project: string, now: number = Date.now()): HostedConnectorStatusEntry[] {
+  const running = runningByProject.get(project)
+  if (!running) return []
+  const out: HostedConnectorStatusEntry[] = []
+  for (const rc of running.values()) {
+    for (const e of rc.entries) {
+      const id = hostedStatusId(e.connector)
+      out.push({
+        ...e,
+        status: e.kind === 'push' ? getConnectorStatus(id, now, Number.POSITIVE_INFINITY) : getConnectorStatus(id, now),
+      })
+    }
+  }
+  return out.sort((a, b) => a.provider.localeCompare(b.provider) || a.connector.localeCompare(b.connector))
 }
 
 /**
@@ -471,20 +532,27 @@ function startConnectionLoops(
   c: DaemonConnectionSummary,
   input: StartHostedConnectorsInput,
   startLoop: typeof startConnectorPollLoop,
-): () => void {
-  const { deps, graph, projectDir, project, errorsPath, onSkip } = input
+): Pick<RunningConnection, 'stop' | 'entries'> {
+  const { deps, graph, projectDir, project, errorsPath } = input
   const stops: Array<() => void> = []
+  const entries: HostedEntry[] = []
+  // A connector that won't poll is recorded as a skip with its reason, so GET /connectors says why (§8.2).
+  const onSkip = (name: string, reason: string): void => {
+    recordConnectorSkip(hostedStatusId(name), reason)
+    input.onSkip?.(name, reason)
+  }
   // One credential source per connection, shared by every connector it drives, so a fan-out of three
   // connectors is one control-plane fetch per token lifetime, not three.
   const credentialSource = createHostedCredentialSource(c.provider, deps)
   for (const name of HOSTED_CONNECTORS_FOR[c.provider] ?? [c.provider]) {
+    entries.push({ provider: c.provider, connector: name, kind: 'pull' })
     const dispatch = PROVIDER_DISPATCH[name]
     if (!dispatch) {
-      onSkip?.(name, 'no pull connector for this provider')
+      onSkip(name, 'no pull connector for this provider')
       continue
     }
     if (c.needsProjectSelection || !c.projectRef) {
-      onSkip?.(name, 'no project selected yet — not pullable')
+      onSkip(name, 'no project selected yet — not pullable')
       continue
     }
     const options = hostedOptions(name, c, project, input.firebaseServiceMap, {
@@ -492,14 +560,14 @@ function startConnectionLoops(
       ...(input.gcpLbBackendServiceMap ? { gcpLb: input.gcpLbBackendServiceMap } : {}),
     })
     if (!options) {
-      onSkip?.(name, 'no hosted option mapping for this provider')
+      onSkip(name, 'no hosted option mapping for this provider')
       continue
     }
     let built
     try {
       built = dispatch.build(graph, options)
     } catch (err) {
-      onSkip?.(name, (err as Error).message)
+      onSkip(name, (err as Error).message)
       continue
     }
     stops.push(
@@ -509,15 +577,18 @@ function startConnectionLoops(
         graph,
         built.resolveTarget,
         {
-          connectorId: `hosted:${name}`,
+          connectorId: hostedStatusId(name),
           // The credential is fetched by the CONNECTION's provider (`gcp`), not the connector's name.
           refreshCredentials: credentialSource,
         },
       ),
     )
   }
-  return () => {
-    for (const stop of stops) stop()
+  return {
+    stop: () => {
+      for (const stop of stops) stop()
+    },
+    entries,
   }
 }
 
@@ -552,22 +623,23 @@ async function runHostedConnectorsPass(
     const signature = connectionSignature(c)
     const existing = running.get(c.provider)
     if (existing && existing.signature === signature) continue
-    if (existing) existing.stop() // signature changed (e.g. project re-picked) — restart against the new one
+    if (existing) stopConnection(existing) // signature changed (e.g. project re-picked): restart against the new one
     // A push provider provisions a drain instead of being polled — the same dispatch `neat connector add`
     // uses. There is nothing to tear down afterwards, because the drain lives provider-side until it is
     // deprovisioned; it still enters the running set so a later pass whose signature is unchanged re-validates
     // nothing and leaves the provider's API alone (#1217).
     const push = lookupPush(c.provider)
     if (push) {
+      forgetConnectorStatus(hostedStatusId(c.provider))
       await provisionHostedPushProvider(c, push, input)
-      running.set(c.provider, { signature, stop: () => {} })
+      running.set(c.provider, { signature, stop: () => {}, entries: [{ provider: c.provider, connector: c.provider, kind: 'push' }] })
       continue
     }
-    running.set(c.provider, { signature, stop: startConnectionLoops(c, input, startLoop) })
+    running.set(c.provider, { signature, ...startConnectionLoops(c, input, startLoop) })
   }
   for (const [provider, rc] of running) {
     if (seen.has(provider)) continue
-    rc.stop() // gone from the control plane — stop its loops
+    stopConnection(rc) // gone from the control plane: stop its loops and drop its status
     running.delete(provider)
   }
 }
@@ -584,6 +656,7 @@ export async function startHostedConnectors(input: StartHostedConnectorsInput): 
   const startLoop = input.startLoop ?? startConnectorPollLoop
   const intervalMs = input.intervalMs ?? DEFAULT_RELIST_INTERVAL_MS
   const running = new Map<string, RunningConnection>()
+  runningByProject.set(input.project, running)
   let stopped = false
   let inPass = false
   const tick = async () => {
@@ -606,8 +679,9 @@ export async function startHostedConnectors(input: StartHostedConnectorsInput): 
   return () => {
     stopped = true
     clearInterval(timer)
-    for (const rc of running.values()) rc.stop()
+    for (const rc of running.values()) stopConnection(rc)
     running.clear()
+    if (runningByProject.get(input.project) === running) runningByProject.delete(input.project)
   }
 }
 

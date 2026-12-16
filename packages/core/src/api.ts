@@ -127,6 +127,7 @@ import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
 import { classify } from './security/fix-plan.js'
 import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './connectors/status.js'
+import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
 import { buildRegistration } from './connectors/registry.js'
@@ -1167,7 +1168,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       credentialRef: redactCredentialRef(entry.credential),
       status: getConnectorStatus(entry.id),
     }))
-    return { connectors }
+    // A hosted daemon's brokered connections (connectors.md §8.2): empty on a local daemon.
+    return { connectors, hosted: listHostedConnectorStatus(proj.name) }
   })
 
   // #871 — trigger one poll of a connector on demand. An operator verifying a
