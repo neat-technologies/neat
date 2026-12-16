@@ -18,6 +18,8 @@ import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
+import { stopSandbox } from './sandbox/cleanup.js'
+import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
@@ -104,6 +106,9 @@ export interface GateCommandDeps {
   readSubject?: (dir: string) => Promise<ReconSubject>
   // Where NEAT_RECON_RUN_ID is read from. Defaults to process.env.
   env?: NodeJS.ProcessEnv
+  // How the process ends after a check was stopped at NEAT_GATE_DEADLINE (neat#2208): its sandbox
+  // is torn down, the verdict is already printed, and nothing still running may hold the exit.
+  exit?: (code: number) => void
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
@@ -254,6 +259,22 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
  * form prints a human summary, or with --json one GateRun.
  */
 export async function runGateCommand(argv: string[], deps: GateCommandDeps = {}): Promise<number> {
+  // NEAT_GATE_PROGRESS=1: where the run is, as NEAT-PROGRESS lines on stderr, for the hosted Recon
+  // worker (recon-worker.md). NEAT_GATE_DEADLINE: the epoch ms by which the verdict is printed.
+  const env = deps.env ?? process.env
+  if (env.NEAT_GATE_PROGRESS === '1') setProgressSink(stderrProgressSink(deps.err))
+  const deadline = gateDeadlineFromEnv(env)
+  const code = await runGate(argv, deps, deadline)
+  if (deadlineOverrun()) {
+    // A check was stopped mid-run: its docker clients may still be going. Remove what the
+    // sandbox holds, then end here, so the printed verdict is what the caller reads.
+    await stopSandbox().catch(() => undefined)
+    ;(deps.exit ?? ((c: number) => process.exit(c)))(code)
+  }
+  return code
+}
+
+async function runGate(argv: string[], deps: GateCommandDeps, deadline: number | undefined): Promise<number> {
   const out = deps.out ?? ((s: string) => void process.stdout.write(s))
   const err = deps.err ?? ((s: string) => void process.stderr.write(s))
   const gate = deps.gate ?? gateFromCheckouts
@@ -339,7 +360,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
       const providers = await providersFor(baseDir, headDir)
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers }))
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -350,7 +371,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
 }
 
 async function runRefForm(a: {
@@ -365,6 +386,7 @@ async function runRefForm(a: {
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
+  deadline?: number
 }): Promise<number> {
   const { cwd, err, out } = a
   let repoRoot: string
@@ -446,6 +468,7 @@ async function runRefForm(a: {
         providers,
         onEvaluated: (e) => void (evaluated = e),
         ...(a.deps.observed ? { observedInto: (ids: string[]) => a.deps.observed!(ids, cwd) } : {}),
+        ...(a.deadline !== undefined ? { deadline: a.deadline } : {}),
       }),
     )
   } catch {
