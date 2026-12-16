@@ -133,7 +133,8 @@ describe('the verdict, base against head', () => {
     const unjudged = judgeN8nWorkflows([{ key: 'k', name: 'W', base, head: run('error', { A: ok, B: { ran: true, items: 0 } }, 'B'), covered: new Set(['A']) , nodeCount: 2 }])
     // It errored at a node the stub can't serve, and nothing else was compared: never a pass.
     expect(unjudged.status).toBe('unknown')
-    expect(unjudged.detail).toMatch(/nothing was compared.*errored on head at a node the stub can't serve/)
+    expect(unjudged).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
+    expect(unjudged.detail).toMatch(/nothing was judged.*errored on head at a node the stub can't serve/)
   })
 
   it('fails a covered node that stops running or changes its item count; never an uncovered one', () => {
@@ -156,7 +157,7 @@ describe('the verdict, base against head', () => {
   it("counts a workflow that couldn't start as not judged, never a pass of it", () => {
     const r = judgeN8nWorkflows([{ key: 'k', name: 'W', base: run('not-started', {}), head: run('success', {}), covered: new Set() , nodeCount: 2 }])
     expect(r.status).toBe('unknown')
-    expect(r.detail).toMatch(/nothing was compared \(0 of 1 workflows ran\).*could not start/)
+    expect(r.detail).toMatch(/nothing was judged \(0 of 1 workflows ran\).*could not start/)
   })
 
   it('is unknown, never a pass, when no covered node ran on base, however many workflows held', () => {
@@ -164,8 +165,22 @@ describe('the verdict, base against head', () => {
       { key: 'k', name: 'W', base: run('success', { A: ok }), head: run('success', { A: ok }), covered: new Set(), nodeCount: 1 },
       { key: 'h', name: 'Hooked', base: run('not-startable', {}), head: run('not-startable', {}), covered: new Set(), nodeCount: 3 },
     ])
-    expect(r.status).toBe('unknown')
-    expect(r.detail).toMatch(/^no covered workflow node ran on base, so nothing was compared \(1 of 2 workflows ran\)/)
+    expect(r).toMatchObject({ status: 'unknown', reason: 'nothing-judged', coverage: { note: expect.stringMatching(/none ran, so nothing was judged/) } })
+    expect(r.detail).toMatch(/^no covered workflow node ran, so nothing was judged \(1 of 2 workflows ran\)/)
+  })
+
+  it("judges a workflow new in this change on head alone: a clean run passes, said to be new", () => {
+    const r = judgeN8nWorkflows([{ key: 'n', name: 'Fresh', base: null, head: run('success', { A: ok, B: ok }), covered: new Set(['A', 'B']), nodeCount: 2, isNew: true }])
+    expect(r.status).toBe('pass')
+    expect(r.detail).toMatch(/1 new in this change, no base to compare: Fresh \(n\)/)
+  })
+
+  it('fails a new workflow whose covered node errors on head, and leaves an uncovered error unjudged', () => {
+    const bad = judgeN8nWorkflows([{ key: 'n', name: 'Fresh', base: null, head: run('error', { A: ok, B: { ran: true, items: 0 } }, 'B'), covered: new Set(['A', 'B']), nodeCount: 2, isNew: true }])
+    expect(bad.status).toBe('fail')
+    expect(bad.detail).toMatch(/Fresh \(n\): new in this change, errored on head at B/)
+    const uncovered = judgeN8nWorkflows([{ key: 'n', name: 'Fresh', base: null, head: run('error', { A: ok, B: { ran: true, items: 0 } }, 'B'), covered: new Set(['A']), nodeCount: 2, isNew: true }])
+    expect(uncovered).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
   })
 })
 
