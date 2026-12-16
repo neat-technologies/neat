@@ -88,6 +88,9 @@
             "at": "2026-11-18T11:59:04.000Z"
           }
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       },
       "CONNECTS_TO:OBSERVED:service:orders->database:postgresql:orders-db": {
@@ -104,6 +107,9 @@
           "errorCount": 0,
           "lastObservedAgeMs": 0
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       },
       "CALLS:INFERRED:service:orders->service:billing": {
@@ -129,6 +135,9 @@
           "errorCount": 0,
           "lastObservedAgeMs": 0
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       }
     },
@@ -191,7 +200,10 @@
               "errorCount": 0,
               "lastObservedAgeMs": 0
             },
-            "grain": "service"
+            "grain": "service",
+            "observedVia": [
+              "otel"
+            ]
           }
         }
       ],
@@ -323,7 +335,10 @@
               "httpStatusCode": 500
             }
           },
-          "grain": "service"
+          "grain": "service",
+          "observedVia": [
+            "otel"
+          ]
         }
       ],
       "observed": true,
@@ -799,6 +814,9 @@
             "at": "2026-11-18T11:59:04.000Z"
           }
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       },
       "CONNECTS_TO:OBSERVED:service:orders->database:postgresql:orders-db": {
@@ -815,6 +833,9 @@
           "errorCount": 0,
           "lastObservedAgeMs": 0
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       },
       "CALLS:INFERRED:service:orders->service:billing": {
@@ -840,6 +861,9 @@
           "errorCount": 0,
           "lastObservedAgeMs": 0
         },
+        "observedVia": [
+          "otel"
+        ],
         "grain": "service"
       }
     },
@@ -902,7 +926,10 @@
               "errorCount": 0,
               "lastObservedAgeMs": 0
             },
-            "grain": "service"
+            "grain": "service",
+            "observedVia": [
+              "otel"
+            ]
           }
         }
       ],
@@ -1034,7 +1061,10 @@
               "httpStatusCode": 500
             }
           },
-          "grain": "service"
+          "grain": "service",
+          "observedVia": [
+            "otel"
+          ]
         }
       ],
       "observed": true,
