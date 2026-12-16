@@ -5,9 +5,11 @@
 import type {
   ApplicablePoliciesResponse,
   HypotheticalAction,
+  PolicyStatusResponse,
+  PolicyStatusRow,
   PolicyViolation,
 } from '@neat.is/types'
-import type { HttpClient } from '../client.js'
+import { HttpError, type HttpClient } from '../client.js'
 import {
   formatEmptyResponse,
   formatErrorResponse,
@@ -65,6 +67,9 @@ export async function checkPolicies(
     let violations: PolicyViolation[]
     let allowed = true
     let hypothetical: HypotheticalAction | undefined
+    // One line per policy on the state read (ADR-297). Undefined when the daemon has no
+    // status route yet, so an older daemon still answers with its violations.
+    let statusRows: PolicyStatusRow[] | undefined
 
     if (input.hypotheticalAction) {
       // Dry-run via POST /policies/check.
@@ -77,26 +82,51 @@ export async function checkPolicies(
       allowed = body.allowed
       hypothetical = body.hypotheticalAction
     } else {
-      // State read via GET /policies/violations. Optional scope filters via
-      // ?policyId=, severity isn't surfaced in the tool input today.
-      const qsParams = new URLSearchParams()
-      if (typeof input.scope === 'object' && 'policyId' in input.scope) {
-        qsParams.set('policyId', input.scope.policyId)
+      // State read: the violations the live graph has now (GET /policies/violations,
+      // ADR-297), never the ledger. Optional scope filters via ?policyId=; severity
+      // isn't surfaced in the tool input today.
+      const onePolicy = typeof input.scope === 'object' && 'policyId' in input.scope ? input.scope.policyId : undefined
+      const qs = onePolicy ? `?${new URLSearchParams({ policyId: onePolicy }).toString()}` : ''
+      let body: { violations: PolicyViolation[] }
+      try {
+        body = await client.get<{ violations: PolicyViolation[] }>(
+          projectPath(input.project, `/policies/violations${qs}`),
+        )
+      } catch (err) {
+        // A policy file that can't be read is that error, never "no violations".
+        if (err instanceof HttpError && err.status === 400) {
+          return formatErrorResponse(`No policy was checked, because the policy file can't be read: ${err.message}`)
+        }
+        throw err
       }
-      const qs = qsParams.size > 0 ? `?${qsParams.toString()}` : ''
-      const body = await client.get<{ violations: PolicyViolation[] }>(
-        projectPath(input.project, `/policies/violations${qs}`),
-      )
       violations = body.violations
       allowed = violations.every((v) => v.onViolation !== 'block')
+      try {
+        const status = await client.get<PolicyStatusResponse>(projectPath(input.project, '/policies/status'))
+        statusRows = status.policies.filter((r) => onePolicy === undefined || r.policyId === onePolicy)
+      } catch {
+        statusRows = undefined
+      }
     }
 
+    const statusBlock = statusRows && statusRows.length > 0 ? `Policies:\n${statusRows.map(formatStatusLine).join('\n')}` : undefined
+
     if (violations.length === 0) {
-      return formatEmptyResponse(
-        hypothetical
-          ? `No violations would result from the hypothetical action (${hypothetical.kind}).`
-          : 'No policy violations recorded.',
-      )
+      if (hypothetical) {
+        return formatEmptyResponse(`No violations would result from the hypothetical action (${hypothetical.kind}).`)
+      }
+      if (statusRows && statusRows.length === 0) {
+        return formatEmptyResponse('No policies are configured for this project, so there is nothing to violate.')
+      }
+      const n = statusRows?.length
+      return formatToolResponse({
+        summary: n === undefined
+          ? 'No current policy violations.'
+          : `No current policy violations across ${n} polic${n === 1 ? 'y' : 'ies'}.`,
+        ...(statusBlock ? { block: statusBlock } : {}),
+        confidence: 1,
+        provenance: 'evaluated',
+      })
     }
 
     const blockCount = violations.filter((v) => v.onViolation === 'block').length
@@ -107,7 +137,7 @@ export async function checkPolicies(
       )
     } else {
       summaryParts.push(
-        `${violations.length} policy violation${violations.length === 1 ? '' : 's'} currently recorded`,
+        `${violations.length} policy violation${violations.length === 1 ? '' : 's'} on the graph now`,
       )
     }
     if (blockCount > 0) {
@@ -125,7 +155,7 @@ export async function checkPolicies(
     const severities = [...new Set(violations.map((v) => v.severity))]
     return formatToolResponse({
       summary,
-      block: blockLines.join('\n'),
+      block: statusBlock ? `${blockLines.join('\n')}\n\n${statusBlock}` : blockLines.join('\n'),
       // Confidence: hypothetical results inherit a 0.7 cap (the engine
       // can't fully simulate every action shape in MVP); confirmed
       // violations report 1.00 since the engine ran against current state.
@@ -241,3 +271,11 @@ export const policyTools = [
       } as Parameters<typeof checkPolicies>[1]),
   }),
 ]
+
+// One policy's standing (GET /policies/status): evaluated on the live graph now, and the
+// latest gate run's proof when it held the policy. The daemon evaluates; only the gate proves.
+function formatStatusLine(r: PolicyStatusRow): string {
+  const count = r.violations > 0 ? ` (${r.violations})` : ''
+  const proof = r.proof ? `, last gate: ${r.proof}` : ''
+  return `  • ${r.policyId} [${r.ruleType}/${r.onViolation}]: ${r.status}${count}${proof}`
+}

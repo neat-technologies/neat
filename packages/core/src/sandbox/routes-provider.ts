@@ -53,6 +53,14 @@ export interface ErroredRoute {
   standIn: boolean
 }
 
+/** A route that answered 401 or 403 on head to a call with no credentials (sandbox-qa.md section 5). */
+export interface LockedRoute {
+  method: string
+  pathTemplate: string
+  status: 401 | 403
+  standIn: boolean
+}
+
 export interface SandboxRoutesEvidence {
   outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | BootFailure
   called: number
@@ -75,6 +83,10 @@ export interface SandboxRoutesEvidence {
   // the full count. Absent when head's calls weren't made.
   pageTemplates?: string[]
   pageTemplateCount?: number
+  // Routes that answered 401 or 403 on head, sorted by template then method and capped like
+  // `errored`. `lockedCount` is the full count. Absent when head's calls weren't made.
+  locked?: LockedRoute[]
+  lockedCount?: number
 }
 
 const ERRORED_CAP = 50
@@ -192,6 +204,15 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
               .map(({ call }) => call.pathTemplate),
           ),
         ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        const locked = calls
+          .map((call, i): LockedRoute | null => {
+            const status = statuses[i]
+            return status === 401 || status === 403
+              ? { method: call.method, pathTemplate: call.pathTemplate, status, standIn: call.standIn }
+              : null
+          })
+          .filter((r): r is LockedRoute => r !== null)
+          .sort((a, b) => (a.pathTemplate < b.pathTemplate ? -1 : a.pathTemplate > b.pathTemplate ? 1 : a.method.localeCompare(b.method)))
         const counts = {
           called: calls.length,
           calledWithStandIns: calls.filter((c) => c.standIn).length,
@@ -199,6 +220,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           ...skips,
           pageTemplates: pages.slice(0, PAGE_TEMPLATE_CAP),
           pageTemplateCount: pages.length,
+          locked: locked.slice(0, ERRORED_CAP),
+          lockedCount: locked.length,
         }
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
