@@ -15,8 +15,9 @@ import {
   type UiSideResult,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
-import { withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
-import { DEFAULT_LIMITS, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
+import { buildImage, DEFAULT_LIMITS, removeBuild, removeContainer, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { copyBuildContext } from './context.js'
 import { parseFlowStepName, planQaSteps } from './flow-steps.js'
 import { readQaConfig } from './qa-config.js'
 import { fillPathTemplate, routePlan } from './routes-provider.js'
@@ -158,6 +159,8 @@ export interface UiCompareEntry {
 /** Drives a booted app's pages, and compares two sides' screenshots. */
 export interface UiDriver {
   visit(app: BootedApp, plan: UiVisitPlan, shotsDir: string): Promise<UiSideResult | UiUnavailable>
+  /** An Electron app's windows, launched from the side's checkout in its own image (recon-ui.md section 3). Absent: Electron isn't runnable. */
+  visitElectron?(appDir: string, plan: UiVisitPlan, shotsDir: string): Promise<UiSideResult | UiUnavailable>
   compare(entries: UiCompareEntry[], baseShots: string, headShots: string): Promise<UiComparison[] | null>
 }
 
@@ -305,9 +308,24 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
   const exec = options.exec ?? spawnExec
   const limits = options.limits ?? DEFAULT_LIMITS
   const shotsDir = await privateShotsDir()
+  // Electron launches from the checkout in its own image, never against a booted server
+  // (recon-ui.md section 3), so it runs before, and without, the web boot.
+  const electronRuns: UiSideResult['runs'] = []
+  const electronPlanned: Partial<Record<UiPlatform, number>> = {}
+  if (plan.platforms.includes('electron')) {
+    const result = driver.visitElectron
+      ? await driver.visitElectron(dir, { mode: 'visit', baseUrl: '', platform: 'electron', engines: enginesFor('electron', options.scope ?? 'full'), pages: [], loadTimeoutMs: 30_000, idleTimeoutMs: 5_000 }, shotsDir)
+      : ({ reason: 'sandbox-unavailable', detail: 'Electron runs are not available on this driver' } satisfies UiUnavailable)
+    if (!('runs' in result)) return { side: result, shotsDir, planned: {}, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+    electronRuns.push(...result.runs)
+    electronPlanned.electron = result.runs.reduce((n, r) => n + r.pages.length, 0)
+    if (plan.platforms.every((p) => p === 'electron')) {
+      return { side: { runs: electronRuns }, shotsDir, planned: electronPlanned, pagesByPlatform: pagesFrom?.pagesByPlatform ?? {} }
+    }
+  }
   const ran = await withSandboxedApp(dir, { exec, limits, installScripts: options.installScripts }, async (app): Promise<SideRun> => {
     // Base visits head's pages, so the two sides compare like for like.
-    const planned: Partial<Record<UiPlatform, number>> = {}
+    const planned: Partial<Record<UiPlatform, number>> = { ...electronPlanned }
     const pagesByPlatform: Partial<Record<UiPlatform, PlannedPage[]>> = { ...(pagesFrom?.pagesByPlatform ?? {}) }
     let broken: SideRun['broken']
     let brokeOnHeadOnly: SideRun['brokeOnHeadOnly']
@@ -334,13 +352,9 @@ async function runSide(dir: string, ctx: GateContext, options: UiRunOptions, pla
         ].slice(0, UI_PAGE_CAP)
       }
     }
-    const runs: UiSideResult['runs'] = []
+    const runs: UiSideResult['runs'] = [...electronRuns]
     for (const platform of plan.platforms) {
-      if (platform === 'electron') {
-        // Electron launches inside the driver container, not against a booted server: pending
-        // the Docker go, it's reported as not runnable rather than skipped.
-        return { side: { reason: 'sandbox-unavailable', detail: 'Electron runs are not built yet' }, shotsDir, planned, pagesByPlatform }
-      }
+      if (platform === 'electron') continue
       const result = await driver.visit(
         app,
         {
@@ -539,6 +553,28 @@ export function sandboxUiProviders(options: UiRunOptions): GateConditionProvider
   ]
 }
 
+/** Where an Electron app sits in its image, and how its run is started: under an X server (recon-ui.md section 3). */
+export const ELECTRON_APP_DIR = '/app'
+export const ELECTRON_COMMAND = ['xvfb-run', '-a', 'node', '/driver/driver.mjs', '/tmp/plan.json', '/tmp/out']
+
+/**
+ * An Electron side's image (recon-ui.md section 3): a first stage on the pinned builder installs
+ * the app's dependencies, so its install scripts run (the driver image's npm holds them back), and
+ * the app is copied, never mounted, into a stage on the UI driver image.
+ */
+export function electronDockerfile(driverImage: string): string {
+  return [
+    `FROM ${DRIVER_IMAGE} AS install`,
+    `WORKDIR ${ELECTRON_APP_DIR}`,
+    `COPY app ${ELECTRON_APP_DIR}`,
+    'RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi',
+    `FROM ${driverImage}`,
+    `COPY --from=install --chown=pwuser:pwuser ${ELECTRON_APP_DIR} ${ELECTRON_APP_DIR}`,
+    'USER pwuser',
+    '',
+  ].join('\n')
+}
+
 /**
  * The Docker-backed driver. Each run is a container from the pinned UI driver image on the
  * app's internal network, with the plan copied in and the screenshots copied out with
@@ -574,8 +610,8 @@ export async function openForReading(dir: string): Promise<void> {
 
 export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string | null): UiDriver {
   let runs = 0
-  const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null): Promise<string | null> => {
-    if (image === null || uiDriverPath() === null) return null
+  const runDriver = async (network: string | null, plan: unknown, copyIn: Array<[string, string]>, copyOut: string | null, runImage: string | null = image, command: string[] = ['node', '/driver/driver.mjs', '/tmp/plan.json', '/tmp/out']): Promise<string | null> => {
+    if (runImage === null || uiDriverPath() === null) return null
     const name = `neat-ui-driver-${process.pid}-${runs++}`
     const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-plan-'))
     try {
@@ -583,12 +619,14 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
       const created = await exec(
         'docker',
         [
-          'create', '--name', name,
+          // --init: a real PID 1 (tini) forwards signals and reaps children. Without it xvfb-run, as PID 1, never sees
+          // Xvfb's ready signal and the Electron run hangs until its timeout (seen on a real run, #2181).
+          'create', '--init', '--name', name,
           ...(network ? ['--network', network] : ['--network', 'none']),
           '--memory', `${limits.memoryMb}m`, '--memory-swap', `${limits.memoryMb}m`,
           '--cpus', String(limits.cpus), '--pids-limit', String(limits.pids),
           '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', 'pwuser',
-          image, 'node', '/driver/driver.mjs', '/tmp/plan.json', '/tmp/out',
+          runImage, ...command,
         ],
         { timeoutMs: 30_000 },
       )
@@ -611,6 +649,28 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
       const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
       if (!parsed || parsed.kind !== 'visit') return { reason: 'sandbox-unavailable', detail: 'the UI driver did not answer' }
       return parsed.side
+    },
+    async visitElectron(appDir, plan, shotsDir) {
+      if (image === null) return { reason: 'sandbox-unavailable', detail: 'the UI driver image is not available' }
+      // The side's own image: dependencies installed on the pinned builder, where install scripts
+      // run (Electron's binary download among them), the app copied into the driver image's stage.
+      const id = randomBytes(6).toString('hex')
+      const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-electron-'))
+      const tag = `neat-ui-electron-${id}`
+      let built = false
+      try {
+        await copyBuildContext(appDir, path.join(scratch, 'app'))
+        await fs.writeFile(path.join(scratch, 'Dockerfile'), electronDockerfile(image))
+        built = (await buildImage(exec, { contextDir: scratch, dockerfile: path.join(scratch, 'Dockerfile'), tag, id, timeoutMs: 900_000 })).code === 0
+        if (!built) return { reason: 'build-failed', detail: "the Electron app's image did not build" }
+        const stdout = await runDriver(null, { ...plan, electron: { appDir: ELECTRON_APP_DIR } }, [], shotsDir, tag, ELECTRON_COMMAND)
+        const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
+        if (!parsed || parsed.kind !== 'visit') return { reason: 'sandbox-unavailable', detail: 'the Electron app could not be driven' }
+        return parsed.side
+      } finally {
+        if (built) await removeBuild(exec, tag, id)
+        await fs.rm(scratch, { recursive: true, force: true })
+      }
     },
     async compare(entries, baseShots, headShots) {
       // The shot directories are mkdtemp's 0700, and docker cp keeps the mode, so the driver's
