@@ -7967,3 +7967,49 @@ Many repos ship QA automations rather than pages: n8n workflows, webhooks and AP
 - The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
 - Electron and the other UI work stay live and resume after this.
 - A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.
+
+## ADR-314: A hosted PlanetScale connection reads Insights with the customer's OAuth grant, scoped to organization `read_databases`
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-08, through the orchestrator, on neat#1403's review: allow org-wide OAuth for hosted PlanetScale. It amends ADR-175 for the hosted profile only. The self-hosted credential ADR-175 chose is unchanged.
+
+### Contracts
+
+`connectors.md` (the PlanetScale paragraph, and §3b for the hosted target ref), and `docs/connectors/planetscale.md`.
+
+### Context
+
+ADR-175 chose a per-database `read_database` service token sent as `id:token`. That suits self-hosted NEAT, where the user creates the token for the one database they want watched. Hosted NEAT connects providers through the control plane's OAuth broker (INFRA-ADR-011), and its picker has to list the customer's databases before any one is chosen. A grant scoped to a single database can't do that.
+
+PlanetScale's API reference, read on 2026-12-14 (`planetscale.com/docs/api/reference/`: `list_branch_queries`, `list_databases`, `list_branches`, `oauth`, `service-tokens`), says:
+
+- **Insights:** the branch endpoint, `GET /v1/organizations/{organization}/databases/{database}/branches/{branch}/insights`, takes any of four OAuth scopes:
+  - `database:read_database`;
+  - `database:read_insights`;
+  - `organization:read_databases`;
+  - `organization:read_insights`.
+
+  For service tokens it takes `read_database` or `read_databases`.
+- **Listing databases:** `GET /v1/organizations/{organization}/databases` takes `database:read_database` or `organization:read_databases`. Each database it returns carries a `default_branch`.
+- **Listing branches:** that endpoint takes `database:read_branches` or `organization:read_branches`. Neither of the `read_databases` scopes is enough.
+- **OAuth tokens:** "Use this in the `Authorization: Bearer <access_token>` header". The token type is Bearer unless the client asks for a DPoP-bound token by sending a proof. The documented example expires in 2,592,000 seconds and comes with a refresh token.
+- **Service tokens:** the documented form is now Bearer, and the API "also accepts the service token ID and the token together, with no scheme". Older tokens work only in that `id:token` form. So ADR-175's header is still valid.
+
+This is what the documentation says, not a live call. NEAT has no PlanetScale account, and ADR-175's caveat about confirming the payload against a real branch still applies.
+
+### Decision
+
+1. **Credential:** hosted uses the customer's OAuth grant. The control plane delivers its access token, the daemon's credential record is `{ accessToken }`, and the connector sends it as `Authorization: Bearer <token>`.
+2. **Scope:** hosted requests exactly one scope, organization `read_databases`, and nothing that writes. This is org-wide, which is wider than ADR-175's one database; that's the ruling, because the picker needs it. One read-only scope does both jobs: it lists the databases and reads their Insights.
+3. **Branch:** hosted binds the database's `default_branch`, taken from the database listing. Choosing any other branch would need organization `read_branches` as well. That would be a new decision, so hosted doesn't request it.
+4. **Self-hosted is unchanged:** a per-database `read_database` service token in the `id:token` form, as ADR-175 says. Where a delivered credential has an access token, it wins, so the two paths never mix inside one connection.
+5. **Target ref:** the connection's `projectRef` is the base64url of `JSON.stringify({ organization, database, branch })`. The daemon decodes it into the connector's options (`planetscale/target-ref.ts`). A ref that isn't base64url, isn't JSON, or lacks any of the three non-empty names decodes to null, and the connection is skipped (connectors §4). The control plane encodes it the same way, and connectors §3b records the shape both sides hold.
+6. **Live check first:** hosted PlanetScale isn't offered to customers until one live poll against a real branch has confirmed that the Bearer header is accepted and that the payload matches what `map.ts` reads (ADR-150, ADR-152, ADR-175).
+
+### Consequences
+
+- **Control plane:** neat-infra's PlanetScale connect driver, not built yet, requests only `read_databases`, lists databases, binds each one's `default_branch`, and encodes the ref per §3b.
+- **Token refresh:** an OAuth token expires. The broker refreshes it like any other `RefreshableDriver` grant, and the daemon fetches the current token on each poll through the existing `refreshCredentials` path.
+- **Rejected tokens:** if a customer revokes the grant, or the token lacks the scope, the poll fails and the connection reads as failing. It never falls back to a service token.
+- **Branches:** a customer who wants a non-default branch watched can't pick it on hosted until a later decision adds `read_branches`.
