@@ -351,12 +351,23 @@ export async function withSandboxedApp<T>(
     const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
-    if (start.code !== 0) return fail('start-failed', 'the app container did not start')
+    // What started the app, for a reason that says exactly what ran (neat#2214): never the
+    // command's text, which is the repo's, only where it came from and as whom.
+    const startedBy = appConfig.start
+      ? 'the start command in .neat/qa.json'
+      : useRepoDockerfile
+        ? `the repo's Dockerfile's own command${user ? ', run as an unprivileged user since the image runs as root' : ''} (no start script or .neat/qa.json start was found)`
+        : 'the start script'
+    if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
 
     let ready = false
     while (Date.now() - started < readyMs) {
-      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 })
-      if (running.stdout.trim() !== 'true') return fail('start-failed', 'the app exited before it answered')
+      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
+      const [state, exitCode] = running.stdout.trim().split(/\s+/)
+      if (state !== 'true') {
+        const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
+        return fail('start-failed', `the app ${exited} before it answered (${startedBy})`)
+      }
       const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
       if (probe && probe[0] && probe[0].status !== null) {
         ready = true

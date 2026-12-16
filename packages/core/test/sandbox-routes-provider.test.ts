@@ -27,6 +27,8 @@ function fakeDocker(
     // When set, the driver answers in its current form, with the media type.
     typeFor?: (path: string) => string | null
     running?: boolean
+    // The exit code `docker inspect` reports after `running`.
+    exitCode?: number
     fail?: string[]
     failBaseBuild?: boolean
   } = {},
@@ -41,7 +43,7 @@ function fakeDocker(
       if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
     }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
-    if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}\n` })
+    if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}${opts.exitCode !== undefined ? ` ${opts.exitCode}` : ''}\n` })
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
@@ -214,6 +216,14 @@ describe('the sandboxed routes provider', () => {
     expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('start-failed')
     expect(docker.calls.some((c) => c[1] === 'network' && c[2] === 'rm')).toBe(true)
     expect(docker.calls.some((c) => c[1] === 'rmi')).toBe(true)
+  })
+
+  it("says what started the app and its exit code when it exits early: a repo Dockerfile's own command", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), '{}')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nEXPOSE 8080\nCMD ["node", "server.js"]\n')
+    const r = await sandboxRoutesProvider({ exec: fakeDocker({ running: false, exitCode: 1 }).exec }).run(ctx([['GET', '/']]))
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/the app exited with code 1 before it answered \(the repo's Dockerfile's own command.*no start script or \.neat\/qa\.json start was found\)/)
   })
 
   it('is unknown when Docker is missing or the image does not build', async () => {
