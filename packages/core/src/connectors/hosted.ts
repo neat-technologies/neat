@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path'
 import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
+import { decodePlanetscaleTargetRef } from './planetscale/target-ref.js'
 import { cpuHold } from '../cpu-hold.js'
 import type { HostedConnectorStatusEntry } from '@neat.is/types'
 import { forgetConnectorStatus, getConnectorStatus, recordConnectorPoll, recordConnectorSkip, sanitizePollError } from './status.js'
@@ -105,6 +106,10 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // is nothing to poll, so fail the tick rather than send a half-credential.
       if (!cred.projectRef) throw new Error('gcp credential delivered without a project ref')
       return { projectId: cred.projectRef, accessToken: cred.accessToken }
+    case 'planetscale':
+      // A hosted PlanetScale connection is an OAuth grant, sent as Bearer, not the local profile's
+      // `id:token` service token (planetscale/types.ts; ADR-314).
+      return { accessToken: cred.accessToken }
     case 'hubspot':
       // The minted access token, plus the scopes the portal granted, so the connector skips
       // workflows when no optional workflow read scope (`workflows.all.read`, or the older
@@ -164,6 +169,13 @@ function hostedOptions(
         serviceId: target.serviceId,
         serviceNameById: { [target.serviceId]: serviceName },
       }
+    }
+    case 'planetscale': {
+      // The picker packs (organization, database, branch) into projectRef as a base64url composite
+      // (planetscale/target-ref.ts); those three plus this daemon's service are the connector's required options.
+      const target = summary.projectRef ? decodePlanetscaleTargetRef(summary.projectRef) : null
+      if (!target) return null
+      return { ...target, serviceName }
     }
     case 'n8n':
       // The instance base URL, normalised by the control plane to https with no trailing slash and no
