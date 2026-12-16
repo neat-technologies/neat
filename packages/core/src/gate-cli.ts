@@ -16,6 +16,7 @@ import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
+import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
@@ -149,7 +150,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic.
  */
 async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
-  const providers = [sandboxTestsProvider()]
+  // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
+  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:

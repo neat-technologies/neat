@@ -20,6 +20,7 @@ import {
 } from './docker.js'
 import { holdResources, type SandboxResources } from './cleanup.js'
 import { reportStep } from '../gate-progress.js'
+import { monorepoGlobs } from './test-scope.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
@@ -248,9 +249,13 @@ export async function withSandboxedApp<T>(
     command = ['sh', '-c', appConfig.start]
   } else if (planned.ok && planned.plan.startCommand) {
     command = planned.plan.startCommand
-  } else if (hasRepoDockerfile) {
+  } else if (hasRepoDockerfile && (await monorepoGlobs(dir)) === null) {
     command = null
     useRepoDockerfile = true
+  } else if (hasRepoDockerfile) {
+    // A workspace monorepo's root is a container, not an app: its Dockerfile builds something
+    // else (on neat itself, NEAT's own daemon image), so it is never booted (neat#2217).
+    return fail('no-start-command', 'no start command for this monorepo root: set app.start in .neat/qa.json')
   } else {
     return fail('no-start-command', 'no start command was found (.neat/qa.json, a start script, or a Dockerfile)')
   }

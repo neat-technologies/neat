@@ -361,6 +361,11 @@ describe('recon worker (recon-worker.md)', () => {
       await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gateWithLines([], seen) })
       const env = seen[0]!.env!
       expect(env.NEAT_GATE_PROGRESS).toBe('1')
+      // The run's scope (neat#2217): this dispatch is full; a blast-radius one says so.
+      expect(env.NEAT_GATE_SCOPE).toBe('full')
+      const narrow: Array<{ env?: NodeJS.ProcessEnv }> = []
+      await runReconWorker(dispatch({ scope: 'blast-radius' }), 't', { ...base, fetch: fakeCp().doFetch, exec: gateWithLines([], narrow) })
+      expect(narrow[0]!.env!.NEAT_GATE_SCOPE).toBe('blast-radius')
       expect(Number(env.NEAT_GATE_DEADLINE)).toBe(T0 + 30 * 60_000 - CALLBACK_RESERVE_MS - GATE_STOP_MARGIN_MS)
     })
 

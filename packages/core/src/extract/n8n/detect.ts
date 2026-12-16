@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { isTestPath, type DiscoveredService } from '../shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from '../shared.js'
 import { walkSourceFiles } from '../calls/shared.js'
 
 // Where n8n workflow exports can live (ADR-293 decision 12). There is no manifest
@@ -23,18 +23,13 @@ export interface WorkflowCandidate {
   relPath: string
 }
 
-/** Directories whose workflows are test material, by name, anywhere under the owner's directory. */
-const FIXTURE_DIRS = new Set(['test', 'tests', 'fixtures', '__fixtures__'])
-
 /**
  * Whether a workflow file is test material: a test path (`isTestPath`), or a file under a
  * `test`, `tests`, `fixtures` or `__fixtures__` directory. Read on the path relative to its
  * owner, so a scan rooted inside such a directory still reads what it holds.
  */
 export function isWorkflowFixturePath(relPath: string): boolean {
-  if (isTestPath(relPath)) return true
-  const dirs = relPath.replace(/\\/g, '/').split('/').slice(0, -1)
-  return dirs.some((d) => FIXTURE_DIRS.has(d.toLowerCase()))
+  return isTestOrFixturePath(relPath)
 }
 
 export async function findWorkflowCandidates(

@@ -19,6 +19,8 @@ import {
   type SandboxLimits,
 } from './docker.js'
 import { planTests, type SandboxRuntime } from './runtime.js'
+import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type TestScope } from './test-scope.js'
+import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 
 // The gate's `tests` condition, computed by running the head checkout's own tests (and base's, when head's fail) in a Docker
 // container (#1777). Dependencies install while the image builds, which is the only step with
@@ -56,12 +58,16 @@ export interface SandboxTestsEvidence {
   runMs: number | null
   // Base's run, only when head's tests failed and base was run to compare (neat#2214).
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
+  // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested, or why it ran full.
+  scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number }
 }
 
 export interface SandboxTestsOptions {
   exec?: Exec
   limits?: Partial<SandboxLimits>
   installScripts?: boolean
+  /** The run's scope (NEAT_GATE_SCOPE, sandbox-qa.md section 5): blast-radius narrows a workspace monorepo's tests. Full when absent. */
+  scope?: GateScope
 }
 
 // pytest and unittest (Python 3.12 on) both exit 5 when they collected nothing.
@@ -105,7 +111,9 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     async run(ctx) {
       const notes = new Set<string>()
       // One checkout's tests, to a result. Head always; base only when head's fail (below).
-      const side = async (dir: string): Promise<GateProviderResult> => {
+      // Under blast-radius, the workspaces the change reaches, read from head and used on both sides.
+      const scope = await planScope(ctx, options.scope ?? 'full')
+      const side = async (dir: string, onBase = false): Promise<GateProviderResult> => {
         const blank = { runtime: null, exitCode: null, buildMs: null, runMs: null }
         if (!(await dockerAvailable(exec))) {
           return result('unknown', 'Docker is not available, so the tests could not run', { ...blank, outcome: 'no-docker' })
@@ -156,7 +164,19 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
 
-          const run = await runInSandbox(exec, { image: tag, name: tag, command: plan.testCommand, limits })
+          let command = plan.testCommand
+          let scoped: SandboxTestsEvidence['scope'] = scope.kind === 'full' ? { kind: 'full', ...(options.scope === 'blast-radius' ? { why: scope.why } : {}) } : undefined
+          if (scope.kind === 'workspaces' && plan.runtime === 'node') {
+            // Base runs the same set, less any workspace it doesn't have.
+            const present = onBase ? new Set((await readWorkspaces(dir))?.map((w) => w.name) ?? []) : null
+            const set = present ? { ...scope, test: scope.test.filter((n) => present.has(n)), build: scope.build.filter((n) => present.has(n)) } : scope
+            if (set.test.length === 0) {
+              return result('unknown', 'none of the workspaces this change reaches is on base', { ...blank, runtime: plan.runtime, outcome: 'no-test-command' })
+            }
+            command = scopedTestCommand(await packageManagerOf(dir), set)
+            scoped = { kind: 'workspaces', workspaces: set.test, of: set.total }
+          }
+          const run = await runInSandbox(exec, { image: tag, name: tag, command, limits })
           const ran = { ...built, exitCode: run.code, runMs: run.durationMs }
           if (run.timedOut) {
             return result('unknown', `the tests did not finish within ${seconds(limits.runTimeoutMs)}`, {
@@ -172,7 +192,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             })
           }
           if (run.code === 0) {
-            return result('pass', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)})`, {
+            return result('pass', `tests passed in the sandbox (${plan.runtime}, ${seconds(run.durationMs)}${scopeNote(scoped)})`, {
+              ...(scoped ? { scope: scoped } : {}),
               ...ran,
               outcome: 'passed',
             })
@@ -183,7 +204,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           if (plan.runtime === 'python' && run.code === PYTHON_NO_TESTS_EXIT) {
             return result('unknown', 'the test runner found no tests to run', { ...ran, outcome: 'no-tests-ran' })
           }
-          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code})`, {
+          return result('fail', `tests failed in the sandbox (${plan.runtime}, exit ${run.code}${scopeNote(scoped)})`, {
+            ...(scoped ? { scope: scoped } : {}),
             ...ran,
             outcome: 'failed',
           })
@@ -193,12 +215,27 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
           release()
         }
       }
-      const out = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir))
+      const out = await compareWithBase(await side(ctx.headDir), () => side(ctx.baseDir, true))
       // Whatever the outcome, the report says what it couldn't do (a Dockerfile built
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
   }
+}
+
+/** Under blast-radius on a workspace monorepo, the workspaces to test; otherwise full, with why. */
+async function planScope(ctx: { headDir: string; changedPaths: string[] }, scope: GateScope): Promise<TestScope> {
+  if (scope !== 'blast-radius') return { kind: 'full', why: 'the run is full' }
+  const workspaces = await readWorkspaces(ctx.headDir)
+  if (!workspaces) return { kind: 'full', why: 'not a workspace monorepo' }
+  return scopeWorkspaces(workspaces, ctx.changedPaths, { truncated: ctx.changedPaths.length >= MAX_CHANGED_FILES })
+}
+
+/** The detail's scope note: which workspaces ran, or why a blast-radius run was full. */
+function scopeNote(scope: SandboxTestsEvidence['scope']): string {
+  if (!scope) return ''
+  if (scope.kind === 'workspaces') return `; blast-radius: ${scope.workspaces.length} of ${scope.of} workspaces with tests: ${scope.workspaces.join(', ')}`
+  return scope.why ? `; full: ${scope.why}` : ''
 }
 
 /**
