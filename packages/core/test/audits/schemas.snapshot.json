@@ -502,6 +502,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -868,6 +878,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1270,6 +1290,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1697,6 +1727,16 @@
                         }
                       },
                       "source": "_string",
+                      "statusCodes": {
+                        "_optional": {
+                          "_record": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        }
+                      },
                       "target": "_string",
                       "type": {
                         "_enum": [
@@ -2231,6 +2271,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -2997,6 +3047,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3363,6 +3423,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3765,6 +3835,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -4192,6 +4272,16 @@
                   }
                 },
                 "source": "_string",
+                "statusCodes": {
+                  "_optional": {
+                    "_record": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                },
                 "target": "_string",
                 "type": {
                   "_enum": [
@@ -4726,6 +4816,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -5462,6 +5562,16 @@
         }
       },
       "source": "_string",
+      "statusCodes": {
+        "_optional": {
+          "_record": {
+            "_number": [
+              "int",
+              "min"
+            ]
+          }
+        }
+      },
       "target": "_string",
       "type": {
         "_enum": [

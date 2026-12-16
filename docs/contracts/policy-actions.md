@@ -21,7 +21,7 @@ No others in MVP.
 
 Append to `policy-violations.ndjson`. No surface effect.
 
-On main, a `log` violation also has a surface effect: the MCP server sends `notifications/resources/updated` for any new violation, whatever its action (packages/mcp/src/resources.ts:347), and `PolicyViolationsLog.append` emits a `policy-violation` event for each one (packages/core/src/policy.ts:819).
+On main, the MCP server notifies only when the set of `alert` and `block` violations changes (packages/mcp/src/resources.ts:359), but `PolicyViolationsLog.append` still emits a `policy-violation` event for every new violation, `log` ones included (packages/core/src/policy.ts:819).
 
 ### `alert`
 
@@ -54,7 +54,7 @@ Override per-policy.
 
 `packages/core/src/policy.ts`. Calls `appendPolicyViolation` (persist.ts) and `emitMcpNotification`. `block` returns `false` from gating checks; never reverts state.
 
-On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:347).
+On main, there is no `appendPolicyViolation` or `emitMcpNotification`. `PolicyViolationsLog.append` writes the ledger (packages/core/src/policy.ts:810), and the MCP server polls `GET /policies/violations` and sends the notification itself (packages/mcp/src/resources.ts:359).
 
 ## `block` widens to the FRONTIER-graduation gate (ADR-093)
 
@@ -81,6 +81,6 @@ The no-regression gate is not limited to `block`. Deniz (ADR-297, Q5): "Every po
 - **Grace period for `compatibility`, `blast-radius` and `field-guard`.** Deniz (ADR-297, open question 3): "Grace period". This softens the rule above for those three rule types only. Until a type's Lean encoding lands, a `block` policy of that type is held by the TypeScript evaluator: `evaluateAllPolicies` on base and head, failing when head has a violation base didn't and passing otherwise, with the detail and evidence marking it as held heuristically, not proven. Once the type's encoding lands, an unproven result fails closed like any other. Every other unencodable `block` policy or check, including `violated` and any rule type added later, fails closed from the start.
 - **Other policies Lean can't encode** (`log` or `alert`) are listed as outside the proof and don't change the result.
 
-On main, `proven-policies` already holds every encodable policy whatever its action, and lists every policy it can't encode as outside while still passing, `block` ones included (packages/core/src/formal/proofs.ts:224, packages/core/src/formal/proofs.ts:253).
+On main, the gate holds policies this way (packages/core/src/formal/proofs.ts:209, packages/core/src/formal/gate-providers.ts:63). There is no `openapi` rule yet, so nothing reads `--sandbox` for one.
 
 Full rationale: [ADR-044](../decisions.md#adr-044--policy-onviolation-actions-contract). What the gate holds: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).
