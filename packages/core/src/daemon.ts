@@ -1453,6 +1453,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     try {
       otlpApp = await buildOtelReceiver({
         authToken: auth.otelToken,
+        previousAuthToken: auth.otelTokenPrevious,
         trustProxy: auth.trustProxy,
         onSpan: async (span) => {
           // ADR-049 OTel routing — dispatch by service.name. Broken slots

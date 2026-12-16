@@ -58,6 +58,8 @@ On main, `GET /policies/applicable?node=` also exists (packages/core/src/api.ts:
 
 `neat://policies/violations`: subscribers get `notifications/resources/updated` whenever a new violation appends. Same pattern as `neat://incidents`. Under ADR-297 it notifies when the current set changes, for `alert` and `block` violations only ([`policy-actions.md`](./policy-actions.md)).
 
+On main, the server compares the sorted ids of the `alert` and `block` violations `GET /policies/violations` returns at each poll, and the first poll only seeds (packages/mcp/src/resources.ts:359).
+
 ## Three-part response format
 
 `check_policies` returns the format from [mcp-tools.md](./mcp-tools.md). Confidence `1.00` for confirmed violations; lower for hypothetical-action results.

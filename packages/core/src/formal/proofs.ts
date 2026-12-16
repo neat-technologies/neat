@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { GraphEdge, Policy, PolicyRule } from '@neat.is/types'
 import { EdgeType, NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
+import { resolveOnViolation } from '../policy.js'
 import { edgesOf, internNodes, leanGraph, LEAN_PRELUDE, maskOf, newTables, type EncodedEdge, type Tables } from './encode.js'
 import { checkLean, ensureLean, LeanUnavailableError, STANDARD_AXIOMS, type LeanCheck, type LeanEnv } from './lean.js'
 
@@ -182,13 +183,43 @@ export async function proveNoPath(input: NoPathInput, opts: ProveOptions = {}): 
 
 // ── no new policy violation ─────────────────────────────────────────────────
 
-type Encodable = Extract<PolicyRule, { type: 'structural' | 'provenance' | 'ownership' }>
+export type Encodable = Extract<PolicyRule, { type: 'structural' | 'provenance' | 'ownership' }>
 
 function isEncodable(rule: PolicyRule): rule is Encodable {
   return rule.type === 'structural' || rule.type === 'provenance' || rule.type === 'ownership'
 }
 
-function ruleLiteral(t: Tables, rule: Encodable): string {
+/**
+ * Rule types a `block` policy of is held by the TypeScript evaluator until their Lean
+ * encoding lands (formal-proofs.md section 7, the grace period). When one lands, it moves
+ * to `isEncodable` and out of this list, and an unproven result fails closed from then.
+ */
+export const HEURISTIC_RULE_TYPES: ReadonlySet<string> = new Set(['compatibility', 'blast-radius', 'field-guard'])
+
+/** How the gate holds each policy that Lean doesn't encode (formal-proofs.md section 7). */
+export interface PolicyHolding {
+  /** `block` policies of a grace-period type: the gate runs the TypeScript evaluator on them. */
+  heuristic: Policy[]
+  /** `block` policies nothing holds: the result is unproven and the gate fails closed. */
+  failClosed: Policy[]
+  /** Every other unencoded policy: listed, and doesn't change the result. */
+  outside: Policy[]
+}
+
+export function holdingOf(policies: readonly Policy[]): PolicyHolding {
+  const holding: PolicyHolding = { heuristic: [], failClosed: [], outside: [] }
+  for (const p of policies) {
+    if (isEncodable(p.rule)) continue
+    if (resolveOnViolation(p) !== 'block') holding.outside.push(p)
+    else if (HEURISTIC_RULE_TYPES.has(p.rule.type)) holding.heuristic.push(p)
+    else holding.failClosed.push(p)
+  }
+  return holding
+}
+
+const label = (p: Policy): string => `${p.id} (${p.rule.type})`
+
+export function ruleLiteral(t: Tables, rule: Encodable): string {
   switch (rule.type) {
     case 'structural':
       return `.structural ${t.types.of(rule.fromNodeType)} ${t.kinds.of(rule.edgeType)} ${t.types.of(rule.toNodeType)}`
@@ -213,8 +244,16 @@ export interface PolicyCounterexample {
 
 export interface PolicyProofResult extends ProofResult {
   property: 'no-new-policy-violation'
-  /** Policies whose rule type isn't encoded; the proof says nothing about them. */
+  /** Policies that aren't encoded and aren't `block`; the proof says nothing about them. */
   outside: string[]
+  /**
+   * `block` policies the gate holds with the TypeScript evaluator instead of a proof
+   * (the grace period). The proof says nothing about them either; the gate provider
+   * runs the evaluator on base and head and marks the condition as held heuristically.
+   */
+  heuristic: string[]
+  /** `block` policies nothing can hold. Any here makes the result unproven. */
+  failClosed: string[]
   counterexamples?: PolicyCounterexample[]
 }
 
@@ -223,7 +262,10 @@ export async function proveNoNewPolicyViolation(
   opts: ProveOptions = {},
 ): Promise<PolicyProofResult> {
   const encodable = input.policies.filter((p) => isEncodable(p.rule))
-  const outside = input.policies.filter((p) => !isEncodable(p.rule)).map((p) => `${p.id} (${p.rule.type})`)
+  const holding = holdingOf(input.policies)
+  const outside = holding.outside.map(label)
+  const heuristic = holding.heuristic.map(label)
+  const failClosed = holding.failClosed.map(label)
   const t = newTables()
   internNodes(t, [input.base, input.head])
   const rules = encodable.map((p) => ruleLiteral(t, p.rule as Encodable))
@@ -249,9 +291,20 @@ export async function proveNoNewPolicyViolation(
   const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
     ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts, ran) as PolicyProofResult),
     outside,
+    heuristic,
+    failClosed,
   })
   if (!('unavailable' in check) && theoremProven(check, 'ok')) {
-    return result('proven', `${PROOF_SCOPE}: the change creates no new violation of ${scope}`, outside.length ? `not encoded: ${outside.join(', ')}` : 'every policy encoded')
+    // A block policy nothing holds fails closed, whatever Lean proved about the rest.
+    if (failClosed.length > 0) {
+      const n = failClosed.length
+      return result('unproven', `unproven: ${n} block polic${n === 1 ? 'y' : 'ies'} Lean can't encode, so the gate fails closed`, `block, not encoded: ${failClosed.join(', ')}`)
+    }
+    const notes = [
+      ...(heuristic.length ? [`held heuristically, not proven: ${heuristic.join(', ')}`] : []),
+      ...(outside.length ? [`not encoded: ${outside.join(', ')}`] : []),
+    ]
+    return result('proven', `${PROOF_SCOPE}: the change creates no new violation of ${scope}`, notes.length ? notes.join('; ') : 'every policy encoded')
   }
   if ('unavailable' in check) return result('unproven', `unproven: no new violation of ${scope}`, unprovenReason(check))
 
