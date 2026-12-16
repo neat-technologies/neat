@@ -20,7 +20,10 @@ for (const n of target.notices) console.error(`neat-mcp: ${n}`)
 // tool result, every tool error and neat://status, so the agent always knows
 // which project and daemon answered. target.line is always set (including the
 // "nothing resolved" form), so this is unconditional.
-setBindingLine(withMovedPortNote(target.line, target.url))
+// The same line goes to the server below: inside a tool call its scoped line wins over this one, so both
+// must carry the moved-port note (#1975).
+const bindingLine = withMovedPortNote(target.line, target.url)
+setBindingLine(bindingLine)
 const baseUrl = resolved.url
 // ADR-073 §3 + client-profiles.md §6 — the bearer comes from the same resolver
 // that picked the URL, so a hosted profile's token rides with its endpoint while
@@ -77,7 +80,7 @@ function buildServer(instructions: string, remote = false): NeatMcpServer {
     client,
     pollClient,
     ...(defaultProject ? { defaultProject } : {}),
-    bindingLine: target.line,
+    bindingLine,
     instructions,
     remote,
     connectorDeps,
