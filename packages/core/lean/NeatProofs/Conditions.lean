@@ -25,6 +25,11 @@ def Pattern.matches (p : Pattern) (e : PEdge) : Bool :=
 
 def sameEdge (a b : PEdge) : Bool := a.src == b.src && a.dst == b.dst && a.kind == b.kind
 
+/-- The edges with neither endpoint in the node set `through`: the graph once those nodes
+are taken out. -/
+def avoiding (es : List Edge) (through : Nat) : List Edge :=
+  es.filter fun e => !mem through e.src && !mem through e.dst
+
 inductive Cond where
   /-- No path from `src` to `dst` in head over `kinds` edges. `cert` is NEAT's closed set. -/
   | noPath (src dst : Nat) (kinds : List Nat) (cert : Nat)
@@ -34,6 +39,10 @@ inductive Cond where
   | keepsEdge (src dst kind : Nat)
   /-- No node of type `t` in head that base didn't have. -/
   | noNewNodeOfType (t : Nat)
+  /-- Every head path from `src` to `dst` over `kinds` edges visits a node in the mask
+  `through` (ADR-297): no path once those nodes are taken out, and it holds outright when
+  `src` or `dst` is one of them. `cert` is NEAT's closed set over the remaining edges. -/
+  | noPathAvoiding (src dst : Nat) (kinds : List Nat) (through : Nat) (cert : Nat)
   deriving DecidableEq, Repr
 
 def plain (g : G) : List Edge := g.edges.map fun e => ⟨e.src, e.dst, e.kind⟩
@@ -43,6 +52,9 @@ def holds (base head : G) : Cond → Bool
   | .noNewEdge p => head.edges.all fun e => !p.matches e || base.edges.any (sameEdge e)
   | .keepsEdge src dst kind => head.edges.any fun e => e.src == src && e.dst == dst && e.kind == kind
   | .noNewNodeOfType t => (maskOf head.types t &&& maskOf base.types t) == maskOf head.types t
+  | .noPathAvoiding src dst kinds through cert =>
+      mem through src || mem through dst ||
+        noPathCert (avoiding (plain head) through) (kinds.contains ·) src [dst] cert
 
 /-- What each condition means once `holds` decides it true. -/
 def Meaning (base head : G) : Cond → Prop
@@ -51,6 +63,9 @@ def Meaning (base head : G) : Cond → Prop
       ∃ b ∈ base.edges, b.src = e.src ∧ b.dst = e.dst ∧ b.kind = e.kind
   | .keepsEdge src dst kind => ∃ e ∈ head.edges, e.src = src ∧ e.dst = dst ∧ e.kind = kind
   | .noNewNodeOfType t => ∀ n, mem (maskOf head.types t) n = true → mem (maskOf base.types t) n = true
+  | .noPathAvoiding src dst kinds through _ =>
+      mem through src = false → mem through dst = false →
+        ¬ Reach (avoiding (plain head) through) (kinds.contains ·) src dst
 
 theorem holds_sound (base head : G) (c : Cond) (h : holds base head c = true) : Meaning base head c := by
   cases c with
@@ -76,6 +91,10 @@ theorem holds_sound (base head : G) (c : Cond) (h : holds base head c = true) : 
     rw [← h, Nat.testBit_and] at hn
     simp only [Bool.and_eq_true] at hn
     exact hn.2
+  | noPathAvoiding src dst kinds through cert =>
+    intro hs hd
+    simp only [holds, hs, hd, Bool.false_or] at h
+    exact no_path h dst (List.mem_singleton_self dst)
 
 /-- All the stated conditions hold. -/
 def allHold (base head : G) (cs : List Cond) : Bool := cs.all (holds base head)

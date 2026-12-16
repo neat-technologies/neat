@@ -58,7 +58,7 @@ Discriminated by `rule.type`:
 | `blast-radius` | "no ServiceNode may have more than N transitively-affected dependents." Computed via `getBlastRadius`, which walks inbound to the nodes that break if the subject changes (see [`get-blast-radius.md`](./get-blast-radius.md), [ADR-110](../decisions.md#adr-110--blast-radius-is-the-inbound-dependents-traversal-supersedes-adr-038s-direction)). |
 | `field-guard` | "on one node, every member of declared set A must appear in declared set B" ([ADR-169](../decisions.md#adr-169--the-field-guard-policy-a-generic-declared-set-subset-rule-firestorerules-its-first-instance)). Generic and data-configured: `nodeType` (+ optional `nodeKind`), `subjectSet` (the named selector for set A), `guardSet` (the string[] node attribute holding set B). First instance: a Firestore collection: A = client-written columns (`ColumnAttr` whose `sdkWrites` includes `'client'`), B = `guardedFields` folded from `firestore.rules`. A node whose `guardSet` attribute is absent is indeterminate: the check stays silent. |
 
-ADR-297 adds two types. They land with the #1920 code PRs; on main the union has the six above and `openapi`, and `condition` is not on main yet.
+ADR-297 adds two types. They land with the #1920 code PRs; on main the union has the six above, `condition` and `openapi`.
 
 | Type | Asserts |
 |------|---------|
@@ -67,7 +67,7 @@ ADR-297 adds two types. They land with the #1920 code PRs; on main the union has
 
 Each type has its own `PolicyRule<type>` Zod sub-schema. Adding a new type requires an ADR amendment. `ApplicablePolicySchema.ruleType` follows the union rather than repeating the list.
 
-On main, the sub-schemas are `StructuralRuleSchema`, `CompatibilityRuleSchema`, `ProvenanceRuleSchema`, `OwnershipRuleSchema`, `BlastRadiusRuleSchema`, `FieldGuardRuleSchema` and `OpenApiRuleSchema` (packages/types/src/policy.ts:131), joined in `PolicyRuleSchema` (packages/types/src/policy.ts:139). `PolicyRuleTypeSchema` lists the types once for `PolicyViolationSchema.ruleType` and `ApplicablePolicySchema.ruleType`, with a compile-time check that it names the union's types (packages/types/src/policy.ts:151).
+On main, the sub-schemas are `StructuralRuleSchema`, `CompatibilityRuleSchema`, `ProvenanceRuleSchema`, `OwnershipRuleSchema`, `BlastRadiusRuleSchema`, `FieldGuardRuleSchema`, `OpenApiRuleSchema` and `ConditionRuleSchema`, joined in `PolicyRuleSchema` (packages/types/src/policy.ts). `ApplicablePolicySchema.ruleType` and `PolicyViolationSchema.ruleType` read the types off the union through `PolicyRuleTypeSchema`.
 
 ## Policy sources: OpenAPI files (ADR-297)
 

@@ -179,6 +179,8 @@ export function conditionKey(c: StatedCondition): string {
       return JSON.stringify([c.kind, c.from, c.to, c.edgeType])
     case 'no-new-node-of-type':
       return JSON.stringify([c.kind, c.nodeType])
+    case 'no-path-avoiding':
+      return JSON.stringify([c.kind, c.from, c.to, c.through, [...(c.edgeTypes ?? ['CALLS'])].sort()])
   }
 }
 

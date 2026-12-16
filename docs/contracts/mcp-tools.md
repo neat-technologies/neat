@@ -107,10 +107,10 @@ When the run recorded `n8n-workflows` or `cases` evidence, the answer names `rec
 
 `check_conditions` is the agent's one call for stating what its change keeps true. It is the other tool in the `gate` family. It states the conditions, checks them now, and writes them where `neat gate` reads them ([`formal-proofs.md`](./formal-proofs.md) section 6).
 
-- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to` and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
+- **Input.** `conditions` is an array of 1 to 50 conditions in the `--conditions` shape. Node and edge types are checked against the schema, as the gate checks them. `from`, `to`, each `through` entry and the edge pattern's ends name a node by id or by its exact name. `dir` is an absolute path inside the agent's git working tree, and is optional.
 - **Resolution.** It goes through `POST /gate/conditions/check` on the daemon. An id resolves to itself. A name resolves only when exactly one node has it. A name that matches none, or several, is an error for that condition, listing up to five candidates with id, type and file. It never guesses.
 - **Preview.** This is a check over the daemon's current graph, without Lean, so it answers in one round trip.
-  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show. `no-path-avoiding` (ADR-297, [`formal-proofs.md`](./formal-proofs.md) section 7) previews the same way once it lands.
+  - `no-path` and `keeps-edge` say holds or fails. On a fail they show the witness `neat gate` would show. `no-path-avoiding` (ADR-297, [`formal-proofs.md`](./formal-proofs.md) section 7) previews the same way.
   - `no-new-edge` and `no-new-node-of-type` compare against the change's base, which only `neat gate` reads, so they say "checked by `neat gate` against the base", with how many matching edges or nodes the graph has now.
   - The answer says the preview is over the daemon's graph, which can lag the working tree, and that `neat gate` decides.
 - **The file.** With `dir`, the tool writes the resolved conditions, nodes as ids, to `.neat/conditions.json` at the root of the git working tree that holds `dir`, where every gate path reads it. It replaces what was there. The rules:
@@ -232,6 +232,17 @@ Two transports, one surface. Stdio is the default. With `NEAT_MCP_HTTP_PORT` set
 - **One session, one server.** A session opens on `initialize` with a fresh server and its own session-start lead (ADR-260), and its timers stop when it closes: on `DELETE`, on shutdown, or after `NEAT_MCP_HTTP_IDLE_MS` (default 15 minutes) with no request and no open stream. An `initialize` the transport refuses leaves no session and no timer. Open sessions, counting ones being built, are capped by `NEAT_MCP_HTTP_MAX_SESSIONS` (default 64); past the cap a new session gets `503`.
 - **The token is per server, not per project.** A caller's `project` argument passes through, so the endpoint token reaches every project the server's daemon bearer reaches.
 - **TLS belongs to the deployment.** The server speaks plain HTTP on the address it binds.
+
+### Hosting the surface in another process (#2110)
+
+A host that serves many projects from one process, such as the hosted control plane's `/mcp` (neat-infra#446, neat-infra#432), builds the server itself instead of running the entry point.
+
+- **One factory, one server.** `@neat.is/mcp/server` exports `createNeatMcpServer`. It takes a daemon client, the default project, the binding line, the session instructions and whether the server is remote, and it returns the server and a `stop` for its timers. It registers the same tools and resources the entry point does, and the entry point builds its own server through it, so the two can't drift.
+- **A host's own client answers the way `createHttpClient` does.** A host may hand the factory a client that isn't HTTP, one that calls its relay in-process, say. The tools tell a missing project, a missing node and a timeout apart by the error's class, so the entry also exports `HttpError`, `ProjectNotFoundError` and `RequestTimeoutError`, and such a client throws them for the same answers: a non-2xx as `HttpError` with its status, the daemon's `{"error":"project not found","project":...}` 404 as `ProjectNotFoundError`.
+- **Importing it starts nothing.** It resolves no target from the environment, binds no port, opens no stdio and starts no poll. The caller names everything the server talks to.
+- **Installing it installs no engine.** `@neat.is/mcp` depends on the MCP SDK, zod and `@neat.is/types`. The few `@neat.is/core` helpers its tools use (incident phrasing, project resolution, the daemon registry, the binding line) are bundled into `dist` at build time, so a host that only builds servers doesn't install tree-sitter, its grammars, grpc or pg. The source still imports them from core, as `substrate.md` allows.
+- **The binding line belongs to the server.** Each server's tool calls run with its own binding line (`format.ts`, an AsyncLocalStorage scope), so two servers in one process, for two projects, never stamp each other's project on a result or an error. The process-wide line `setBindingLine` sets is only the fallback outside any server's call.
+- **The host owns what the HTTP transport owns here.** That covers the inbound bearer and its check, the session cap, idle close and TLS. The rules above still hold: the inbound token stops at the host and never reaches the daemon or the graph, the extend family is off for a remote server, and the tools reach the daemon only over REST with the client the host built.
 
 ## Authority
 
