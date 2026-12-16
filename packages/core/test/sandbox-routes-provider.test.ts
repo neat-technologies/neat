@@ -228,6 +228,16 @@ describe('the sandboxed routes provider', () => {
     expect(r.detail).toMatch(/the app exited with code 1 before it answered \(the repo's Dockerfile's own command.*no start script or \.neat\/qa\.json start was found\)/)
   })
 
+  it("is the repo's side when Docker can't run the image's command (exit 126 or 127)", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), '{}')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nCMD ["./missing"]\n')
+    const base = fakeDocker()
+    const exec: Exec = async (cmd, args, o) => (args[0] === 'run' && args.includes('--detach') ? ok({ code: 127 }) : base.exec(cmd, args, o))
+    const r = await sandboxRoutesProvider({ exec }).run(ctx([['GET', '/']]))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.detail).toMatch(/the app's command could not be run in its image \(docker exit 127/)
+  })
+
   it("is NEAT's side when the sandbox network can't be made", async () => {
     await startable()
     const r = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['network'] }).exec }).run(ctx([['GET', '/']]))

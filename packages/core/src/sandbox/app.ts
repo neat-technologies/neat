@@ -369,6 +369,11 @@ export async function withSandboxedApp<T>(
       : useRepoDockerfile
         ? `the repo's Dockerfile's own command${user ? ', run as an unprivileged user since the image runs as root' : ''} (no start script or .neat/qa.json start was found)`
         : 'the start script'
+    // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
+    // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
+    if (start.code === 126 || start.code === 127) {
+      return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy})`)
+    }
     if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
 
     let ready = false
