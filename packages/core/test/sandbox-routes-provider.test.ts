@@ -201,6 +201,17 @@ describe('the sandboxed routes provider', () => {
     expect(docker.calls).toEqual([])
   })
 
+  it("never boots a monorepo root's Dockerfile: it says to set app.start (neat#2217)", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['packages/*'] }))
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nCMD ["neatd", "start"]\n')
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
+    expect(r.status).toBe('unknown')
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('no-start-command')
+    expect(r.detail).toMatch(/no start command for this monorepo root: set app.start in .neat\/qa.json/)
+    expect(docker.calls.some((c) => c[1] === 'build')).toBe(false)
+  })
+
   it('is unknown when there is no way to start the app', async () => {
     await fs.writeFile(path.join(dir, 'package.json'), '{}')
     const r = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx([['GET', '/']]))

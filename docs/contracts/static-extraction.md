@@ -431,6 +431,8 @@ The files remain registered as service-internal (a test file belongs to its pack
 
 On main, that fixture is at `packages/core/test/fixtures/precision/__tests__/test-scope-postgres.spec.ts`.
 
+**Test material is never the repo's surface (neat#2220).** Route extraction (every language), `.proto` method extraction and service discovery skip test material as n8n workflow discovery does (section on n8n, neat#2211): a test path (`isTestPath`), or anything under a `test`, `tests`, `fixtures` or `__fixtures__` directory. The path is read relative to its owner (the service's directory, or the scan root for what no service owns), so a scan rooted inside such a directory, as NEAT's own extraction tests are, still reads it. A route, method or service a test or fixture declares is not one the system serves, and in the graph it would be reasoned about as if it were. The helper is `isTestOrFixturePath` in `extract/shared.ts`.
+
 ### 2. Comment-body exclusion
 
 No edge is inferred from a string literal whose AST parent (or any ancestor) is a comment node. tree-sitter exposes these via the `comment`, `block_comment`, `line_comment`, and `documentation_comment` node types depending on grammar; the producer's URL-string walker must skip them.
