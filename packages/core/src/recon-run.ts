@@ -49,11 +49,17 @@ export interface ReconTargetOptions {
   binding?: 'hosted' | 'local'
   /** The local daemon, when the caller has one. `neat recon` in CI has none and runs in-process. */
   daemon?: DaemonRef
+  /**
+   * The hosted project's id from the project's own binding (`.neat/project.json`), used when
+   * NEAT_CP_PROJECT_ID names none. A project key can't read GET /me to find it (recon-runs rule 12).
+   */
+  projectId?: string
 }
 
 /** Hosted or local. Never fails for want of a daemon: a local result's `daemon` is optional. */
 export function reconTarget(env: NodeJS.ProcessEnv, opts: ReconTargetOptions = {}): ReconTarget {
-  const creds = resolveCpCreds(env)
+  const found = resolveCpCreds(env)
+  const creds = found && !found.projectId && opts.projectId ? { ...found, projectId: opts.projectId } : found
   const local = (via: 'default' | 'forced'): ReconTarget => ({ kind: 'local', via, ...(opts.daemon ? { daemon: opts.daemon } : {}) })
   if (opts.force === 'local') return local('forced')
   if (opts.force === 'hosted') return { kind: 'hosted', via: 'forced', creds }
@@ -258,6 +264,8 @@ async function hostedProject(target: Extract<ReconTarget, { kind: 'hosted' }>, f
   }
   if (creds.projectId) return { creds, projectId: creds.projectId }
   const r = await call(fetchImpl, `${creds.cpUrl}/me`, { headers: authHeaders(creds.apiKey) })
+  // A project key reaches its own project's Recon routes and never GET /me (recon-runs rule 12).
+  if (r.status === 403) throw new ReconSetupError('this key can\'t list projects (a project key): set NEAT_CP_PROJECT_ID to its project')
   if (r.status !== 200) fail(r)
   const projects = ((r.body as { projects?: Array<{ id?: unknown }> } | null)?.projects ?? []).map((p) => str(p.id)).filter((id): id is string => !!id)
   if (projects.length !== 1) {
@@ -320,12 +328,25 @@ function blockersOf(body: unknown): string[] {
   return Array.isArray(b) ? b.filter((x): x is string => typeof x === 'string') : []
 }
 
+/** Which run a hosted read without a run id means, for a key that can't list runs: the subject's newest. */
+export interface ReadReconRunOptions {
+  subject?: Pick<ReconSubject, 'owner' | 'name' | 'commit'>
+  scope?: ReconScope
+}
+
 /**
  * Read a run: the given id, else the newest. Null when there's no run at all. Local reads the run
  * in flight or the newest stored run; an id that is no longer the newest reads as null, and the
- * subject's verdict read (GET /recon/verdict) answers for it.
+ * subject's verdict read (GET /recon/verdict) answers for it. Hosted, a project key can't list the
+ * project's runs (recon-runs rule 12), so without an id it reads `opts.subject`'s run through the
+ * verdict route; with no subject either, that is a set-up error naming what to pass.
  */
-export async function readReconRun(target: ReconTarget, runId?: string, deps: ReconRunDeps = {}): Promise<ReconRunView | null> {
+export async function readReconRun(
+  target: ReconTarget,
+  runId?: string,
+  deps: ReconRunDeps = {},
+  opts: ReadReconRunOptions = {},
+): Promise<ReconRunView | null> {
   const fetchImpl = deps.fetchImpl ?? fetch
   if (target.kind === 'local') {
     const daemon = localDaemon(target)
@@ -345,6 +366,7 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   }
   const r = await call(fetchImpl, root, { headers: authHeaders(creds.apiKey) })
   if (r.status === 503 || missingRoute(r)) return hostedUnavailable('blast-radius', blockersOf(r.body))
+  if (r.status === 403) return readBySubject(fetchImpl, creds, root, opts)
   if (r.status !== 200) return fail(r)
   const b = r.body as { capabilities?: { available?: unknown }; runs?: unknown } | null
   const runs = Array.isArray(b?.runs) ? (b!.runs as HostedRun[]) : []
@@ -352,6 +374,23 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
     return b?.capabilities?.available === false ? hostedUnavailable('blast-radius', blockersOf(b)) : null
   }
   return viewOfHostedRun(runs[0]!)
+}
+
+/** The subject's run through GET /recon/verdict, then the run itself: the read a project key may make. */
+async function readBySubject(fetchImpl: typeof fetch, creds: CpCreds, root: string, opts: ReadReconRunOptions): Promise<ReconRunView | null> {
+  const s = opts.subject
+  if (!s?.owner || !s.name || !s.commit) {
+    throw new ReconSetupError("this key can't list the project's runs (a project key): pass the run id recon_run answered with, or the commit the run was for")
+  }
+  const q = new URLSearchParams({ owner: s.owner, name: s.name, commit: s.commit, scope: opts.scope ?? 'blast-radius' })
+  const v = await call(fetchImpl, `${root}/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
+  if (v.status === 503 || missingRoute(v)) return hostedUnavailable(opts.scope ?? 'blast-radius', blockersOf(v.body))
+  if (v.status !== 200) return fail(v)
+  const id = str((v.body as { runId?: unknown } | null)?.runId)
+  if (!id) return null
+  const r = await call(fetchImpl, `${root}/runs/${encodeURIComponent(id)}`, { headers: authHeaders(creds.apiKey) })
+  if (r.status === 200) return viewOfHostedRun((r.body ?? {}) as HostedRun)
+  return fail(r)
 }
 
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that

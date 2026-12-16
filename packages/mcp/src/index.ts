@@ -92,6 +92,7 @@ function buildServer(instructions: string, remote = false): NeatMcpServer {
     recon: {
       env: process.env,
       ...(target.binding ? { binding: target.binding } : {}),
+    ...(target.projectId ? { projectId: target.projectId } : {}),
       ...(target.error ? {} : { daemon: { endpoint: baseUrl, ...(bearerToken ? { authToken: bearerToken } : {}) } }),
     },
     ...(process.env.NEAT_RESOURCE_POLL_MS ? { incidentsPollMs: Number(process.env.NEAT_RESOURCE_POLL_MS) } : {}),
