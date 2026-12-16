@@ -211,6 +211,8 @@ describe('the Docker-backed driver', () => {
     for (const banned of ['-v', '--volume', '--mount', '-p', '--publish', '--privileged']) expect(flat).not.toContain(banned)
     const create = calls.find((c) => c[1] === 'create')!
     expect(create).toEqual(expect.arrayContaining(['--network', 'neat-sandbox-net-1', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']))
+    // A real PID 1, or xvfb-run hangs as PID 1 in an Electron run.
+    expect(create).toContain('--init')
     expect(calls.map((c) => c[1])).toEqual(['create', 'cp', 'start', 'cp', 'rm'])
   })
 

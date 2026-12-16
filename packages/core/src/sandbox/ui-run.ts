@@ -619,7 +619,9 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
       const created = await exec(
         'docker',
         [
-          'create', '--name', name,
+          // --init: a real PID 1 (tini) forwards signals and reaps children. Without it xvfb-run, as PID 1, never sees
+          // Xvfb's ready signal and the Electron run hangs until its timeout (seen on a real run, #2181).
+          'create', '--init', '--name', name,
           ...(network ? ['--network', network] : ['--network', 'none']),
           '--memory', `${limits.memoryMb}m`, '--memory-swap', `${limits.memoryMb}m`,
           '--cpus', String(limits.cpus), '--pids-limit', String(limits.pids),

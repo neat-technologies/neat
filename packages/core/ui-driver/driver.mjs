@@ -120,13 +120,30 @@ export async function visitAll(browser, plan, run, outDir, join) {
  */
 export async function collectWindows(app, boundMs, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
   const seen = []
+  const health = new Map()
+  // Each window is watched from the moment it appears: an error it throws while loading happens long before the
+  // visit below, so listening only then would miss it (seen on a real run, #2181).
   const add = (w) => {
-    if (!seen.includes(w)) seen.push(w)
+    if (seen.includes(w)) return
+    seen.push(w)
+    const h = { threw: false, consoleErrors: 0 }
+    health.set(w, h)
+    w.on?.('pageerror', () => {
+      h.threw = true
+    })
+    w.on?.('console', (msg) => {
+      if (msg.type() === 'error') h.consoleErrors++
+    })
   }
   app.on('window', add)
-  for (const w of app.windows()) add(w)
+  const open = app.windows()
+  for (const w of open) add(w)
+  // A window already open when watching began may have loaded, and thrown, before anyone listened: the app's first
+  // window does, as it opens while Electron starts (seen on a real run, #2181). Load it again, now watched. Base and
+  // head are reloaded the same way, so the comparison stays like for like.
+  for (const w of open) await w.reload?.({ timeout: boundMs }).catch(() => undefined)
   await wait(boundMs)
-  return { windows: () => [...seen] }
+  return { windows: () => [...seen], health: (w) => health.get(w) }
 }
 
 /**
@@ -138,31 +155,38 @@ export async function visitWindows(app, plan, outDir, join) {
   const windows = app.windows()
   for (let i = 0; i < windows.length; i++) {
     const win = windows[i]
-    let threw = false
-    let consoleErrors = 0
+    // The health collectWindows has kept since the window appeared; a window from elsewhere is watched from now.
+    let h = app.health?.(win)
     const onPageError = () => {
-      threw = true
+      h.threw = true
     }
     const onConsole = (msg) => {
-      if (msg.type() === 'error') consoleErrors++
+      if (msg.type() === 'error') h.consoleErrors++
     }
-    win.on?.('pageerror', onPageError)
-    win.on?.('console', onConsole)
+    const own = !h
+    if (own) {
+      h = { threw: false, consoleErrors: 0 }
+      win.on?.('pageerror', onPageError)
+      win.on?.('console', onConsole)
+    }
     let captured = false
     let loaded = false
     try {
       await win.waitForLoadState('load', { timeout: plan.loadTimeoutMs })
       loaded = true
-      if (!threw) {
+      if (!h.threw) {
         await win.screenshot({ ...SCREENSHOT_OPTIONS, path: join(outDir, shotName('electron', 'electron', i)) })
         captured = true
       }
     } catch {
       captured = false
     }
-    win.off?.('pageerror', onPageError)
-    win.off?.('console', onConsole)
-    const broke = !loaded || threw
+    if (own) {
+      win.off?.('pageerror', onPageError)
+      win.off?.('console', onConsole)
+    }
+    const broke = !loaded || h.threw
+    const consoleErrors = h.consoleErrors
     results.push({ page: { kind: 'window', n: i + 1 }, outcome: broke ? 'broke' : 'loaded', statusClass: null, consoleErrors, captured, ...(captured ? { shot: shotName('electron', 'electron', i) } : {}) })
   }
   return { platform: 'electron', engine: 'electron', pages: results }

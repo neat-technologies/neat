@@ -83,6 +83,39 @@ describe('collecting Electron windows', () => {
     })
     expect(got.windows()).toEqual([first, late])
   })
+
+  it('breaks a window that threw while it loaded, before the visit, and counts its console errors once', async () => {
+    type H = (x: unknown) => void
+    const mk = () => {
+      const hs = new Map<string, H[]>()
+      return {
+        emit: (ev: string, x: unknown) => (hs.get(ev) ?? []).forEach((h) => h(x)),
+        on(ev: string, h: H) { hs.set(ev, [...(hs.get(ev) ?? []), h]) },
+        off() {},
+        waitForLoadState: async () => {},
+        screenshot: async () => {},
+        reloads: 0,
+        async reload() { this.reloads++ },
+      }
+    }
+    const early = mk()
+    const late = mk()
+    const handlers: H[] = []
+    const app = { on: (_ev: string, h: H) => handlers.push(h), windows: () => [early] }
+    const got = await driver.collectWindows(app, 10, async () => {
+      // Both happen during the load bound, long before visitWindows runs.
+      early.emit('console', { type: () => 'error' })
+      for (const h of handlers) h(late)
+      late.emit('pageerror', new Error('boom on head'))
+    })
+    const run = await driver.visitWindows(got, { loadTimeoutMs: 1 }, '/out', path.posix.join)
+    expect(run.pages.map((p: { outcome: string; consoleErrors: number; captured: boolean }) => [p.outcome, p.consoleErrors, p.captured])).toEqual([
+      ['loaded', 1, true],
+      ['broke', 0, false],
+    ])
+    // The window already open when watching began is loaded again, watched; the late one isn't.
+    expect([early.reloads, late.reloads]).toEqual([1, 0])
+  })
 })
 
 describe('visitAll and visitWindows', () => {
