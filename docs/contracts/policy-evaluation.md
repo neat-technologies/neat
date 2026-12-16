@@ -47,7 +47,7 @@ Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the sa
 
 **Current violations on read (ADR-297).** `GET /policies/violations`, and so `check_policies` with no argument, returns `evaluateAllPolicies(liveGraph, policies, ctx, 'all')` with the loaded policy sources, cached on the graph's version and a hash of the policy sources. `policy-violations.ndjson` is the history of what was ever raised, served at `?history=1`; it is never read as the current state. Daemon reads use this TypeScript evaluator; Lean runs at the gate ([`formal-proofs.md`](./formal-proofs.md)), and every answer that carries a status says whether it was evaluated or proven.
 
-On main, MCP `check_policies` reads the ledger through `GET /policies/violations` unless it is given a `hypotheticalAction` (packages/mcp/src/tools/policy.ts:79). `canPromoteFrontier` and `assess.ts` also call `evaluateAllPolicies` (packages/core/src/policy.ts:452, packages/core/src/assess.ts:150).
+On main, `GET /policies/violations` evaluates the live graph through `currentPolicyViolations` (packages/core/src/policy-status.ts), cached on the graph's mutation count (`mutationCount`, [`ref-views.md`](./ref-views.md) §5.2) and a sha256 of `policy.json` (#2175). OpenAPI sources join the hash when they land. `canPromoteFrontier` and `assess.ts` also call `evaluateAllPolicies` (packages/core/src/policy.ts:452, packages/core/src/assess.ts:150).
 
 ## `PolicyViolation` shape
 

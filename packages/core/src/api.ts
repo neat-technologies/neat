@@ -1,6 +1,7 @@
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
+import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -32,11 +33,12 @@ import {
   Provenance,
   RefBuildBodySchema,
 } from '@neat.is/types'
-import { ReconRunStartBodySchema, ReconVerdictQuerySchema, type RefBlock, type RefErrorCode, type RefListEntry, type ReconSuitePreset } from '@neat.is/types'
+import { ReconAgentPassSchema, ReconExploreActionSchema, ReconExploreStartBodySchema, ReconRunStartBodySchema, ReconVerdictQuerySchema, type RefBlock, type RefErrorCode, type RefListEntry, type ReconSuitePreset } from '@neat.is/types'
 import { readReconSuite, resolveReconSuite } from './sandbox/recon-suite.js'
 import { gitRootOf } from './formal/gate-providers.js'
 import { readQaConfig } from './sandbox/qa-config.js'
 import { LocalReconRunner, ReconRunnerUnavailableError } from './recon-local.js'
+import { ReconExploreFindingsFileError, ReconExploreSessions, ReconExploreSuiteError } from './recon-explore.js'
 import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
 import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
 import { refusedSessions } from './ingest/session-sequence.js'
@@ -79,6 +81,7 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
+import { currentPolicyViolations, policyStatus, readPolicySources } from './policy-status.js'
 import {
   expandNode,
   getBlastRadius,
@@ -124,6 +127,7 @@ import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
 import { classify } from './security/fix-plan.js'
 import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './connectors/status.js'
+import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
 import { buildRegistration } from './connectors/registry.js'
@@ -285,6 +289,9 @@ export interface BuildApiOptions {
   // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
   // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
   reconRunner?: LocalReconRunner
+  // The explore sessions behind /recon/explore (recon-explore.md, neat-infra#502). One per daemon,
+  // shared by both mounts, so its one-session-per-project limit holds across them.
+  reconExplore?: ReconExploreSessions
   // ADR-302: commits a graph write before it is acknowledged, on a durable hosted
   // tenant. Absent, it comes from the environment (NEAT_GRAPH_DURABLE=1); `null`
   // turns it off. A local daemon has none and acknowledges as before.
@@ -606,6 +613,7 @@ interface RouteContext {
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
   reconRunner: LocalReconRunner
+  reconExplore: ReconExploreSessions
   // ADR-302: set on a durable hosted tenant only.
   graphCommit?: GraphCommitter
   // #871 — the poll executor the manual trigger runs; defaults to
@@ -814,9 +822,13 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
     if (!read) return
     const ref = read.view?.ref
+    // Whether the counted environment is the project's production one is decided here, so a
+    // reader (the Action) never needs the project's `productionEnv` (action-hosted-seam.md).
+    const productionEnv = await readProductionEnv(proj.scanPath)
     const line = evidenceLine({
       graph: read.whole,
       env: read.env as string,
+      productionEnv,
       ...(ref
         ? {
             view: {
@@ -830,6 +842,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         : {}),
     })
     return ref ? { ...line, ref } : line
+  })
+
+  // Per-service coverage (service-coverage.md, neat#2085): the facts behind the
+  // hosted omniscience score, so the control plane relays them and never re-derives
+  // the graph's rules. One environment, resolved like every derived read; the live
+  // graph only, since a ref's static layer has no extraction-health record.
+  scope.get<{ Params: { project?: string } }>('/graph/coverage', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if ((req.query as { ref?: unknown } | undefined)?.ref !== undefined) {
+      return reply.code(400).send({ error: 'coverage answers for the live graph only; it takes no ref' })
+    }
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const health = await readExtractionHealth(extractionHealthPathFor(proj.paths.errorsPath))
+    return serviceCoverage(read.whole, read.env as string, health)
   })
 
   scope.get<{ Params: { project?: string; id: string } }>(
@@ -1140,7 +1168,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       credentialRef: redactCredentialRef(entry.credential),
       status: getConnectorStatus(entry.id),
     }))
-    return { connectors }
+    // A hosted daemon's brokered connections (connectors.md §8.2): empty on a local daemon.
+    return { connectors, hosted: listHostedConnectorStatus(proj.name) }
   })
 
   // #871 — trigger one poll of a connector on demand. An operator verifying a
@@ -2013,6 +2042,90 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     }
   })
 
+  // The explore session routes (recon-explore.md section 5, neat-infra#502): a bounded sandboxed
+  // session on the checkout's app for the user's coding agent, one typed action at a time. What an
+  // action returns goes straight back in the reply and is kept nowhere.
+  const SESSION_ID = /^[0-9a-f]{16}$/
+  scope.post<{ Params: { project?: string }; Body: unknown }>('/recon/explore', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const body = ReconExploreStartBodySchema.safeParse(req.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: 'the body is { minutes?: 1 to 30 } and nothing else' })
+    try {
+      const { started, session } = await ctx.reconExplore.start(proj.name, proj.scanPath!, proj.graph, body.data.minutes)
+      return reply.code(started ? 202 : 200).send({ started, session })
+    } catch (err) {
+      if (err instanceof ReconExploreSuiteError) return reply.code(409).send({ error: err.message })
+      throw err
+    }
+  })
+
+  scope.get<{ Params: { project?: string; sessionId: string } }>('/recon/explore/:sessionId', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    const session = SESSION_ID.test(req.params.sessionId) ? ctx.reconExplore.get(proj.name, req.params.sessionId) : null
+    if (!session) return reply.code(404).send({ error: 'no such explore session' })
+    return reply.send(session)
+  })
+
+  const ACT_STATUS = { 'unknown-session': 404, booting: 409, ended: 409, 'not-built': 501, limit: 429, 'destructive-get': 422, 'action-failed': 502 } as const
+  const ACT_ERROR = {
+    'unknown-session': 'no such explore session',
+    booting: 'the session is still booting the app',
+    ended: 'the session has ended',
+    'not-built': 'browser actions are not built yet; only http is carried out',
+    limit: 'the session has used all its actions; end it with your findings',
+    'destructive-get': 'refused: a destructive GET under the deny list, so it was not sent',
+    'action-failed': 'the action container could not carry the request out',
+  } as const
+  scope.post<{ Params: { project?: string; sessionId: string }; Body: unknown }>('/recon/explore/:sessionId/actions', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    if (!SESSION_ID.test(req.params.sessionId)) return reply.code(404).send({ error: ACT_ERROR['unknown-session'], code: 'unknown-session' })
+    const action = ReconExploreActionSchema.safeParse(req.body)
+    // The issue's path names the field and the rule, never the value sent.
+    if (!action.success) {
+      const issue = action.error.issues[0]
+      return reply.code(400).send({ error: `the action does not match its shape${issue ? ` at ${issue.path.join('.') || 'the body'}: ${issue.message}` : ''}` })
+    }
+    const done = await ctx.reconExplore.act(proj.name, req.params.sessionId, action.data)
+    if (!done.ok) {
+      return reply.code(ACT_STATUS[done.error]).send({ error: ACT_ERROR[done.error], code: done.error, ...(done.session ? { session: done.session } : {}) })
+    }
+    return reply.send({ result: done.result, session: done.session })
+  })
+
+  scope.post<{ Params: { project?: string; sessionId: string }; Body: unknown }>('/recon/explore/:sessionId/end', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const refused = reconRefusal(proj, reply)
+    if (refused) return refused
+    if (!SESSION_ID.test(req.params.sessionId)) return reply.code(404).send({ error: 'no such explore session' })
+    const pass = ReconAgentPassSchema.safeParse(req.body ?? { findings: [] })
+    if (!pass.success) {
+      const issue = pass.error.issues[0]
+      return reply.code(400).send({ error: `the body is { findings } in recon-findings.md's shape${issue ? `; at ${issue.path.join('.') || 'the body'}: ${issue.message}` : ''}` })
+    }
+    try {
+      const answer = await ctx.reconExplore.end(proj.name, req.params.sessionId, pass.data, proj.paths.gateRunsPath)
+      if (!answer) return reply.code(404).send({ error: 'no such explore session' })
+      return reply.send(answer)
+    } catch (err) {
+      if (err instanceof ReconExploreFindingsFileError) return reply.code(409).send({ error: `${err.message}, so it was left as it is and nothing was kept` })
+      throw err
+    }
+  })
+
   scope.get<{ Params: { project?: string }; Querystring: { dir?: string } }>('/recon/suite', async (req, reply) => {
     if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
@@ -2069,8 +2182,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is the persistent log; /policies/check
-  // is dry-run evaluation. All dual-mounted via registerRoutes.
+  // policy.json; /policies/violations is what the live graph violates now, with the
+  // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
+  // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -2093,12 +2207,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
 
   scope.get<{
     Params: { project?: string }
-    Querystring: { severity?: string; policyId?: string }
+    Querystring: { severity?: string; policyId?: string; history?: string }
   }>('/policies/violations', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const log = new PolicyViolationsLog(proj.paths.policyViolationsPath)
-    let violations = await log.readAll()
+    let violations: PolicyViolation[]
+    let evaluatedAt: string | undefined
+    if (req.query.history === '1' || req.query.history === 'true') {
+      // The ledger is the history of what was ever raised, never the current state.
+      violations = await new PolicyViolationsLog(proj.paths.policyViolationsPath).readAll()
+    } else {
+      const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+      if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+      const current = currentPolicyViolations(proj.graph, sources)
+      violations = current.violations
+      evaluatedAt = current.evaluatedAt
+    }
     if (req.query.severity) {
       const sev = PolicySeveritySchema.safeParse(req.query.severity)
       if (!sev.success) {
@@ -2112,7 +2236,24 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (req.query.policyId) {
       violations = violations.filter((v) => v.policyId === req.query.policyId)
     }
-    return { violations }
+    return evaluatedAt === undefined ? { violations } : { violations, evaluatedAt }
+  })
+
+  // One row per policy: pass or fail on the live graph now, and what the latest stored
+  // gate run proved (policy-tools.md, ADR-297 decision 8).
+  scope.get<{ Params: { project?: string } }>('/policies/status', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+    if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+    let latest: GateRunRecord | null = null
+    try {
+      latest = proj.paths.gateRunsPath ? readLatestGateRun(proj.paths.gateRunsPath) : null
+    } catch {
+      // A ledger that can't be read leaves the proof column out; the evaluation still stands.
+      latest = null
+    }
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
@@ -2620,6 +2761,10 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
   const refs = opts.refs ?? new RefRegistry()
   if (!opts.refs) app.addHook('onClose', async () => refs.clear())
 
+  // Every explore session ends with the daemon, so nothing it booted outlives it (recon-explore.md section 2).
+  const reconExplore = opts.reconExplore ?? new ReconExploreSessions()
+  app.addHook('onClose', async () => reconExplore.closeAll())
+
   const routeCtx: RouteContext = {
     registry,
     refs,
@@ -2638,6 +2783,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
     reconRunner: opts.reconRunner ?? new LocalReconRunner(),
+    reconExplore,
     ...(graphCommit ? { graphCommit } : {}),
     runPoll: opts.runPoll ?? runConnectorPoll,
   }
