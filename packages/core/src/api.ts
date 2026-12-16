@@ -1,6 +1,7 @@
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
+import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -130,6 +131,7 @@ import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
 import { classify } from './security/fix-plan.js'
 import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './connectors/status.js'
+import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
 import { buildRegistration } from './connectors/registry.js'
@@ -846,6 +848,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return ref ? { ...line, ref } : line
   })
 
+  // Per-service coverage (service-coverage.md, neat#2085): the facts behind the
+  // hosted omniscience score, so the control plane relays them and never re-derives
+  // the graph's rules. One environment, resolved like every derived read; the live
+  // graph only, since a ref's static layer has no extraction-health record.
+  scope.get<{ Params: { project?: string } }>('/graph/coverage', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if ((req.query as { ref?: unknown } | undefined)?.ref !== undefined) {
+      return reply.code(400).send({ error: 'coverage answers for the live graph only; it takes no ref' })
+    }
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const health = await readExtractionHealth(extractionHealthPathFor(proj.paths.errorsPath))
+    return serviceCoverage(read.whole, read.env as string, health)
+  })
+
   scope.get<{ Params: { project?: string; id: string } }>(
     '/graph/node/:id',
     async (req, reply) => {
@@ -1168,7 +1186,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       credentialRef: redactCredentialRef(entry.credential),
       status: getConnectorStatus(entry.id),
     }))
-    return { connectors }
+    // A hosted daemon's brokered connections (connectors.md §8.2): empty on a local daemon.
+    return { connectors, hosted: listHostedConnectorStatus(proj.name) }
   })
 
   // #871 — trigger one poll of a connector on demand. An operator verifying a
