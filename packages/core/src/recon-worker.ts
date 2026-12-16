@@ -13,7 +13,17 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:c
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { GateRunRecordSchema, ReconWorkerDispatchSchema as ReconDispatchSchema, type GateRunRecord, type ReconSubject, type ReconWorkerDispatch as ReconDispatch } from '@neat.is/types'
+import {
+  CasesEvidenceSchema,
+  GateRunRecordSchema,
+  N8nWorkflowsEvidenceSchema,
+  ReconWorkerDispatchSchema as ReconDispatchSchema,
+  type CasesEvidence,
+  type GateRunRecord,
+  type N8nWorkflowsEvidence,
+  type ReconSubject,
+  type ReconWorkerDispatch as ReconDispatch,
+} from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
 import { readSubject as readSubjectDefault } from './recon-subject.js'
@@ -24,17 +34,31 @@ export { ReconDispatchSchema, type ReconDispatch }
 export type WorkerReason = 'budget' | 'sandbox-unavailable' | 'teardown-failed'
 export type WorkerPhase = 'plan' | 'boot' | 'exercise' | 'judge' | 'teardown'
 
+export interface WorkerCoverage {
+  note: string
+  covered?: number
+  total?: number
+}
+
 export interface WorkerCondition {
   name: string
   status: 'pass' | 'fail' | 'unknown'
   source: 'oracle' | 'agent'
+  coverage?: WorkerCoverage
 }
+
+/** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
+export type WorkerCase = Omit<CasesEvidence['cases'][number], 'detail'>
 
 export interface TerminalCallback {
   completed: true
   reason?: WorkerReason
   conditions?: WorkerCondition[]
   directives?: Array<{ code: string; nodes: string[] }>
+  /** The `n8n-workflows` check's evidence (recon-worker.md rule 7). */
+  workflows?: N8nWorkflowsEvidence
+  /** The `cases` check's evidence, without each case's prose. */
+  cases?: Omit<CasesEvidence, 'cases'> & { cases: WorkerCase[] }
 }
 
 /** Time kept back from the deadline for the terminal callback after the gate is stopped. */
@@ -75,17 +99,106 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const advisory = new Set(record.advisory ?? [])
   const all = record.verdict.conditions
   const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
-  const mapped = sendable.map((c) => ({ name: c.name, status: c.status, source: advisory.has(c.name) ? ('agent' as const) : ('oracle' as const) }))
+  const mapped = sendable.map((c): WorkerCondition => {
+    const coverage = coverageOf(c.coverage)
+    return { name: c.name, status: c.status, source: advisory.has(c.name) ? 'agent' : 'oracle', ...(coverage ? { coverage } : {}) }
+  })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
   return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' }]
 }
 
 /** A directive's nodes the control plane's `name()` takes: 1 to 256 characters, no control characters. */
 function sendableNode(n: string): boolean {
-  return n.length >= 1 && n.length <= 256 && ![...n].some((ch) => {
+  return line(n, 256)
+}
+
+/** A string the control plane's `name(max)` takes: 1 to `max` characters, no control characters. */
+function line(v: unknown, max = 200): v is string {
+  return typeof v === 'string' && v.length >= 1 && v.length <= max && ![...v].some((ch) => {
     const c = ch.charCodeAt(0)
     return c < 0x20 || c === 0x7f
   })
+}
+
+/** The control plane's caps on a callback's evidence (neat-infra `src/recon/schema.ts`). */
+export const MAX_COUNT = 1_000_000
+export const MAX_WORKFLOWS = 100
+export const MAX_WORKFLOW_NODES = 500
+export const MAX_CASES = 200
+
+/**
+ * A condition's coverage note as the control plane takes it (recon-worker.md rule 6): one line of at most 200
+ * characters, counts that are whole and `covered` never above `total`. Undefined when it couldn't take it.
+ */
+export function coverageOf(c: { note?: unknown; covered?: unknown; total?: unknown } | undefined): WorkerCoverage | undefined {
+  if (!c || !line(c.note, 200)) return undefined
+  const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT
+  if ((c.covered !== undefined && !whole(c.covered)) || (c.total !== undefined && !whole(c.total))) return undefined
+  if (whole(c.covered) && whole(c.total) && c.covered > c.total) return undefined
+  return { note: c.note, ...(whole(c.covered) ? { covered: c.covered } : {}), ...(whole(c.total) ? { total: c.total } : {}) }
+}
+
+/**
+ * The `n8n-workflows` check's evidence for the terminal callback (recon-worker.md rule 7): the gate run's own, field
+ * for field as the control plane takes it. Undefined when the run has none, or when any of it is past what the
+ * control plane takes, so the conditions still land; `why` says which.
+ */
+export function workflowsOf(record: GateRunRecord): { workflows?: N8nWorkflowsEvidence; why?: string } {
+  const raw = record.sandbox?.['n8n-workflows']
+  if (raw === undefined) return {}
+  const parsed = N8nWorkflowsEvidenceSchema.safeParse(raw)
+  if (!parsed.success) return { why: 'the n8n-workflows evidence did not parse' }
+  const ev = parsed.data
+  const nodes = ev.workflows.reduce((n, w) => n + w.nodes.length, 0)
+  if (ev.workflows.length > MAX_WORKFLOWS || nodes > MAX_WORKFLOW_NODES) return { why: 'the n8n-workflows evidence is past the control plane\'s caps' }
+  const names = ev.workflows.every((w) => line(w.key) && line(w.name) && (w.erroredAt === undefined || line(w.erroredAt)) && w.nodes.every((n) => line(n.name)))
+  if (!names) return { why: 'the n8n-workflows evidence has a name the control plane would refuse' }
+  const counts = [ev.workflowsLeftOut, ...ev.workflows.flatMap((w) => [w.nodesLeftOut, ...w.nodes.flatMap((n) => [n.base?.items ?? 0, n.head?.items ?? 0])])]
+  if (counts.some((n) => n > MAX_COUNT)) return { why: 'the n8n-workflows evidence has a count past the control plane\'s cap' }
+  return {
+    workflows: {
+      workflows: ev.workflows.map((w) => ({
+        key: w.key,
+        name: w.name,
+        outcome: w.outcome,
+        // The control plane takes `why` on a workflow that wasn't judged, and only there.
+        ...(w.why && w.outcome === 'not-judged' ? { why: w.why } : {}),
+        ...(w.base ? { base: w.base } : {}),
+        ...(w.head ? { head: w.head } : {}),
+        ...(w.erroredAt !== undefined ? { erroredAt: w.erroredAt } : {}),
+        nodes: w.nodes.map((n) => ({
+          name: n.name,
+          covered: n.covered,
+          outcome: n.outcome,
+          ...(n.base ? { base: { ran: n.base.ran, items: n.base.items } } : {}),
+          ...(n.head ? { head: { ran: n.head.ran, items: n.head.items } } : {}),
+        })),
+        nodesLeftOut: w.nodesLeftOut,
+      })),
+      workflowsLeftOut: ev.workflowsLeftOut,
+    },
+  }
+}
+
+/** The `cases` check's evidence for the terminal callback, without each case's prose. As `workflowsOf`. */
+export function casesOf(record: GateRunRecord): { cases?: NonNullable<TerminalCallback['cases']>; why?: string } {
+  const raw = record.sandbox?.cases
+  if (raw === undefined) return {}
+  const parsed = CasesEvidenceSchema.safeParse(raw)
+  if (!parsed.success) return { why: 'the cases evidence did not parse' }
+  const ev = parsed.data
+  if (ev.cases.length > MAX_CASES) return { why: 'the cases evidence is past the control plane\'s caps' }
+  const ok = ev.cases.every((c) => line(c.name) && (!c.target || c.target.kind === 'app' || c.target.kind === 'webhook' || line(c.target.kind === 'service' ? c.target.service : c.target.workflow)))
+  if (!ok) return { why: 'the cases evidence has a name the control plane would refuse' }
+  if (ev.hosts.served > MAX_COUNT || ev.hosts.unservable > MAX_COUNT) return { why: 'the cases evidence has a count past the control plane\'s cap' }
+  return {
+    cases: {
+      outcome: ev.outcome,
+      // The control plane takes a case's reason on an unknown case, and only there.
+      cases: ev.cases.map((c) => ({ name: c.name, status: c.status, ...(c.reason && c.status === 'unknown' ? { reason: c.reason } : {}), ...(c.target ? { target: c.target } : {}) })),
+      hosts: { served: ev.hosts.served, unservable: ev.hosts.unservable },
+    },
+  }
 }
 
 /**
@@ -165,7 +278,9 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
 
   // One callback, compare-and-swapped on the run's revision (recon-runs rule 6). A 409 that names
   // the current revision (the run moved underneath, a proposal call) is retried once with it.
+  let lastStatus = 0
   const callback = async (body: Record<string, unknown>): Promise<boolean> => {
+    lastStatus = 0
     for (let attempt = 0; attempt < 2; attempt++) {
       let res: Response
       try {
@@ -179,6 +294,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
         err('neat recon worker: the control plane could not be reached\n')
         return false
       }
+      lastStatus = res.status
       const answer = (await res.json().catch(() => null)) as { revision?: unknown } | null
       if (typeof answer?.revision === 'number') revision = answer.revision
       if (res.ok) return true
@@ -191,7 +307,21 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     return false
   }
   const phase = (p: WorkerPhase) => callback({ phase: p })
-  const finish = async (t: TerminalCallback): Promise<number> => ((await callback(t as unknown as Record<string, unknown>)) ? 0 : 1)
+  const finish = async (t: TerminalCallback): Promise<number> => {
+    if (await callback(t as unknown as Record<string, unknown>)) return 0
+    // A 400 to a callback that carried evidence or coverage notes: the verdict must still land, so it is sent once
+    // more with the conditions alone, no note, and the directives (recon-worker.md rule 7).
+    const extras = t.workflows !== undefined || t.cases !== undefined || (t.conditions ?? []).some((c) => c.coverage !== undefined)
+    if (lastStatus !== 400 || !extras) return 1
+    err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
+    const plain = {
+      completed: true as const,
+      ...(t.reason ? { reason: t.reason } : {}),
+      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, ...c }) => c) } : {}),
+      ...(t.directives ? { directives: t.directives } : {}),
+    }
+    return (await callback(plain)) ? 0 : 1
+  }
 
   if (left() <= CALLBACK_RESERVE_MS) return finish({ completed: true, reason: 'budget' })
   await phase('plan')
@@ -272,7 +402,18 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       .map((d) => ({ code: d.code, nodes: d.nodes.filter(sendableNode).slice(0, 50) }))
       .filter((d) => d.nodes.length > 0)
       .slice(0, 200)
-    return finish({ completed: true, conditions: conditionsOf(parsed), ...(directives.length ? { directives } : {}) })
+    // What the n8n and cases checks read, for the run page (recon-worker.md rule 7). Left off whole, and said, when
+    // the control plane couldn't take it, so the conditions and the verdict still land.
+    const workflows = workflowsOf(parsed)
+    const cases = casesOf(parsed)
+    for (const why of [workflows.why, cases.why]) if (why) err(`neat recon worker: ${why}, so it was not sent\n`)
+    return finish({
+      completed: true,
+      conditions: conditionsOf(parsed),
+      ...(directives.length ? { directives } : {}),
+      ...(workflows.workflows ? { workflows: workflows.workflows } : {}),
+      ...(cases.cases ? { cases: cases.cases } : {}),
+    })
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
   }
