@@ -106,6 +106,15 @@ describe('policy reads over REST', () => {
     expect((await app.inject({ method: 'GET', url: '/policies/violations' })).statusCode).toBe(400)
   })
 
+  it('reports an OpenAPI spec a policy names that cannot be read as a 400 on every read', async () => {
+    writePolicies([{ id: 'spec', name: 'api follows its spec', severity: 'error', rule: { type: 'openapi', spec: 'api/openapi.yaml' } } as Policy])
+    for (const url of ['/policies/violations', '/policies/status']) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode, url).toBe(400)
+      expect(res.json().error, url).toBe('an OpenAPI spec a policy names failed to load')
+    }
+  })
+
   it('answers with no violations and no rows when there is no policy file', async () => {
     expect((await app.inject({ method: 'GET', url: '/policies/violations' })).json().violations).toEqual([])
     expect((await app.inject({ method: 'GET', url: '/policies/status' })).json().policies).toEqual([])

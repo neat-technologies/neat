@@ -85,7 +85,7 @@ On main, `loadPolicySources` reads the specs the `openapi` rules name, each once
 
 Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger. Under ADR-297 the same holds in `neatd` and for every discovered spec file, and the hosted repo sync reads `policy.json` and the specs from each clone before it removes the clone (see [`policy-evaluation.md`](./policy-evaluation.md)).
 
-On main, `startWatch` and each `neatd` slot reload `policy.json` when its mtime changes, checked every 2s, and re-evaluate, re-reading the specs its `openapi` rules name on each reload (packages/core/src/policy-triggers.ts). The spec files themselves are not watched yet, so a spec edit takes effect on the next change to `policy.json` or a restart. The policy loop watches the file itself, so `classifyChange` has no `policy.json` case. The REST routes re-read the file and the named specs on every request.
+On main, `startWatch` and each `neatd` slot watch `policy.json` and each spec file its `openapi` rules name by mtime, checked every 2s. On a change to any of them they reload both and re-evaluate when either moved: a spec that was missing comes in once it appears, and an edited spec takes effect without touching `policy.json` (packages/core/src/policy-triggers.ts). A file a spec reaches through a `$ref` is re-read on each reload but not watched itself. The policy loop watches the file itself, so `classifyChange` has no `policy.json` case. The REST routes re-read the file and the named specs on every request.
 
 ## Validation
 

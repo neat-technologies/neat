@@ -45,7 +45,7 @@ On main, `neat watch` and each `neatd` slot run the same policy loop, `startPoli
 
 On main, the window is 1s (packages/core/src/policy-triggers.ts:179).
 
-On main, the policy loop reads the specs the `openapi` rules name with `policy.json`, on start and on each reload, and passes them to every evaluation; the current-violations read does the same and hashes the parsed specs with the file (packages/core/src/policy-triggers.ts, packages/core/src/policy-status.ts).
+On main, the policy loop reads the specs the `openapi` rules name with `policy.json`, on start and whenever either file changes, and passes them to every evaluation; the current-violations read does the same and hashes the parsed specs with the file (packages/core/src/policy-triggers.ts, packages/core/src/policy-status.ts).
 
 **Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. When a hosted project binds several repos, the project holds the union of their policies, and two repos declaring the same policy id are one policy with the stricter `onViolation` (`block` over `alert` over `log`), each repo's rule evaluated under it (Deniz, ADR-297, 2026-12-07: "union, strictest wins"). Hosted pull requests are held to the same policies through `POST /pr-verdict` (ADR-297 decision 6). This lands with the #1920 code PRs.
 

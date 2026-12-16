@@ -23,7 +23,7 @@ import { PolicyFileSchema } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
 import { evaluateAllPolicies, loadPolicySpecs, PolicyViolationsLog } from './policy.js'
-import type { OpenApiSpec } from './openapi.js'
+import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
 
 export const DEFAULT_POLICY_SPAN_WINDOW_MS = 1000
 export const DEFAULT_POLICY_FILE_POLL_MS = 2000
@@ -103,7 +103,9 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
   mutationCount(graph)
 
   let state: PolicySourceState = { status: 'loaded', policies: [] }
-  let raw: string | null = null
+  // What the last load read: policy.json's bytes and the named specs as parsed, with
+  // any spec error, so a spec that changes, appears or goes missing is a change too.
+  let fingerprint: string | null = null
   let loadedOnce = false
   // Bumped each time the policies in force change.
   let generation = 0
@@ -121,21 +123,27 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
   const load = async (): Promise<void> => {
     const read = await readPolicySource(input.policyPath)
     if (stopped) return
-    // The same bytes (or the same absence) leave the policies in force as they are.
-    if (loadedOnce && read.raw === raw && state.status === read.state.status) return
     let next = read.state
     // The OpenAPI specs the policies name, read from beside policy.json (ADR-297).
     // A spec that can't be read is reported; its rule raises nothing until it can
     // be, and every other policy stays in force.
     const specErrors: string[] = []
+    let specPart = ''
     if (next.status === 'loaded' && next.policies.some((p) => p.rule.type === 'openapi')) {
       const named = await loadPolicySpecs(next.policies, path.dirname(input.policyPath))
       if (stopped) return
       next = { ...next, specs: named.specs }
       for (const e of [...named.errors, ...named.skipped]) specErrors.push(e.message)
+      for (const file of [...named.specs.keys()].sort()) specPart += `\0${file}\0${JSON.stringify(named.specs.get(file))}`
+      specPart += `\0${JSON.stringify(specErrors)}`
     }
+    if (next.status === 'loaded') watchSpecs(next.policies)
+    // The same bytes and the same specs (or the same absence) leave the policies in
+    // force as they are.
+    const print = `${read.raw ?? '\0absent'}${specPart}`
+    if (loadedOnce && print === fingerprint && state.status === next.status) return
     loadedOnce = true
-    raw = read.raw
+    fingerprint = print
     state = next
     generation++
     input.onLoaded?.(state)
@@ -214,6 +222,25 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     if (curr.mtimeMs === prev.mtimeMs && curr.size === prev.size && curr.ino === prev.ino) return
     void reload()
   }
+  // The spec files the `openapi` rules name are watched like policy.json, so a spec
+  // edited, added or restored reloads the policies. A file a spec reaches through a
+  // $ref is re-read on each reload but not watched itself.
+  const specWatches = new Set<string>()
+  function watchSpecs(policies: readonly Policy[]): void {
+    if (pollMs <= 0 || stopped) return
+    const root = path.dirname(input.policyPath)
+    const want = new Set(policies.flatMap((p) => (p.rule.type === 'openapi' ? [path.resolve(root, normalizeSpecPath(p.rule.spec))] : [])))
+    for (const f of specWatches) {
+      if (want.has(f)) continue
+      unwatchFile(f, onStat)
+      specWatches.delete(f)
+    }
+    for (const f of want) {
+      if (specWatches.has(f)) continue
+      watchFile(f, { interval: pollMs, persistent: false }, onStat).unref?.()
+      specWatches.add(f)
+    }
+  }
   await reload()
   if (pollMs > 0 && !stopped) {
     // By mtime, so a file that does not exist yet is picked up when it appears.
@@ -240,6 +267,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
         unwatchFile(input.policyPath, onStat)
         watching = false
       }
+      for (const f of specWatches) unwatchFile(f, onStat)
+      specWatches.clear()
     },
   }
 }
