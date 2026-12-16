@@ -904,6 +904,16 @@ export async function loadPolicySources(
   root: string = path.dirname(policyPath),
 ): Promise<PolicySources> {
   const policies = await loadPolicyFile(policyPath)
+  return { policies, ...(await loadPolicySpecs(policies, root)) }
+}
+
+// The OpenAPI specs a set of parsed policies name, each read once, from `root`
+// (the directory policy.json is in). The policy loop and the policy reads use it
+// on a policy.json they parsed themselves.
+export async function loadPolicySpecs(
+  policies: readonly Policy[],
+  root: string,
+): Promise<Omit<PolicySources, 'policies'>> {
   const specs = new Map<string, OpenApiSpec>()
   const errors: OpenApiSpecError[] = []
   const skipped: OpenApiSpecError[] = []
@@ -918,7 +928,7 @@ export async function loadPolicySources(
       errors.push(...r.errors)
     }
   }
-  return { policies, specs, errors, skipped }
+  return { specs, errors, skipped }
 }
 
 // ──────────────────────────────────────────────────────────────────────────

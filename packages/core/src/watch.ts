@@ -34,13 +34,7 @@ import {
 } from './ingest.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
 import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
-import {
-  evaluateAllPolicies,
-  loadPolicySources,
-  PolicyViolationsLog,
-  type EvaluationContext,
-} from './policy.js'
-import type { Policy } from '@neat.is/types'
+import { startPolicyTriggers, type PolicyTriggersHandle } from './policy-triggers.js'
 import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
 import { startConnectorPolling } from './connectors/registry.js'
 import { startK8sSubstratePolling } from './connectors/kubernetes/index.js'
@@ -485,51 +479,43 @@ export async function startWatch(
   // so the initial pass also produces node/edge events. Detached on stop().
   const detachEventBus = attachGraphToEventBus(graph, { project: projectName })
 
-  // Load policies + open the violations log once at startup. policy.json
-  // lives at the project root per ADR-042 §File location; absent file is
-  // a perfectly fine state (loadPolicyFile returns []). Reload-on-change
-  // is queued for v0.2.5 — the kickoff doc tracks it.
+  // The policy loop (policy-triggers.ts, policy-evaluation.md Triggers), the same
+  // one each neatd slot runs. policy.json lives at the project root per ADR-042
+  // §File location; an absent file is no policies. It starts after the initial
+  // pass so its first evaluation is that pass's post-extract trigger, and it
+  // reloads policy.json when the file changes. Failures warn and never stop
+  // ingest: a malformed evaluator shouldn't take down the watch.
   const policyFilePath = path.join(opts.scanPath, 'policy.json')
   const policyViolationsPath = path.join(path.dirname(opts.outPath), 'policy-violations.ndjson')
-  let policies: Policy[] = []
-  // The OpenAPI specs the `openapi` rules name, read with policy.json (ADR-297).
-  let specs: EvaluationContext['specs']
-  try {
-    const sources = await loadPolicySources(policyFilePath)
-    policies = sources.policies
-    specs = sources.specs
-    if (policies.length > 0) {
-      console.log(`policies: loaded ${policies.length} from ${policyFilePath}`)
-    }
-    for (const e of [...sources.errors, ...sources.skipped]) console.warn(`policies: ${e.message}`)
-  } catch (err) {
-    console.warn(`policies: failed to load ${policyFilePath} — ${(err as Error).message}`)
+  let policyLoop: PolicyTriggersHandle | null = null
+  const onPolicyTrigger = async (): Promise<void> => {
+    await policyLoop?.trigger()
   }
-  const policyLog = new PolicyViolationsLog(policyViolationsPath, projectName)
-
-  // Single shared trigger callback wired into post-ingest, post-extract, and
-  // post-stale per ADR-043. Failures append to console.warn but don't kill
-  // the daemon — a malformed evaluator shouldn't take down ingest.
-  const onPolicyTrigger = async (g: NeatGraph): Promise<void> => {
-    if (policies.length === 0) return
-    try {
-      const violations = evaluateAllPolicies(g, policies, { now: () => Date.now(), specs })
-      for (const v of violations) await policyLog.append(v)
-    } catch (err) {
-      console.warn(`policies: evaluation failed — ${(err as Error).message}`)
-    }
+  const onPolicySpan = (): void => {
+    policyLoop?.schedule()
   }
 
   // The initial pass is the full pipeline, the one `neat init` and the daemon
   // run, so a watch daemon's graph holds every layer they build, the dependency
   // inventory among them (#1725). It writes the coverage sidecar /health reads,
-  // emits extraction-complete, and fires the policy trigger, so violations land
-  // on startup before the receiver opens. Watch-driven re-extracts go through
+  // emits extraction-complete, and the policy loop's first evaluation follows it,
+  // so violations land on startup before the receiver opens. Watch-driven re-extracts go through
   // runExtractPhases, which re-runs only the phases a changed path maps to.
   const initial = await extractFromDirectory(graph, opts.scanPath, {
     project: projectName,
     errorsPath: opts.errorsPath,
-    onPolicyTrigger,
+  })
+  policyLoop = await startPolicyTriggers({
+    project: projectName,
+    graph,
+    policyPath: policyFilePath,
+    violationsPath: policyViolationsPath,
+    onLoaded: (state) => {
+      if (state.status === 'loaded' && state.policies.length > 0) {
+        console.log(`policies: loaded ${state.policies.length} from ${policyFilePath}`)
+      }
+    },
+    onError: (err) => console.warn(`policies: ${err.message}`),
   })
   console.log(
     `extract: ${initial.nodesAdded} new nodes, ${initial.edgesAdded} new edges (graph total ${graph.order}/${graph.size})`,
@@ -656,7 +642,8 @@ export async function startWatch(
     scanPath: opts.scanPath,
     project: projectName,
     writeErrorEventInline: false,
-    onPolicyTrigger,
+    // Post-ingest: coalesced, so a burst of spans evaluates once.
+    onPolicyTrigger: onPolicySpan,
   })
   const onErrorSpanSync = makeErrorSpanWriter(opts.errorsPath, graph, opts.scanPath, projectName)
   const otelHttp = await buildOtelReceiver({ onSpan, onErrorSpanSync })
@@ -714,7 +701,7 @@ export async function startWatch(
       errorsPath: opts.errorsPath,
       scanPath: opts.scanPath,
       project: projectName,
-      onPolicyTrigger,
+      onPolicyTrigger: onPolicySpan,
     })
     const r = await startOtelGrpcReceiver({ onSpan: onSpanGrpc, host, port: grpcPort })
     console.log(`neat-core OTLP/gRPC receiver on ${r.address}`)
@@ -780,7 +767,7 @@ export async function startWatch(
       // for FRONTIER → OBSERVED upgrades but doesn't load policies itself.
       // Firing the evaluator here keeps the trigger surface symmetric across
       // ingest / extract / stale paths.
-      await onPolicyTrigger(graph)
+      await onPolicyTrigger()
     } catch (err) {
       console.error('[watch] re-extract failed', err)
     }
@@ -854,6 +841,7 @@ export async function startWatch(
     stopFlagStores()
     stopDependencyCode()
     stopStaleness()
+    policyLoop?.stop()
     stopPersist()
     detachEventBus()
     await api.close()

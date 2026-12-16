@@ -45,9 +45,9 @@ Per project, daemon watches:
   On main, a daemon slot extracts once at bootstrap and starts no file watcher; chokidar runs only in `neat watch` (`packages/core/src/daemon.ts:653`, `packages/core/src/watch.ts:4`).
 - **`policy.json` mtime** — reload policies per [policy-schema.md](./policy-schema.md).
 
-  On main, `policy.json` is not watched; the policy routes read it on each request (`packages/core/src/api.ts:1576`).
+  On main, each slot's policy loop checks `policy.json`'s mtime every 2s and reloads and re-evaluates on a change (`packages/core/src/policy-triggers.ts:205`); the policy routes still read the file on each request (`packages/core/src/api.ts:1576`).
 
-  Under ADR-297 the daemon also watches every discovered OpenAPI file, and on either change reloads the policy sources and re-evaluates. Its extraction, staleness loop, span paths and hosted repo sync run the policy triggers of [policy-evaluation.md](./policy-evaluation.md), and the hosted repo sync reads `policy.json` and the specs from each clone before removing it. On main, the daemon wires no policy trigger (`packages/core/src/daemon.ts:653`, `packages/core/src/daemon.ts:664`).
+  Under ADR-297 the daemon also watches every discovered OpenAPI file, and on either change reloads the policy sources and re-evaluates. Its extraction, staleness loop, span paths and hosted repo sync run the policy triggers of [policy-evaluation.md](./policy-evaluation.md), and the hosted repo sync reads `policy.json` and the specs from each clone before removing it. On main, the slot's extraction, staleness loop, both span paths and repo-sync passes run the policy loop (`packages/core/src/daemon.ts:709`); no OpenAPI file is watched, and the repo sync does not read `policy.json` from its clones.
 - **`compat.json` mtime** in NEAT's install dir — reload matrix; re-evaluate compatibility policies.
 
   On main, `compat.json` is imported into the build and not watched (`packages/core/src/compat.ts:5`).

@@ -28,9 +28,9 @@
           "unrouted.ts", "runtime-view.ts", "dependency-code-loop.ts", "healthy-baseline.ts", "hang-sensor.ts"
         ],
         "queries": [
-          "traverse.ts", "assess.ts", "divergences.ts", "config-drift.ts", "spec-divergences.ts", "policy.ts", "formal/", "security/", "security-card.ts",
+          "traverse.ts", "assess.ts", "divergences.ts", "config-drift.ts", "spec-divergences.ts", "policy.ts", "policy-status.ts", "formal/", "security/", "security-card.ts",
           "security-scan.ts", "security-diff.ts", "security-apply.ts", "security.ts", "search.ts", "ask.ts",
-          "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts", "recon-coverage.ts", "diff.ts", "findings-ledger.ts", "gate-runs.ts", "extraction-ledger.ts", "staged.ts", "recon-flows.ts", "recon-selection.ts", "recon-split.ts",
+          "goodybag.ts", "incident-lead.ts", "incidents-render.ts", "traffic-source.ts", "pr-verdict.ts", "gate-providers.ts", "recon-coverage.ts", "diff.ts", "findings-ledger.ts", "policy-triggers.ts", "gate-runs.ts", "extraction-ledger.ts", "staged.ts", "recon-flows.ts", "recon-selection.ts", "recon-split.ts",
           "production-edges.ts", "env-view.ts", "evidence-line.ts"
         ],
         "tooling": ["installers/", "extend/", "deploy/", "sandbox/"],

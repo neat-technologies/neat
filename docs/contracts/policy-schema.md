@@ -85,12 +85,16 @@ On main, `loadPolicySources` reads the specs the `openapi` rules name, each once
 
 Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger. Under ADR-297 the same holds in `neatd` and for every discovered spec file, and the hosted repo sync reads `policy.json` and the specs from each clone before it removes the clone (see [`policy-evaluation.md`](./policy-evaluation.md)).
 
-On main, `startWatch` loads `policy.json` and the specs its `openapi` rules name once at startup and does not reload them, and `classifyChange` has no `policy.json` case (packages/core/src/watch.ts:498, packages/core/src/watch.ts:138). The REST routes re-read the file, and `GET /graph/divergences` and `POST /policies/check` the named specs, on every request (packages/core/src/api.ts:1025, packages/core/src/api.ts:2196). `neatd` does not read them.
+On main, `startWatch` and each `neatd` slot reload `policy.json` when its mtime changes, checked every 2s, and re-evaluate, re-reading the specs its `openapi` rules name on each reload (packages/core/src/policy-triggers.ts). The spec files themselves are not watched yet, so a spec edit takes effect on the next change to `policy.json` or a restart. The policy loop watches the file itself, so `classifyChange` has no `policy.json` case. The REST routes re-read the file and the named specs on every request.
 
 ## Validation
 
 `PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse. A ref that fails to resolve is not a parse failure: its part is skipped and the rest of the spec is read.
 
-On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies (packages/core/src/policy.ts:876). A named spec that can't be read makes `POST /policies/check` answer 400 naming it (packages/core/src/api.ts:2207); `GET /policies/violations` still reads the ledger and reads no spec.
+A file that fails to parse on a reload holds no policy in force. The triggers log the error and evaluate nothing until the file parses again; they do not keep evaluating the last set that parsed, which would record violations under policies the file no longer states.
+
+On main, that is `startPolicyTriggers` (packages/core/src/policy-triggers.ts).
+
+On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies. A named spec that can't be read makes `POST /policies/check`, `GET /policies/violations` and `GET /policies/status` answer 400 naming it; the policy loop logs it and keeps every other policy in force, the `openapi` rule raising nothing until its spec can be read.
 
 Full rationale: [ADR-042](../decisions.md#adr-042--policy-schema-contract). OpenAPI sources and the two new rule types: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).

@@ -7,6 +7,10 @@ import { extractFromDirectory } from '../src/extract.js'
 import { computeDivergences } from '../src/divergences.js'
 import { evaluateAllPolicies, loadPolicySources } from '../src/policy.js'
 import { specCoverage } from '../src/spec-divergences.js'
+import { startPolicyTriggers } from '../src/policy-triggers.js'
+import { currentPolicyViolations, readPolicySources } from '../src/policy-status.js'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = path.resolve(__dirname, 'fixtures', 'openapi-express')
@@ -54,5 +58,51 @@ describe('an Express service held to its OpenAPI spec', () => {
       'users-api-spec:undeclared:users-api:GET /internal/metrics',
       'users-api-spec:unimplemented:users-api:DELETE /api/users/:param',
     ])
+  })
+
+  const EXPECTED = [
+    'users-api-spec:undeclared:users-api:GET /internal/metrics',
+    'users-api-spec:unimplemented:users-api:DELETE /api/users/:param',
+  ]
+
+  it('the policy loop reads the named specs and appends their violations', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURE)
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-openapi-loop-'))
+    try {
+      const violationsPath = path.join(dir, 'policy-violations.ndjson')
+      const errors: string[] = []
+      const loop = await startPolicyTriggers({
+        project: 'openapi',
+        graph,
+        policyPath: path.join(FIXTURE, 'policy.json'),
+        violationsPath,
+        pollMs: 0,
+        onError: (e) => errors.push(e.message),
+      })
+      loop.stop()
+      expect(errors).toEqual([])
+      const lines = (await fs.readFile(violationsPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as { id: string })
+      expect(lines.map((v) => v.id).sort()).toEqual(EXPECTED)
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('the current-violations read evaluates the named specs, and a missing spec is an error', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURE)
+    const sources = await readPolicySources(path.join(FIXTURE, 'policy.json'))
+    if (!sources.ok) throw new Error(sources.details)
+    expect(currentPolicyViolations(graph, sources).violations.map((v) => v.id).sort()).toEqual(EXPECTED)
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-openapi-missing-'))
+    try {
+      await fs.copyFile(path.join(FIXTURE, 'policy.json'), path.join(dir, 'policy.json'))
+      const missing = await readPolicySources(path.join(dir, 'policy.json'))
+      expect(missing).toMatchObject({ ok: false, error: 'an OpenAPI spec a policy names failed to load' })
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 })

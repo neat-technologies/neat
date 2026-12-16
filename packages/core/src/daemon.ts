@@ -21,8 +21,6 @@
  * Out of MVP scope (deferred):
  *  - Live OTel listener wiring per project — daemon exposes the routing
  *    primitive; the actual receiver attachment lands alongside v0.2.6.
- *  - Policy reload on `policy.json` mtime — `startWatch` already does this
- *    per-project; the daemon-level loop reuses that machinery in a follow-up.
  *  - Auto-restart on crash. PID file is the supervisor handoff.
  */
 
@@ -62,6 +60,7 @@ import { startDependencyCodeLoop } from './dependency-code-loop.js'
 import { startSessionRecorderLoop } from './sessions/recorder-loop.js'
 import { sessionRecordingEnabled } from './sessions/config.js'
 import { startFindingsLoop } from './findings-ledger.js'
+import { startPolicyTriggers } from './policy-triggers.js'
 import { startExtractionLedger } from './extraction-ledger.js'
 import { startProjectConnectorsPlane } from './daemon-project-plane.js'
 import { startMachinePlane } from './daemon-machine-plane.js'
@@ -314,6 +313,11 @@ export interface ProjectSlot {
   // its bus listener and any evaluation waiting on the debounce. An evaluation
   // already running writes and emits nothing more once this is called.
   stopFindings: () => void
+  // The slot's policy loop (policy-triggers.ts, ADR-297): evaluates policy.json on
+  // the boot extraction, each stale tick, spans and repo-sync passes, and reloads
+  // it when the file changes. schedulePolicies is the span path's coalesced ask.
+  stopPolicies: () => void
+  schedulePolicies: () => void
   // Stops the hosted repo-sync loop for this slot (connectors/hosted-repos.ts,
   // INFRA-ADR-011 / #19) — the GitHub repos the control plane says are bound to
   // this project, cloned + extracted into the graph. No-op on a local daemon.
@@ -369,6 +373,11 @@ function teardownSlot(slot: ProjectSlot): void {
   }
   try {
     slot.stopFindings()
+  } catch {
+    // best-effort
+  }
+  try {
+    slot.stopPolicies()
   } catch {
     // best-effort
   }
@@ -621,6 +630,8 @@ async function bootstrapProject(
       stopFlagStores: () => {},
       stopDependencyCode: () => {},
       stopFindings: () => {},
+      stopPolicies: () => {},
+      schedulePolicies: () => {},
       stopRepoSync: () => {},
       stopSessionRecorder: () => {},
       detachEvents: () => {},
@@ -675,6 +686,7 @@ async function bootstrapProject(
   // Set once the findings loop is running, so a bootstrap that dies after that
   // point takes its bus listener down with it.
   let stopFindings: () => void = () => {}
+  let stopPolicies: () => void = () => {}
   try {
     // The boot pass names the project as its source (ADR-233). On a hosted
     // tenant `entry.path` holds no code — the source lives in bound repos that
@@ -689,6 +701,29 @@ async function bootstrapProject(
       source: entry.name,
       errorsPath: paths.errorsPath,
     })
+    // The policy loop (policy-evaluation.md, Triggers). Its first evaluation is
+    // the boot extraction's post-extract trigger, so the slot's violations are on
+    // disk before the receiver opens; after that it runs on each stale tick, each
+    // span (coalesced), each repo-sync pass and each change to policy.json.
+    const policyWarnings = new Set<string>()
+    const policyLoop = await startPolicyTriggers({
+      project: entry.name,
+      graph,
+      policyPath: path.join(entry.path, 'policy.json'),
+      violationsPath: paths.policyViolationsPath,
+      onLoaded: (state) => {
+        if (state.status === 'loaded' && state.policies.length > 0) {
+          console.log(`neatd: ${state.policies.length} policies loaded for project "${entry.name}"`)
+        }
+      },
+      onError: (err) => {
+        // Said once per distinct failure: a broken policy.json fails every evaluation the same way.
+        if (policyWarnings.has(err.message)) return
+        policyWarnings.add(err.message)
+        console.warn(`neatd: policies for project "${entry.name}": ${err.message}`)
+      },
+    })
+    stopPolicies = policyLoop.stop
     // The daemon owns shutdown, so the persist loop must not exit the process
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time
@@ -702,6 +737,7 @@ async function bootstrapProject(
     const stopStaleness = startStalenessLoop(graph, {
       staleEventsPath: paths.staleEventsPath,
       project: entry.name,
+      onPolicyTrigger: policyLoop.trigger,
       // Graduate FRONTIER surfaces whose OBSERVED twin has arrived + stage surfaces
       // for current hangs (ADR-226), each post-ingest tick — the periodic point
       // where OBSERVED state has settled and the errors ledger is current.
@@ -793,8 +829,11 @@ async function bootstrapProject(
       onError: (repo, err) =>
         console.warn(`neatd: repo-sync "${repo}" failed for project "${entry.name}" — ${err.message}`),
       // A repo-sync pass announces its extraction under no project name, so the
-      // findings loop is told here that a repository's baseline may have moved.
-      onExtracted: () => findings.schedule(),
+      // findings loop and the policy loop are told here that the graph may have moved.
+      onExtracted: () => {
+        findings.schedule()
+        policyLoop.schedule()
+      },
     })
     // The agent-session recorder (ADR-287, agent-sessions.md): reads this machine's
     // local Claude Code transcripts into the slot's graph as a skipped layer, on its
@@ -822,6 +861,8 @@ async function bootstrapProject(
       stopFlagStores: machinePlane.stopFlagStores,
       stopDependencyCode,
       stopFindings,
+      stopPolicies,
+      schedulePolicies: policyLoop.schedule,
       stopRepoSync,
       ...(stopRepoSync.syncNow ? { syncRepos: stopRepoSync.syncNow } : {}),
       stopSessionRecorder,
@@ -833,6 +874,7 @@ async function bootstrapProject(
     // slot can't leave listeners behind on its orphaned graph.
     detachEvents()
     stopFindings()
+    stopPolicies()
     throw err
   }
 }
@@ -1434,6 +1476,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
               project: slot.entry.name,
               // Receiver already wrote the error event synchronously below.
               writeErrorEventInline: false,
+              // Post-ingest (policy-evaluation.md): coalesced, so a burst evaluates once.
+              onPolicyTrigger: slot.schedulePolicies,
             },
             span,
           )
@@ -1468,6 +1512,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
               scanPath: slot.entry.path,
               project: slot.entry.name,
               writeErrorEventInline: false,
+              onPolicyTrigger: slot.schedulePolicies,
             },
             span,
           )
