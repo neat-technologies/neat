@@ -23,6 +23,9 @@ export interface ToolContext {
   remote?: boolean
   // The Recon tools' hosted-or-local inputs (neat#1991): the env, the binding and the daemon.
   recon?: ReconToolDeps
+  // A tool that names `dir` or `project` reaches that project even when this server's own
+  // target is unresolved (dir-client.ts). Absent, the tool uses `client`.
+  clientFor?: (input: { dir?: string; project?: string }) => HttpClient
 }
 
 // One registered tool, as data. `build` closes over the context to produce the

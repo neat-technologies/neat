@@ -674,6 +674,18 @@ export interface GateVerdictInput {
  * that cannot be evaluated is `unknown`, and `passed` is true only when all four are `pass`
  * (fail-closed). observed-break findings ride the list but never affect a condition or `passed`.
  */
+/** The four built-in conditions' names. A provider under one of them replaces it and always counts. */
+export const BUILTIN_CONDITION_NAMES: readonly string[] = ['blast-radius', 'tests', 'no-new-divergence', 'security']
+
+/**
+ * The conditions a run listed without counting toward `passed`: non-required providers that
+ * added a condition of their own (no-regression-gate.md section 5). A provider that replaced a
+ * built-in always counts, whatever its `required` says.
+ */
+export function advisoryConditionNames(evaluated: readonly EvaluatedCondition[]): string[] {
+  return [...new Set(evaluated.filter((e) => !e.required && !BUILTIN_CONDITION_NAMES.includes(e.condition.name)).map((e) => e.condition.name))]
+}
+
 export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdict {
   const ceiling = input.gate?.blastRadius ?? DEFAULT_BLAST_RADIUS
   const counted = input.introducedDivergences.filter(isCountedDivergence)

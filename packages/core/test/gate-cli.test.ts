@@ -441,7 +441,7 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     expect(code).toBe(0)
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
-    expect(seen).toEqual([['tests', 'routes', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
+    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
   })
 
   it('registers proven-policies when the head has a policy.json', async () => {

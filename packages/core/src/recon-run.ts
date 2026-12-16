@@ -9,6 +9,7 @@
 // it is never folded into a verdict. `unknown` is kept for runs the control plane answered for.
 
 import {
+  RECON_YML_STARTER,
   ReconRunViewSchema,
   isReconRunFinished,
   type GateRunRecord,
@@ -22,6 +23,8 @@ import {
 } from '@neat.is/types'
 import { HttpError, TransportError } from './cli-client.js'
 import { resolveCpCreds, type CpCreds } from './cp-creds.js'
+import { editReconSuiteText, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+import { parseReconSuite } from './sandbox/recon-suite.js'
 
 export { readSubject, digestOf, NotAGitCheckoutError } from './recon-subject.js'
 export { HttpError, TransportError }
@@ -353,4 +356,32 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
 
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that
 // owns recon.yml's format, so the MCP server takes no YAML dependency of its own.
-export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError } from './sandbox/recon-suite-patch.js'
+export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+
+/**
+ * A person's own edit to recon.yml (recon_suite_configure, recon-suite.md section 10): `null` (no
+ * file) starts from the starter file, and a result that wouldn't parse as a suite is refused.
+ */
+export function editReconSuite(reconYml: string | null, edits: readonly ReconSuiteEdit[]): string {
+  return editReconSuiteText(reconYml, edits, RECON_YML_STARTER, parseReconSuite)
+}
+export {
+  buildSuiteChange,
+  checkSuiteTightening,
+  findingSteps,
+  findingStepName,
+  parseFindingStepName,
+  proposeCases,
+  proposedCaseName,
+  parseCaseName,
+  caseRef,
+  FINDING_STEP_HEADERS,
+  type BuildSuiteChangeInput,
+  type BuildSuiteChangeResult,
+  type FindingStepsInput,
+  type FindingStepsResult,
+  type ProposeCasesInput,
+  type ProposeCasesResult,
+  type SuiteFiles,
+  type TighteningCheck,
+} from './sandbox/recon-suite-change.js'

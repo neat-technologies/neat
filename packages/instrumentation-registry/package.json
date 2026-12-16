@@ -34,6 +34,7 @@
     "prepublishOnly": "npm run build",
     "test": "vitest run",
     "lint": "eslint src",
+    "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
