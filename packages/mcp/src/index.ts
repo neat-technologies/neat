@@ -7,6 +7,7 @@ import { checkEndpointIsNeat, describeForeignEndpoint } from './endpoint-check.j
 import { setBindingLine, withMovedPortNote } from './format.js'
 import { composeSessionInstructions, createNeatMcpServer, type NeatMcpServer } from './server.js'
 import { createConnectorDeps } from './connectors.js'
+import { makeClientFor } from './dir-client.js'
 import { readHttpTransportConfig, startHttpTransport } from './http-transport.js'
 
 // ADR-273 — what this server talks to, resolved once at start: the project this
@@ -80,6 +81,8 @@ function buildServer(instructions: string, remote = false): NeatMcpServer {
     instructions,
     remote,
     connectorDeps,
+    // Over HTTP a tool's dir is the caller's, not this machine's, so it never routes there (#2199).
+    ...(remote ? {} : { clientFor: makeClientFor({ client, unresolved: target.error !== undefined }) }),
     env: process.env,
     // The Recon tools decide hosted or local through core's recon-run (neat#1991): the env's
     // control-plane credentials, the project's binding, and this server's daemon.

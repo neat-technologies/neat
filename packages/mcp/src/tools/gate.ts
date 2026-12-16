@@ -290,7 +290,7 @@ export const gateTools = [
       project: projectField,
     },
     build: (ctx) => async (input) =>
-      checkConditions(ctx.client, {
+      checkConditions(ctx.clientFor?.(input) ?? ctx.client, {
         conditions: input.conditions,
         ...(input.dir !== undefined ? { dir: input.dir } : {}),
         project: ctx.projectFor(input),

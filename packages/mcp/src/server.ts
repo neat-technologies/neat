@@ -52,6 +52,11 @@ export interface NeatMcpServerOptions {
   env?: NodeJS.ProcessEnv
   /** How often the incidents resource polls, in ms. */
   incidentsPollMs?: number
+  /**
+   * A client for the project a tool's `dir` names (#2199), used by the tools that take one when the server
+   * started outside any project. A stdio entry point passes it; a remote or multi-project host leaves it out.
+   */
+  clientFor?: ToolContext['clientFor']
   /** The Recon tools' hosted-or-local inputs (neat#1991): env, binding and daemon. Absent, the ones that need it answer not configured. */
   recon?: ReconToolDeps
 }
@@ -81,6 +86,7 @@ export function createNeatMcpServer(options: NeatMcpServerOptions): NeatMcpServe
     projectFor,
     connectorDeps: options.connectorDeps ?? null,
     ...(options.recon ? { recon: options.recon } : {}),
+    ...(options.clientFor ? { clientFor: options.clientFor } : {}),
     ...(remote ? { remote: true } : {}),
   }
   for (const def of allTools) {
