@@ -297,5 +297,53 @@ describe('recon worker (recon-worker.md)', () => {
     expect(done.conditions).toHaveLength(2)
     expect(said.some((l) => /n8n-workflows evidence has a name/.test(l))).toBe(true)
   })
+
+  it('holds counts to the control plane\'s cap, and sends why and reason only where it takes them', () => {
+    expect(coverageOf({ note: 'ok', covered: 1, total: 1_000_001 })).toBeUndefined()
+    const big = { workflows: [{ ...WORKFLOWS.workflows[0], nodesLeftOut: 1_000_001 }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': big } })).why).toMatch(/count/)
+    const items = { workflows: [{ ...WORKFLOWS.workflows[0], nodes: [{ name: 'x', covered: true, outcome: 'held', head: { ran: true, items: 2_000_000 } }] }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': items } })).workflows).toBeUndefined()
+    // `why` on a judged workflow is not sent; on a not-judged one it is.
+    const judged = { workflows: [{ ...WORKFLOWS.workflows[0], outcome: 'held', why: 'not-started' }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': judged } })).workflows!.workflows[0]).not.toHaveProperty('why')
+    const notJudged = { workflows: [{ ...WORKFLOWS.workflows[0], outcome: 'not-judged', why: 'not-started' }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': notJudged } })).workflows!.workflows[0]!.why).toBe('not-started')
+    // A case's reason on a failed case is not sent; on an unknown one it is.
+    const cases = { ...CASES, cases: [{ name: 'a', status: 'fail', reason: 'capacity', detail: '' }, { name: 'b', status: 'unknown', reason: 'capacity', detail: '' }] }
+    const sent = casesOf(record({ sandbox: { cases } })).cases!.cases
+    expect(sent[0]).not.toHaveProperty('reason')
+    expect(sent[1]!.reason).toBe('capacity')
+    expect(casesOf(record({ sandbox: { cases: { ...CASES, hosts: { served: 1_000_001, unservable: 0 } } } })).cases).toBeUndefined()
+  })
+
+  it('sends the conditions alone, once, when the control plane answers 400 to the evidence, so the verdict lands', async () => {
+    const said: string[] = []
+    const cp = fakeCp((c) => {
+      if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }
+      const body = JSON.parse(c.body) as Record<string, unknown>
+      return body.completed && ('workflows' in body || 'cases' in body) ? { status: 400, body: { error: 'invalid recon request' } } : { status: 200, body: {} }
+    })
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, err: (l: string) => said.push(l), fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(withEvidence()) }) })
+    expect(code).toBe(0)
+    const terminal = cp.callbacks().filter((b) => b.completed)
+    expect(terminal).toHaveLength(2)
+    expect(terminal[1]).toEqual({
+      revision: expect.any(Number),
+      completed: true,
+      conditions: [
+        { name: 'n8n-workflows', status: 'fail', source: 'oracle' },
+        { name: 'cases', status: 'fail', source: 'oracle' },
+      ],
+    })
+    expect(said.some((l) => /refused the evidence/.test(l))).toBe(true)
+  })
+
+  it('does not retry a 400 to a terminal callback that carried nothing extra', async () => {
+    const cp = fakeCp((c) => (c.url.endsWith('rcn_abc') && JSON.parse(c.body).completed ? { status: 400, body: {} } : { status: 200, body: {} }))
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(record()) }) })
+    expect(code).toBe(1)
+    expect(cp.callbacks().filter((b) => b.completed)).toHaveLength(1)
+  })
 })
 
