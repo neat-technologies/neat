@@ -289,8 +289,6 @@ export interface ServerTarget extends ResolvedBaseUrl {
   // The project's ADR-273 binding when one resolved: the Recon tools run hosted for a
   // `hosted` project (neat#1991, recon-run.ts).
   binding?: 'hosted' | 'local'
-  // The hosted project's id from its binding, for the Recon tools when NEAT_CP_PROJECT_ID names none.
-  projectId?: string
 }
 
 /**
@@ -328,7 +326,6 @@ export function resolveServerTarget(
       line: target.line,
       notices: target.notices,
       ...(target.project?.binding === 'hosted' || target.project?.binding === 'local' ? { binding: target.project.binding } : {}),
-      ...(target.project?.binding === 'hosted' && target.project.projectId ? { projectId: target.project.projectId } : {}),
     }
   } catch (err) {
     if (!(err instanceof TargetResolutionError)) throw err

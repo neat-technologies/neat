@@ -54,11 +54,7 @@ const FULL_SHA = /^[0-9a-f]{40}$/
 
 function targetFor(deps: ReconToolDeps, project: string | undefined): ReconTarget {
   const daemon = deps.daemon ? { ...deps.daemon, endpoint: `${deps.daemon.endpoint.replace(/\/+$/, '')}${projectPath(project, '')}` } : undefined
-  return reconTarget(deps.env, {
-    ...(deps.binding ? { binding: deps.binding } : {}),
-    ...(daemon ? { daemon } : {}),
-    ...(deps.projectId ? { projectId: deps.projectId } : {}),
-  })
+  return reconTarget(deps.env, { ...(deps.binding ? { binding: deps.binding } : {}), ...(daemon ? { daemon } : {}) })
 }
 
 /** One line for an error the agent can act on, never a raw stack. */

@@ -152,9 +152,13 @@ describe('startReconRun and readReconRun, hosted', () => {
     await expect(readReconRun({ kind: 'hosted', via: 'binding', creds: null })).rejects.toBeInstanceOf(ReconSetupError)
   })
 
-  it("takes the binding's project id when NEAT_CP_PROJECT_ID names none, and the env's over it", () => {
-    expect(reconTarget({ NEAT_API_KEY: 'k', NEAT_CP_URL: CP }, { projectId: 'prj_b' })).toMatchObject({ kind: 'hosted', creds: { projectId: 'prj_b' } })
-    expect(reconTarget({ NEAT_API_KEY: 'k', NEAT_CP_URL: CP, NEAT_CP_PROJECT_ID: 'prj_e' }, { projectId: 'prj_b' })).toMatchObject({ creds: { projectId: 'prj_e' } })
+  it('a personal key with no NEAT_CP_PROJECT_ID, on a hosted binding, still finds its project through GET /me', async () => {
+    // The binding's own id (.neat/project.json) is NEAT's ULID, not the control plane's prj_ id, so it is never sent.
+    const target = reconTarget({ NEAT_API_KEY: 'neat_pat_x', NEAT_CP_URL: CP }, { binding: 'hosted' })
+    expect(target).toEqual({ kind: 'hosted', via: 'credentials', creds: { cpUrl: CP, apiKey: 'neat_pat_x' } })
+    const { calls, fetchImpl } = fakeFetch((url) => (url.endsWith('/me') ? { status: 200, body: { projects: [{ id: 'prj_0123456789abcdef0123' }] } } : { status: 200, body: { id: 'rcn_1', status: 'queued' } }))
+    await readReconRun(target, 'rcn_1', { fetchImpl })
+    expect(calls.map((c) => c.url)).toEqual([`${CP}/me`, `${CP}/me/projects/prj_0123456789abcdef0123/recon/runs/rcn_1`])
   })
 
   it('says to set NEAT_CP_PROJECT_ID when the key cannot list projects (a project key)', async () => {

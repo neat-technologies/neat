@@ -49,17 +49,11 @@ export interface ReconTargetOptions {
   binding?: 'hosted' | 'local'
   /** The local daemon, when the caller has one. `neat recon` in CI has none and runs in-process. */
   daemon?: DaemonRef
-  /**
-   * The hosted project's id from the project's own binding (`.neat/project.json`), used when
-   * NEAT_CP_PROJECT_ID names none. A project key can't read GET /me to find it (recon-runs rule 12).
-   */
-  projectId?: string
 }
 
 /** Hosted or local. Never fails for want of a daemon: a local result's `daemon` is optional. */
 export function reconTarget(env: NodeJS.ProcessEnv, opts: ReconTargetOptions = {}): ReconTarget {
-  const found = resolveCpCreds(env)
-  const creds = found && !found.projectId && opts.projectId ? { ...found, projectId: opts.projectId } : found
+  const creds = resolveCpCreds(env)
   const local = (via: 'default' | 'forced'): ReconTarget => ({ kind: 'local', via, ...(opts.daemon ? { daemon: opts.daemon } : {}) })
   if (opts.force === 'local') return local('forced')
   if (opts.force === 'hosted') return { kind: 'hosted', via: 'forced', creds }

@@ -144,7 +144,7 @@ describe('recon_status', () => {
       if (url.includes('/recon/verdict?')) return { status: 200, body: { verdict: 'passed', blocks: false, runId: 'rcn_7' } }
       return { status: 200, body: { id: 'rcn_7', status: 'completed', verdict: 'passed', conditions: [{ name: 'routes', status: 'pass', source: 'oracle' }] } }
     })
-    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test' }, projectId: 'p1', binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
+    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test', NEAT_CP_PROJECT_ID: 'p1' }, binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
     const { client, paths } = clientFor({})
     expect(text(await reconStatus(client, deps, { remote: true, commit: SHA }))).toMatch(/Recon passed \(hosted run rcn_7/)
     expect(new URL(calls[1]!.url).searchParams.get('owner')).toBe('acme')
@@ -157,7 +157,7 @@ describe('recon_status', () => {
 describe('recon_run on hosted /mcp', () => {
   it("starts on the host-named repository and the caller's commit, and reads no checkout", async () => {
     const { calls, fetchImpl } = fakeFetch(() => ({ status: 201, body: { id: 'rcn_7', status: 'queued', scope: 'blast-radius' } }))
-    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test' }, projectId: 'p1', binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
+    const deps: ReconToolDeps = { env: { NEAT_API_KEY: 'neat_pk_x', NEAT_CP_URL: 'https://cp.test', NEAT_CP_PROJECT_ID: 'p1' }, binding: 'hosted', repo: { owner: 'acme', name: 'shop' }, fetchImpl }
     const { client, paths } = clientFor({})
     const out = text(await reconRun(client, deps, { remote: true, commit: SHA }))
     expect(out).toMatch(/Started a hosted Recon run/)
