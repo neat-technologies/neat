@@ -67,6 +67,18 @@ describe('how the gate holds each policy', () => {
     expect(h.outside.map((p) => p.id)).toEqual(['radius-error', 'future-alert'])
   })
 
+  it('leaves a block condition policy to the proof, never failing it closed', () => {
+    const gate: Policy = {
+      id: 'auth-gate',
+      name: 'auth gates billing',
+      severity: 'critical',
+      onViolation: 'block',
+      rule: { type: 'condition', condition: { kind: 'no-path', from: 'service:web', to: 'database:postgresql:db' } },
+    }
+    const h = holdingOf([gate])
+    expect([...h.heuristic, ...h.failClosed, ...h.outside]).toEqual([])
+  })
+
   it('reads the action from onViolation before severity', () => {
     const softened: Policy = { ...radius('critical'), onViolation: 'log' }
     expect(holdingOf([softened]).outside).toHaveLength(1)
