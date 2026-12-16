@@ -246,6 +246,8 @@ export interface PolicyProofResult extends ProofResult {
   property: 'no-new-policy-violation'
   /** Policies that aren't encoded and aren't `block`; the proof says nothing about them. */
   outside: string[]
+  /** The ids of the policies the proof held, so a read can tell which policy a stored proof covers. */
+  encoded: string[]
   /**
    * `block` policies the gate holds with the TypeScript evaluator instead of a proof
    * (the grace period). The proof says nothing about them either; the gate provider
@@ -291,6 +293,7 @@ export async function proveNoNewPolicyViolation(
   const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
     ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts, ran) as PolicyProofResult),
     outside,
+    encoded: encodable.map((p) => p.id),
     heuristic,
     failClosed,
   })

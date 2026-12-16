@@ -9373,6 +9373,7 @@ describe('REST API canonicalization (ADR-061)', () => {
         Incidents: types.IncidentsResponseSchema,
         StaleEvents: types.StaleEventsResponseSchema,
         PoliciesViolations: types.PoliciesViolationsResponseSchema,
+        PolicyStatus: types.PolicyStatusResponseSchema,
         GraphNode: types.GraphNodeResponseSchema,
         GraphEdges: types.GraphEdgesResponseSchema,
         Health: types.HealthResponseSchema,
@@ -9416,6 +9417,10 @@ describe('REST API canonicalization (ADR-061)', () => {
     })
     it('GET /policies/violations response parses through PoliciesViolationsResponseSchema (ADR-061 #3)', async () => {
       await expectShape('/policies/violations', schemas.PoliciesViolations)
+    })
+
+    it('GET /policies/status response parses through PolicyStatusResponseSchema (ADR-297)', async () => {
+      await expectShape('/policies/status', schemas.PolicyStatus)
     })
     it('GET /graph/node/:id response parses through GraphNodeResponseSchema (ADR-061 #3)', async () => {
       await expectShape('/graph/node/service:service-b', schemas.GraphNode)

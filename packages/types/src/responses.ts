@@ -39,6 +39,9 @@ export type LogsResponse = z.infer<typeof LogsResponseSchema>
 
 export const PoliciesViolationsResponseSchema = z.object({
   violations: z.array(PolicyViolationSchema),
+  // When the current violations were evaluated (ADR-297). Absent on the ledger read
+  // (`?history=1`), which is history rather than an evaluation.
+  evaluatedAt: z.string().datetime().optional(),
 })
 export type PoliciesViolationsResponse = z.infer<typeof PoliciesViolationsResponseSchema>
 

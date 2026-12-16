@@ -80,6 +80,7 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
+import { currentPolicyViolations, policyStatus, readPolicySources } from './policy-status.js'
 import {
   expandNode,
   getBlastRadius,
@@ -2162,8 +2163,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is the persistent log; /policies/check
-  // is dry-run evaluation. All dual-mounted via registerRoutes.
+  // policy.json; /policies/violations is what the live graph violates now, with the
+  // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
+  // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -2186,12 +2188,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
 
   scope.get<{
     Params: { project?: string }
-    Querystring: { severity?: string; policyId?: string }
+    Querystring: { severity?: string; policyId?: string; history?: string }
   }>('/policies/violations', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const log = new PolicyViolationsLog(proj.paths.policyViolationsPath)
-    let violations = await log.readAll()
+    let violations: PolicyViolation[]
+    let evaluatedAt: string | undefined
+    if (req.query.history === '1' || req.query.history === 'true') {
+      // The ledger is the history of what was ever raised, never the current state.
+      violations = await new PolicyViolationsLog(proj.paths.policyViolationsPath).readAll()
+    } else {
+      const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+      if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+      const current = currentPolicyViolations(proj.graph, sources)
+      violations = current.violations
+      evaluatedAt = current.evaluatedAt
+    }
     if (req.query.severity) {
       const sev = PolicySeveritySchema.safeParse(req.query.severity)
       if (!sev.success) {
@@ -2205,7 +2217,24 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (req.query.policyId) {
       violations = violations.filter((v) => v.policyId === req.query.policyId)
     }
-    return { violations }
+    return evaluatedAt === undefined ? { violations } : { violations, evaluatedAt }
+  })
+
+  // One row per policy: pass or fail on the live graph now, and what the latest stored
+  // gate run proved (policy-tools.md, ADR-297 decision 8).
+  scope.get<{ Params: { project?: string } }>('/policies/status', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+    if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+    let latest: GateRunRecord | null = null
+    try {
+      latest = proj.paths.gateRunsPath ? readLatestGateRun(proj.paths.gateRunsPath) : null
+    } catch {
+      // A ledger that can't be read leaves the proof column out; the evaluation still stands.
+      latest = null
+    }
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
