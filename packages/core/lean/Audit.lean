@@ -9,3 +9,4 @@ import NeatProofs
 #print axioms NeatProofs.Graph.isPath_reach
 #print axioms NeatProofs.Policy.check_sound
 #print axioms NeatProofs.Conditions.allHold_sound
+#print axioms NeatProofs.Conditions.holds_sound

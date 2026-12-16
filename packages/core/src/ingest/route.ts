@@ -1,14 +1,16 @@
 import {
   EdgeType,
   NodeType,
+  ROUTE_STATUS_CODES_LIMIT,
   routeId,
   serviceId,
+  type GraphEdge,
   type RouteNode,
 } from '@neat.is/types'
 import { normalizePathTemplate, observedRouteTemplate } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { pickAttr, pickAttrFrom, type AttrBag } from './span.js'
+import { httpResponseStatus, pickAttr, pickAttrFrom, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -47,16 +49,31 @@ export function findRouteNodeByHttpRoute(
   httpRoute: string,
 ): string | undefined {
   const target = normalizePathTemplate(httpRoute)
-  const m = method?.toUpperCase()
   let found: string | undefined
   graph.forEachNode((id, attrs) => {
     if (found) return
     const a = attrs as RouteNode & { type?: string }
-    if (a.type !== NodeType.RouteNode || a.service !== serviceName) return
-    if (m && a.method !== 'ALL' && a.method !== m) return
-    if (normalizePathTemplate(a.pathTemplate) === target) found = id
+    if (a.type !== NodeType.RouteNode) return
+    if (routeMatchesTemplate(a, serviceName, method, target)) found = id
   })
   return found
+}
+
+// The one rule a (service, method, template) matches a RouteNode by: the same
+// service, the same method or a route method of `ALL` (any method when `method`
+// is undefined), and the same normalizePathTemplate key. `normalisedTemplate` is
+// already reduced. SERVER spans fuse by it (above), and an OpenAPI operation
+// matches a route by it (ADR-297 decision 2, divergence-query.md §5k).
+export function routeMatchesTemplate(
+  route: RouteNode,
+  serviceName: string,
+  method: string | undefined,
+  normalisedTemplate: string,
+): boolean {
+  if (route.service !== serviceName) return false
+  const m = method?.toUpperCase()
+  if (m && route.method !== 'ALL' && route.method !== m) return false
+  return normalizePathTemplate(route.pathTemplate) === normalisedTemplate
 }
 
 // The request path of a SERVER span that names no route template (ADR-253, #1420):
@@ -190,6 +207,25 @@ export function ensureObservedRouteNode(
   return id
 }
 
+/**
+ * Count one response status code on a route edge (ADR-297, otel-ingest.md). Keeps at
+ * most ROUTE_STATUS_CODES_LIMIT distinct codes and counts any further one under
+ * `other`. Returns undefined for a value that isn't an HTTP status code, which leaves
+ * the edge as it was.
+ */
+export function countStatusCode(
+  prior: Record<string, number> | undefined,
+  status: number,
+): Record<string, number> | undefined {
+  if (!Number.isInteger(status) || status < 100 || status > 999) return undefined
+  const counts = { ...(prior ?? {}) }
+  const code = String(status)
+  if (counts[code] !== undefined) counts[code] += 1
+  else if (Object.keys(counts).filter((k) => k !== 'other').length < ROUTE_STATUS_CODES_LIMIT) counts[code] = 1
+  else counts.other = (counts.other ?? 0) + 1
+  return counts
+}
+
 /** Returns the route the served request matched, for the sequence ledger (recon-flows.md section 2). */
 export function ingestServerRoute(s: SpanIngest): string | undefined {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence } = s
@@ -224,7 +260,12 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     }
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
-      upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, undefined, durationMs, errorDetail, s.env)
+      const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })
+      const status = httpResponseStatus(span)
+      if (up && status !== undefined) {
+        const statusCodes = countStatusCode((ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).statusCodes, status)
+        if (statusCodes) ctx.graph.setEdgeAttribute(up.edge.id, 'statusCodes', statusCodes)
+      }
     }
     return routeNodeId
   }

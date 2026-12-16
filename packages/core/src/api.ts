@@ -1,6 +1,7 @@
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
+import { serviceCoverage } from './service-coverage.js'
 import { readProductionEnv } from './project-environments.js'
 import path from 'node:path'
 import Fastify, {
@@ -67,9 +68,13 @@ import {
 import {
   evaluateAllPolicies,
   loadPolicyFile,
+  loadPolicySources,
   PolicyViolationsLog,
   selectApplicablePolicies,
+  type PolicySources,
 } from './policy.js'
+import type { OpenApiSpec } from './openapi.js'
+import { specCoverage, type SpecCoverage } from './spec-divergences.js'
 import type { NeatGraph } from './graph.js'
 import { DEFAULT_PROJECT } from './graph.js'
 import { extractFromDirectory } from './extract.js'
@@ -80,6 +85,7 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
+import { currentPolicyViolations, policyStatus, readPolicySources } from './policy-status.js'
 import {
   expandNode,
   getBlastRadius,
@@ -125,6 +131,7 @@ import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
 import { classify } from './security/fix-plan.js'
 import { getConnectorStatus, recordConnectorPoll, sanitizePollError } from './connectors/status.js'
+import { listHostedConnectorStatus } from './connectors/hosted.js'
 import { runConnectorPoll } from './connectors/index.js'
 import { incidentRetry } from './incident-retry.js'
 import { buildRegistration } from './connectors/registry.js'
@@ -841,6 +848,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return ref ? { ...line, ref } : line
   })
 
+  // Per-service coverage (service-coverage.md, neat#2085): the facts behind the
+  // hosted omniscience score, so the control plane relays them and never re-derives
+  // the graph's rules. One environment, resolved like every derived read; the live
+  // graph only, since a ref's static layer has no extraction-health record.
+  scope.get<{ Params: { project?: string } }>('/graph/coverage', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if ((req.query as { ref?: unknown } | undefined)?.ref !== undefined) {
+      return reply.code(400).send({ error: 'coverage answers for the live graph only; it takes no ref' })
+    }
+    const read = await resolveRead(ctx.refs, proj, req, reply, 'resolve')
+    if (!read) return
+    const health = await readExtractionHealth(extractionHealthPathFor(proj.paths.errorsPath))
+    return serviceCoverage(read.whole, read.env as string, health)
+  })
+
   scope.get<{ Params: { project?: string; id: string } }>(
     '/graph/node/:id',
     async (req, reply) => {
@@ -1016,11 +1039,25 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     // edge-grain result identical.
     const epath = errorsPathFor(proj)
     const incidents = epath ? await readErrorEvents(epath) : []
+    // The OpenAPI specs `openapi` rules name (ADR-297, §5k), read here like the
+    // incidents. A policy.json or spec that fails to load leaves its specs out;
+    // the policy routes report the error.
+    let specs: SpecCoverage[] = []
+    const policyPath = ctx.policyFilePathFor(proj)
+    if (policyPath) {
+      try {
+        const sources = await loadPolicySources(policyPath)
+        specs = specCoverage(sources.policies, sources.specs)
+      } catch {
+        specs = []
+      }
+    }
     return withRef(read, computeDivergences(read.graph, {
       ...(typeFilter ? { type: typeFilter } : {}),
       ...(minConfidence !== undefined ? { minConfidence } : {}),
       ...(req.query.node ? { node: req.query.node } : {}),
       incidents,
+      ...(specs.length > 0 ? { specs } : {}),
     }))
   })
 
@@ -1149,7 +1186,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
       credentialRef: redactCredentialRef(entry.credential),
       status: getConnectorStatus(entry.id),
     }))
-    return { connectors }
+    // A hosted daemon's brokered connections (connectors.md §8.2): empty on a local daemon.
+    return { connectors, hosted: listHostedConnectorStatus(proj.name) }
   })
 
   // #871 — trigger one poll of a connector on demand. An operator verifying a
@@ -2162,8 +2200,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is the persistent log; /policies/check
-  // is dry-run evaluation. All dual-mounted via registerRoutes.
+  // policy.json; /policies/violations is what the live graph violates now, with the
+  // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
+  // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -2186,12 +2225,22 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
 
   scope.get<{
     Params: { project?: string }
-    Querystring: { severity?: string; policyId?: string }
+    Querystring: { severity?: string; policyId?: string; history?: string }
   }>('/policies/violations', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const log = new PolicyViolationsLog(proj.paths.policyViolationsPath)
-    let violations = await log.readAll()
+    let violations: PolicyViolation[]
+    let evaluatedAt: string | undefined
+    if (req.query.history === '1' || req.query.history === 'true') {
+      // The ledger is the history of what was ever raised, never the current state.
+      violations = await new PolicyViolationsLog(proj.paths.policyViolationsPath).readAll()
+    } else {
+      const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+      if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+      const current = currentPolicyViolations(proj.graph, sources)
+      violations = current.violations
+      evaluatedAt = current.evaluatedAt
+    }
     if (req.query.severity) {
       const sev = PolicySeveritySchema.safeParse(req.query.severity)
       if (!sev.success) {
@@ -2205,7 +2254,24 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (req.query.policyId) {
       violations = violations.filter((v) => v.policyId === req.query.policyId)
     }
-    return { violations }
+    return evaluatedAt === undefined ? { violations } : { violations, evaluatedAt }
+  })
+
+  // One row per policy: pass or fail on the live graph now, and what the latest stored
+  // gate run proved (policy-tools.md, ADR-297 decision 8).
+  scope.get<{ Params: { project?: string } }>('/policies/status', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const sources = await readPolicySources(ctx.policyFilePathFor(proj))
+    if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
+    let latest: GateRunRecord | null = null
+    try {
+      latest = proj.paths.gateRunsPath ? readLatestGateRun(proj.paths.gateRunsPath) : null
+    } catch {
+      // A ledger that can't be read leaves the proof column out; the evaluation still stands.
+      latest = null
+    }
+    return policyStatus(currentPolicyViolations(proj.graph, sources), sources.policies, latest)
   })
 
   // Soft guardrail read path (ADR-108 / policies-soft-guardrail.md). Returns
@@ -2260,22 +2326,34 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
 
     const policyPath = ctx.policyFilePathFor(proj)
     let policies: Policy[] = []
+    let specs: Map<string, OpenApiSpec> | undefined
     if (policyPath) {
+      let sources: PolicySources
       try {
-        policies = await loadPolicyFile(policyPath)
+        sources = await loadPolicySources(policyPath)
       } catch (err) {
         return reply.code(400).send({
           error: 'policy.json failed to parse',
           details: (err as Error).message,
         })
       }
+      // A named spec that can't be read is an error on this read, never an empty
+      // set of violations (policy-schema.md, Validation).
+      if (sources.errors.length > 0) {
+        return reply.code(400).send({
+          error: 'an OpenAPI spec a policy names failed to load',
+          details: sources.errors.map((e) => e.message).join('; '),
+        })
+      }
+      policies = sources.policies
+      specs = sources.specs
     }
 
     // No hypothetical → return current violations against the graph the
     // request reads: the live graph, or the ref's view.
     // With a hypothetical → simulate the action against a deep-copy graph
     // (avoids mutation authority concerns), evaluate, return the delta.
-    const evalCtx = { now: () => Date.now() }
+    const evalCtx = { now: () => Date.now(), ...(specs ? { specs } : {}) }
     // One set of policies, checked for one environment (ADR-280 decision 7): the
     // project's production environment, else the only one present.
     // Resolved once with the read: `?env=`, else the default (env-dimension.md §7).

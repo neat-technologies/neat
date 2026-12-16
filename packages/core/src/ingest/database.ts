@@ -201,10 +201,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
       targetId,
       ts,
       isError,
-      callSiteEvidence,
-      durationMs,
-      errorDetail,
-      s.env,
+      { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
     )
 
     // ADR-148 — a mongodb span also names the collection it operated on, one
@@ -226,10 +223,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         collectionId,
         ts,
         isError,
-        callSiteEvidence,
-        durationMs,
-        errorDetail,
-        s.env,
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
       )
     }
     // A SQL span's table (ADR-152), recovered from `db.statement` because the
@@ -247,10 +241,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         tableId,
         ts,
         isError,
-        callSiteEvidence,
-        durationMs,
-        errorDetail,
-        s.env,
+        { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
       )
       // ADR-157 — the same `db.statement` that named the table also names the
       // columns it touched. Merge them onto the table node as OBSERVED column

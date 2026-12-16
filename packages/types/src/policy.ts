@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { ProvenanceSchema, EdgeTypeSchema } from './edges.js'
 import { NodeTypeSchema } from './constants.js'
+import { StatedConditionSchema } from './conditions.js'
 
 // Policy schema (ADR-042). Lives at <projectRoot>/policy.json. Loaded at
-// startup and reloaded on file change. Six rule types, discriminated by
+// startup and reloaded on file change. Seven rule types, discriminated by
 // `rule.type`. Adding a new rule type requires an ADR amendment plus a
 // corresponding evaluator in the engine (ADR-043).
 
@@ -119,6 +120,34 @@ export const FieldGuardRuleSchema = z.object({
 })
 export type FieldGuardRule = z.infer<typeof FieldGuardRuleSchema>
 
+// rule.type === 'openapi' (ADR-297): "this service implements its OpenAPI
+// spec, and serves nothing the spec doesn't declare." `spec` is the spec's
+// repo-relative path and is required: a spec counts only once a policy names it.
+// `service` defaults to the spec's owner, the nearest discovered service that
+// contains the file (ADR-200). `checks` defaults to all three; each is the
+// matching divergence type (divergence-query.md §5k) turned into a violation.
+export const OpenApiCheckSchema = z.enum(['unimplemented', 'undeclared', 'violated'])
+export type OpenApiCheck = z.infer<typeof OpenApiCheckSchema>
+
+export const OpenApiRuleSchema = z.object({
+  type: z.literal('openapi'),
+  spec: z.string().min(1),
+  service: z.string().min(1).optional(),
+  checks: z.array(OpenApiCheckSchema).min(1).optional(),
+})
+export type OpenApiRule = z.infer<typeof OpenApiRuleSchema>
+
+// rule.type === 'condition' (ADR-297 decision 7): a standing condition in the
+// check_conditions language, the same schema as a `.neat/conditions.json` element, with
+// nodes named by id. The daemon evaluates the state kinds (no-path, no-path-avoiding,
+// keeps-edge) on the live graph; no-new-edge and no-new-node-of-type need a base, so only
+// the gate holds them (formal-proofs.md section 7).
+export const ConditionRuleSchema = z.object({
+  type: z.literal('condition'),
+  condition: StatedConditionSchema,
+})
+export type ConditionRule = z.infer<typeof ConditionRuleSchema>
+
 export const PolicyRuleSchema = z.discriminatedUnion('type', [
   StructuralRuleSchema,
   CompatibilityRuleSchema,
@@ -126,8 +155,18 @@ export const PolicyRuleSchema = z.discriminatedUnion('type', [
   OwnershipRuleSchema,
   BlastRadiusRuleSchema,
   FieldGuardRuleSchema,
+  OpenApiRuleSchema,
+  ConditionRuleSchema,
 ])
 export type PolicyRule = z.infer<typeof PolicyRuleSchema>
+
+// Every rule type, read off the union so the schemas below follow it rather than
+// repeating the list (policy-schema.md).
+const POLICY_RULE_TYPES = PolicyRuleSchema.options.map((o) => o.shape.type.value) as [
+  PolicyRule['type'],
+  ...PolicyRule['type'][],
+]
+export const PolicyRuleTypeSchema = z.enum(POLICY_RULE_TYPES)
 
 export const PolicySchema = z.object({
   // Unique within the file. Duplicates fail PolicyFileSchema.parse.
@@ -227,7 +266,7 @@ export const ApplicablePolicySchema = z.object({
   // from policy.onViolation or the severity default. Shown for awareness only;
   // the soft guardrail never acts on it.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   match: z.enum(['subject', 'region']),
   // Human-readable reason the policy applies here — rides into agent context.
   reason: z.string().min(1),
@@ -251,7 +290,7 @@ export const PolicyViolationSchema = z.object({
   // Resolved at evaluation time — either the explicit policy.onViolation or
   // the severity-derived default per ADR-044.
   onViolation: PolicyActionSchema,
-  ruleType: z.enum(['structural', 'compatibility', 'provenance', 'ownership', 'blast-radius', 'field-guard']),
+  ruleType: PolicyRuleTypeSchema,
   subject: z
     .object({
       nodeId: z.string().optional(),
@@ -270,3 +309,36 @@ export const PolicyViolationSchema = z.object({
   env: z.string().optional(),
 })
 export type PolicyViolation = z.infer<typeof PolicyViolationSchema>
+
+// One row of `GET /policies/status` (policy-tools.md, ADR-297 decision 8): where a policy
+// stands on the live graph now, and what the latest stored gate run proved about it.
+// `gate-only` is for a rule that means nothing without a base (a `condition` rule's
+// `no-new-edge`), and `error` for a policy source that failed to read.
+export const PolicyStatusValueSchema = z.enum(['pass', 'fail', 'gate-only', 'error'])
+export type PolicyStatusValue = z.infer<typeof PolicyStatusValueSchema>
+
+export const PolicyProofStatusSchema = z.enum(['proven', 'refuted', 'unproven'])
+export type PolicyProofStatus = z.infer<typeof PolicyProofStatusSchema>
+
+export const PolicyStatusRowSchema = z.object({
+  policyId: z.string().min(1),
+  name: z.string().min(1),
+  ruleType: z.string().min(1),
+  onViolation: PolicyActionSchema,
+  // `policy.json`, or the repo-relative path of the spec the policy came from.
+  source: z.string().min(1),
+  status: PolicyStatusValueSchema,
+  violations: z.number().int().nonnegative(),
+  // When the current violations were evaluated (ISO-8601).
+  evaluatedAt: z.string().datetime(),
+  // From the latest stored gate run's `proven-policies` result, when there is one and it
+  // held this policy. The daemon evaluates; only the gate proves.
+  proof: PolicyProofStatusSchema.optional(),
+})
+export type PolicyStatusRow = z.infer<typeof PolicyStatusRowSchema>
+
+export const PolicyStatusResponseSchema = z.object({
+  evaluatedAt: z.string().datetime(),
+  policies: z.array(PolicyStatusRowSchema),
+})
+export type PolicyStatusResponse = z.infer<typeof PolicyStatusResponseSchema>

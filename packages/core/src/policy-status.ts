@@ -1,0 +1,140 @@
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import {
+  PolicyFileSchema,
+  type GateRunRecord,
+  type Policy,
+  type PolicyProofStatus,
+  type PolicyStatusResponse,
+  type PolicyStatusRow,
+  type PolicyViolation,
+} from '@neat.is/types'
+import type { NeatGraph } from './graph.js'
+import path from 'node:path'
+import { evaluateAllPolicies, loadPolicySpecs, resolveOnViolation } from './policy.js'
+import type { OpenApiSpec } from './openapi.js'
+import { mutationCount } from './ref-registry.js'
+
+// Policy reads answer with the violations the live graph has now (policy-evaluation.md,
+// "Current violations on read", ADR-297 decision 6), never the append-only ledger, which
+// under bare `neat` nothing writes. The answer is cached on the graph's mutation count and
+// a hash of the policy file, so a read between changes costs one comparison.
+
+/** The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. */
+export type PolicySources =
+  | { ok: true; policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> }
+  | { ok: false; error: string; details: string }
+
+/**
+ * Read and parse `policy.json`. No path, or no file, is an empty set of policies. A file
+ * that isn't valid JSON or doesn't match the schema is an error the caller reports as
+ * one, never as "no violations".
+ */
+export async function readPolicySources(policyPath: string | null | undefined): Promise<PolicySources> {
+  if (!policyPath) return { ok: true, policies: [], hash: '' }
+  let raw: string
+  try {
+    raw = await fs.readFile(policyPath, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], hash: '' }
+    return { ok: false, error: 'policy.json could not be read', details: (err as Error).message }
+  }
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch (err) {
+    return { ok: false, error: 'policy.json failed to parse', details: (err as Error).message }
+  }
+  const parsed = PolicyFileSchema.safeParse(json)
+  if (!parsed.success) {
+    return { ok: false, error: 'policy.json failed to parse', details: parsed.error.message }
+  }
+  const policies = parsed.data.policies
+  const hash = createHash('sha256').update(raw)
+  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
+  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
+  // error on this read, never an empty set of violations (policy-schema.md, Validation).
+  // The parsed specs join the hash, so editing a spec moves the cache.
+  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
+  if (named.errors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  }
+  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
+  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+}
+
+export interface CurrentViolations {
+  violations: PolicyViolation[]
+  evaluatedAt: string
+}
+
+const cache = new WeakMap<NeatGraph, { mutation: number; hash: string; result: CurrentViolations }>()
+
+/**
+ * Every violation the graph has now, over every environment present (ADR-280 decision 7),
+ * sorted by id so the set reads the same between evaluations. Cached until the graph
+ * changes or the policy file does.
+ */
+export function currentPolicyViolations(
+  graph: NeatGraph,
+  sources: { policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> },
+  now: () => number = Date.now,
+): CurrentViolations {
+  const mutation = mutationCount(graph)
+  const hit = cache.get(graph)
+  if (hit && hit.mutation === mutation && hit.hash === sources.hash) return hit.result
+  const violations = evaluateAllPolicies(graph, sources.policies, { now, ...(sources.specs ? { specs: sources.specs } : {}) }, 'all').sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  )
+  const result = { violations, evaluatedAt: new Date(now()).toISOString() }
+  cache.set(graph, { mutation, hash: sources.hash, result })
+  return result
+}
+
+/**
+ * What the latest stored gate run's `proven-policies` result says about one policy. The
+ * proof covers every encoded policy at once, so a policy is `refuted` when a counterexample
+ * names it, `unproven` when the proof didn't hold it or couldn't run, and `proven` only
+ * when the whole proof was. Undefined when no run proved policies or the run's head had
+ * no such policy.
+ */
+export function proofFor(run: GateRunRecord | null, policyId: string): PolicyProofStatus | undefined {
+  const evidence = run?.proofs?.['proven-policies'] as
+    | { status?: string; outside?: unknown; counterexamples?: unknown; encoded?: unknown }
+    | undefined
+  if (!evidence || typeof evidence.status !== 'string') return undefined
+  const outside = Array.isArray(evidence.outside) ? evidence.outside.filter((o): o is string => typeof o === 'string') : []
+  if (outside.some((o) => o.startsWith(`${policyId} (`))) return 'unproven'
+  const counterexamples = Array.isArray(evidence.counterexamples) ? evidence.counterexamples : []
+  if (counterexamples.some((c) => (c as { policyId?: unknown })?.policyId === policyId)) return 'refuted'
+  // Only a policy the proof held is proven or not by it. A run from before `encoded` was
+  // recorded, or one whose head had no such policy, says nothing more.
+  if (!Array.isArray(evidence.encoded) || !evidence.encoded.includes(policyId)) return undefined
+  return evidence.status === 'proven' ? 'proven' : 'unproven'
+}
+
+/** One status row per policy (policy-tools.md, `GET /policies/status`). */
+export function policyStatus(
+  current: CurrentViolations,
+  policies: Policy[],
+  latestRun: GateRunRecord | null,
+): PolicyStatusResponse {
+  const counts = new Map<string, number>()
+  for (const v of current.violations) counts.set(v.policyId, (counts.get(v.policyId) ?? 0) + 1)
+  const rows: PolicyStatusRow[] = policies.map((p) => {
+    const violations = counts.get(p.id) ?? 0
+    const proof = proofFor(latestRun, p.id)
+    return {
+      policyId: p.id,
+      name: p.name,
+      ruleType: p.rule.type,
+      onViolation: resolveOnViolation(p),
+      source: 'policy.json',
+      status: violations > 0 ? 'fail' : 'pass',
+      violations,
+      evaluatedAt: current.evaluatedAt,
+      ...(proof ? { proof } : {}),
+    }
+  })
+  return { evaluatedAt: current.evaluatedAt, policies: rows }
+}

@@ -907,7 +907,7 @@ describe('checkPolicies', () => {
     const res = await checkPolicies(client, {})
     expect(res.isError).toBeFalsy()
     const text = res.content[0].text
-    expect(text).toContain('1 policy violation currently recorded')
+    expect(text).toContain('1 policy violation on the graph now')
     expect(text).toContain('1 of which block')
     expect(text).toContain('[high/block] No FRONTIER calls into prod')
     expect(text).toContain('service:checkout')
@@ -923,7 +923,79 @@ describe('checkPolicies', () => {
     )
     const res = await checkPolicies(client, { scope: { policyId: 'no-frontier-calls' } })
     expect(getCapture.paths[0]).toBe('/policies/violations?policyId=no-frontier-calls')
-    expect(res.content[0].text).toContain('No policy violations recorded')
+    expect(res.content[0].text).toContain('No current policy violations')
+  })
+
+  // ADR-297: the state read is the live graph's violations, with a line per policy.
+  function statusRow(over: Partial<Record<string, unknown>> = {}): unknown {
+    return {
+      policyId: 'no-frontier-calls',
+      name: 'No FRONTIER calls into prod',
+      ruleType: 'provenance',
+      onViolation: 'block',
+      source: 'policy.json',
+      status: 'pass',
+      violations: 0,
+      evaluatedAt: '2026-12-14T10:00:00.000Z',
+      ...over,
+    }
+  }
+
+  it('says a clean graph is clean across its policies, with a status line per policy', async () => {
+    const { client, getCapture } = postClientFor(
+      {
+        '/policies/violations': { violations: [] },
+        '/policies/status': {
+          evaluatedAt: '2026-12-14T10:00:00.000Z',
+          policies: [statusRow({ proof: 'proven' }), statusRow({ policyId: 'owners', ruleType: 'ownership', onViolation: 'alert' })],
+        },
+      },
+      {},
+    )
+    const res = await checkPolicies(client, {})
+    const text = res.content[0].text
+    expect(res.isError).toBeFalsy()
+    expect(text).toContain('No current policy violations across 2 policies.')
+    expect(text).toContain('no-frontier-calls [provenance/block]: pass, last gate: proven')
+    expect(text).toContain('owners [ownership/alert]: pass')
+    expect(text).not.toContain('recorded')
+    expect(getCapture.paths).toEqual(['/policies/violations', '/policies/status'])
+  })
+
+  it('lists each failing policy with its count beside the violations', async () => {
+    const { client } = postClientFor(
+      {
+        '/policies/violations': { violations: [violation()] },
+        '/policies/status': { evaluatedAt: '2026-12-14T10:00:00.000Z', policies: [statusRow({ status: 'fail', violations: 1, proof: 'refuted' })] },
+      },
+      {},
+    )
+    const text = (await checkPolicies(client, {})).content[0].text
+    expect(text).toContain('[high/block] No FRONTIER calls into prod')
+    expect(text).toContain('no-frontier-calls [provenance/block]: fail (1), last gate: refuted')
+  })
+
+  it('says when no policy is configured, rather than calling the code clean', async () => {
+    const { client } = postClientFor(
+      { '/policies/violations': { violations: [] }, '/policies/status': { evaluatedAt: '2026-12-14T10:00:00.000Z', policies: [] } },
+      {},
+    )
+    expect((await checkPolicies(client, {})).content[0].text).toContain('No policies are configured')
+  })
+
+  it('reports a policy file that cannot be read as an error, never as no violations', async () => {
+    const client: HttpClient = {
+      async get<T>(): Promise<T> {
+        throw new HttpError(400, '400 Bad Request on GET /policies/violations: {"error":"policy.json failed to parse"}')
+      },
+      async post<T>(): Promise<T> {
+        throw new Error('unused')
+      },
+    }
+    const res = await checkPolicies(client, {})
+    expect(res.isError).toBe(true)
+    expect(res.content[0].text).toContain("No policy was checked, because the policy file can't be read")
+    expect(res.content[0].text).toContain('policy.json failed to parse')
   })
 
   it('dry-runs a hypothetical action via POST /policies/check', async () => {
@@ -1826,6 +1898,62 @@ describe('get_divergences block lines (#1156)', () => {
     )
     const text = (await getDivergences(client, {})).content[0].text
     expect(text).toContain('declared 3 replicas, observed 1 ready')
+  })
+
+  it('names the operation, where the spec declares it and each side\'s provenance on the OpenAPI types (ADR-297)', async () => {
+    const common = {
+      source: 'service:users',
+      reason: 'r',
+      recommendation: 'rec',
+      specFile: 'services/users/openapi.yaml',
+      specProvenance: 'declared',
+    }
+    const { client } = clientFor({
+      '/graph/divergences': {
+        totalAffected: 3,
+        computedAt: '2026-12-14T00:00:00.000Z',
+        divergences: [
+          {
+            ...common,
+            type: 'spec-violated',
+            target: 'route:users:GET /v1/users/:id',
+            confidence: 0.9,
+            operation: { method: 'GET', template: '/v1/users/{id}', operationId: 'getUser' },
+            specLine: 6,
+            routeProvenance: 'OBSERVED',
+            statusCode: 418,
+            count: 2,
+          },
+          {
+            ...common,
+            type: 'spec-unimplemented',
+            target: 'service:users',
+            confidence: 0.8,
+            operation: { method: 'DELETE', template: '/v1/users/{id}' },
+            specLine: 11,
+          },
+          {
+            ...common,
+            type: 'spec-undeclared',
+            target: 'route:users:POST /v1/admin/reset',
+            confidence: 0.7,
+            operation: { method: 'POST', template: '/v1/admin/reset' },
+            specLine: 4,
+            routeProvenance: 'EXTRACTED',
+          },
+        ],
+      },
+    })
+    const text = (await getDivergences(client, {})).content[0].text
+    expect(text).toContain(
+      '[spec-violated] service:users — GET /v1/users/{id} (getUser) answered 418 2x (OBSERVED), not declared at services/users/openapi.yaml:6 — confidence 0.90',
+    )
+    expect(text).toContain(
+      '[spec-unimplemented] service:users — DELETE /v1/users/{id} declared at services/users/openapi.yaml:11, no route serves it — confidence 0.80',
+    )
+    expect(text).toContain(
+      '[spec-undeclared] service:users — route POST /v1/admin/reset (EXTRACTED) is not declared in services/users/openapi.yaml (paths at line 4) — confidence 0.70',
+    )
   })
 
   it('still names a divergence type the switch has no case for', async () => {

@@ -13,6 +13,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import {
   CasesEvidenceSchema,
+  ReconSuiteEditSchema,
   N8nWorkflowsEvidenceSchema,
   workflowId,
   type CasesEvidence,
@@ -30,6 +31,7 @@ import {
   SuitePatchError,
   TransportError,
   buildSuiteChange,
+  editReconSuite,
   patchSuiteFiles,
   readReconRun,
   reconTarget,
@@ -124,7 +126,7 @@ export function renderRun(v: ReconRunView, headline?: string): ToolResponse {
   }
   const passing = v.conditions.length - notPassing.length
   if (passing > 0) lines.push(`  ${passing} condition(s) passed.`)
-  if (v.blockers?.length) lines.push(`  Hosted Recon isn't available: ${v.blockers.join('; ')}.`)
+  if (v.blockers?.length) lines.push(`  Hosted Recon can't take a run right now: ${v.blockers.join('; ')}.`)
   if (v.directives.length > 0) {
     lines.push('', "For the user to fix on the repo's side (Recon can't fix these):")
     for (const d of v.directives) lines.push(`  • ${directiveLine(d)}`)
@@ -165,6 +167,15 @@ export async function reconRun(client: HttpClient, deps: ReconToolDeps, input: R
     if (input.remote && !input.commit) {
       return formatErrorResponse("This NEAT is reached over HTTP, so it can't see your working tree: pass commit, a full SHA you have pushed. Nothing was started.")
     }
+    // A host that knows the project's repository (the control plane's /mcp) names it, so no checkout is read.
+    if (deps.repo && input.commit) {
+      const v = await startReconRun(
+        target,
+        { scope, subject: { owner: deps.repo.owner, name: deps.repo.name, commit: input.commit } },
+        { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) },
+      )
+      return renderRun(v, v.runId ? 'Started a hosted Recon run.' : undefined)
+    }
     let subject: ReconSubject
     try {
       subject = await client.get<ReconSubject>(projectPath(input.project, '/recon/subject'))
@@ -189,10 +200,35 @@ export async function reconRun(client: HttpClient, deps: ReconToolDeps, input: R
 
 // ── recon_status ─────────────────────────────────────────────────────────────────
 
-export async function reconStatus(deps: ReconToolDeps, input: { runId?: string; project?: string }): Promise<ToolResponse> {
-  const target = targetFor(deps, input.project)
+export interface ReconStatusInput {
+  runId?: string
+  commit?: string
+  project?: string
+  remote?: boolean
+}
+
+/**
+ * Hosted, which run a read without a run id means when the key can't list runs (a project key): the run for
+ * `commit` on the host-named repository, else for this checkout's HEAD. Best effort: without either, core says
+ * what to pass.
+ */
+async function hostedSubject(client: HttpClient, deps: ReconToolDeps, input: ReconStatusInput): Promise<Pick<ReconSubject, 'owner' | 'name' | 'commit'> | undefined> {
+  if (deps.repo && input.commit) return { owner: deps.repo.owner, name: deps.repo.name, commit: input.commit }
+  if (input.remote) return undefined
   try {
-    const v = await readReconRun(target, input.runId, { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })
+    const s = await client.get<ReconSubject>(projectPath(input.project, '/recon/subject'))
+    return s.owner && s.name ? { owner: s.owner, name: s.name, commit: input.commit ?? s.commit } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function reconStatus(client: HttpClient, deps: ReconToolDeps, input: ReconStatusInput): Promise<ToolResponse> {
+  const target = targetFor(deps, input.project)
+  if (input.commit !== undefined && !FULL_SHA.test(input.commit)) return formatErrorResponse('commit must be a full 40-character lowercase SHA.')
+  try {
+    const subject = target.kind === 'hosted' && !input.runId ? await hostedSubject(client, deps, input) : undefined
+    const v = await readReconRun(target, input.runId, { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }, subject ? { subject } : {})
     if (!v) {
       return formatEmptyResponse(
         input.runId
@@ -428,6 +464,106 @@ export async function reconSuitePropose(client: HttpClient, input: ReconSuitePro
   return formatToolResponse({
     summary: `Accepted ${picked.refs.length} flow(s): appended ${picked.steps.length} step(s) to ${qaPath} and ${picked.refs.length} ref(s) to flows.add in ${reconPath} (now ${digest}). ${commitNote}`,
     block: explained.join('\n'),
+    provenance,
+  })
+}
+
+// ── recon_suite_configure (mcp-tools.md; recon-suite.md section 10) ────────────────
+
+export interface ReconSuiteConfigureInput {
+  edits: Array<{ path: string; value?: unknown }>
+  dir?: string
+  project?: string
+  remote?: boolean
+}
+
+/**
+ * The person's own configuration, through their agent: set or remove recon.yml keys as a YAML
+ * document edit, from the starter file when there is none. With dir, written under
+ * recon_suite_propose's guards, and only if the file still has the bytes it was built from.
+ * Without dir, or over HTTP, the new text is returned. Never commits.
+ */
+export async function reconSuiteConfigure(client: HttpClient, input: ReconSuiteConfigureInput, deps: SuiteFs = nodeSuiteFs): Promise<ToolResponse> {
+  if (input.remote && input.dir !== undefined) {
+    const { dir: _ignored, ...rest } = input
+    input = rest
+  }
+  if (input.dir !== undefined && !path.isAbsolute(input.dir)) {
+    return formatErrorResponse(`dir must be an absolute path inside your git working tree; got ${JSON.stringify(input.dir)}. Nothing was written.`)
+  }
+  const provenance = '.neat/recon.yml, edited as a YAML document (comments and other keys kept)'
+  const commitNote = 'Commit .neat/recon.yml with a pull request: Recon reads the suite from the commit, base governs, and a change that loosens it applies once merged. NEAT never commits it for you.'
+  let reconYml: string | null = null
+  let reconPath: string | null = null
+  let neatDir: string | null = null
+  if (input.dir !== undefined) {
+    let inProject: boolean | undefined
+    try {
+      inProject = (await client.get<ReconSuiteReadAnswer>(projectPath(input.project, `/recon/suite?dir=${encodeURIComponent(input.dir)}`))).dirInProject
+    } catch (err) {
+      return formatErrorResponse(`Could not check ${input.dir} against the daemon's project (${(err as Error).message}). Nothing was written.`)
+    }
+    if (inProject !== true) {
+      return formatErrorResponse(`${input.dir} is outside the daemon's project, so nothing was written. Pass a dir inside the project this daemon serves.`)
+    }
+    const root = await gitWorkingTreeRoot(input.dir, deps)
+    if (!root) return formatErrorResponse(`${input.dir} is not inside a git working tree, so nothing was written.`)
+    neatDir = path.join(root, '.neat')
+    reconPath = path.join(neatDir, 'recon.yml')
+    for (const p of [neatDir, reconPath]) {
+      const st = await deps.lstat(p)
+      if (st?.isSymbolicLink()) return formatErrorResponse(`${p} is a symbolic link; not writing through it. Nothing was written.`)
+      if (p === neatDir && st && !st.isDirectory()) return formatErrorResponse(`${neatDir} exists and is not a directory. Nothing was written.`)
+    }
+    reconYml = (await deps.readFile(reconPath))?.toString('utf8') ?? null
+  } else {
+    // No checkout to read: start from the committed file as the daemon reads it, when there is one.
+    try {
+      const read = await client.get<ReconSuiteReadAnswer>(projectPath(input.project, '/recon/suite'))
+      if (read.malformed) return formatErrorResponse(`.neat/recon.yml is malformed (${read.malformed}); fix it first. Nothing was changed.`)
+      if (read.present) {
+        return formatErrorResponse('This project already has a .neat/recon.yml, and without dir its text can\'t be read to edit it in place. Pass dir, an absolute path in your checkout. Nothing was changed.')
+      }
+    } catch {
+      // The daemon can't be read: build from the starter file, which is what a missing file means.
+    }
+  }
+  let next: string
+  try {
+    next = editReconSuite(reconYml, input.edits)
+  } catch (err) {
+    if (err instanceof SuitePatchError) return formatErrorResponse(`${err.message}. Nothing was written.`)
+    throw err
+  }
+  const changed = input.edits.map((e) => (e.value === undefined ? `removed ${e.path}` : `set ${e.path}`)).join(', ')
+  if (!neatDir || !reconPath) {
+    const why = input.remote ? 'This NEAT is reached over HTTP, so nothing was written on its machine' : 'No dir was given, so nothing was written'
+    return formatToolResponse({
+      summary: `${changed}. ${why}: write this to .neat/recon.yml at the root of your git working tree. ${commitNote}`,
+      block: ['--- .neat/recon.yml', next.trimEnd()].join('\n'),
+      provenance,
+    })
+  }
+  if (!(await deps.lstat(neatDir))) await deps.mkdir(neatDir)
+  const suffix = `${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+  const tmp = path.join(neatDir, `.recon.yml.${suffix}`)
+  try {
+    await deps.writeFile(tmp, next)
+    // The file must still be what the edit was built from.
+    const now = (await deps.readFile(reconPath))?.toString('utf8') ?? null
+    if (now !== reconYml) {
+      await deps.unlink(tmp).catch(() => {})
+      return formatErrorResponse('.neat/recon.yml changed while it was being edited. Nothing was written: call recon_suite_configure again.')
+    }
+    await deps.rename(tmp, reconPath)
+  } catch (err) {
+    await deps.unlink(tmp).catch(() => {})
+    return formatErrorResponse(`Could not write ${reconPath}: ${(err as Error).message}. Nothing was changed.`)
+  }
+  const digest = createHash('sha256').update(next).digest('hex').slice(0, 12)
+  return formatToolResponse({
+    summary: `${changed} in ${reconPath} (now ${digest}${reconYml === null ? ', created from the starter file' : ''}). ${commitNote}`,
+    block: next.trimEnd(),
     provenance,
   })
 }
@@ -900,7 +1036,7 @@ export const reconTools = [
   defineTool({
     name: 'recon_run',
     description:
-      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. Runs locally (neat gate --sandbox in Docker). Hosted Recon isn't available yet: on a hosted project the run reports that, never a pass. Answers at once with the run; it never waits it out.",
+      "Run Recon, NEAT's end-to-end QA, for this change. After you change code, call this, then recon_status until it finishes; a change isn't done until Recon passes. On a hosted project it runs in NEAT's sandbox through the control plane, on a commit you have pushed; otherwise locally (neat gate --sandbox in Docker). Answers at once with the run and its id; it never waits it out.",
     schema: {
       scope: ReconScopeSchema.optional().describe('blast-radius (the default) checks the flows the change reaches; full runs the whole suite, as a merge to production, a publish or a deploy does.'),
       commit: z.string().optional().describe('Hosted only: a full commit SHA you have pushed. Required when this server is reached over HTTP; otherwise the checkout\'s clean, pushed HEAD is used.'),
@@ -914,10 +1050,12 @@ export const reconTools = [
     description:
       "Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block.",
     schema: {
-      runId: z.string().optional().describe('The run to read. Omit for the newest run.'),
+      runId: z.string().optional().describe('The run to read, as recon_run answered it. Omit for the newest run.'),
+      commit: z.string().optional().describe('Hosted only: read the run for this full commit SHA when you have no run id. Over HTTP a project key can\'t list runs, so pass runId or commit.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => (ctx.recon ? reconStatus(ctx.recon, input) : notConfigured()),
+    build: (ctx) => async (input) =>
+      ctx.recon ? reconStatus(ctx.client, ctx.recon, { ...input, ...(ctx.remote ? { remote: true } : {}) }) : notConfigured(),
   }),
   defineTool({
     name: 'recon_suite_get',
@@ -935,7 +1073,18 @@ export const reconTools = [
       dir: z.string().optional().describe('An absolute path inside your git working tree, where the files are written.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => reconSuitePropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+    build: (ctx) => async (input) => reconSuitePropose(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+  }),
+  defineTool({
+    name: 'recon_suite_configure',
+    description:
+      "Configure Recon for this repository by editing .neat/recon.yml as the user asks: set or remove keys (budgets.minutes, budgets.fixAttempts, personas, platforms, flows.skip, flows.deny, checks.<condition> as block or warn, testData.accounts, testData.seeds, testData.database, testData.seed, autoMerge.classes). Comments and other keys are kept; with no file it starts from NEAT's pre-configured starter. A result that wouldn't parse is refused. Flows are accepted with recon_suite_propose instead. With dir (an absolute path in your checkout) it writes the file; never commits.",
+    schema: {
+      edits: z.array(ReconSuiteEditSchema).min(1).max(30),
+      dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/recon.yml is written. Without it, the new text is returned.'),
+      project: projectField,
+    },
+    build: (ctx) => async (input) => reconSuiteConfigure(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_evidence',
@@ -958,7 +1107,7 @@ export const reconTools = [
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
       project: projectField,
     },
-    build: (ctx) => async (input) => reconCasesPropose(ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
+    build: (ctx) => async (input) => reconCasesPropose(ctx.clientFor?.(input) ?? ctx.client, { ...input, ...(ctx.remote ? { remote: true } : {}) }, ctx.recon?.fs),
   }),
   defineTool({
     name: 'recon_explore_start',

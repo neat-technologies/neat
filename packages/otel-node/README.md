@@ -42,13 +42,42 @@ It is on by default because NEAT doesn't need the query. Route fusion reads `htt
 NEAT_OTEL_STRIP_QUERY=0
 ```
 
-On server spans it also drops who sent the request: the end user's address (`http.client_ip`, `client.address`, `net.peer.ip`, `network.peer.address`, `net.sock.peer.addr`) and their user agent (`http.user_agent`, `user_agent.original`). An IP address is personal data and NEAT's ingest reads none of these. Client spans keep their peer address, which is the service being called. To keep them, set `NEAT_OTEL_STRIP_CLIENT=0`.
+On server spans it also drops who sent the request: the end user's address (`http.client_ip`, `client.address`, `net.peer.ip`, `network.peer.address`, `net.sock.peer.addr`, `peer.ipv4`, `peer.ipv6`), their port, and their user agent (`http.user_agent`, `user_agent.original`). An IP address is personal data and NEAT's ingest reads none of these. Client spans keep their peer address, which is the service being called. To keep them, set `NEAT_OTEL_STRIP_CLIENT=0`.
 
-Neither strip touches the path. A route that puts personal data in the path itself, such as `/users/someone@example.com`, still exports it; on server spans prefer a templated `http.route`. Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
+## Paths and Redis arguments are reduced by default
+
+A path can carry a secret as surely as a query can. Two cases are rewritten by default, because NEAT's ingest reads neither concrete path:
+
+- **Server spans with a templated route.** Once the router has set `http.route`, the preload puts that template in place of the concrete path in `http.target`, `url.path`, `http.url` and `url.full`. A capability link such as `/v1/claims/<token>` is exported as `/v1/claims/:token`.
+- **Client spans to push services.** A request to `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` or `*.notify.windows.com` keeps its host and loses its path, which is a per-device capability URL.
+
+To keep concrete paths, set `NEAT_OTEL_STRIP_PATH=0`.
+
+A server span whose router sets no `http.route` keeps its path: the preload can't template what the router didn't. Express 5 is in this group today, because the bundled Express instrumentation doesn't cover it. Paths on other client spans are kept too, such as a geocoding call with coordinates in the path. Use your own redaction (below) for both.
+
+On Redis spans (`db.system` or `db.system.name` is `redis`) the preload keeps the command name in `db.statement` and `db.query.text` and drops the arguments. The Redis instrumentations keep every argument of `EVAL`, `EVALSHA`, `GET`, `DEL` and others, so a queue job's payload would otherwise be exported whole. NEAT reads the database system and the peer from a Redis span, never the arguments. To keep them, set `NEAT_OTEL_STRIP_REDIS=0`. SQL statements are not touched: NEAT reads tables and columns from them.
+
+Exception messages recorded on a failed span are exported as they are, so don't put personal data in error messages.
 
 ## Adding your own redaction
 
-The built-in strips don't know an app's own secrets, such as a capability token in a route path or a job payload in a Redis command. Add a span processor for those with `addSpanProcessorFirst`, which puts it ahead of the exporter. Order matters: the batch exporter can serialise a span inside its own `onEnd`, so a processor added after it with `addSpanProcessor` would miss anything set after the span started, including recorded exceptions.
+The built-in strips don't know an app's own secrets, such as a token in a path the router didn't template or a file name in a storage URL. There are two ways to add rules for those. Both run ahead of the exporter.
+
+**Without touching the app's code,** name a module in `NEAT_OTEL_REDACT_MODULE`: a path from the working directory, or a package the app can resolve. It exports a function that is handed each span when it starts and again when it ends, so it must be safe to run twice:
+
+```js
+// redact-rules.cjs, with NEAT_OTEL_REDACT_MODULE=./redact-rules.cjs
+module.exports = function redact(span) {
+  const a = span.attributes
+  for (const key of ['http.target', 'url.path', 'http.url', 'url.full']) {
+    if (typeof a[key] === 'string') a[key] = a[key].replace(/\/storage\/v1\/object\/.*$/, '/storage/v1/:object')
+  }
+}
+```
+
+It can also export a span processor (an object with `onEnd`, and optionally `onStart`). The module is loaded with `require`, so write it as CommonJS unless your Node version can `require` an ES module. If it can't be loaded, the preload prints a warning that says its redaction is not applied and the app starts without it, so check the first lines of the log after you set it. A rule that throws is ignored for that span.
+
+**In code,** add a span processor with `addSpanProcessorFirst`, which puts it ahead of the exporter. Order matters: the batch exporter can serialise a span inside its own `onEnd`, so a processor added after it with `addSpanProcessor` would miss anything set after the span started, including recorded exceptions.
 
 ```js
 import { addSpanProcessorFirst } from '@neat.is/otel-node'
@@ -76,6 +105,12 @@ try {
 ```
 
 `neat init` never overwrites an existing `.env.neat`, so a `NODE_OPTIONS` line pointing at your own file stays as you wrote it.
+
+## Traces only, and a line when an export fails
+
+NEAT reads traces, so the preload sets `OTEL_LOGS_EXPORTER=none` and `OTEL_METRICS_EXPORTER=none` unless the app has set them. An app with its own logs or metrics pipeline sets them itself.
+
+If an export fails (a rejected ingest token, an unreachable endpoint), the preload prints one `[neat]` warning with the error, then stays quiet. It never prints the token. Set `OTEL_LOG_LEVEL=error` to see every failure from the SDK's own logger instead.
 
 ## Sampling
 

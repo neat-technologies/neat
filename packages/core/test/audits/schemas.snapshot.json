@@ -348,6 +348,22 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -502,6 +518,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -714,6 +740,22 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -868,6 +910,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1116,6 +1168,22 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -1270,6 +1338,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -1543,6 +1621,22 @@
                           ]
                         }
                       },
+                      "observedVia": {
+                        "_optional": {
+                          "_array": {
+                            "_union": [
+                              {
+                                "_literal": "otel"
+                              },
+                              {
+                                "_string": [
+                                  "regex"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      },
                       "outputIndex": {
                         "_optional": {
                           "_number": [
@@ -1697,6 +1791,16 @@
                         }
                       },
                       "source": "_string",
+                      "statusCodes": {
+                        "_optional": {
+                          "_record": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
+                          }
+                        }
+                      },
                       "target": "_string",
                       "type": {
                         "_enum": [
@@ -2077,6 +2181,22 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -2231,6 +2351,16 @@
                           }
                         },
                         "source": "_string",
+                        "statusCodes": {
+                          "_optional": {
+                            "_record": {
+                              "_number": [
+                                "int",
+                                "min"
+                              ]
+                            }
+                          }
+                        },
                         "target": "_string",
                         "type": {
                           "_enum": [
@@ -2390,6 +2520,137 @@
                   "target": "_string",
                   "type": {
                     "_literal": "config-mismatch"
+                  }
+                }
+              },
+              "spec-unimplemented": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-unimplemented"
+                  }
+                }
+              },
+              "spec-undeclared": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-undeclared"
+                  }
+                }
+              },
+              "spec-violated": {
+                "_object": {
+                  "confidence": {
+                    "_number": [
+                      "max",
+                      "min"
+                    ]
+                  },
+                  "count": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "operation": {
+                    "_object": {
+                      "method": "_string",
+                      "operationId": {
+                        "_optional": "_string"
+                      },
+                      "template": "_string"
+                    }
+                  },
+                  "reason": "_string",
+                  "recommendation": "_string",
+                  "routeProvenance": {
+                    "_enum": [
+                      "EXTRACTED",
+                      "OBSERVED"
+                    ]
+                  },
+                  "source": "_string",
+                  "specFile": "_string",
+                  "specLine": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  },
+                  "specProvenance": {
+                    "_literal": "declared"
+                  },
+                  "statusCode": {
+                    "_number": [
+                      "int"
+                    ]
+                  },
+                  "target": "_string",
+                  "type": {
+                    "_literal": "spec-violated"
                   }
                 }
               }
@@ -2712,6 +2973,22 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -2866,6 +3143,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3078,6 +3365,22 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -3232,6 +3535,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3480,6 +3793,22 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -3634,6 +3963,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -3907,6 +4246,22 @@
                     ]
                   }
                 },
+                "observedVia": {
+                  "_optional": {
+                    "_array": {
+                      "_union": [
+                        {
+                          "_literal": "otel"
+                        },
+                        {
+                          "_string": [
+                            "regex"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
                 "outputIndex": {
                   "_optional": {
                     "_number": [
@@ -4061,6 +4416,16 @@
                   }
                 },
                 "source": "_string",
+                "statusCodes": {
+                  "_optional": {
+                    "_record": {
+                      "_number": [
+                        "int",
+                        "min"
+                      ]
+                    }
+                  }
+                },
                 "target": "_string",
                 "type": {
                   "_enum": [
@@ -4441,6 +4806,22 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -4595,6 +4976,16 @@
                     }
                   },
                   "source": "_string",
+                  "statusCodes": {
+                    "_optional": {
+                      "_record": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    }
+                  },
                   "target": "_string",
                   "type": {
                     "_enum": [
@@ -4754,6 +5145,137 @@
             "target": "_string",
             "type": {
               "_literal": "config-mismatch"
+            }
+          }
+        },
+        "spec-unimplemented": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-unimplemented"
+            }
+          }
+        },
+        "spec-undeclared": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-undeclared"
+            }
+          }
+        },
+        "spec-violated": {
+          "_object": {
+            "confidence": {
+              "_number": [
+                "max",
+                "min"
+              ]
+            },
+            "count": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "operation": {
+              "_object": {
+                "method": "_string",
+                "operationId": {
+                  "_optional": "_string"
+                },
+                "template": "_string"
+              }
+            },
+            "reason": "_string",
+            "recommendation": "_string",
+            "routeProvenance": {
+              "_enum": [
+                "EXTRACTED",
+                "OBSERVED"
+              ]
+            },
+            "source": "_string",
+            "specFile": "_string",
+            "specLine": {
+              "_number": [
+                "int",
+                "min"
+              ]
+            },
+            "specProvenance": {
+              "_literal": "declared"
+            },
+            "statusCode": {
+              "_number": [
+                "int"
+              ]
+            },
+            "target": "_string",
+            "type": {
+              "_literal": "spec-violated"
             }
           }
         }
@@ -5046,6 +5568,22 @@
           ]
         }
       },
+      "observedVia": {
+        "_optional": {
+          "_array": {
+            "_union": [
+              {
+                "_literal": "otel"
+              },
+              {
+                "_string": [
+                  "regex"
+                ]
+              }
+            ]
+          }
+        }
+      },
       "outputIndex": {
         "_optional": {
           "_number": [
@@ -5200,6 +5738,16 @@
         }
       },
       "source": "_string",
+      "statusCodes": {
+        "_optional": {
+          "_record": {
+            "_number": [
+              "int",
+              "min"
+            ]
+          }
+        }
+      },
       "target": "_string",
       "type": {
         "_enum": [
@@ -7224,6 +7772,233 @@
                           "_literal": "field-guard"
                         }
                       }
+                    },
+                    "openapi": {
+                      "_object": {
+                        "checks": {
+                          "_optional": {
+                            "_array": {
+                              "_enum": [
+                                "undeclared",
+                                "unimplemented",
+                                "violated"
+                              ]
+                            }
+                          }
+                        },
+                        "service": {
+                          "_optional": {
+                            "_string": [
+                              "min"
+                            ]
+                          }
+                        },
+                        "spec": {
+                          "_string": [
+                            "min"
+                          ]
+                        },
+                        "type": {
+                          "_literal": "openapi"
+                        }
+                      }
+                    },
+                    "condition": {
+                      "_object": {
+                        "condition": {
+                          "_discriminated": {
+                            "discriminator": "kind",
+                            "options": {
+                              "no-path": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-path-avoiding": {
+                                "_object": {
+                                  "edgeTypes": {
+                                    "_optional": {
+                                      "_array": {
+                                        "_enum": [
+                                          "CALLS",
+                                          "CONFIGURED_BY",
+                                          "CONNECTS_TO",
+                                          "CONSUMES_FROM",
+                                          "CONTAINS",
+                                          "DEPENDS_ON",
+                                          "IMPLEMENTS",
+                                          "IMPORTS",
+                                          "INHERITS",
+                                          "PUBLISHES_TO",
+                                          "REFERENCES",
+                                          "RUNS_ON",
+                                          "TOUCHED"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "no-path-avoiding"
+                                  },
+                                  "through": {
+                                    "_array": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_optional": {
+                                      "_enum": [
+                                        "CALLS",
+                                        "CONFIGURED_BY",
+                                        "CONNECTS_TO",
+                                        "CONSUMES_FROM",
+                                        "CONTAINS",
+                                        "DEPENDS_ON",
+                                        "IMPLEMENTS",
+                                        "IMPORTS",
+                                        "INHERITS",
+                                        "PUBLISHES_TO",
+                                        "REFERENCES",
+                                        "RUNS_ON",
+                                        "TOUCHED"
+                                      ]
+                                    }
+                                  },
+                                  "from": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  },
+                                  "kind": {
+                                    "_literal": "no-new-edge"
+                                  },
+                                  "to": {
+                                    "_optional": {
+                                      "_string": [
+                                        "min"
+                                      ]
+                                    }
+                                  }
+                                }
+                              },
+                              "keeps-edge": {
+                                "_object": {
+                                  "edgeType": {
+                                    "_enum": [
+                                      "CALLS",
+                                      "CONFIGURED_BY",
+                                      "CONNECTS_TO",
+                                      "CONSUMES_FROM",
+                                      "CONTAINS",
+                                      "DEPENDS_ON",
+                                      "IMPLEMENTS",
+                                      "IMPORTS",
+                                      "INHERITS",
+                                      "PUBLISHES_TO",
+                                      "REFERENCES",
+                                      "RUNS_ON",
+                                      "TOUCHED"
+                                    ]
+                                  },
+                                  "from": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  },
+                                  "kind": {
+                                    "_literal": "keeps-edge"
+                                  },
+                                  "to": {
+                                    "_string": [
+                                      "min"
+                                    ]
+                                  }
+                                }
+                              },
+                              "no-new-node-of-type": {
+                                "_object": {
+                                  "kind": {
+                                    "_literal": "no-new-node-of-type"
+                                  },
+                                  "nodeType": {
+                                    "_enum": [
+                                      "AgentSessionNode",
+                                      "ConfigNode",
+                                      "DatabaseNode",
+                                      "DependencyNode",
+                                      "FileNode",
+                                      "FrontierNode",
+                                      "GraphQLOperationNode",
+                                      "GrpcMethodNode",
+                                      "InfraNode",
+                                      "RouteNode",
+                                      "ServerActionNode",
+                                      "ServiceNode",
+                                      "SymbolNode",
+                                      "WebSocketChannelNode",
+                                      "WorkflowNode"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "type": {
+                          "_literal": "condition"
+                        }
+                      }
                     }
                   }
                 }
@@ -7286,7 +8061,9 @@
         "_enum": [
           "blast-radius",
           "compatibility",
+          "condition",
           "field-guard",
+          "openapi",
           "ownership",
           "provenance",
           "structural"

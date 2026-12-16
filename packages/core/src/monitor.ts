@@ -38,7 +38,7 @@ import type {
   PolicyViolation,
 } from '@neat.is/types'
 import { EdgeType, parseEdgeId, Provenance } from '@neat.is/types'
-import { configMismatchPhrase, flagMismatchPhrase } from './incidents-render.js'
+import { configMismatchPhrase, flagMismatchPhrase, specDivergencePhrase } from './incidents-render.js'
 import { createHttpClient, type HttpClient, TransportError } from './cli-client.js'
 
 // The edge types that represent runtime dependencies — the CALLS family plus
@@ -144,6 +144,11 @@ export function formatDivergenceLine(d: Divergence): string {
       // Config drift (ADR-265): often no incident behind it, so this line is the
       // whole signal. Both sides, no verdict.
       return `⚠ divergence [config-mismatch] ${d.source} → ${d.target} — ${configMismatchPhrase(d)}`
+    case 'spec-unimplemented':
+    case 'spec-undeclared':
+    case 'spec-violated':
+      // OpenAPI divergence (ADR-297): the spec a policy names against the routes.
+      return `⚠ divergence [${d.type}] ${d.source} — ${specDivergencePhrase(d)}`
     default: {
       // A type added to the union but not here still reaches the stream named.
       const other = d as Divergence
