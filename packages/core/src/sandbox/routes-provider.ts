@@ -1,7 +1,8 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, type RouteNode } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
-import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import { bootFailureReason, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
@@ -156,7 +157,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxRoutesEvidence,
-  ): GateProviderResult => ({ name: 'routes', status, detail, evidence })
+    reason?: GateUnknownReason,
+  ): GateProviderResult => ({ name: 'routes', status, detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
 
   return {
     name: 'routes',
@@ -185,7 +187,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }))
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
         }
         const { responses, bootMs } = ran.value
         if (responses === null) {
