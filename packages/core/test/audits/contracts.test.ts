@@ -7637,10 +7637,13 @@ describe('Publish system contract (ADR-052)', () => {
     const core = readPackageJson('core') as { dependencies: Record<string, string> }
     expect(core.dependencies['@neat.is/types']).toBe(`^${version}`)
 
-    const mcp = readPackageJson('mcp') as { dependencies: Record<string, string> }
+    const mcp = readPackageJson('mcp') as { dependencies: Record<string, string>; devDependencies: Record<string, string> }
     expect(mcp.dependencies['@neat.is/types']).toBe(`^${version}`)
-    // MCP reads the project registry through core (client-profiles.md level 4).
-    expect(mcp.dependencies['@neat.is/core']).toBe(`^${version}`)
+    // MCP reads the project registry through core (client-profiles.md level 4), from helpers bundled into its
+    // dist at build time, so installing it installs no engine (mcp-tools.md, #2110). Core is a build-time
+    // dependency, in lockstep like the rest.
+    expect(mcp.dependencies['@neat.is/core']).toBeUndefined()
+    expect(mcp.devDependencies['@neat.is/core']).toBe(`^${version}`)
 
     const umbrella = readPackageJson('neat.is') as { dependencies: Record<string, string> }
     expect(umbrella.dependencies['@neat.is/core']).toBe(`^${version}`)

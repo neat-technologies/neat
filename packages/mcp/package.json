@@ -26,6 +26,11 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js",
+      "require": "./dist/server.cjs"
+    },
     "./dist/index.cjs": "./dist/index.cjs"
   },
   "bin": {
@@ -46,11 +51,15 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "@neat.is/core": "^0.13.1",
     "@neat.is/types": "^0.13.1",
+    "graphology": "^0.25.4",
+    "ignore": "^7.0.0",
+    "semver": "^7.6.0",
+    "yaml": "^2.5.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@neat.is/core": "^0.13.1",
     "@types/node": "^20.14.0",
     "tsup": "^8.3.0",
     "tsx": "^4.19.0",
