@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GateRunRecord } from '@neat.is/types'
 import { advisoryConditionNames } from '../src/pr-verdict.js'
-import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
+import { CONDITIONS_DROPPED, splitCloneUrl, conditionsOf, coverageOf, casesOf, workflowsOf, runReconWorker, testDataAsk, CALLBACK_RESERVE_MS, type ExecFn, type ReconDispatch } from '../src/recon-worker.js'
 
 const HEAD = 'a'.repeat(40)
 const BASE = 'b'.repeat(40)
@@ -219,4 +219,83 @@ describe('recon worker (recon-worker.md)', () => {
     // Only the fetch carries it: neither the gate nor any other git call does.
     for (const s of seen.filter((x) => x !== fetch)) expect(JSON.stringify(s.env ?? {})).not.toContain('Basic ')
   })
+
+  // What the run page shows (recon-worker.md rules 6 and 7): the coverage note on each condition, and the n8n and
+  // cases checks' evidence on the terminal callback.
+  const WORKFLOWS = {
+    workflows: [
+      {
+        key: 'wf-1', name: 'Rows to Slack', outcome: 'regressed', base: 'success', head: 'error', erroredAt: 'Post',
+        nodes: [
+          { name: 'Post', covered: true, outcome: 'regressed', base: { ran: true, items: 2 }, head: { ran: false, items: 0 } },
+          { name: 'Read rows', covered: true, outcome: 'held', base: { ran: true, items: 2 }, head: { ran: true, items: 2 } },
+        ],
+        nodesLeftOut: 0,
+      },
+    ],
+    workflowsLeftOut: 0,
+  }
+  const CASES = {
+    outcome: 'failed',
+    cases: [{ name: 'checkout pays', status: 'fail', detail: 'POST /pay answered 500 (prose the control plane drops)', target: { kind: 'service', service: 'api' } }],
+    hosts: { served: 2, unservable: 0 },
+  }
+  const withEvidence = () =>
+    record({
+      verdict: {
+        conditions: [
+          { name: 'n8n-workflows', status: 'fail', detail: 'x', coverage: { note: '2 of 2 nodes covered', covered: 2, total: 2 } },
+          { name: 'cases', status: 'fail', detail: 'x', coverage: { note: '1 case ran' } },
+        ],
+        findings: [],
+        passed: false,
+      } as never,
+      advisory: [],
+      sandbox: { 'n8n-workflows': WORKFLOWS, cases: CASES },
+    })
+
+  it('sends each condition\'s coverage note and the n8n and cases evidence on the terminal callback (rules 6, 7)', async () => {
+    const cp = fakeCp()
+    const code = await runReconWorker(dispatch(), 'rcw_secret', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(withEvidence()) }) })
+    expect(code).toBe(0)
+    const done = cp.callbacks().at(-1)
+    expect(done.conditions).toEqual([
+      { name: 'n8n-workflows', status: 'fail', source: 'oracle', coverage: { note: '2 of 2 nodes covered', covered: 2, total: 2 } },
+      { name: 'cases', status: 'fail', source: 'oracle', coverage: { note: '1 case ran' } },
+    ])
+    expect(done.workflows).toEqual(WORKFLOWS)
+    expect(done.cases).toEqual({ outcome: 'failed', cases: [{ name: 'checkout pays', status: 'fail', target: { kind: 'service', service: 'api' } }], hosts: { served: 2, unservable: 0 } })
+    expect(JSON.stringify(done)).not.toContain('prose the control plane drops')
+    // Only the terminal callback carries evidence.
+    for (const cb of cp.callbacks().slice(0, -1)) expect(cb).not.toHaveProperty('workflows')
+  })
+
+  it('leaves off a coverage note the control plane would refuse, never the condition', () => {
+    expect(coverageOf({ note: 'two\nlines' })).toBeUndefined()
+    expect(coverageOf({ note: 'x'.repeat(201) })).toBeUndefined()
+    expect(coverageOf({ note: 'ok', covered: 3, total: 2 })).toBeUndefined()
+    expect(coverageOf({ note: 'ok', covered: 1.5 })).toBeUndefined()
+    expect(coverageOf({ note: 'ok', covered: 1, total: 2 })).toEqual({ note: 'ok', covered: 1, total: 2 })
+    const conds = conditionsOf(record({ advisory: [], verdict: { conditions: [{ name: 'cases', status: 'pass', detail: 'x', coverage: { note: 'a\u0007b' } }], findings: [], passed: true } as never }))
+    expect(conds).toEqual([{ name: 'cases', status: 'pass', source: 'oracle' }])
+  })
+
+  it('leaves evidence off whole, and says so, when the control plane would refuse it, and the conditions still land', async () => {
+    const tooMany = { workflows: [{ ...WORKFLOWS.workflows[0], nodes: Array.from({ length: 501 }, (_, i) => ({ name: `n${i}`, covered: true, outcome: 'held' })) }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': tooMany } })).workflows).toBeUndefined()
+    const badName = { workflows: [{ ...WORKFLOWS.workflows[0], name: 'a\nb' }], workflowsLeftOut: 0 }
+    expect(workflowsOf(record({ sandbox: { 'n8n-workflows': badName } })).why).toMatch(/name/)
+    expect(casesOf(record({ sandbox: { cases: { ...CASES, cases: Array.from({ length: 201 }, (_, i) => ({ name: `c${i}`, status: 'pass', detail: '' })) } } })).cases).toBeUndefined()
+    expect(workflowsOf(record({ sandbox: {} }))).toEqual({})
+    const said: string[] = []
+    const cp = fakeCp()
+    const rec = { ...withEvidence(), sandbox: { 'n8n-workflows': badName, cases: CASES } }
+    await runReconWorker(dispatch(), 'rcw_secret', { ...base, err: (l: string) => said.push(l), fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(rec) }) })
+    const done = cp.callbacks().at(-1)
+    expect(done).not.toHaveProperty('workflows')
+    expect(done.cases).toBeDefined()
+    expect(done.conditions).toHaveLength(2)
+    expect(said.some((l) => /n8n-workflows evidence has a name/.test(l))).toBe(true)
+  })
 })
+
