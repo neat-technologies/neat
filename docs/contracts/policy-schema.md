@@ -85,11 +85,15 @@ On main, nothing reads OpenAPI files.
 
 Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger. Under ADR-297 the same holds in `neatd` and for every discovered spec file, and the hosted repo sync reads `policy.json` and the specs from each clone before it removes the clone (see [`policy-evaluation.md`](./policy-evaluation.md)).
 
-On main, `startWatch` loads `policy.json` once at startup and does not reload it, and `classifyChange` has no `policy.json` case (packages/core/src/watch.ts:470, packages/core/src/watch.ts:138). The REST routes re-read the file on every request (packages/core/src/api.ts:1566).
+On main, `startWatch` and each `neatd` slot reload `policy.json` when its mtime changes, checked every 2s, and re-evaluate (packages/core/src/policy-triggers.ts:205). The policy loop watches the file itself, so `classifyChange` has no `policy.json` case. The REST routes re-read the file on every request (packages/core/src/api.ts:1566).
 
 ## Validation
 
 `PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse.
+
+A file that fails to parse on a reload holds no policy in force. The triggers log the error and evaluate nothing until the file parses again; they do not keep evaluating the last set that parsed, which would record violations under policies the file no longer states.
+
+On main, that is `startPolicyTriggers` (packages/core/src/policy-triggers.ts:135).
 
 On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies (packages/core/src/policy.ts:785).
 

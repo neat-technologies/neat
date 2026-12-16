@@ -86,6 +86,10 @@ export interface InstallPlan {
   attach?: 'go-ebpf'
   // The directories `neat attach go --service` takes, one per binary the module runs as.
   attachDirs?: string[]
+  // Things the operator must hear about that the plan will not fix itself —
+  // e.g. an existing `.env.neat` from before attachment, which the apply phase
+  // never overwrites (#1964). Printed loudly by `neat init` and `neat <path>`.
+  warnings?: string[]
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -167,6 +171,12 @@ export interface Installer {
   // produces `<serviceDir>/neat-rollback.patch` per ADR-047 #7. Returns a
   // structured outcome so the CLI can surface coverage (ADR-069 §9).
   apply(plan: InstallPlan): Promise<ApplyResult>
+}
+
+// Every warning across a run's plans, one blank line after them when any.
+export function planWarnings(plans: readonly InstallPlan[]): string[] {
+  const out = plans.flatMap((p) => p.warnings ?? [])
+  return out.length > 0 ? [...out, ''] : out
 }
 
 export function isEmptyPlan(plan: InstallPlan): boolean {

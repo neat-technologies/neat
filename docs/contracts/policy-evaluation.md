@@ -37,11 +37,17 @@ On main, the third parameter is named `ctx` and `scope` is typed `PolicyEnvironm
 - **Post-extract**: after `extractFromDirectory` completes.
 - **Post-stale-transition**: after `markStaleEdges` ticks.
 
-On main, only `startWatch` (`neat watch`) wires the three `onPolicyTrigger` callbacks (packages/core/src/watch.ts:486). The `neatd` daemon that bare `neat` spawns wires none (packages/core/src/daemon.ts:653, packages/core/src/daemon.ts:664), so it never evaluates policies or writes `policy-violations.ndjson`.
+On main, `neat watch` and each `neatd` slot run the same policy loop, `startPolicyTriggers` (packages/core/src/policy-triggers.ts:93). Its first evaluation follows the boot extraction; after that the staleness loop and both span paths call it (packages/core/src/daemon.ts:740, packages/core/src/daemon.ts:1479, packages/core/src/daemon.ts:1514), and so does each repo-sync pass (packages/core/src/daemon.ts:835).
 
 - **Policy-source change (ADR-297)**: after `policy.json` or a discovered OpenAPI file changes and is reloaded.
 
+**Coalesced on the span path.** A long-running process does not evaluate once per span. A span asks for an evaluation within a short window, and every span in that window shares it; the window is not pushed back by later spans, so steady traffic still evaluates once per window. Extraction, the stale tick and a reload evaluate at once. One evaluation runs at a time, and a trigger that lands during one runs a single trailing evaluation. An evaluation whose graph and policies have not changed since the last one that completed is skipped: the evaluators read only the graph, and the clock only stamps `observedAt`, so the result would be the same.
+
+On main, the window is 1s (packages/core/src/policy-triggers.ts:179).
+
 **Where the triggers run (ADR-297).** Every process that holds a project graph wires them: `neat watch`, and `neatd` (its extraction, its staleness loop, both span paths, and the hosted repo sync). Each watches `policy.json` and the discovered spec files, and on a change reloads, re-evaluates and appends any new violation. On hosted, the repo sync reads `policy.json` and the specs from each clone before the clone is removed and keeps them in the slot's state, so a hosted project evaluates its repo's policies like a local one. When a hosted project binds several repos, the project holds the union of their policies, and two repos declaring the same policy id are one policy with the stricter `onViolation` (`block` over `alert` over `log`), each repo's rule evaluated under it (Deniz, ADR-297, 2026-12-07: "union, strictest wins"). Hosted pull requests are held to the same policies through `POST /pr-verdict` (ADR-297 decision 6). This lands with the #1920 code PRs.
+
+On main, `neat watch` and `neatd` watch `policy.json` by its mtime, every 2s (packages/core/src/policy-triggers.ts:205). Nothing reads OpenAPI files yet, the hosted repo sync does not read `policy.json` from its clones (its passes evaluate the slot's own `policy.json`), and there is no per-repo union.
 
 Other call sites (REST `POST /policies/check`, MCP `check_policies`) call the same function; not separate triggers.
 

@@ -348,6 +348,22 @@
                             ]
                           }
                         },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
                         "outputIndex": {
                           "_optional": {
                             "_number": [
@@ -722,6 +738,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -1134,6 +1166,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -1571,6 +1619,22 @@
                           "_string": [
                             "datetime"
                           ]
+                        }
+                      },
+                      "observedVia": {
+                        "_optional": {
+                          "_array": {
+                            "_union": [
+                              {
+                                "_literal": "otel"
+                              },
+                              {
+                                "_string": [
+                                  "regex"
+                                ]
+                              }
+                            ]
+                          }
                         }
                       },
                       "outputIndex": {
@@ -2115,6 +2179,22 @@
                             "_string": [
                               "datetime"
                             ]
+                          }
+                        },
+                        "observedVia": {
+                          "_optional": {
+                            "_array": {
+                              "_union": [
+                                {
+                                  "_literal": "otel"
+                                },
+                                {
+                                  "_string": [
+                                    "regex"
+                                  ]
+                                }
+                              ]
+                            }
                           }
                         },
                         "outputIndex": {
@@ -2762,6 +2842,22 @@
                       ]
                     }
                   },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
                   "outputIndex": {
                     "_optional": {
                       "_number": [
@@ -3136,6 +3232,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3548,6 +3660,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -3985,6 +4113,22 @@
                     "_string": [
                       "datetime"
                     ]
+                  }
+                },
+                "observedVia": {
+                  "_optional": {
+                    "_array": {
+                      "_union": [
+                        {
+                          "_literal": "otel"
+                        },
+                        {
+                          "_string": [
+                            "regex"
+                          ]
+                        }
+                      ]
+                    }
                   }
                 },
                 "outputIndex": {
@@ -4529,6 +4673,22 @@
                       "_string": [
                         "datetime"
                       ]
+                    }
+                  },
+                  "observedVia": {
+                    "_optional": {
+                      "_array": {
+                        "_union": [
+                          {
+                            "_literal": "otel"
+                          },
+                          {
+                            "_string": [
+                              "regex"
+                            ]
+                          }
+                        ]
+                      }
                     }
                   },
                   "outputIndex": {
@@ -5144,6 +5304,22 @@
           "_string": [
             "datetime"
           ]
+        }
+      },
+      "observedVia": {
+        "_optional": {
+          "_array": {
+            "_union": [
+              {
+                "_literal": "otel"
+              },
+              {
+                "_string": [
+                  "regex"
+                ]
+              }
+            ]
+          }
         }
       },
       "outputIndex": {

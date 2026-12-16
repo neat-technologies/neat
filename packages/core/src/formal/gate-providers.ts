@@ -19,8 +19,11 @@ function statusOf(r: ProofResult): GateStatus {
 function toCondition(r: ProofResult): Omit<GateProviderResult, 'name'> {
   // The detail is posted on public pull requests: node ids and counts, never source.
   // A missing toolchain says so, so it reads apart from a claim Lean rejected.
-  const detail = r.leanUnavailable !== undefined ? `Lean toolchain unavailable: ${r.leanUnavailable}` : r.claim
-  return { status: statusOf(r), detail, evidence: r }
+  // The prover never ran: unknown with a NEAT-side reason (no-regression-gate.md section 5).
+  if (r.leanUnavailable !== undefined) {
+    return { status: 'unknown', reason: 'prover-unavailable', detail: `Lean toolchain unavailable: ${r.leanUnavailable}`, evidence: r }
+  }
+  return { status: statusOf(r), detail: r.claim, evidence: r }
 }
 
 /**
