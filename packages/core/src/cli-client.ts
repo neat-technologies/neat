@@ -677,7 +677,7 @@ export async function runPolicies(
     return {
       summary: hypothetical
         ? `No violations would result from the hypothetical action (${hypothetical.kind}).`
-        : 'No policy violations recorded.',
+        : 'No current policy violations.',
     }
   }
 
@@ -689,7 +689,7 @@ export async function runPolicies(
     )
   } else {
     summaryParts.push(
-      `${violations.length} policy violation${violations.length === 1 ? '' : 's'} currently recorded`,
+      `${violations.length} policy violation${violations.length === 1 ? '' : 's'} on the graph now`,
     )
   }
   if (blockCount > 0) summaryParts.push(`${blockCount} of which block`)

@@ -250,6 +250,8 @@ export interface PolicyProofResult extends ProofResult {
   property: 'no-new-policy-violation'
   /** Policies that aren't encoded and aren't `block`; the proof says nothing about them. */
   outside: string[]
+  /** The ids of the policies the proof held, so a read can tell which policy a stored proof covers. */
+  encoded: string[]
   /**
    * `block` policies the gate holds with the TypeScript evaluator instead of a proof
    * (the grace period). The proof says nothing about them either; the gate provider
@@ -295,12 +297,14 @@ export async function proveNoNewPolicyViolation(
     `#eval do\n  for v in newViolations base head ${bound} rules do\n    IO.println s!"NEAT-CX {v.render}"\n\n` +
     theoremLine('ok', `check base head ${bound} rules = true`) +
     conditions.source
-  const encoded = encodable.length + standing.length
-  const scope = `${encoded} encoded polic${encoded === 1 ? 'y' : 'ies'}`
+  const heldIds = [...encodable, ...standing].map((p) => p.id)
+  const scope = `${heldIds.length} encoded polic${heldIds.length === 1 ? 'y' : 'ies'}`
   const check = await runLean(source, opts)
   const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
     ...(finish({ property: 'no-new-policy-violation', status, claim, detail }, src, opts, ran) as PolicyProofResult),
     outside,
+    // Standing conditions are held by the same proof, so a status read covers them too.
+    encoded: heldIds,
     heuristic,
     failClosed,
   })

@@ -291,3 +291,36 @@ export const PolicyViolationSchema = z.object({
   env: z.string().optional(),
 })
 export type PolicyViolation = z.infer<typeof PolicyViolationSchema>
+
+// One row of `GET /policies/status` (policy-tools.md, ADR-297 decision 8): where a policy
+// stands on the live graph now, and what the latest stored gate run proved about it.
+// `gate-only` is for a rule that means nothing without a base (a `condition` rule's
+// `no-new-edge`), and `error` for a policy source that failed to read.
+export const PolicyStatusValueSchema = z.enum(['pass', 'fail', 'gate-only', 'error'])
+export type PolicyStatusValue = z.infer<typeof PolicyStatusValueSchema>
+
+export const PolicyProofStatusSchema = z.enum(['proven', 'refuted', 'unproven'])
+export type PolicyProofStatus = z.infer<typeof PolicyProofStatusSchema>
+
+export const PolicyStatusRowSchema = z.object({
+  policyId: z.string().min(1),
+  name: z.string().min(1),
+  ruleType: z.string().min(1),
+  onViolation: PolicyActionSchema,
+  // `policy.json`, or the repo-relative path of the spec the policy came from.
+  source: z.string().min(1),
+  status: PolicyStatusValueSchema,
+  violations: z.number().int().nonnegative(),
+  // When the current violations were evaluated (ISO-8601).
+  evaluatedAt: z.string().datetime(),
+  // From the latest stored gate run's `proven-policies` result, when there is one and it
+  // held this policy. The daemon evaluates; only the gate proves.
+  proof: PolicyProofStatusSchema.optional(),
+})
+export type PolicyStatusRow = z.infer<typeof PolicyStatusRowSchema>
+
+export const PolicyStatusResponseSchema = z.object({
+  evaluatedAt: z.string().datetime(),
+  policies: z.array(PolicyStatusRowSchema),
+})
+export type PolicyStatusResponse = z.infer<typeof PolicyStatusResponseSchema>
