@@ -43,13 +43,13 @@ enforcement: [lint, review]
 
 `buildGateVerdict` is bound to the gate model by `test/formal-gate-conformance.test.ts` and the Lean-generated `test/fixtures/formal/gate-verdict.golden.json`, which CI regenerates and diffs.
 
-`evaluateAllPolicies` is bound to the policy spec the same way (ADR-297, section 7). On main there is no such test.
+`evaluateAllPolicies` is bound to the policy spec the same way (ADR-297, section 7). On main, `test/formal-policy-conformance.test.ts` checks the structural, ownership and provenance rules on 300 generated graphs; there is no `condition` rule yet.
 
 ## 4. Honesty
 
 - Every proven claim starts "proven over NEAT's graph" (or "over NEAT's model of the gate verdict"). No output, doc or comment says a change is "proven safe".
 - The graph is what extraction saw. Dynamic dispatch, reflection, `eval` and unmodelled framework conventions are outside every proof.
-- A policy result lists the policies whose rule type isn't encoded (`outside`). Under ADR-297 a `block` policy that isn't encoded makes the result `unproven` instead, so `proven-policies` is `unknown` and the gate fails, except that `compatibility`, `blast-radius` and `field-guard` are held heuristically until their encodings land (section 7). On main, every unencoded policy is listed as outside and the result can still be `proven` (`packages/core/src/formal/proofs.ts:253`).
+- A policy result lists the policies whose rule type isn't encoded (`outside`), and the ids of the ones it held (`encoded`), so a read of a stored run can say which policy the proof covers (`GET /policies/status`, [`policy-tools.md`](./policy-tools.md)). Under ADR-297 a `block` policy that isn't encoded makes the result `unproven` instead, so `proven-policies` is `unknown` and the gate fails, except that `compatibility`, `blast-radius` and `field-guard` are held heuristically until their encodings land (section 7). On main, the result also lists the grace-period policies (`heuristic`) and the `block` policies that fail closed (`failClosed`) (`packages/core/src/formal/proofs.ts:209`).
 - No proof here is about advisory reachability. The no-path proof is about NEAT's call graph only. Until the changed-symbol set is narrowed to the fix commit (#1796), any output that pairs a proof with an advisory says "a path to code changed in the fix release", never "a path to the vulnerable function".
 
 ## 5. Where proofs run
@@ -122,7 +122,7 @@ An `unproven` condition says why: a missing toolchain (section 1), a timeout, a 
 
 ## 7. Policies the gate proves (ADR-297)
 
-This section lands with the #1920 code PRs. Until then `proven-policies` encodes structural, provenance and ownership rules only, and lists the rest as outside.
+This section lands with the #1920 code PRs. On main, `proven-policies` encodes structural, provenance and ownership rules, and holds every policy as the rules below say: `holdingOf` sorts the rest (`packages/core/src/formal/proofs.ts:209`), a `block` policy nothing holds makes the result `unproven` (`packages/core/src/formal/proofs.ts:299`), and the gate provider runs the TypeScript evaluator on the grace-period types and records what it found under `heuristicHold` in the evidence (`packages/core/src/formal/gate-providers.ts:63`). `condition` and `openapi` rules don't exist yet.
 
 **Every policy, whatever its action.** Deniz (ADR-297, Q5): "Every policy required". `proven-policies` stays one required condition, registered when the head has a `policy.json`, and holds every policy in it: `log`, `alert` and `block` alike. A policy fails it when head has a violation base didn't.
 
@@ -146,6 +146,6 @@ The encoding stays TypeScript and trusted (ADR-281 decision 5), including the ma
 
 **The policy conformance test.** A test generates graphs and checks `evaluateAllPolicies` against `Policy.lean`'s `spec*` for every encoded rule type, and against `Conditions.lean` for `condition` rules, on the pattern of `formal-gate-conformance.test.ts`. The encoding carries agent-session nodes in a mask `Policy.lean` skips, as `policy.ts` skips agent-session endpoints, so the two agree on session edges. The header of `Policy.lean` cites this contract.
 
-On main, `evaluateProvenance` skips agent-session endpoints (`packages/core/src/policy.ts:185`) while `specEdge` skips only the dependency mask (`packages/core/lean/NeatProofs/Policy.lean:60`), and `Policy.lean` cites `docs/contracts/policies.md`, which does not exist.
+On main, the encoding carries the session mask (`packages/core/src/formal/encode.ts:102`) and `specEdge` skips it as `evaluateProvenance` skips agent-session endpoints (`packages/core/lean/NeatProofs/Policy.lean:66`, `packages/core/src/policy.ts:185`). The conformance test covers the three encoded rule types; its `condition` half comes with that rule type.
 
 **Where Lean runs.** At the gate. Daemon reads use the TypeScript evaluator ([`policy-evaluation.md`](./policy-evaluation.md)), and `GET /policies/status` shows the proof status from the latest stored gate run when there is one.

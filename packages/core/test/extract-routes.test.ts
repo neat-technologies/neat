@@ -109,6 +109,42 @@ describe('route extraction + client↔route matching (ADR-119)', () => {
     expect(graph.hasNode(routeId('mount-aggregator', 'GET', '/health'))).toBe(true)
   })
 
+  it('composes a mount prefix past middleware between the path and the router', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+
+    // `app.use('/api', requireAuth, usersRouter)`: Express hands every handler
+    // after the path the same mount, so the router is served under /api.
+    const getUser = routeId('mount-middleware', 'GET', '/api/users/:id')
+    expect(graph.hasNode(getUser)).toBe(true)
+    expect((graph.getNodeAttributes(getUser) as RouteNode).path).toBe('src/users-router.ts')
+    expect(graph.hasNode(routeId('mount-middleware', 'POST', '/api/users'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/users/:id'))).toBe(false)
+    expect(graph.hasNode(routeId('mount-middleware', 'POST', '/users'))).toBe(false)
+
+    // `app.use('/v2', cors(), rateLimit, ordersRouter)`: a factory call and a
+    // local middleware in front of the router.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/v2/orders'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/orders'))).toBe(false)
+
+    // `app.use('/admin', adminRouter, notFound)`: router first, trailing
+    // middleware after. Composed before this change; the id must not move.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/admin/stats'))).toBe(true)
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/stats'))).toBe(false)
+
+    // The app's own route stays at root.
+    expect(graph.hasNode(routeId('mount-middleware', 'GET', '/health'))).toBe(true)
+
+    // A client calling the served path now lands on the route, not on nothing.
+    const client = fileId('mount-middleware-client', 'index.js')
+    expect(graph.hasEdge(extractedEdgeId(client, getUser, EdgeType.CALLS))).toBe(true)
+    expect(
+      graph.hasEdge(
+        extractedEdgeId(client, routeId('mount-middleware', 'GET', '/v2/orders'), EdgeType.CALLS),
+      ),
+    ).toBe(true)
+  })
+
   it('extracts Fastify routes (method call + fastify.route object form)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, FIXTURES)

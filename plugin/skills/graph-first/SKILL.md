@@ -72,6 +72,7 @@ shipped server.
 | `recon_status` | Read a Recon run: its verdict and whether it blocks, why it isn't passing, each condition, and the directives, which are what the user must fix on the repo's side (a deploy, a credential, a dependency). Only `passed` is clear; in-flight, unknown, cancelled and none all block. |
 | `recon_suite_get` | Read the project's Recon suite, .neat/recon.yml as committed: budgets, personas, platforms, flows, checks and test data, any malformed entry, and the file's hash. |
 | `recon_suite_propose` | Propose user flows NEAT mined from real sessions for Recon to walk, and why others were left out. With apply and dir (an absolute path in your checkout), writes the accepted flows into .neat/qa.json and .neat/recon.yml, only if the files still match what the proposal was built from. Never commits. |
+| `recon_suite_configure` | Configure Recon for this repository by editing .neat/recon.yml as the user asks: set or remove keys (budgets.minutes, budgets.fixAttempts, personas, platforms, flows.skip, flows.deny, checks.<condition> as block or warn, testData.accounts, testData.seeds, testData.database, testData.seed, autoMerge.classes). Comments and other keys are kept; with no file it starts from NEAT's pre-configured starter. A result that wouldn't parse is refused. Flows are accepted with recon_suite_propose instead. With dir (an absolute path in your checkout) it writes the file; never commits. |
 | `recon_evidence` | Read a Recon run's n8n and cases evidence: each workflow's outcome and why, its nodes (regressed, held, not judged because the stub can't serve them, or not run) with base and head item counts, each case with its target (app, service, n8n webhook or workflow) and outcome, and each check's coverage note. A pass speaks only for what the stub covered. Local runs only; a hosted run gives statuses only. |
 | `recon_cases_propose` | Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits. |
 | `recon_explore_start` | Start an explore pass: NEAT boots this checkout's app in the local sandbox (no route out, external hosts stubbed) for a bounded session, so you can test what you built as a user or client would. Use it only after a substantial feature or redesign, not on every change. Answers with the session id; asking again answers the live session. Then act with recon_explore_http and finish with recon_explore_end. |
@@ -268,6 +269,12 @@ and the app's pages in a real browser. Run it with `recon_run` and read it with
   renames it `case:<12 hex> ...`, and writes `.neat/qa.json` only with `apply`
   and `dir`. Send only `accept` and `content-type` headers, and no credentials.
   Commit the file; NEAT never does.
+- **Configure Recon when the user asks, with `recon_suite_configure`.** Every
+  repo starts with a pre-configured `.neat/recon.yml` (`neat init` writes it,
+  every key commented, so Recon runs its defaults). To change it, set or remove
+  keys (`budgets.minutes`, `platforms`, `checks.<name>`, `testData.*`,
+  `autoMerge.classes`, ...) with `dir`; comments survive and a malformed result
+  is refused. Loosening applies once merged. Commit the file; NEAT never does.
 - **Seeded test data is opt-in.** With `testData.database: seeded` (and
   `testData.seed: <file>.sql`) in base's `recon.yml`, Recon's cases get a Postgres
   filled from that file. It's read from base only, so a change can't reseed its

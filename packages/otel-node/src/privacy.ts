@@ -36,6 +36,14 @@ const CLIENT_KEYS = [
   'net.sock.peer.addr',
   'http.user_agent',
   'user_agent.original',
+  // The caller again, under the names older tracers and proxies use, and the
+  // caller's port (#1978).
+  'peer.ipv4',
+  'peer.ipv6',
+  'net.peer.port',
+  'net.sock.peer.port',
+  'network.peer.port',
+  'client.port',
 ] as const
 const SPAN_KIND_SERVER = 1
 
@@ -97,18 +105,153 @@ export function stripQueryAttributes(attrs: Attrs | undefined): boolean {
   return changed
 }
 
-// Strips query strings from every span and, on SERVER spans, the end user's
-// address and user agent. Each part can be turned off on its own.
+// ── Paths (#1978) ──────────────────────────────────────────────────────────
+// A path can carry a secret or personal data as surely as a query can: a
+// capability link (`/v1/claims/<token>`), a per-device push endpoint
+// (`fcm.googleapis.com/fcm/send/<device token>`). Two cases are safe to rewrite
+// without knowing the app, because NEAT's ingest reads neither concrete path:
+// a server span whose router templated the route, and a client span to a known
+// push service.
+
+// Off only when explicitly switched off; unset means on.
+export function stripPathEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_PATH)
+}
+
+// Off only when explicitly switched off; unset means on.
+export function stripRedisEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_REDIS)
+}
+
+const PATH_KEYS = ['http.target', 'url.path'] as const
+const FULL_URL_KEYS = ['url.full', 'http.url'] as const
+
+// `scheme://host[:port]` of a URL, or undefined when it has none.
+function originOf(url: string): string | undefined {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i.exec(url)
+  return m ? m[0] : undefined
+}
+
+// Sets the concrete path attributes to `path`. Only attributes already on the
+// span are rewritten; none is added. Returns whether anything changed.
+function replacePath(attrs: Attrs, path: string): boolean {
+  let changed = false
+  for (const key of PATH_KEYS) {
+    const v = attrs[key]
+    if (typeof v === 'string' && v !== path) {
+      attrs[key] = path
+      changed = true
+    }
+  }
+  for (const key of FULL_URL_KEYS) {
+    const v = attrs[key]
+    if (typeof v !== 'string') continue
+    const origin = originOf(v)
+    const next = origin === undefined ? path : origin + path
+    if (next !== v) {
+      attrs[key] = next
+      changed = true
+    }
+  }
+  return changed
+}
+
+// Once a server span's `http.route` is known, the concrete path says nothing
+// the template doesn't, except the values in it. Replace it with the template.
+// The route is usually set after the span starts (the router sets it when it
+// matches), so this does its work in onEnd, ahead of the exporter. A span with
+// no route keeps its path: NEAT can't template what the router didn't.
+export function templateServerPath(attrs: Attrs | undefined): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  const route = attrs['http.route']
+  if (typeof route !== 'string' || !route.startsWith('/')) return false
+  return replacePath(attrs, route)
+}
+
+// Push services whose request path is a per-device capability URL: whoever
+// holds it can push to that device. Matched on the host, exactly or as a
+// subdomain.
+const PUSH_HOSTS = [
+  'fcm.googleapis.com',
+  'push.apple.com',
+  'push.services.mozilla.com',
+  'notify.windows.com',
+] as const
+const HOST_KEYS = ['server.address', 'net.peer.name', 'http.host', 'peer.service'] as const
+
+function isPushHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/:\d+$/, '')
+  return PUSH_HOSTS.some((p) => h === p || h.endsWith('.' + p))
+}
+
+function hostOf(attrs: Attrs): string | undefined {
+  for (const key of HOST_KEYS) {
+    const v = attrs[key]
+    if (typeof v === 'string' && v) return v
+  }
+  for (const key of FULL_URL_KEYS) {
+    const v = attrs[key]
+    const origin = typeof v === 'string' ? originOf(v) : undefined
+    if (origin) return origin.slice(origin.indexOf('://') + 3).replace(/^[^@]*@/, '')
+  }
+  return undefined
+}
+
+// A client span to a push service keeps its host and loses its path.
+export function stripPushPath(attrs: Attrs | undefined): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  const host = hostOf(attrs)
+  if (!host || !isPushHost(host)) return false
+  return replacePath(attrs, '/')
+}
+
+// ── Redis command arguments (#1978) ────────────────────────────────────────
+// The ioredis and redis instrumentations keep every argument of some commands
+// (`EVAL`/`EVALSHA`, `GET`, `DEL`), so a BullMQ job payload lands in
+// `db.statement` whole. NEAT's ingest reads `db.system` and the peer for a
+// Redis span, never the arguments, so only the command name is kept.
+const REDIS_STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
+
+export function stripRedisArguments(attrs: Attrs | undefined): boolean {
+  if (!attrs || typeof attrs !== 'object') return false
+  if (attrs['db.system'] !== 'redis' && attrs['db.system.name'] !== 'redis') return false
+  let changed = false
+  for (const key of REDIS_STATEMENT_KEYS) {
+    const v = attrs[key]
+    if (typeof v !== 'string') continue
+    const command = /^\s*([A-Za-z][A-Za-z0-9_.-]*)/.exec(v)?.[1] ?? ''
+    if (command !== v) {
+      if (command) attrs[key] = command
+      else delete attrs[key]
+      changed = true
+    }
+  }
+  return changed
+}
+
+const SPAN_KIND_CLIENT = 2
+
+// Strips query strings from every span; on SERVER spans the end user's address
+// and user agent, and the concrete path once the route is templated; on CLIENT
+// spans the path of a push-service call; and the arguments of Redis commands.
+// Each part can be turned off on its own.
 export class NeatQueryStripSpanProcessor {
   private readonly query: boolean
   private readonly client: boolean
-  constructor(opts: { query?: boolean; client?: boolean } = {}) {
+  private readonly path: boolean
+  private readonly redis: boolean
+  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
+    this.path = opts.path ?? true
+    this.redis = opts.redis ?? true
   }
   private strip(span: MutableSpan): void {
     if (this.query) stripQueryAttributes(span.attributes)
     if (this.client && span.kind === SPAN_KIND_SERVER) stripClientAttributes(span.attributes)
+    if (this.path && span.kind === SPAN_KIND_SERVER) templateServerPath(span.attributes)
+    if (this.path && span.kind === SPAN_KIND_CLIENT) stripPushPath(span.attributes)
+    if (this.redis) stripRedisArguments(span.attributes)
   }
   onStart(span: MutableSpan, _ctx?: Context): void {
     this.strip(span)

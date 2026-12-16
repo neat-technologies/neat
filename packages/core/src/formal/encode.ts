@@ -1,4 +1,4 @@
-import { isDependencyNodeId, NodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
+import { isAgentSessionNodeId, isDependencyNodeId, NodeType, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 
 // Turns NEAT graphs into Lean data (ADR-281). Node ids, node types, edge types,
@@ -77,6 +77,7 @@ export function leanGraph(t: Tables, g: NeatGraph, opts: EncodeOptions = {}): st
   const byType = new Map<number, number[]>()
   const frontier: number[] = []
   const dep: number[] = []
+  const session: number[] = []
   const fieldMembers = new Map<number, number[]>((opts.fields ?? []).map((f) => [t.fields.of(f), []]))
   g.forEachNode((id, attrs) => {
     const a = attrs as GraphNode & Record<string, unknown>
@@ -86,6 +87,7 @@ export function leanGraph(t: Tables, g: NeatGraph, opts: EncodeOptions = {}): st
     byType.get(ty)!.push(n)
     if (a.type === NodeType.FrontierNode) frontier.push(n)
     if (isDependencyNodeId(id)) dep.push(n)
+    if (isAgentSessionNodeId(id)) session.push(n)
     for (const f of opts.fields ?? []) {
       const v = a[f]
       if (typeof v === 'string' && v.length > 0) fieldMembers.get(t.fields.of(f))!.push(n)
@@ -97,7 +99,7 @@ export function leanGraph(t: Tables, g: NeatGraph, opts: EncodeOptions = {}): st
     .map((e) => `⟨${e.src}, ${e.dst}, ${e.kind}, ${e.prov}⟩`)
     .join(',\n    ')
   // `where` syntax: one field per line, which Lean parses at any size.
-  return `\n  types := [${types}]\n  frontier := ${maskOf(frontier)}\n  dep := ${maskOf(dep)}\n  fields := [${fields}]\n  edges := [\n    ${edges}]`
+  return `\n  types := [${types}]\n  frontier := ${maskOf(frontier)}\n  dep := ${maskOf(dep)}\n  session := ${maskOf(session)}\n  fields := [${fields}]\n  edges := [\n    ${edges}]`
 }
 
 export const LEAN_PRELUDE = 'import NeatProofs\nset_option maxRecDepth 1000000\nset_option maxHeartbeats 0\n'

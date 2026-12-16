@@ -10,6 +10,7 @@ import { goAttachMessage } from './installers/go.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
+import { ensureReconSuiteStarter } from './sandbox/recon-suite.js'
 import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
@@ -748,8 +749,27 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         ? `dry-run: would keep project identity ${existing.name} (${existing.projectId})`
         : `dry-run: would create ${path.join(opts.scanPath, '.neat', 'project.json')} and .neat/binding.json (local)`,
     )
+    const reconFile = path.join(opts.scanPath, '.neat', 'recon.yml')
+    if (!(await fs.stat(reconFile).then(() => true).catch(() => false))) {
+      console.log(`dry-run: would create ${reconFile} (Recon's defaults, every key commented) at a repository root`)
+    }
     console.log('rerun without --dry-run to register and snapshot.')
     return { exitCode: 0, writtenFiles: written }
+  }
+
+  // ── Step 5a: the Recon suite file (recon-suite.md section 10) ────────
+  // .neat/recon.yml, committed, pre-configured: the default preset written out with every key
+  // commented, so Recon runs exactly as without it and the file is there to edit. Never
+  // overwritten. Written before extraction, so a second init reads the same tree (ADR-046 #6).
+  // A write failure never fails init: Recon runs the preset without the file.
+  try {
+    const starter = await ensureReconSuiteStarter(opts.scanPath)
+    if (starter) {
+      written.push(starter)
+      console.log(`recon: wrote ${path.relative(opts.scanPath, starter)} (Recon's defaults, ready to edit; commit it)`)
+    }
+  } catch (err) {
+    console.error(`neat init: could not write .neat/recon.yml (${(err as Error).message}); Recon runs its defaults without it.`)
   }
 
   // ── Step 5: extraction + snapshot ────────────────────────────────────

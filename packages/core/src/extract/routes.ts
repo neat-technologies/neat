@@ -2345,13 +2345,15 @@ function actixBuilderMethod(node: Parser.SyntaxNode): string | null {
 // that resolves to no file, leaves the leaf path un-prefixed rather than guessing.
 // A route at the wrong grain is an honest partial; a fabricated one is not.
 
-// One `<router>.use(<prefix>, <mounted>)` mount. `prefix` is '' when the router is
-// mounted at root (`app.use(router)`); `target` is the mounted binding's local
-// name, or null when the argument isn't a bare identifier (middleware, a computed
-// prefix followed by a router, a factory call — none of which we compose).
+// One `<router>.use(<prefix>, ...handlers)` mount. `prefix` is '' when the router
+// is mounted at root (`app.use(router)`). `targets` are the handlers that are bare
+// identifiers: Express mounts every handler after the path at that path, so each
+// one is a candidate, and the walk composes onto those that resolve to a router.
+// A middleware identifier (`requireAuth`) resolves to no router and takes nothing;
+// a factory call (`cors()`), member expression or `require()` is never a target.
 interface Mount {
   prefix: string
-  target: string | null
+  targets: string[]
 }
 
 interface RouterVarInfo {
@@ -2389,6 +2391,8 @@ function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.Synta
 
 // Parse a `.use(...)` call into a Mount, or null when it mounts no resolvable
 // router. `.use('/api', router)` → prefix '/api'; `.use(router)` → prefix '';
+// `.use('/api', requireAuth, router)` / `.use('/v2', cors(), limit, router)` /
+// `.use('/api', router, notFound)` → prefix over every identifier handler;
 // `.use(cors())` / `.use(PREFIX, router)` / `.use(mw, router)` → null. A computed
 // (non-literal) prefix is deliberately dropped — we compose only a literal one.
 function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
@@ -2399,14 +2403,15 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
     first.type === 'string' || first.type === 'template_string' ? staticStringText(first) : null
   if (firstStr !== null && firstStr.startsWith('/')) {
     const prefix = canonicalizeTemplate(firstStr)
-    const second = args[1]
-    const target = second && second.type === 'identifier' ? second.text : null
-    return { prefix: prefix === '/' ? '' : prefix, target }
+    // Not just the argument after the path: middleware can sit before the router
+    // or after it, and Express mounts all of them at the prefix.
+    const targets = args.slice(1).filter((a) => a.type === 'identifier').map((a) => a.text)
+    return { prefix: prefix === '/' ? '' : prefix, targets }
   }
   // A single bare identifier is a router mounted at root (`app.use(router)`).
   // Two args led by an identifier is a computed prefix or a middleware — not
   // something we can compose, so we leave it alone.
-  if (args.length === 1 && first.type === 'identifier') return { prefix: '', target: first.text }
+  if (args.length === 1 && first.type === 'identifier') return { prefix: '', targets: [first.text] }
   return null
 }
 
@@ -2752,9 +2757,10 @@ export async function expressMountPrefixes(
     // app root; don't push a mount prefix onto them.
     if (rv.declares && info.appVars.size === 0) apply(file, accPrefix)
     for (const m of rv.mounts) {
-      if (!m.target) continue
-      const t = resolveTarget(m.target, file)
-      if (t) collect(t.file, t.name, accPrefix + m.prefix)
+      for (const target of m.targets) {
+        const t = resolveTarget(target, file)
+        if (t) collect(t.file, t.name, accPrefix + m.prefix)
+      }
     }
     if (rv.aliasOf) {
       const t = resolveTarget(rv.aliasOf, file)
