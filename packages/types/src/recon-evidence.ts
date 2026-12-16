@@ -22,6 +22,9 @@ export const N8nNodeEvidenceSchema = z
     name: z.string(),
     // Whether the stub can serve the node, or it makes no outside call (sandbox-qa.md section 5).
     covered: z.boolean(),
+    // The NEAT vendor answer packs a covered node rests on, `google-sheets@1` (sandbox-qa.md
+    // section 10): NEAT's stand-in answers, never the vendor's own. Absent when none.
+    packs: z.array(z.string()).optional(),
     // held: compared and unchanged; regressed: failed the check; not-judged: the stub can't serve it
     // and it went silent on head; not-run: it ran on neither side.
     outcome: z.enum(['held', 'regressed', 'not-judged', 'not-run']),

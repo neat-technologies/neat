@@ -72,6 +72,32 @@ describe('answers', () => {
   })
 })
 
+describe('vendor answer packs', () => {
+  it("answers from a pack below the repo's fixtures and logs the pack that answered", async () => {
+    const packed = createStub({ plan: { ...plan, packs: [
+      { host: 'api.pay.test', method: 'GET', path: '/v1/items/{id}', status: 200, body: { from: 'pack' }, pack: 'pay@1' },
+      { host: 'api.mail.test', method: 'POST', path: '/v1/send', status: 202, body: { id: 'm1' }, pack: 'mail@1' },
+    ] } })
+    const local = http.createServer(packed.handler)
+    await new Promise<void>((r) => local.listen(0, '127.0.0.1', () => r()))
+    const was = port
+    port = (local.address() as AddressInfo).port
+    try {
+      packed.activateCase({})
+      expect(await call('api.pay.test', 'GET', '/v1/items/7')).toMatchObject({ status: 200, body: '{"kind":"any"}' })
+      expect(await call('api.mail.test', 'POST', '/v1/send', { to: 'a@x.test' })).toMatchObject({ status: 202, body: '{"id":"m1"}' })
+      expect(packed.log().map(({ ms: _ms, ...r }) => r)).toEqual([
+        { host: 'api.pay.test', method: 'GET', path: '/v1/items/7', template: '/v1/items/{id}', status: 200 },
+        { host: 'api.mail.test', method: 'POST', path: '/v1/send', template: '/v1/send', pack: 'mail@1', status: 202 },
+      ])
+    } finally {
+      port = was
+      local.closeAllConnections()
+      await new Promise<void>((r) => local.close(() => r()))
+    }
+  })
+})
+
 describe('faults, each proven served in the log', () => {
   const f = (fault: CaseFault['fault'], extra: Partial<CaseFault> = {}): CaseFault => ({ host: 'api.pay.test', fault, ...extra }) as CaseFault
 

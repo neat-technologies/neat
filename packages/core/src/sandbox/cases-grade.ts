@@ -3,6 +3,7 @@ import type { AppResponse } from './app.js'
 import { templateMatchesPath } from '../ingest/route.js'
 import { gradeStep } from './steps-provider.js'
 import type { StubLogRow } from './stub-server.js'
+import { describePacks } from './packs/index.js'
 
 // Grading one case (sandbox-qa.md section 9). Pure: the case, the app's answer, the stub log
 // for that case's attempt, and the expected recipients' hashes. Nothing here reads a concrete
@@ -31,7 +32,8 @@ function servedFault(row: StubLogRow, f: NonNullable<QaCase['faults']>[number]):
  * - a fault the log doesn't show served makes it `unknown` (`fault-unproven`), never a pass;
  * - otherwise a failed expectation or side-effect count fails it;
  * - an effect whose recipients couldn't be read is `unknown` (`stub-unread-body`), never `fail`;
- * - else it passes.
+ * - else it passes. A pass that got any answer from a NEAT pack says so and names the packs
+ *   (section 10): it was covered by NEAT's stand-in answers, never tested against the vendor.
  */
 export function gradeCase(input: {
   kase: QaCase
@@ -87,5 +89,7 @@ export function gradeCase(input: {
     }
   }
   if (unread) return { name, status: 'unknown', reason: 'stub-unread-body', detail: unread }
+  const packs = rows.flatMap((r) => (r.pack !== undefined && r.fault === undefined ? [r.pack] : []))
+  if (packs.length > 0) return { name, status: 'pass', detail: `held, covered by ${describePacks(packs)}: NEAT's stand-in answers, not the vendor's own` }
   return { name, status: 'pass', detail: 'held' }
 }

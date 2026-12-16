@@ -78,6 +78,16 @@ describe("a workflow case's run against its stub log", () => {
     expect(judgeWorkflowCase('c', err('Pick'), covered, hosts, [row('slack.com', { template: '/api/chat.postMessage' })])).toMatchObject({ status: 'fail' })
   })
 
+  it("is unknown after a NEAT pack's answer, never a fail: the stand-in may be what the workflow choked on", () => {
+    const packed = row('slack.com', { template: '/api/chat.postMessage', pack: 'slack@1' })
+    const r = judgeWorkflowCase('c', err('Post'), covered, hosts, [packed])
+    expect(r).toMatchObject({ status: 'unknown' })
+    expect(r!.detail).toContain("NEAT's Slack pack v1")
+    expect(judgeWorkflowCase('c', err('Pick'), covered, hosts, [packed])).toMatchObject({ status: 'unknown' })
+    // A fault the case named is the case's own answer, pack or not.
+    expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { fault: '500', pack: 'slack@1' })])).toMatchObject({ status: 'fail' })
+  })
+
   it("is unknown after the stub's default answer, at an uncovered node, or with no call to attribute", () => {
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { template: '/a' }), row('slack.com')])).toMatchObject({ status: 'unknown' })

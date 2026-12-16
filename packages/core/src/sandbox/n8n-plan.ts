@@ -14,8 +14,11 @@ import {
   type SymbolNode,
   type WorkflowNode,
 } from '@neat.is/types'
+import { generateKeyPairSync } from 'node:crypto'
 import type { GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
+import { N8N_VENDOR_HOSTS } from '../extract/n8n/hosts.js'
+import { packLabel, packRef, type VendorPack } from './packs/index.js'
 
 // The pure half of the `n8n-workflows` check (sandbox-qa.md section 5, ADR-294, ADR-313 step B):
 // which workflows run, which of their nodes are covered, the placeholder credentials, what one
@@ -102,21 +105,74 @@ export interface ExportNode {
 /** n8n's Postgres node: covered only when the run has a seeded database (sandbox-qa.md section 10). */
 export const N8N_POSTGRES = 'n8n-nodes-base.postgres'
 
+/** What answers a run's stub hosts (sandbox-qa.md sections 5, 8 and 10). */
+export interface StubAnswers {
+  /** The hosts the stub serves under an alias. */
+  hosts: ReadonlySet<string>
+  /** Hosts at least one of the repo's fixtures (base's `.neat/stubs.json`) names. */
+  fixtureHosts?: ReadonlySet<string>
+  /** NEAT's vendor answer packs the run answers with. */
+  packs?: readonly VendorPack[]
+}
+
+/** A pack a covered node rests on, named for the verdict. */
+export interface PackUse {
+  /** `google-sheets@1` */
+  ref: string
+  /** `NEAT's Google Sheets pack v1` */
+  label: string
+  /** The node's hosts the pack answers. */
+  hosts: string[]
+}
+
+export interface NodeCoverage {
+  covered: boolean
+  /** The packs a covered vendor node rests on, sorted by reference. Absent when none. */
+  packs?: PackUse[]
+}
+
 /**
- * Whether a node is covered, given the stub's hosts (sandbox-qa.md section 5). With a seeded
- * database in the run (section 10), a Postgres node is covered too: a real service answers it.
+ * Whether a node is covered, and which packs it rests on (sandbox-qa.md sections 5 and 10).
+ *
+ * - n8n's own local types are covered; a JavaScript Code node is when its code names no way out.
+ * - A Postgres node is covered only when the run has a seeded database: a real service answers it.
+ * - A node of a vendor-table type (`N8N_VENDOR_HOSTS`) reads fields from its vendor's answers, so
+ *   the stub's default `{}` doesn't cover it. It is covered when every host it calls has an alias
+ *   and is answered by a repo fixture for that host or by a NEAT pack measured against its type.
+ * - Any other node with known hosts (an HTTP Request to a literal host) is covered when every
+ *   host has an alias.
  */
-export function isCovered(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stubHosts: ReadonlySet<string>, run: { database?: boolean } = {}): boolean {
-  if (N8N_LOCAL_TYPES.has(node.type)) return true
-  if (node.type === N8N_POSTGRES) return run.database === true
+export function nodeCoverage(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stub: StubAnswers, run: { database?: boolean } = {}): NodeCoverage {
+  if (N8N_LOCAL_TYPES.has(node.type)) return { covered: true }
+  if (node.type === N8N_POSTGRES) return { covered: run.database === true }
   if (node.type === CODE) {
     const lang = node.parameters?.language
-    if (lang !== undefined && lang !== 'javaScript') return false
+    if (lang !== undefined && lang !== 'javaScript') return { covered: false }
     const code = node.parameters?.jsCode
-    return typeof code === 'string' && !WAY_OUT.test(code)
+    return { covered: typeof code === 'string' && !WAY_OUT.test(code) }
   }
-  if (!index || index.unknown || index.hosts.length === 0) return false
-  return index.hosts.every((h) => stubHosts.has(h))
+  if (!index || index.unknown || index.hosts.length === 0) return { covered: false }
+  if (!index.hosts.every((h) => stub.hosts.has(h))) return { covered: false }
+  if (N8N_VENDOR_HOSTS[node.type] === undefined) return { covered: true }
+  const uses = new Map<string, PackUse>()
+  for (const h of index.hosts) {
+    const byFixture = stub.fixtureHosts?.has(h) === true
+    const packs = (stub.packs ?? []).filter((p) => p.nodes.includes(node.type) && p.fixtures.some((f) => f.host.toLowerCase() === h))
+    if (!byFixture && packs.length === 0) return { covered: false }
+    for (const p of packs) {
+      const ref = packRef(p)
+      const use = uses.get(ref) ?? { ref, label: packLabel(p), hosts: [] }
+      use.hosts.push(h)
+      uses.set(ref, use)
+    }
+  }
+  const packs = [...uses.values()].sort((a, b) => a.ref.localeCompare(b.ref))
+  return packs.length > 0 ? { covered: true, packs } : { covered: true }
+}
+
+/** Whether a node is covered (nodeCoverage, without the packs it rests on). */
+export function isCovered(node: ExportNode, index: { hosts: string[]; unknown: boolean } | undefined, stub: StubAnswers, run: { database?: boolean } = {}): boolean {
+  return nodeCoverage(node, index, stub, run).covered
 }
 
 /** The hosts the stub serves for a run: every host the index gives a node of either side. */
@@ -133,25 +189,57 @@ const PLACEHOLDER_DATA = Object.freeze({
   user: N8N_PLACEHOLDER, name: N8N_PLACEHOLDER, value: N8N_PLACEHOLDER, clientId: N8N_PLACEHOLDER, clientSecret: N8N_PLACEHOLDER,
 })
 
+/**
+ * The placeholder OAuth2 token every credential carries (sandbox-qa.md section 10). n8n refuses an
+ * authorization-code OAuth2 credential with no token data ("OAuth credentials not connected",
+ * n8n-core 3.4.4's requestOAuth2) before any call, so without it no OAuth2 node reaches the stub.
+ * With it the call goes out signed `Bearer neat-placeholder`; a 401 makes n8n refresh it at the
+ * credential's token URL, which a pack answers. Other credential types ignore the field.
+ */
+const PLACEHOLDER_OAUTH_TOKEN = Object.freeze({ access_token: N8N_PLACEHOLDER, refresh_token: N8N_PLACEHOLDER, token_type: 'Bearer', expires_in: 3599 })
+
+/** n8n's Google service-account credential type: it signs a JWT with `privateKey` before its token exchange. */
+export const N8N_GOOGLE_SERVICE_ACCOUNT = 'googleApi'
+
+let runSigningKey: string | null = null
+/**
+ * An RSA key made in this process, for a Google service-account credential: n8n signs its JWT with
+ * it and exchanges it at oauth2.googleapis.com, which the Google pack answers. A placeholder string
+ * can't sign, so the node would fail before any call. Made once per process, so base and head of a
+ * run sign with the same key. It signs nothing outside the run, and no vendor knows it.
+ */
+export function runServiceAccountKey(): string {
+  runSigningKey ??= generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey
+  return runSigningKey
+}
+
 export interface N8nCredential {
   id: string
   name: string
   type: string
-  data: Record<string, string | number | boolean>
+  data: Record<string, unknown>
 }
 
 /**
  * One placeholder credential per `{ type, id }` the exports reference, for `n8n import:credentials`.
- * With `postgres`, a credential of type `postgres` gets the run's seeded database instead
+ * Each carries the placeholder OAuth2 token; a Google service account also gets the run's signing
+ * key. With `postgres`, a credential of type `postgres` gets the run's seeded database instead
  * (sandbox-qa.md section 10): a connection inside the run, never a real one.
  */
-export function placeholderCredentials(nodes: readonly ExportNode[], run: { postgres?: N8nCredential['data'] } = {}): N8nCredential[] {
+export function placeholderCredentials(nodes: readonly ExportNode[], run: { postgres?: Record<string, string | number | boolean> } = {}): N8nCredential[] {
   const seen = new Map<string, N8nCredential>()
   for (const n of nodes) {
     for (const [type, ref] of Object.entries(n.credentials ?? {})) {
       const id = typeof ref?.id === 'string' || typeof ref?.id === 'number' ? String(ref.id) : null
       if (!id || seen.has(id) || !/^[\w-]{1,64}$/.test(type)) continue
-      const data = type === 'postgres' && run.postgres ? { ...run.postgres } : { ...PLACEHOLDER_DATA }
+      const data: N8nCredential['data'] =
+        type === 'postgres' && run.postgres
+          ? { ...run.postgres }
+          : {
+              ...PLACEHOLDER_DATA,
+              oauthTokenData: { ...PLACEHOLDER_OAUTH_TOKEN },
+              ...(type === N8N_GOOGLE_SERVICE_ACCOUNT ? { email: `${N8N_PLACEHOLDER}@example.com`, privateKey: runServiceAccountKey() } : {}),
+            }
       seen.set(id, { id, name: N8N_PLACEHOLDER, type, data })
     }
   }
@@ -248,6 +336,8 @@ export interface WorkflowJudged {
   base: WorkflowRun | null
   head: WorkflowRun | null
   covered: ReadonlySet<string>
+  /** The packs each covered vendor node rests on (nodeCoverage), by node name. */
+  packs?: ReadonlyMap<string, readonly PackUse[]>
   /** Every node the workflow has, for the coverage total whether or not it ran. */
   nodeCount: number
   /** Every node's name, base's and head's, so evidence lists a node that ran on neither side too. */
@@ -316,7 +406,7 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
     }
     record()
   }
-  const coverage: GateCondition['coverage'] = { note: 'workflow nodes the stub covers', covered: nodesCovered, total: nodesTotal }
+  const coverage: GateCondition['coverage'] = { note: coverageNote(workflows), covered: nodesCovered, total: nodesTotal }
   const evidence = boundN8nEvidence(judged)
   const tail = (xs: string[]) => `${xs.slice(0, 5).join('; ')}${xs.length > 5 ? '; ...' : ''}`
   if (failures.length > 0) {
@@ -325,6 +415,37 @@ export function judgeN8nWorkflows(workflows: readonly WorkflowJudged[]): GatePro
   const ran = workflows.filter((w) => w.base && w.head && !['not-started', 'not-startable'].includes(w.base.status) && !['not-started', 'not-startable'].includes(w.head.status)).length
   const detail = `${ran} of ${workflows.length} workflows compared, no covered node regressed${unknowns.length > 0 ? `; ${unknowns.length} not judged: ${tail(unknowns)}` : ''}`
   return { name, status: 'pass', detail, coverage, evidence }
+}
+
+/**
+ * The coverage note (sandbox-qa.md section 10): when a covered node rests on a NEAT pack, the note
+ * names the packs, the hosts they answered and the nodes, so a pass never reads as tested against
+ * the vendor. Nodes are named up to five, then counted.
+ */
+export function coverageNote(workflows: readonly Pick<WorkflowJudged, 'packs' | 'covered'>[]): string {
+  const base = 'workflow nodes the stub covers'
+  const labels = new Set<string>()
+  const hosts = new Set<string>()
+  const nodes = new Set<string>()
+  for (const w of workflows) {
+    for (const [node, uses] of w.packs ?? []) {
+      if (!w.covered.has(node) || uses.length === 0) continue
+      nodes.add(node)
+      for (const u of uses) {
+        labels.add(u.label)
+        for (const h of u.hosts) hosts.add(h)
+      }
+    }
+  }
+  if (nodes.size === 0) return base
+  const names = [...nodes].sort()
+  const shown = names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '')
+  return `${base}; ${nodes.size} covered by ${joinAnd([...labels].sort())} on ${[...hosts].sort().join(', ')} (${shown}): NEAT's stand-in answers, not the vendor's own`
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+export function joinAnd(xs: readonly string[]): string {
+  return xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`
 }
 
 const NODE_ORDER: Record<N8nNodeEvidence['outcome'], number> = { regressed: 0, 'not-judged': 1, held: 2, 'not-run': 3 }
@@ -344,9 +465,11 @@ function workflowEvidence(
     const ran = Boolean(b?.ran || h?.ran)
     // A node the check didn't fail is held when covered and it ran; an uncovered one that ran is never judged.
     const nodeOutcome = decided.get(node) ?? (!ran ? 'not-run' : covered ? 'held' : 'not-judged')
+    const packs = covered ? (w.packs?.get(node) ?? []).map((u) => u.ref) : []
     return {
       name: node,
       covered,
+      ...(packs.length > 0 ? { packs } : {}),
       outcome: nodeOutcome,
       ...(b ? { base: { ran: b.ran, items: b.items } } : {}),
       ...(h ? { head: { ran: h.ran, items: h.items } } : {}),

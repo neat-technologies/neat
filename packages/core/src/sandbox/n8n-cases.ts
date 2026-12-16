@@ -7,6 +7,7 @@ import type { GateContext } from '../gate-providers.js'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, type Exec, type SandboxLimits } from './docker.js'
 import type { CaseResult } from './cases-grade.js'
 import { driverSend } from './compose-run.js'
+import { VENDOR_PACKS, describePacks, type VendorPack } from './packs/index.js'
 import { isCovered, N8N_IMAGE, n8nStubHosts, placeholderCredentials, reduceExecuteOutput, stepHostsInGraph, type WorkflowRun } from './n8n-plan.js'
 import { n8nEnv, n8nInstanceArgs, readExports, type SideExport } from './n8n-run.js'
 import type { StubLogRow } from './stub-server.js'
@@ -71,8 +72,9 @@ export function executeScript(id: string, withCredentials: boolean): string {
 /**
  * A workflow case's run against the case's stub log (sandbox-qa.md section 10). Null when it
  * completed. An error fails the case only at a covered node that made no outside call, or one
- * whose every logged call a fixture or one of the case's faults answered; any default answer,
- * an uncovered node, or calls the log can't attribute make it unknown.
+ * whose every logged call a repo fixture or one of the case's faults answered. Any default
+ * answer, any answer from a NEAT pack (a stand-in that can be wrong about the vendor), an
+ * uncovered node, or calls the log can't attribute make it unknown.
  */
 export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered: ReadonlySet<string>, nodeHosts: ReadonlyMap<string, readonly string[]>, rows: readonly StubLogRow[]): CaseResult | null {
   if (!run || run.status === 'not-started' || run.status === 'not-startable') return { name, status: 'unknown', detail: "the workflow couldn't be started" }
@@ -84,6 +86,11 @@ export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered
   // local node downstream of it (a Code node reading a field `{}` lacks), so it decides nothing.
   if (rows.some((r) => r.template === undefined && r.fault === undefined)) {
     return { name, status: 'unknown', detail: `the workflow errored at ${at}, after the stub's default answer to a call in the case; a fixture for it would decide` }
+  }
+  // The same holds for a pack's answer: NEAT's stand-in may not be the shape the workflow meets.
+  const packed = rows.filter((r) => r.pack !== undefined && r.fault === undefined)
+  if (packed.length > 0) {
+    return { name, status: 'unknown', detail: `the workflow errored at ${at}, after an answer from ${describePacks(packed.map((r) => r.pack!))}, a stand-in; a repo fixture for it would decide` }
   }
   const hosts = nodeHosts.get(at) ?? []
   if (hosts.length === 0) return { name, status: 'fail', detail: `the workflow errored at ${at}` }
@@ -122,6 +129,8 @@ export async function runN8nCases(input: {
    * be loaded. Absent when base asks for none. Each case gets its own fresh database.
    */
   database?: { sql: string } | { unavailable: string }
+  /** NEAT's vendor answer packs (section 10). Every shipped pack unless a test gives its own. */
+  packs?: readonly VendorPack[]
 }): Promise<N8nCasesRun | { unknown: string; reason?: 'sandbox-unavailable' }> {
   const { ctx, exec, limits, scratch } = input
   const exports = await readExports(ctx.headGraph, ctx.headDir)
@@ -129,10 +138,11 @@ export async function runN8nCases(input: {
   const stubHosts = n8nStubHosts(...index.values())
   const database = input.database
   // The database answers under its alias, so the stub never serves that name.
-  const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE, ...(database ? [POSTGRES_SERVICE] : [])], fixtures: input.fixtures, extraHosts: stubHosts })
+  const packs = input.packs ?? VENDOR_PACKS
+  const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE, ...(database ? [POSTGRES_SERVICE] : [])], fixtures: input.fixtures, extraHosts: stubHosts, packs })
   if (!plan.ok) return { unknown: `.neat/stubs.json: ${plan.reason}` }
   const hosts = { served: plan.plan.hosts.length, unservable: plan.plan.unservable.length }
-  const served = new Set(plan.plan.hosts.map((h) => h.host))
+  const answers = { hosts: new Set(plan.plan.hosts.map((h) => h.host)), fixtureHosts: new Set(input.fixtures.map((f) => f.host.toLowerCase())), packs }
   const id = `n8nc-${randomBytes(5).toString('hex')}`
   const network = `neat-n8nc-net-${id}`
   if (!(await createInternalNetwork(exec, network))) return { unknown: 'the run network could not be created', reason: 'sandbox-unavailable' }
@@ -201,7 +211,7 @@ export async function runN8nCases(input: {
         if (!e.json) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow n8n execute can't start (a webhook or app trigger); give it a webhook case` }
         if (!(await stage(instance, executeScript(e.id, credentials.length > 0)))) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
         const stepHosts = index.get(e.w.key) ?? new Map()
-        const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), served, { database: database !== undefined })).map((nd) => nd.name))
+        const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), answers, { database: database !== undefined })).map((nd) => nd.name))
         const nodeHosts = new Map([...stepHosts.entries()].map(([k, v]) => [k, v.hosts]))
         return input.runCase(stubName!, c, async () => null, async () => {
           const started = await exec('docker', ['start', '--attach', instance], { timeoutMs: limits.runTimeoutMs })

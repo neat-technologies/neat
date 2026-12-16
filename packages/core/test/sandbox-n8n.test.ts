@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { importId, n8nEnv, n8nInstanceArgs, n8nRunScript } from '../src/sandbox/n8n-run.js'
 import { DEFAULT_LIMITS } from '../src/sandbox/docker.js'
+import { SLACK_PACK } from '../src/sandbox/packs/slack.js'
 import {
   isCovered,
+  nodeCoverage,
   judgeN8nWorkflows,
   n8nStubHosts,
   N8N_PLACEHOLDER,
@@ -18,12 +20,26 @@ import {
 const code = (jsCode: string, language?: string) => ({ name: 'C', type: 'n8n-nodes-base.code', parameters: { jsCode, ...(language ? { language } : {}) } })
 
 describe('which nodes are covered', () => {
-  const served = new Set(['api.example.com', 'slack.com'])
+  const served = { hosts: new Set(['api.example.com', 'slack.com']) }
 
   it('covers local node types, and a node whose every index host the stub serves', () => {
     expect(isCovered({ name: 'S', type: 'n8n-nodes-base.set' }, undefined, served)).toBe(true)
     expect(isCovered({ name: 'H', type: 'n8n-nodes-base.httpRequest' }, { hosts: ['api.example.com'], unknown: false }, served)).toBe(true)
-    expect(isCovered({ name: 'V', type: 'n8n-nodes-base.slack' }, { hosts: ['slack.com'], unknown: false }, served)).toBe(true)
+  })
+
+  it("covers a vendor node only when a repo fixture or a pack answers its hosts, never on the stub's {} alone", () => {
+    const slack = { name: 'V', type: 'n8n-nodes-base.slack' }
+    const index = { hosts: ['slack.com'], unknown: false }
+    expect(isCovered(slack, index, served)).toBe(false)
+    expect(isCovered(slack, index, { ...served, fixtureHosts: new Set(['slack.com']) })).toBe(true)
+    expect(nodeCoverage(slack, index, { ...served, packs: [SLACK_PACK] })).toEqual({
+      covered: true,
+      packs: [{ ref: 'slack@1', label: "NEAT's Slack pack v1", hosts: ['slack.com'] }],
+    })
+    // A pack measured against another node type doesn't cover this one, even on its hosts.
+    expect(isCovered(slack, index, { ...served, packs: [{ ...SLACK_PACK, nodes: ['n8n-nodes-base.other'] }] })).toBe(false)
+    // A pack never stands in for a host the stub doesn't serve.
+    expect(isCovered(slack, index, { hosts: new Set(), packs: [SLACK_PACK] })).toBe(false)
   })
 
   it('leaves unknown: an unserved host, an expression URL, no index host, and a non-HTTP node', () => {
@@ -68,7 +84,22 @@ describe('placeholder credentials', () => {
     ])
     expect(creds.map((c) => [c.id, c.type])).toEqual([['c1', 'httpHeaderAuth'], ['c2', 'slackApi']])
     expect(JSON.stringify(creds)).not.toContain('Real Slack')
-    expect(Object.values(creds[0]!.data).every((v) => v === N8N_PLACEHOLDER)).toBe(true)
+    const { oauthTokenData, ...fields } = creds[0]!.data
+    expect(Object.values(fields).every((v) => v === N8N_PLACEHOLDER)).toBe(true)
+    // n8n refuses an OAuth2 credential with no token data before any call, so each carries a placeholder one.
+    expect(oauthTokenData).toEqual({ access_token: N8N_PLACEHOLDER, refresh_token: N8N_PLACEHOLDER, token_type: 'Bearer', expires_in: 3599 })
+  })
+
+  it("gives a Google service account the run's signing key, the same for every credential in the process", () => {
+    const creds = placeholderCredentials([
+      { name: 'A', type: 't', credentials: { googleApi: { id: 'g1' } } },
+      { name: 'B', type: 't', credentials: { googleApi: { id: 'g2' }, slackApi: { id: 's1' } } },
+    ])
+    const [g1, g2, s1] = creds
+    expect(String(g1!.data.privateKey)).toMatch(/^-----BEGIN PRIVATE KEY-----/)
+    expect(g2!.data.privateKey).toBe(g1!.data.privateKey)
+    expect(g1!.data.email).toBe(`${N8N_PLACEHOLDER}@example.com`)
+    expect(s1!.data.privateKey).toBeUndefined()
   })
 })
 
