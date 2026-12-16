@@ -431,6 +431,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       NEAT_TELEMETRY: '0',
       NEAT_GATE_PROGRESS: '1',
       NEAT_GATE_DEADLINE: String(gateDeadline),
+      NEAT_GATE_SCOPE: dispatch.scope === 'full' ? 'full' : 'blast-radius',
     }
     const watch = progressWatch({ now, send: (p) => callback({ phase: 'exercise', progress: p }) })
     const gate = await exec(process.execPath, [cli, 'gate', '--sandbox', '--base', base, '--head', dispatch.commit, '--json'], {

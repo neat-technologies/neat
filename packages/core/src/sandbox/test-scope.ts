@@ -1,0 +1,161 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { parse as parseYaml } from 'yaml'
+import { expandWorkspaceGlobs, workspaceGlobs } from '../extract/services.js'
+
+// What the `tests` check runs under each scope (sandbox-qa.md section 5, neat#2217, ruled by the
+// orchestrator 2026-12-16). `full` runs the checkout's test command. `blast-radius`, on a JS
+// workspace monorepo, runs only the workspaces the change reaches: those holding a changed file,
+// plus every workspace that depends on one, at most MAX_SCOPED_WORKSPACES of them; each after a
+// build of the workspaces it depends on. Anything it can't narrow safely runs `full`.
+
+export type GateScope = 'blast-radius' | 'full'
+
+/** Above this many reached workspaces with tests, a blast-radius run is full. */
+export const MAX_SCOPED_WORKSPACES = 5
+
+/** A package name safe to put on a command line: what npm accepts, nothing a shell reads. */
+const PLAIN_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
+
+export type PackageManagerName = 'npm' | 'pnpm' | 'yarn'
+
+export interface Workspace {
+  name: string
+  /** Relative to the checkout, POSIX. */
+  dir: string
+  deps: string[]
+  hasTest: boolean
+  hasBuild: boolean
+}
+
+export type TestScope =
+  | { kind: 'full'; why: string }
+  | { kind: 'workspaces'; test: string[]; build: string[]; total: number }
+
+/** NEAT_GATE_SCOPE: `blast-radius` or `full`; anything else, or unset, is `full`. */
+export function gateScopeFromEnv(env: NodeJS.ProcessEnv = process.env): GateScope {
+  return env.NEAT_GATE_SCOPE === 'blast-radius' ? 'blast-radius' : 'full'
+}
+
+async function readJson(file: string): Promise<Record<string, unknown> | null> {
+  try {
+    const v = JSON.parse(await fs.readFile(file, 'utf8')) as unknown
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/** The workspace globs a checkout declares: root `workspaces`, else `pnpm-workspace.yaml`'s `packages`. Null for no monorepo. */
+export async function monorepoGlobs(dir: string): Promise<string[] | null> {
+  const root = await readJson(path.join(dir, 'package.json'))
+  const fromPkg = root ? workspaceGlobs(root as { workspaces?: string[] | { packages?: string[] } }) : null
+  if (fromPkg) return fromPkg
+  try {
+    const y = parseYaml(await fs.readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null
+    const pk = Array.isArray(y?.packages) ? y!.packages.filter((p): p is string => typeof p === 'string') : []
+    return pk.length > 0 ? pk : null
+  } catch {
+    return null
+  }
+}
+
+/** Every workspace of a monorepo checkout, with its workspace dependencies. Null when it isn't one. */
+export async function readWorkspaces(dir: string): Promise<Workspace[] | null> {
+  const globs = await monorepoGlobs(dir)
+  if (!globs) return null
+  const dirs = await expandWorkspaceGlobs(dir, globs.filter((g) => !g.startsWith('!')))
+  const raw: Array<{ name: string; dir: string; deps: string[]; scripts: Record<string, unknown> }> = []
+  for (const abs of dirs) {
+    const pkg = await readJson(path.join(abs, 'package.json'))
+    if (!pkg || typeof pkg.name !== 'string') continue
+    const deps = new Set<string>()
+    for (const f of ['dependencies', 'devDependencies', 'peerDependencies']) {
+      const d = pkg[f]
+      if (d && typeof d === 'object') for (const k of Object.keys(d)) deps.add(k)
+    }
+    const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? (pkg.scripts as Record<string, unknown>) : {}
+    raw.push({ name: pkg.name, dir: path.relative(dir, abs).split(path.sep).join('/'), deps: [...deps], scripts })
+  }
+  const names = new Set(raw.map((w) => w.name))
+  const has = (s: unknown) => typeof s === 'string' && s.trim() !== '' && !s.includes('no test specified')
+  return raw.map((w) => ({
+    name: w.name,
+    dir: w.dir,
+    deps: w.deps.filter((d) => names.has(d) && d !== w.name),
+    hasTest: has(w.scripts.test),
+    hasBuild: has(w.scripts.build),
+  }))
+}
+
+/**
+ * The workspaces a blast-radius run tests, and the ones built first, from the changed paths
+ * (relative to the checkout). `full` with why, whenever narrowing isn't sound.
+ */
+export function scopeWorkspaces(workspaces: readonly Workspace[], changedPaths: readonly string[], opts: { truncated?: boolean } = {}): TestScope {
+  if (opts.truncated) return { kind: 'full', why: 'the changed-file list was cut at its cap' }
+  if (changedPaths.length === 0) return { kind: 'full', why: 'no changed file' }
+  // Deepest directory first, so a nested workspace owns its own files.
+  const byDepth = [...workspaces].sort((a, b) => b.dir.length - a.dir.length)
+  const owner = (p: string): Workspace | undefined => byDepth.find((w) => w.dir !== '' && (p === w.dir || p.startsWith(`${w.dir}/`)))
+  const reached = new Set<string>()
+  for (const p of changedPaths) {
+    const w = owner(p)
+    if (!w) return { kind: 'full', why: `a changed file is outside every workspace (${p.split('/')[0]})` }
+    reached.add(w.name)
+  }
+  // Every workspace that depends on a reached one, through any chain.
+  const dependents = new Map<string, string[]>()
+  for (const w of workspaces) for (const d of w.deps) dependents.set(d, [...(dependents.get(d) ?? []), w.name])
+  const queue = [...reached]
+  while (queue.length > 0) {
+    for (const up of dependents.get(queue.shift()!) ?? []) {
+      if (!reached.has(up)) {
+        reached.add(up)
+        queue.push(up)
+      }
+    }
+  }
+  const byName = new Map(workspaces.map((w) => [w.name, w]))
+  const test = [...reached].filter((n) => byName.get(n)?.hasTest).sort()
+  if (test.length === 0) return { kind: 'full', why: 'no reached workspace has a test script' }
+  if (test.length > MAX_SCOPED_WORKSPACES) return { kind: 'full', why: `${test.length} reached workspaces have tests, over the cap of ${MAX_SCOPED_WORKSPACES}` }
+  if (test.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
+  // What the tested workspaces depend on, built first, dependencies before dependents.
+  const build: string[] = []
+  const seen = new Set<string>()
+  const visit = (n: string): void => {
+    if (seen.has(n)) return
+    seen.add(n)
+    for (const d of byName.get(n)?.deps ?? []) visit(d)
+    if (!test.includes(n) && byName.get(n)?.hasBuild) build.push(n)
+  }
+  for (const n of test) visit(n)
+  if (build.some((n) => !PLAIN_NAME.test(n))) return { kind: 'full', why: 'a workspace name is not a plain package name' }
+  return { kind: 'workspaces', test, build, total: workspaces.filter((w) => w.hasTest).length }
+}
+
+/** One workspace script through the package manager's own workspace flag. */
+function workspaceRun(pm: PackageManagerName, name: string, script: 'build' | 'test'): string {
+  if (pm === 'pnpm') return `pnpm --filter ${name} run ${script}`
+  if (pm === 'yarn') return `yarn workspace ${name} run ${script}`
+  return `npm run ${script} -w ${name}`
+}
+
+/**
+ * The scoped test command: build the dependencies (stopping at the first that fails), then every
+ * tested workspace's tests, each run whatever the one before did, exiting non-zero when any failed.
+ */
+export function scopedTestCommand(pm: PackageManagerName, scope: Extract<TestScope, { kind: 'workspaces' }>): string[] {
+  const builds = scope.build.map((n) => `${workspaceRun(pm, n, 'build')} || exit 1`)
+  const tests = scope.test.map((n) => `${workspaceRun(pm, n, 'test')} || status=1`)
+  return ['sh', '-c', ['status=0', ...builds, ...tests, 'exit $status'].join('\n')]
+}
+
+/** The package manager a checkout's lockfile names (as runtime.ts plans the install). */
+export async function packageManagerOf(dir: string): Promise<PackageManagerName> {
+  const exists = (f: string) => fs.access(path.join(dir, f)).then(() => true, () => false)
+  if (await exists('pnpm-lock.yaml')) return 'pnpm'
+  if (await exists('yarn.lock')) return 'yarn'
+  return 'npm'
+}

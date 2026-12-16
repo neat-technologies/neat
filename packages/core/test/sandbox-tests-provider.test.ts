@@ -50,6 +50,19 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
 })
 
+// Head's run first, then base's (neat#2214): answer each test run in turn.
+function runsInTurn(codes: number[], over: Partial<Record<string, ExecResult>> = {}) {
+  const calls: string[][] = []
+  let n = 0
+  const exec: Exec = async (cmd, args) => {
+    calls.push([cmd, ...args])
+    if (args[0] === 'run') return ok({ code: codes[n++] ?? 0 })
+    if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+    return over[args[0]!] ?? ok()
+  }
+  return { exec, calls, runs: () => n }
+}
+
 describe('the sandboxed tests provider', () => {
   it('replaces the built-in tests condition and is required', () => {
     const p = sandboxTestsProvider({ exec: fakeDocker().exec })
@@ -66,18 +79,6 @@ describe('the sandboxed tests provider', () => {
     expect((r.evidence as SandboxTestsEvidence).outcome).toBe('passed')
   })
 
-  // Head's run first, then base's (neat#2214): answer each test run in turn.
-  function runsInTurn(codes: number[], over: Partial<Record<string, ExecResult>> = {}) {
-    const calls: string[][] = []
-    let n = 0
-    const exec: Exec = async (cmd, args) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'run') return ok({ code: codes[n++] ?? 0 })
-      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
-      return over[args[0]!] ?? ok()
-    }
-    return { exec, calls, runs: () => n }
-  }
 
   it('fails when the tests exit non-zero on head and pass on base', async () => {
     await nodeApp()
@@ -281,3 +282,53 @@ describe('the reason on each unknown (neat#2214)', () => {
     expect(['no-test-command', 'no-runtime-plan']).toContain(none.reason)
   })
 })
+
+describe('the scope (neat#2217)', () => {
+  const monorepo = async () => {
+    await write('package.json', JSON.stringify({ name: 'root', workspaces: ['packages/*'], scripts: { test: 'turbo test' } }))
+    await write('package-lock.json', '{}')
+    for (const [name, deps] of [['a', {}], ['b', { a: '*' }], ['c', {}]] as const) {
+      await fs.mkdir(path.join(dir, 'packages', name), { recursive: true })
+      await write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies: deps, scripts: { test: 'vitest run', build: 'tsup' } }))
+    }
+  }
+  const runCommand = (calls: string[][]) => calls.filter((c) => c[1] === 'run').map((c) => c[c.length - 1])
+
+  it('tests only the workspaces a blast-radius change reaches, and says so', async () => {
+    await monorepo()
+    const calls: string[][] = []
+    let n = 0
+    const exec: Exec = async (cmd, args) => {
+      calls.push([cmd, ...args])
+      if (args[0] === 'run') return ok({ code: n++ === 0 ? 0 : 0 })
+      if (args[0] === 'inspect') return ok({ stdout: 'false\n' })
+      return ok()
+    }
+    const r = await sandboxTestsProvider({ exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['packages/a/src/x.ts'] })
+    expect(r.status).toBe('pass')
+    expect(runCommand(calls)[0]).toBe('status=0\nnpm run test -w a || status=1\nnpm run test -w b || status=1\nexit $status')
+    expect(r.detail).toMatch(/blast-radius: 2 of 3 workspaces with tests: a, b/)
+    expect((r.evidence as SandboxTestsEvidence).scope).toEqual({ kind: 'workspaces', workspaces: ['a', 'b'], of: 3 })
+  })
+
+  it('runs the full command when the run is full, or the change is outside every workspace', async () => {
+    await monorepo()
+    const full = runsInTurn([0])
+    await sandboxTestsProvider({ exec: full.exec }).run({ ...ctx(), changedPaths: ['packages/a/src/x.ts'] })
+    expect(full.calls.filter((c) => c[1] === 'run').map((c) => c.slice(-2).join(' '))[0]).toBe('npm test')
+    const outside = runsInTurn([0])
+    const r = await sandboxTestsProvider({ exec: outside.exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['package-lock.json'] })
+    expect(r.detail).toMatch(/full: a changed file is outside every workspace/)
+  })
+
+  it('runs the same workspaces on base when head fails', async () => {
+    await monorepo()
+    const docker = runsInTurn([1, 0])
+    const r = await sandboxTestsProvider({ exec: docker.exec, scope: 'blast-radius' }).run({ ...ctx(), changedPaths: ['packages/c/x.ts'] })
+    expect(r.status).toBe('fail')
+    const runs = docker.calls.filter((c) => c[1] === 'run').map((c) => c[c.length - 1])
+    expect(runs).toEqual([runs[0], runs[0]])
+    expect(runs[0]).toContain('npm run test -w c')
+  })
+})
+

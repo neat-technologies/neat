@@ -68,7 +68,7 @@ function parseScanDepth(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_SCAN_DEPTH
 }
 
-function workspaceGlobs(pkg: RootPackageJson): string[] | null {
+export function workspaceGlobs(pkg: { workspaces?: string[] | { packages?: string[] } }): string[] | null {
   const ws = pkg.workspaces
   if (!ws) return null
   if (Array.isArray(ws)) return ws.length > 0 ? ws : null
@@ -154,7 +154,7 @@ async function walkDirs(
   await recurse(start, 0)
 }
 
-async function expandWorkspaceGlobs(
+export async function expandWorkspaceGlobs(
   scanPath: string,
   globs: string[],
 ): Promise<string[]> {

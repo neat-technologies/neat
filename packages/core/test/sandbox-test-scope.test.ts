@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  gateScopeFromEnv,
+  MAX_SCOPED_WORKSPACES,
+  monorepoGlobs,
+  readWorkspaces,
+  scopedTestCommand,
+  scopeWorkspaces,
+  type Workspace,
+} from '../src/sandbox/test-scope.js'
+
+// neat#2217 (ruled by the orchestrator, 2026-12-16): a blast-radius run tests only the
+// workspaces a change reaches, plus their dependents, capped; anything else runs full.
+
+const ws = (name: string, dir: string, deps: string[] = [], hasTest = true, hasBuild = true): Workspace => ({ name, dir, deps, hasTest, hasBuild })
+
+// types <- core <- mcp; core <- neat.is; docs has no tests.
+const repo = [
+  ws('@x/types', 'packages/types'),
+  ws('@x/core', 'packages/core', ['@x/types']),
+  ws('@x/mcp', 'packages/mcp', ['@x/types', '@x/core']),
+  ws('neat.is', 'packages/neat.is', ['@x/core']),
+  ws('docs', 'packages/docs', [], false, false),
+]
+
+describe('which workspaces a blast-radius run tests', () => {
+  it('tests the workspace holding a change and every workspace that depends on it, building their dependencies first', () => {
+    expect(scopeWorkspaces(repo, ['packages/mcp/src/tools/recon.ts'])).toEqual({ kind: 'workspaces', test: ['@x/mcp'], build: ['@x/types', '@x/core'], total: 4 })
+    expect(scopeWorkspaces(repo, ['packages/core/src/a.ts'])).toEqual({ kind: 'workspaces', test: ['@x/core', '@x/mcp', 'neat.is'], build: ['@x/types'], total: 4 })
+  })
+
+  it('runs full when a changed file is outside every workspace, or the list was cut, or nothing changed', () => {
+    expect(scopeWorkspaces(repo, ['package-lock.json'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/outside every workspace/) })
+    expect(scopeWorkspaces(repo, ['packages/mcp/a.ts'], { truncated: true })).toMatchObject({ kind: 'full' })
+    expect(scopeWorkspaces(repo, [])).toMatchObject({ kind: 'full' })
+  })
+
+  it('runs full when no reached workspace has tests, or more than the cap do', () => {
+    expect(scopeWorkspaces(repo, ['packages/docs/readme.md'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/no reached workspace has a test script/) })
+    const many = Array.from({ length: MAX_SCOPED_WORKSPACES + 1 }, (_, i) => ws(`w${i}`, `w/${i}`, i === 0 ? [] : ['w0']))
+    expect(scopeWorkspaces(many, ['w/0/x.ts'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/over the cap of 5/) })
+  })
+
+  it('gives a nested workspace its own files, and refuses a name a shell would read', () => {
+    const nested = [ws('outer', 'apps'), ws('inner', 'apps/inner')]
+    expect(scopeWorkspaces(nested, ['apps/inner/a.ts'])).toMatchObject({ test: ['inner'] })
+    expect(scopeWorkspaces([ws('a;rm -rf', 'a')], ['a/x.ts'])).toMatchObject({ kind: 'full', why: expect.stringMatching(/plain package name/) })
+  })
+
+  it('builds each script through the package manager, runs every test, and fails when any did', () => {
+    const scope = { kind: 'workspaces' as const, test: ['@x/mcp', 'neat.is'], build: ['@x/types'], total: 4 }
+    expect(scopedTestCommand('npm', scope)).toEqual(['sh', '-c', 'status=0\nnpm run build -w @x/types || exit 1\nnpm run test -w @x/mcp || status=1\nnpm run test -w neat.is || status=1\nexit $status'])
+    expect(scopedTestCommand('pnpm', scope)[2]).toContain('pnpm --filter @x/mcp run test || status=1')
+    expect(scopedTestCommand('yarn', scope)[2]).toContain('yarn workspace @x/types run build || exit 1')
+  })
+
+  it('reads NEAT_GATE_SCOPE, full unless it says blast-radius', () => {
+    expect(gateScopeFromEnv({ NEAT_GATE_SCOPE: 'blast-radius' })).toBe('blast-radius')
+    expect(gateScopeFromEnv({ NEAT_GATE_SCOPE: 'everything' })).toBe('full')
+    expect(gateScopeFromEnv({})).toBe('full')
+  })
+})
+
+describe("reading a checkout's workspaces", () => {
+  let dir: string
+  const write = async (rel: string, body: unknown) => {
+    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
+    await fs.writeFile(path.join(dir, rel), typeof body === 'string' ? body : JSON.stringify(body))
+  }
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-scope-'))
+  })
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  it('reads npm workspaces with their workspace dependencies, and nothing for a single package', async () => {
+    await write('package.json', { name: 'root', workspaces: ['packages/*'] })
+    await write('packages/a/package.json', { name: 'a', scripts: { test: 'vitest run', build: 'tsup' } })
+    await write('packages/b/package.json', { name: 'b', dependencies: { a: '*', zod: '^3' }, scripts: { test: 'echo "Error: no test specified"' } })
+    const got = await readWorkspaces(dir)
+    expect(got?.sort((x, y) => x.name.localeCompare(y.name))).toEqual([
+      { name: 'a', dir: 'packages/a', deps: [], hasTest: true, hasBuild: true },
+      { name: 'b', dir: 'packages/b', deps: ['a'], hasTest: false, hasBuild: false },
+    ])
+    await write('package.json', { name: 'single', scripts: { test: 'jest' } })
+    expect(await readWorkspaces(dir)).toBeNull()
+  })
+
+  it('reads pnpm-workspace.yaml when package.json names no workspaces', async () => {
+    await write('package.json', { name: 'root' })
+    await write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n')
+    expect(await monorepoGlobs(dir)).toEqual(['apps/*'])
+  })
+})
