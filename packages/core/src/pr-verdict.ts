@@ -89,7 +89,7 @@ export function prVerdictTimeoutFromEnv(env: Record<string, string | undefined> 
 }
 
 /** A changed-files list longer than this is a PR nobody reads a comment on; cap what is matched. */
-const MAX_CHANGED_FILES = 3000
+export const MAX_CHANGED_FILES = 3000
 
 export type PrVerdictStage = 'clone-base' | 'clone-head' | 'extract-base' | 'extract-head'
 
