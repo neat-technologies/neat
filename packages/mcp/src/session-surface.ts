@@ -43,6 +43,7 @@ export const TOOL_FAMILIES = {
     'expand',
     'relate',
     'semantic_search',
+    'list_nodes',
     'get_graph_diff',
     'get_recent_stale_edges',
     'get_divergences',
