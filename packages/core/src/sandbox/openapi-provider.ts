@@ -248,8 +248,11 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         planned.forEach((p, i) => {
           const answer: AppResponse = responses[i] ?? { status: null, contains: null }
           const j = judges.get(p.ref.spec)!.judge(p.op, answer)
-          if (j.violates) onHead.push({ index: i, problem: j.problem, ...(j.schemaPaths ? { schemaPaths: j.schemaPaths } : {}), status: answer.status })
-          else if (j.validated) base.bodiesValidated++
+          if (j.violates) {
+            onHead.push({ index: i, problem: j.problem, ...(j.schemaPaths ? { schemaPaths: j.schemaPaths } : {}), status: answer.status })
+            // A body that fails its schema was validated too.
+            if (j.problem === 'schema') base.bodiesValidated++
+          } else if (j.validated) base.bodiesValidated++
           else if (j.unjudged) base.bodiesNotJudged++
         })
         const noun = planned.length === 1 ? 'operation' : 'operations'

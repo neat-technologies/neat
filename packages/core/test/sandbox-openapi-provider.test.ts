@@ -188,6 +188,8 @@ describe('the sandbox openapi check', () => {
         policies: ['pets'],
       },
     ])
+    // Both bodies were validated, the one that failed its schema included.
+    expect(e.bodiesValidated).toBe(2)
     expect(JSON.stringify(r)).not.toContain('secret-token')
     // Base is asked only the request that violated on head.
     expect(docker.sent.filter((s) => s.side === 'base').map((s) => s.path)).toEqual(['/pets/7'])
