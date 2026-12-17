@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info:
+  title: A spec a test reads
+  version: 1.0.0
+paths:
+  /never-served:
+    get:
+      operationId: fixtureOnly
+      responses:
+        '200':
+          description: ok

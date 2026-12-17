@@ -6,7 +6,10 @@
  * the post-extract, post-stale-transition and post-ingest triggers, and appends
  * each violation not already recorded to the slot's `policy-violations.ndjson`
  * (the ledger dedups by id). It watches `policy.json` by mtime and reloads and
- * re-evaluates on a change.
+ * re-evaluates on a change. It also watches each spec the `openapi` rules name
+ * and each spec extraction discovered under the project root (spec-sources.ts,
+ * ADR-297 decision 6): a discovered spec that changes is re-read into that state,
+ * and only a change to policy.json or a named spec re-evaluates anything.
  *
  * Span-driven evaluation is coalesced: a span asks for an evaluation within the
  * window, and a burst of spans runs one. Extraction and the stale tick evaluate
@@ -24,6 +27,7 @@ import type { NeatGraph } from './graph.js'
 import { mutationCount } from './ref-registry.js'
 import { evaluateAllPolicies, loadPolicySpecs, PolicyViolationsLog } from './policy.js'
 import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
+import { discoveredSpecsUnder, discoveredSpecsVersion, refreshDiscoveredSpec } from './spec-sources.js'
 
 export const DEFAULT_POLICY_SPAN_WINDOW_MS = 1000
 export const DEFAULT_POLICY_FILE_POLL_MS = 2000
@@ -137,7 +141,7 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
       for (const file of [...named.specs.keys()].sort()) specPart += `\0${file}\0${JSON.stringify(named.specs.get(file))}`
       specPart += `\0${JSON.stringify(specErrors)}`
     }
-    if (next.status === 'loaded') watchSpecs(next.policies)
+    if (next.status === 'loaded') watchNamedSpecs(next.policies)
     // The same bytes and the same specs (or the same absence) leave the policies in
     // force as they are.
     const print = `${read.raw ?? '\0absent'}${specPart}`
@@ -152,6 +156,8 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
   }
 
   const evaluate = async (): Promise<void> => {
+    // An extraction pass since the last evaluation may have discovered specs.
+    syncSpecWatches()
     // A file that does not parse holds no policy in force: nothing is evaluated
     // until it parses again, as the read path reports the error rather than an
     // empty set (policy-schema.md, Validation).
@@ -223,22 +229,48 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
     void reload()
   }
   // The spec files the `openapi` rules name are watched like policy.json, so a spec
-  // edited, added or restored reloads the policies. A file a spec reaches through a
-  // $ref is re-read on each reload but not watched itself.
-  const specWatches = new Set<string>()
-  function watchSpecs(policies: readonly Policy[]): void {
+  // edited, added or restored reloads the policies. So is every spec extraction
+  // discovered under the project root (ADR-297 decision 6): a change to one is
+  // re-read into the discovered set first, and the reload that follows leaves
+  // the policies in force alone unless a rule names it. Specs discovered under
+  // another root (a hosted clone, removed after its pass) are not watched. A file
+  // a spec reaches through a $ref is re-read on each reload but not watched itself.
+  const root = path.dirname(input.policyPath)
+  let namedSpecs = new Set<string>()
+  let watchedVersion = -1
+  const specWatches = new Map<string, (curr: Stats, prev: Stats) => void>()
+  function watchNamedSpecs(policies: readonly Policy[]): void {
+    namedSpecs = new Set(policies.flatMap((p) => (p.rule.type === 'openapi' ? [path.resolve(root, normalizeSpecPath(p.rule.spec))] : [])))
+    watchedVersion = -1
+    syncSpecWatches()
+  }
+  function syncSpecWatches(): void {
     if (pollMs <= 0 || stopped) return
-    const root = path.dirname(input.policyPath)
-    const want = new Set(policies.flatMap((p) => (p.rule.type === 'openapi' ? [path.resolve(root, normalizeSpecPath(p.rule.spec))] : [])))
-    for (const f of specWatches) {
+    const version = discoveredSpecsVersion(graph)
+    if (version === watchedVersion) return
+    watchedVersion = version
+    const discovered = new Set(discoveredSpecsUnder(graph, root).map((d) => path.resolve(root, d.file)))
+    const want = new Set([...namedSpecs, ...discovered])
+    for (const [f, listener] of specWatches) {
       if (want.has(f)) continue
-      unwatchFile(f, onStat)
+      unwatchFile(f, listener)
       specWatches.delete(f)
     }
     for (const f of want) {
       if (specWatches.has(f)) continue
-      watchFile(f, { interval: pollMs, persistent: false }, onStat).unref?.()
-      specWatches.add(f)
+      const listener = (curr: Stats, prev: Stats): void => {
+        if (curr.mtimeMs === prev.mtimeMs && curr.size === prev.size && curr.ino === prev.ino) return
+        void (async () => {
+          try {
+            await refreshDiscoveredSpec(graph, root, path.relative(root, f))
+          } catch (err) {
+            fail(err)
+          }
+          await reload()
+        })()
+      }
+      watchFile(f, { interval: pollMs, persistent: false }, listener).unref?.()
+      specWatches.set(f, listener)
     }
   }
   await reload()
@@ -267,7 +299,7 @@ export async function startPolicyTriggers(input: PolicyTriggersInput): Promise<P
         unwatchFile(input.policyPath, onStat)
         watching = false
       }
-      for (const f of specWatches) unwatchFile(f, onStat)
+      for (const [f, listener] of specWatches) unwatchFile(f, listener)
       specWatches.clear()
     },
   }
