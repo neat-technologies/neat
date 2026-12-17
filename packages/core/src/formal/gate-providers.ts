@@ -5,7 +5,7 @@ import type { GateStatus, Policy, PolicyViolation } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
 import { evaluateAllPolicies, loadPolicyFile } from '../policy.js'
-import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
+import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type SandboxHolds, type StatedCondition } from './proofs.js'
 
 // The gate's proof conditions (ADR-281), plugged in through the provider seam (#1776).
 // Each maps a proof result onto a gate status: proven is `pass`, refuted is `fail`,
@@ -51,6 +51,8 @@ export interface FormalProviderOptions {
   agentProofsFile?: string
   /** How the proofs run (the Lean runner, timeouts). Tests pass a runner here. */
   prove?: ProveOptions
+  /** What the run's sandbox holds for `proven-policies`: with --sandbox, the `openapi` check when it is in the run. */
+  sandbox?: SandboxHolds
 }
 
 /**
@@ -78,16 +80,17 @@ export function holdHeuristically(base: NeatGraph, head: NeatGraph, policies: Po
  * policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
  * proven over NEAT's graph; a `block` policy of a grace-period type is held by the
  * TypeScript evaluator and fails the condition on a new violation, marked as heuristic;
+ * a `block` policy the run's sandbox holds (`sandbox`) is left to that sandbox condition;
  * a `block` policy nothing holds leaves it unknown.
  */
-export function policyProofProvider(prove: ProveOptions = {}): GateConditionProvider {
+export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}): GateConditionProvider {
   return {
     name: 'proven-policies',
     required: true,
     section: 'proofs',
     async run(ctx) {
       const policies = await loadPolicyFile(path.join(ctx.headDir, 'policy.json'))
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies }, prove)
+      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox }, prove)
       const condition = toCondition(r)
       if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
       const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
@@ -255,7 +258,7 @@ export function statedConditionsProvider(
  */
 export async function formalGateProviders(opts: FormalProviderOptions): Promise<GateConditionProvider[]> {
   const providers: GateConditionProvider[] = []
-  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove))
+  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(
