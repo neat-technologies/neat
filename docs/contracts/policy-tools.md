@@ -41,7 +41,7 @@ The audit's two-tool split (`evaluate_policy` + `get_policy_violations`) is reje
 
 **One policy tool (ADR-297).** Deniz (2026-12-07): "Fold `policy_read` into `check_policies`, so agents get one policy tool." `check_policies` also returns the authored policy set and its sources (`GET /policies`) when asked for it, with `authored: true`, and `policy_read` is removed.
 
-On main, `check_policies` takes `applicableTo` (the soft guardrail read), and a second tool, `policy_read`, returns the authored `policy.json` through `GET /policies` (packages/mcp/src/tools/policy.ts:219, packages/mcp/src/tools/policy.ts:244). `authored` and the removal of `policy_read` land with #2226.
+On main, `check_policies` reads `GET /policies` when `authored` is set (packages/mcp/src/tools/policy.ts:72) and renders each policy, then the sources, naming a spec that failed to load as `FAILED TO LOAD` with its load error (packages/mcp/src/tools/policy.ts:262). `policy_read` is gone from the manifest and the `policy` family is `check_policies` alone (packages/mcp/src/session-surface.ts:52).
 
 OpenAPI divergences reach the agent through `get_divergences` ([`divergence-query.md`](./divergence-query.md) §5k), and as violations through `check_policies` when an `openapi` rule covers the service (ADR-297).
 
@@ -54,7 +54,7 @@ OpenAPI divergences reach the agent through `get_divergences` ([`divergence-quer
 | `GET /policies/status` | ADR-297: one row per policy: `policyId`, `name`, `ruleType`, `onViolation`, `source` (`policy.json` or a spec path), `status` (`pass`, `fail`, `gate-only` or `error`), `violations` (a count), `evaluatedAt`, and `proof` (`proven`, `refuted` or `unproven`) from the latest stored gate run when there is one |
 | `POST /policies/check` | dry-run; body `{ hypotheticalAction }` → `{ allowed, violations }` |
 
-On main, `GET /policies` returns the parsed file only (packages/core/src/api.ts:2206); `sources` lands with #2226. Both ADR-297 routes are served (#2175). A status row is `pass` or `fail`: `gate-only` arrives with the `condition` rule type, and no row is `error` yet, since a `policy.json` or a named OpenAPI spec that fails to load fails the whole read with a 400 instead. `proof` is read from the latest stored run's `proven-policies` result, by the `encoded` ids it records ([`formal-proofs.md`](./formal-proofs.md)), and is absent for a run stored before those were.
+On main, `GET /policies` answers through `readAuthoredPolicies` (packages/core/src/api.ts:2207, packages/core/src/policy-status.ts:87), which reads the named specs with `loadPolicySpecs` and takes each owner from `specOwner`. It lists the named specs only: extraction doesn't discover unnamed ones yet (#2228). Both ADR-297 routes are served (#2175). A status row is `pass` or `fail`: `gate-only` arrives with the `condition` rule type, and no row is `error` yet, since a `policy.json` or a named OpenAPI spec that fails to load fails the whole read with a 400 instead. `proof` is read from the latest stored run's `proven-policies` result, by the `encoded` ids it records ([`formal-proofs.md`](./formal-proofs.md)), and is absent for a run stored before those were.
 
 The audit's `/policy/violations` (singular) is rejected. `/policies` is the resource root with `/violations` as a sub-resource.
 

@@ -52,11 +52,10 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | `semantic_search` | Find a node by natural-language description. |
 | `get_graph_diff` | What changed in the architecture between a saved snapshot and now? |
 | `get_recent_stale_edges` | Which integrations have gone quiet? |
-| `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? |
+| `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? With `authored: true`, the policies this project declares (`policy.json`) and their sources: each OpenAPI spec a rule names, and any that failed to load. |
 | `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. On a service it steps through the files the service owns. |
 | `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? It prefers a path whose runtime hops carry it. |
 | `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"). |
-| `policy_read` | The architectural policies this project declares (`policy.json`): each with its id, severity, on-violation action, and rule type. Distinct from `check_policies`, which reports current violations. |
 | `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
 | `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |
 | `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |

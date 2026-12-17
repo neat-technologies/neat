@@ -35,7 +35,7 @@ Six read-only tools, and the authored-set read below, surface what the daemon al
 - `get_logs` (`GET /logs`), `get_changes` (`GET /graph/changes`), `graph_trust` (per-project `GET /health` coverage), `get_incident_lead` (`GET /incidents/lead`), `get_edges` (`GET /graph/edges/:id`), and `connector_health` (`GET /connectors`) form the opt-in `ops` family, kept off the default surface.
 - The authored policy set (`GET /policies`) is read through `check_policies` with `authored: true`, in the default `policy` family, so the family is one tool. Under ADR-297 (Deniz, 2026-12-07: "Fold `policy_read` into `check_policies`, so agents get one policy tool") there is no separate `policy_read`. Under ADR-297 `check_policies` with no argument returns the current violations and a status line per policy ([`policy-tools.md`](./policy-tools.md)).
 
-  On main, a separate `policy_read` tool still serves the authored set in the `policy` family (packages/mcp/src/session-surface.ts:51); the fold lands with #2226.
+  On main, the `policy` family is `check_policies` alone (packages/mcp/src/session-surface.ts:52), and `authored` reads `GET /policies` (packages/mcp/src/tools/policy.ts:72).
 
 Each answer is capped (lines and characters for logs, a page or bucket for the rest) and names the exact follow-up call for more, the same compact-first rule the security tools follow ([`security-card.md`](./security-card.md)).
 

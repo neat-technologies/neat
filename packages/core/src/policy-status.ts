@@ -8,11 +8,13 @@ import {
   type PolicyStatusResponse,
   type PolicyStatusRow,
   type PolicyViolation,
+  type PoliciesResponse,
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import path from 'node:path'
 import { evaluateAllPolicies, loadPolicySpecs, resolveOnViolation } from './policy.js'
-import type { OpenApiSpec } from './openapi.js'
+import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
+import { specOwner } from './spec-divergences.js'
 import { mutationCount } from './ref-registry.js'
 
 // Policy reads answer with the violations the live graph has now (policy-evaluation.md,
@@ -31,12 +33,34 @@ export type PolicySources =
  * one, never as "no violations".
  */
 export async function readPolicySources(policyPath: string | null | undefined): Promise<PolicySources> {
-  if (!policyPath) return { ok: true, policies: [], hash: '' }
+  const file = await readPolicyJson(policyPath)
+  if (!file.ok) return file
+  const { policies, raw } = file
+  // No path, or no file: no policies, and the empty hash.
+  if (!policyPath || raw === '') return { ok: true, policies, hash: '' }
+  const hash = createHash('sha256').update(raw)
+  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
+  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
+  // error on this read, never an empty set of violations (policy-schema.md, Validation).
+  // The parsed specs join the hash, so editing a spec moves the cache.
+  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
+  if (named.errors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  }
+  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
+  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+}
+
+/** `policy.json` parsed, with its text; no path or no file is no policies and empty text. */
+async function readPolicyJson(
+  policyPath: string | null | undefined,
+): Promise<{ ok: true; policies: Policy[]; raw: string } | { ok: false; error: string; details: string }> {
+  if (!policyPath) return { ok: true, policies: [], raw: '' }
   let raw: string
   try {
     raw = await fs.readFile(policyPath, 'utf8')
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], hash: '' }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, policies: [], raw: '' }
     return { ok: false, error: 'policy.json could not be read', details: (err as Error).message }
   }
   let json: unknown
@@ -49,18 +73,46 @@ export async function readPolicySources(policyPath: string | null | undefined): 
   if (!parsed.success) {
     return { ok: false, error: 'policy.json failed to parse', details: parsed.error.message }
   }
-  const policies = parsed.data.policies
-  const hash = createHash('sha256').update(raw)
-  if (!policies.some((p) => p.rule.type === 'openapi')) return { ok: true, policies, hash: hash.digest('hex') }
-  // The OpenAPI specs the `openapi` rules name (ADR-297). One that can't be read is an
-  // error on this read, never an empty set of violations (policy-schema.md, Validation).
-  // The parsed specs join the hash, so editing a spec moves the cache.
-  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
-  if (named.errors.length > 0) {
-    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: named.errors.map((e) => e.message).join('; ') }
+  return { ok: true, policies: parsed.data.policies, raw }
+}
+
+/**
+ * The authored policy set and its sources, as `GET /policies` serves them (policy-tools.md,
+ * ADR-297 decision 8): the parsed `policy.json`, each OpenAPI spec an `openapi` rule names
+ * with its owner, the rules naming it, whether it loaded and its operation count, and the
+ * load errors and skipped parts. A spec that fails to load is listed with its error, since
+ * this is the read that names the sources; a `policy.json` that fails to parse is an error,
+ * never an empty set.
+ */
+export async function readAuthoredPolicies(
+  policyPath: string | null | undefined,
+  graph: NeatGraph,
+): Promise<{ ok: true; body: PoliciesResponse } | { ok: false; error: string; details: string }> {
+  const file = await readPolicyJson(policyPath)
+  if (!file.ok) return file
+  const { policies } = file
+  const namedBy = new Map<string, string[]>()
+  for (const p of policies) {
+    if (p.rule.type !== 'openapi') continue
+    const spec = normalizeSpecPath(p.rule.spec)
+    namedBy.set(spec, [...(namedBy.get(spec) ?? []), p.id])
   }
-  for (const file of [...named.specs.keys()].sort()) hash.update(`\0${file}\0${JSON.stringify(named.specs.get(file))}`)
-  return { ok: true, policies, hash: hash.digest('hex'), specs: named.specs }
+  if (!policyPath || namedBy.size === 0) {
+    return { ok: true, body: { version: 1, policies, sources: { specs: [], errors: [], skipped: [] } } }
+  }
+  const named = await loadPolicySpecs(policies, path.dirname(policyPath))
+  const specs = [...namedBy].map(([spec, ids]) => {
+    const loaded = named.specs.get(spec)
+    const service = specOwner(graph, spec)
+    return {
+      file: spec,
+      ...(service !== undefined ? { service } : {}),
+      policies: ids,
+      loaded: loaded !== undefined,
+      ...(loaded ? { operations: loaded.operations.length } : {}),
+    }
+  })
+  return { ok: true, body: { version: 1, policies, sources: { specs, errors: named.errors, skipped: named.skipped } } }
 }
 
 export interface CurrentViolations {
