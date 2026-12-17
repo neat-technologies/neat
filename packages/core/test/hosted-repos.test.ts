@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
+import { existsSync, promises as fsp } from 'node:fs'
+import path from 'node:path'
 import type { NeatGraph } from '../src/graph.js'
+import type { DirectoryPolicySources } from '../src/policy-sources.js'
 import {
   runRepoSyncPass,
   startRepoSync,
   maybeStartRepoSync,
+  repoSyncConfigured,
   type HostedRepoSyncDeps,
   type CloneRepo,
 } from '../src/connectors/hosted-repos.js'
@@ -424,5 +428,136 @@ describe('startRepoSync — syncNow', () => {
   it('has no trigger on a local daemon', async () => {
     const stop = await maybeStartRepoSync({ graph, project: 'default', env: {} })
     expect(stop.syncNow).toBeUndefined()
+  })
+})
+
+// #2230, policy-evaluation.md "A hosted project's policy set": each pass reads the repo's
+// policy.json and the specs it names from the clone, after extracting it and before
+// removing it, and hands them out; nothing keeps the clone directory.
+describe('runRepoSyncPass reads each clone\'s policy sources', () => {
+  const SPEC = 'openapi: 3.0.3\ninfo: { title: t, version: "1" }\npaths:\n  /users:\n    get:\n      responses:\n        \'200\': { description: ok }\n'
+  // A clone that writes a repo with a policy.json naming a spec into the destination.
+  const cloneWithPolicies = (files: Record<string, string>): CloneRepo => async (_url, _ref, dir) => {
+    for (const [name, body] of Object.entries(files)) {
+      await fsp.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+      await fsp.writeFile(path.join(dir, name), body)
+    }
+  }
+  const policyJson = JSON.stringify({
+    version: 1,
+    policies: [{ id: 'users-api', name: 'users', severity: 'error', rule: { type: 'openapi', spec: 'api/openapi.yaml', service: 'users' } }],
+  })
+
+  it('hands out the policies and the parsed specs, after extraction, and removes the clone', async () => {
+    const { fetchImpl } = makeFetch([repo()])
+    const order: string[] = []
+    const seen: Array<{ repo: string; sources: DirectoryPolicySources; dirExisted: boolean }> = []
+    let cloneDir = ''
+    const extract = vi.fn(async (_g: unknown, dir: string) => {
+      cloneDir = dir
+      order.push('extract')
+      return {} as never
+    })
+    await runRepoSyncPass({
+      deps: deps(fetchImpl),
+      graph,
+      project: 'default',
+      cloneRepo: cloneWithPolicies({ 'policy.json': policyJson, 'api/openapi.yaml': SPEC }),
+      extract: extract as never,
+      onPolicySources: (r, sources) => {
+        order.push('policies')
+        seen.push({ repo: r, sources, dirExisted: existsSync(cloneDir) })
+      },
+      onExtracted: () => order.push('extracted'),
+    })
+    expect(order).toEqual(['extract', 'policies', 'extracted'])
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.repo).toBe('octo/app')
+    expect(seen[0]!.dirExisted).toBe(true)
+    const s = seen[0]!.sources
+    expect(s.status).toBe('loaded')
+    if (s.status !== 'loaded') return
+    expect(s.policies.map((p) => p.id)).toEqual(['users-api'])
+    expect([...s.specs.keys()]).toEqual(['api/openapi.yaml'])
+    expect(s.specs.get('api/openapi.yaml')!.operations.map((o) => `${o.method} ${o.template}`)).toEqual(['GET /users'])
+    // What was handed out names nothing under the clone, and the clone is gone.
+    expect(JSON.stringify({ ...s, specs: [...s.specs.values()] })).not.toContain(cloneDir)
+    expect(existsSync(cloneDir)).toBe(false)
+  })
+
+  it('hands out a policy.json that fails to parse as that error', async () => {
+    const { fetchImpl } = makeFetch([repo()])
+    const onPolicySources = vi.fn()
+    await runRepoSyncPass({
+      deps: deps(fetchImpl),
+      graph,
+      project: 'default',
+      cloneRepo: cloneWithPolicies({ 'policy.json': '{ nope' }),
+      extract: vi.fn(async () => ({}) as never),
+      onPolicySources,
+    })
+    expect(onPolicySources).toHaveBeenCalledOnce()
+    expect(onPolicySources.mock.calls[0]![1]).toMatchObject({ status: 'invalid' })
+    expect(String(onPolicySources.mock.calls[0]![1].error)).toMatch(/^policy\.json failed to parse: /)
+  })
+
+  it('hands out nothing for a repo whose clone or extraction failed, so its last read stands', async () => {
+    const { fetchImpl } = makeFetch([repo({ name: 'clonefails' }), repo({ name: 'extractfails' })])
+    const onPolicySources = vi.fn()
+    await runRepoSyncPass({
+      deps: deps(fetchImpl),
+      graph,
+      project: 'default',
+      cloneRepo: async (url, _ref, dir) => {
+        if (url.includes('clonefails')) throw new Error('clone refused')
+        await fsp.writeFile(path.join(dir, 'policy.json'), policyJson)
+      },
+      extract: vi.fn(async () => {
+        throw new Error('extract blew up')
+      }),
+      onPolicySources,
+      onError: () => {},
+    })
+    expect(onPolicySources).not.toHaveBeenCalled()
+  })
+
+  it('names every bound repo each time the list is read', async () => {
+    const { fetchImpl } = makeFetch([repo({ name: 'a', syncStatus: 'synced' }), repo({ name: 'b' }), { owner: 'bad owner!', name: 'x', defaultBranch: 'main', cloneUrl: 'https://evil.example/x.git' }])
+    const onBoundRepos = vi.fn()
+    await runRepoSyncPass({
+      deps: deps(fetchImpl),
+      graph,
+      project: 'default',
+      cloneRepo: async () => {},
+      extract: vi.fn(async () => ({}) as never),
+      onBoundRepos,
+      onSkip: () => {},
+    })
+    // A synced repo that this pass doesn't take is still bound; an invalid row is not a repo.
+    expect(onBoundRepos).toHaveBeenCalledWith(['octo/a', 'octo/b'])
+  })
+
+  it('passes the policy callbacks through the loop maybeStartRepoSync starts', async () => {
+    const { fetchImpl } = makeFetch([repo()])
+    const onPolicySources = vi.fn()
+    const onBoundRepos = vi.fn()
+    const env = { NEAT_CP_URL: 'https://cp.example', NEAT_CP_PROJECT_ID: 'prj_1', NEAT_AUTH_TOKEN: 't' }
+    expect(repoSyncConfigured(env)).toBe(true)
+    expect(repoSyncConfigured({ NEAT_CP_URL: 'https://cp.example' })).toBe(false)
+    const stop = await maybeStartRepoSync({
+      graph,
+      project: 'default',
+      env,
+      fetchImpl,
+      cloneRepo: cloneWithPolicies({ 'policy.json': policyJson }),
+      extract: vi.fn(async () => ({}) as never),
+      intervalMs: 60_000,
+      onPolicySources,
+      onBoundRepos,
+    })
+    await stop.settled!()
+    stop()
+    expect(onBoundRepos).toHaveBeenCalledWith(['octo/app'])
+    expect(onPolicySources).toHaveBeenCalledWith('octo/app', expect.objectContaining({ status: 'loaded' }))
   })
 })
