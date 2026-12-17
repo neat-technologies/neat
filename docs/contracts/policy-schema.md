@@ -85,6 +85,8 @@ On main, `loadPolicySources` reads the specs the `openapi` rules name, each once
 
 Loaded at startup; reloaded on file change. The watch loop treats `policy.json` as a phase trigger. Under ADR-297 the same holds in `neatd` and for every discovered spec file, and the hosted repo sync reads `policy.json` and the specs from each clone before it removes the clone (see [`policy-evaluation.md`](./policy-evaluation.md)).
 
+On a hosted project there is one `policy.json` per bound repo, each read from its clone on every repo-sync pass, and the project's policies are their union, one policy per id, as [`policy-evaluation.md`](./policy-evaluation.md) ("A hosted project's policy set") says. A policy `id` is unique within one file; the same id in two repos' files is not a duplicate but the same policy, declared twice.
+
 On main, `startWatch` and each `neatd` slot watch `policy.json` and each spec file its `openapi` rules name by mtime, checked every 2s. On a change to any of them they reload both and re-evaluate when either moved: a spec that was missing comes in once it appears, and an edited spec takes effect without touching `policy.json` (packages/core/src/policy-triggers.ts). A file a spec reaches through a `$ref` is re-read on each reload but not watched itself. The policy loop watches the file itself, so `classifyChange` has no `policy.json` case. The REST routes re-read the file and the named specs on every request.
 
 ## Validation
@@ -92,6 +94,8 @@ On main, `startWatch` and each `neatd` slot watch `policy.json` and each spec fi
 `PolicyFileSchema.parse(json)` on load. Failure throws with the Zod error. Every policy read then reports that error, never an empty set of violations (ADR-297). The same goes for a spec that fails to parse. A ref that fails to resolve is not a parse failure: its part is skipped and the rest of the spec is read.
 
 A file that fails to parse on a reload holds no policy in force. The triggers log the error and evaluate nothing until the file parses again; they do not keep evaluating the last set that parsed, which would record violations under policies the file no longer states.
+
+On a hosted project the same holds for the set: one bound repo's `policy.json` that fails to read or parse holds the whole project's set out of force, and every policy read reports it naming the repo, until it parses again. A spec that fails to load is reported naming its repo too.
 
 On main, that is `startPolicyTriggers` (packages/core/src/policy-triggers.ts).
 
