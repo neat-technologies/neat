@@ -45,14 +45,20 @@ describe('the violations resource notifies only for alert and block', () => {
     server = undefined
   })
 
-  // A stand-in daemon whose current violations the test sets between polls.
+  // A stand-in daemon whose current violations the test sets between polls. Each phase
+  // is held until the poller has been answered with it twice, so the second answer
+  // was compared against the first whatever the machine's load (a fixed hold let the
+  // seeding poll slip into the next phase on a busy CI box, #2231).
   async function run(phases: PolicyViolation[][]): Promise<string[]> {
     let current: PolicyViolation[] = phases[0]!
+    let served = 0
     server = http.createServer((req, res) => {
       res.setHeader('content-type', 'application/json')
       if (req.url?.startsWith('/incidents')) res.end(JSON.stringify({ count: 0, total: 0, events: [] }))
-      else if (req.url?.startsWith('/policies/violations')) res.end(JSON.stringify({ violations: current }))
-      else res.end(JSON.stringify({ ok: true }))
+      else if (req.url?.startsWith('/policies/violations')) {
+        res.end(JSON.stringify({ violations: current }))
+        served++
+      } else res.end(JSON.stringify({ ok: true }))
     })
     await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r))
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -64,8 +70,16 @@ describe('the violations resource notifies only for alert and block', () => {
     const reg = registerResources(mcp, createHttpClient(url), { incidentsPollMs: 25, pollClient: createHttpClient(url) })
     for (const phase of phases) {
       current = phase
-      await new Promise((r) => setTimeout(r, 120))
+      const target = served + 2
+      const deadline = Date.now() + 10_000
+      while (served < target) {
+        if (Date.now() > deadline) throw new Error('the poller stopped asking for violations')
+        await new Promise((r) => setTimeout(r, 5))
+      }
     }
+    // One more poll, so the last phase's answer has been handled before stopping.
+    const last = served + 1
+    while (served < last) await new Promise((r) => setTimeout(r, 5))
     reg.stop()
     return sent.filter((u) => u === 'neat://policies/violations')
   }
