@@ -146,6 +146,8 @@ Base, when it runs (head's tests failed), runs the same workspaces; one base doe
   - **Weight.** The check is required when a `block` rule covers `violated`. Then only an operation a `block` rule covers can fail it; a new violation on an operation only `log` or `alert` rules cover is listed and counted, and doesn't (policy-actions.md, What the gate holds). With no `block` rule covering `violated` the check is advisory: listed, never touching `passed`.
   - **Unknown and nothing to call.** Beyond `routes`'s conditions, a spec a rule names that head can't read makes the check `unknown`, naming the file. With every operation skipped, or none declared, the check boots nothing and passes, with a coverage note that says why.
 
+  On main, the check is `sandboxOpenApiProvider` (packages/core/src/sandbox/openapi-provider.ts:155), added by `neat gate --sandbox` at packages/core/src/gate-cli.ts:170. Requests are built in packages/core/src/sandbox/openapi-request.ts:182, and the request container reads a body back for a `json` request (packages/core/src/sandbox/app.ts:44). Answers are judged in packages/core/src/sandbox/openapi-validate.ts:126 with Ajv 8: `Ajv2020` for 3.1, `ajv-draft-04` for 3.0 (3.0's boolean `exclusiveMinimum`), `ajv-formats` for formats, and `nullable` dropped where it means nothing (beside no `type` in 3.0, everywhere in 3.1).
+
 ## 6. Not built
 
 - QA steps submitted over MCP. `--steps <file>` is the path for an agent today.

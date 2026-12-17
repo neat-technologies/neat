@@ -3,6 +3,7 @@ import type { GraphEdge, Policy, PolicyRule } from '@neat.is/types'
 import { EdgeType, NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { resolveOnViolation } from '../policy.js'
+import { OPENAPI_CHECKS } from '../spec-divergences.js'
 import { edgesOf, internNodes, leanGraph, LEAN_PRELUDE, maskOf, newTables, type EncodedEdge, type Tables } from './encode.js'
 import { checkLean, ensureLean, LeanUnavailableError, STANDARD_AXIOMS, type LeanCheck, type LeanEnv } from './lean.js'
 
@@ -199,22 +200,42 @@ function isEncodable(rule: PolicyRule): rule is Encodable {
  */
 export const HEURISTIC_RULE_TYPES: ReadonlySet<string> = new Set(['compatibility', 'blast-radius', 'field-guard'])
 
+/**
+ * What the run's sandbox holds for the policy proof (formal-proofs.md section 7). With
+ * `openapiViolated`, the sandbox `openapi` check is in the run and holds every `openapi`
+ * rule's `violated` check (sandbox-qa.md section 5); without it nothing does.
+ */
+export interface SandboxHolds {
+  openapiViolated?: boolean
+}
+
+// A `block` policy the run's sandbox holds whole: an `openapi` rule each of whose checks
+// the sandbox holds. One with a check nothing holds still fails closed.
+function heldBySandbox(p: Policy, sandbox: SandboxHolds): boolean {
+  if (p.rule.type !== 'openapi') return false
+  const unheld = (p.rule.checks ?? OPENAPI_CHECKS).filter((c) => !(c === 'violated' && sandbox.openapiViolated))
+  return unheld.length === 0
+}
+
 /** How the gate holds each policy that Lean doesn't encode (formal-proofs.md section 7). */
 export interface PolicyHolding {
   /** `block` policies of a grace-period type: the gate runs the TypeScript evaluator on them. */
   heuristic: Policy[]
+  /** `block` policies the run's sandbox holds (SandboxHolds): its condition decides them, not the proof. */
+  sandbox: Policy[]
   /** `block` policies nothing holds: the result is unproven and the gate fails closed. */
   failClosed: Policy[]
   /** Every other unencoded policy: listed, and doesn't change the result. */
   outside: Policy[]
 }
 
-export function holdingOf(policies: readonly Policy[]): PolicyHolding {
-  const holding: PolicyHolding = { heuristic: [], failClosed: [], outside: [] }
+export function holdingOf(policies: readonly Policy[], sandbox: SandboxHolds = {}): PolicyHolding {
+  const holding: PolicyHolding = { heuristic: [], sandbox: [], failClosed: [], outside: [] }
   for (const p of policies) {
     // Standing conditions are proved alongside the encoded rules (section 7).
     if (isEncodable(p.rule) || isStandingCondition(p)) continue
     if (resolveOnViolation(p) !== 'block') holding.outside.push(p)
+    else if (heldBySandbox(p, sandbox)) holding.sandbox.push(p)
     else if (HEURISTIC_RULE_TYPES.has(p.rule.type)) holding.heuristic.push(p)
     else holding.failClosed.push(p)
   }
@@ -261,20 +282,23 @@ export interface PolicyProofResult extends ProofResult {
    * runs the evaluator on base and head and marks the condition as held heuristically.
    */
   heuristic: string[]
+  /** `block` policies the run's sandbox holds (its `openapi` check); the proof says nothing about them. */
+  sandbox: string[]
   /** `block` policies nothing can hold. Any here makes the result unproven. */
   failClosed: string[]
   counterexamples?: PolicyCounterexample[]
 }
 
 export async function proveNoNewPolicyViolation(
-  input: { base: NeatGraph; head: NeatGraph; policies: Policy[] },
+  input: { base: NeatGraph; head: NeatGraph; policies: Policy[]; sandbox?: SandboxHolds },
   opts: ProveOptions = {},
 ): Promise<PolicyProofResult> {
   const encodable = input.policies.filter((p) => isEncodable(p.rule))
   const standing = input.policies.filter(isStandingCondition)
-  const holding = holdingOf(input.policies)
+  const holding = holdingOf(input.policies, input.sandbox)
   const outside = holding.outside.map(label)
   const heuristic = holding.heuristic.map(label)
+  const sandbox = holding.sandbox.map(label)
   const failClosed = holding.failClosed.map(label)
   const t = newTables()
   internNodes(t, [input.base, input.head])
@@ -309,6 +333,7 @@ export async function proveNoNewPolicyViolation(
     // Standing conditions are held by the same proof, so a status read covers them too.
     encoded: heldIds,
     heuristic,
+    sandbox,
     failClosed,
   })
   const held = 'unavailable' in check ? [] : conditions.read(check)
@@ -320,6 +345,7 @@ export async function proveNoNewPolicyViolation(
     }
     const notes = [
       ...(heuristic.length ? [`held heuristically, not proven: ${heuristic.join(', ')}`] : []),
+      ...(sandbox.length ? [`held by the sandbox openapi check, not proven: ${sandbox.join(', ')}`] : []),
       ...(outside.length ? [`not encoded: ${outside.join(', ')}`] : []),
     ]
     return result('proven', `${PROOF_SCOPE}: the change creates no new violation of ${scope}`, notes.length ? notes.join('; ') : 'every policy encoded')

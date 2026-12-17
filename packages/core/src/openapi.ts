@@ -10,6 +10,13 @@
 // relative-file refs inside the scan root resolve; a remote ref, or one that
 // resolves outside the scan root, is an error naming the file and the part it
 // points at is skipped. Nothing is fetched.
+//
+// With `shapes` (the sandbox `openapi` check, sandbox-qa.md section 5), each
+// operation also says where its parameters, request body and responses sit, each
+// ref followed, and the spec carries every file it read as plain data, so a
+// request can be built from the examples and a body validated against the
+// schemas. Every ref under those objects is resolved by the same rules, so a
+// schema that reaches outside the root is marked, never read.
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -43,6 +50,28 @@ export interface OpenApiOperation {
   line: number
   /** Declared response keys as written: exact codes (`200`), ranges (`4XX`), `default`. */
   responses: string[]
+  /** Where the operation's parameters, request body and responses sit. Only with `shapes`. */
+  shapes?: OpenApiOperationShapes
+}
+
+/**
+ * Where an object sits once its refs are followed: the repo-relative file and a
+ * JSON pointer into it (`''` for the whole file). `unresolved` marks one with a ref
+ * somewhere beneath it that couldn't be resolved (remote, outside the root, naming
+ * nothing), so nothing under it is trusted.
+ */
+export interface SpecLocation {
+  file: string
+  pointer: string
+  unresolved?: true
+}
+
+export interface OpenApiOperationShapes {
+  /** The parameters in force: the path item's, each replaced by an operation one with the same name and `in`, then the operation's own. */
+  parameters: SpecLocation[]
+  requestBody?: SpecLocation
+  /** Each declared response key to where its Response object sits. */
+  responses: Record<string, SpecLocation>
 }
 
 export interface OpenApiSpec {
@@ -51,6 +80,10 @@ export interface OpenApiSpec {
   /** The 1-based line of the top-level `paths` key, or 1 when the spec has none. */
   pathsLine: number
   operations: OpenApiOperation[]
+  /** `3.0` or `3.1`, which decides the schema dialect. Only with `shapes`. */
+  version?: '3.0' | '3.1'
+  /** Every file read for the spec, the root included, as plain data by repo-relative path. Only with `shapes`. */
+  documents?: Record<string, unknown>
 }
 
 export interface OpenApiSpecError {
@@ -126,6 +159,11 @@ function isRemoteRef(ref: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('//')
 }
 
+/** A key as one JSON pointer segment. */
+export function escapePointerSegment(seg: string): string {
+  return seg.replace(/~/g, '~0').replace(/\//g, '~1')
+}
+
 function decodePointerSegment(seg: string): string {
   let s = seg
   try {
@@ -165,15 +203,17 @@ class SpecReader {
   }
 
   // Follows a chain of `$ref`s from `node` to the object it names, within the scan
-  // root. Returns the node and the document it sits in, or throws a SpecError
-  // naming the file the bad ref is written in.
-  async resolve(from: LoadedDoc, node: unknown): Promise<{ doc: LoadedDoc; node: unknown }> {
+  // root. Returns the node, the document it sits in and its JSON pointer there
+  // (`at`, the pointer of `node` in `from`, when no ref was followed), or throws a
+  // SpecError naming the file the bad ref is written in.
+  async resolve(from: LoadedDoc, node: unknown, at = ''): Promise<{ doc: LoadedDoc; node: unknown; pointer: string }> {
     let d = from
     let n = deref(d, node)
+    let ptr = at
     const seen = new Set<string>()
     for (;;) {
       const ref = stringOf(d, n, '$ref')
-      if (ref === undefined) return { doc: d, node: n }
+      if (ref === undefined) return { doc: d, node: n, pointer: ptr }
       if (isRemoteRef(ref)) {
         throw new SpecError(`${d.rel}: remote $ref "${ref}" is not read; only local and relative-file refs resolve`)
       }
@@ -199,8 +239,10 @@ class SpecReader {
       if (seen.has(key)) throw new SpecError(`${d.rel}: $ref "${ref}" is part of a ref cycle`)
       seen.add(key)
       let cur: unknown = target.doc.contents
+      ptr = ''
       for (const raw of pointer.split('/').slice(1)) {
         const seg = decodePointerSegment(raw)
+        ptr += `/${escapePointerSegment(seg)}`
         cur = deref(target, cur)
         if (isMap(cur)) cur = valueOf(target, cur, seg)
         else if (isSeq(cur) && /^\d+$/.test(seg)) cur = deref(target, cur.items[Number(seg)])
@@ -223,7 +265,68 @@ class SpecReader {
       this.errors.push({ file: from.rel, message: err.message })
     }
   }
+
+  // Resolves every ref beneath `node`, loading the files they reach, and says
+  // whether all of them resolved. Data (`example`, `examples`, `default`, `enum`,
+  // `const`, `x-` extensions) is not searched, except that each Example object a
+  // ref names is loaded. Under a map whose keys are names (`properties` and the
+  // like) every key is a name, never a keyword.
+  async resolveBeneath(d: LoadedDoc, node: unknown, seen: Set<string>, named = false, depth = 0): Promise<boolean> {
+    if (depth > MAX_WALK_DEPTH) return true
+    const n = deref(d, node)
+    if (isSeq(n)) {
+      let ok = true
+      for (const item of n.items) ok = (await this.resolveBeneath(d, item, seen, false, depth + 1)) && ok
+      return ok
+    }
+    if (!isMap(n)) return true
+    if (!named && stringOf(d, n, '$ref') !== undefined) {
+      let r: { doc: LoadedDoc; node: unknown; pointer: string }
+      try {
+        r = await this.resolve(d, n)
+      } catch (err) {
+        if (!(err instanceof SpecError)) throw err
+        this.errors.push({ file: d.rel, message: err.message })
+        return false
+      }
+      const key = `${r.doc.abs}#${r.pointer}`
+      if (seen.has(key)) return true
+      seen.add(key)
+      return this.resolveBeneath(r.doc, r.node, seen, false, depth + 1)
+    }
+    let ok = true
+    for (const pair of n.items) {
+      const k = keyText(pair.key)
+      if (named) {
+        ok = (await this.resolveBeneath(d, pair.value, seen, false, depth + 1)) && ok
+      } else if (k === 'examples' && isMap(deref(d, pair.value))) {
+        for (const ex of (deref(d, pair.value) as YAMLMap).items) await this.check(d, ex.value)
+      } else if (!DATA_KEYS.has(k) && !k.startsWith('x-')) {
+        ok = (await this.resolveBeneath(d, pair.value, seen, NAME_MAPS.has(k), depth + 1)) && ok
+      }
+    }
+    return ok
+  }
+
+  // Every file read, as plain data. A file whose aliases can't be expanded within
+  // yaml's limit is left out, so nothing that refers into it compiles.
+  documents(): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    for (const d of this.docs.values()) {
+      try {
+        out[d.rel] = d.doc.toJS()
+      } catch {
+        // Left out.
+      }
+    }
+    return out
+  }
 }
+
+const MAX_WALK_DEPTH = 256
+const DATA_KEYS = new Set(['example', 'examples', 'default', 'enum', 'const'])
+// Maps whose keys are names a spec author chose, not keywords.
+const NAME_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'schemas'])
 
 // The path a server URL adds in front of every path key: the URL's path with the
 // server variables at their `default`. A URL with no path, or `/`, adds none.
@@ -268,8 +371,10 @@ function serverPrefixes(d: LoadedDoc, servers: unknown): string[] | undefined {
  * can't be read at all (missing, unparseable, `swagger: "2.0"`, not OpenAPI 3.0 or
  * 3.1, outside the root) comes back with `spec: null` and the error. A spec with a
  * ref that can't resolve comes back read, with each skipped part in `errors`.
+ * With `shapes`, each operation also says where its parameters, request body and
+ * responses sit, and the spec carries its files as data (see the header).
  */
-export async function loadOpenApiSpec(root: string, specPath: string): Promise<OpenApiLoadResult> {
+export async function loadOpenApiSpec(root: string, specPath: string, options: { shapes?: boolean } = {}): Promise<OpenApiLoadResult> {
   const rel = normalizeSpecPath(specPath)
   const absRoot = path.resolve(root)
   const abs = path.resolve(absRoot, rel)
@@ -320,10 +425,12 @@ export async function loadOpenApiSpec(root: string, specPath: string): Promise<O
       if (!pathKey.startsWith('/')) continue
       let itemDoc: LoadedDoc
       let item: unknown
+      let itemPtr: string
       try {
-        const r = await reader.resolve(top, pathPair.value)
+        const r = await reader.resolve(top, pathPair.value, `/paths/${escapePointerSegment(pathKey)}`)
         itemDoc = r.doc
         item = r.node
+        itemPtr = r.pointer
       } catch (err) {
         if (!(err instanceof SpecError)) throw err
         reader.errors.push({ file: top.rel, message: `${err.message} (path ${pathKey} skipped)` })
@@ -355,6 +462,7 @@ export async function loadOpenApiSpec(root: string, specPath: string): Promise<O
           }
         }
         const operationId = stringOf(itemDoc, op, 'operationId')
+        const shapes = options.shapes ? await operationShapes(reader, itemDoc, item, itemPtr, method) : undefined
         operations.push({
           method: method.toUpperCase(),
           template: templates[0]!,
@@ -363,14 +471,72 @@ export async function loadOpenApiSpec(root: string, specPath: string): Promise<O
           file: itemDoc.rel,
           line: lineOf(itemDoc, opPair.key),
           responses,
+          ...(shapes ? { shapes } : {}),
         })
       }
     }
   }
-  return {
-    spec: { file: rel, pathsLine: pathsPair ? lineOf(top, pathsPair.key) : 1, operations },
-    errors: reader.errors,
+  const spec: OpenApiSpec = { file: rel, pathsLine: pathsPair ? lineOf(top, pathsPair.key) : 1, operations }
+  if (!options.shapes) return { spec, errors: reader.errors }
+  // The shapes walk resolves refs the operations above already checked, so an error
+  // can come up twice; each is reported once.
+  const seen = new Set<string>()
+  const errors = reader.errors.filter((e) => {
+    const key = `${e.file}\n${e.message}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return { spec: { ...spec, version: versionText.startsWith('3.1') ? '3.1' : '3.0', documents: reader.documents() }, errors }
+}
+
+// Where an operation's parameters, request body and responses sit (SpecLocation),
+// each ref followed and every ref beneath it resolved. An object whose own ref
+// can't resolve is left out (the error is recorded); one with a bad ref beneath it
+// is kept and marked `unresolved`.
+async function operationShapes(reader: SpecReader, itemDoc: LoadedDoc, item: unknown, itemPtr: string, method: string): Promise<OpenApiOperationShapes> {
+  const opPtr = `${itemPtr}/${method}`
+  const op = valueOf(itemDoc, item, method)
+  const locate = async (d: LoadedDoc, node: unknown, at: string): Promise<{ loc: SpecLocation; node: unknown; doc: LoadedDoc } | null> => {
+    let r: { doc: LoadedDoc; node: unknown; pointer: string }
+    try {
+      r = await reader.resolve(d, node, at)
+    } catch (err) {
+      if (!(err instanceof SpecError)) throw err
+      reader.errors.push({ file: d.rel, message: err.message })
+      return null
+    }
+    const ok = await reader.resolveBeneath(r.doc, r.node, new Set([`${r.doc.abs}#${r.pointer}`]))
+    return { loc: { file: r.doc.rel, pointer: r.pointer, ...(ok ? {} : { unresolved: true as const }) }, node: r.node, doc: r.doc }
   }
+  // Parameters: an operation's parameter replaces the path item's with the same name and `in`.
+  const params = new Map<string, SpecLocation>()
+  for (const [owner, ptr] of [[item, itemPtr], [op, opPtr]] as const) {
+    const list = valueOf(itemDoc, owner, 'parameters')
+    if (!isSeq(list)) continue
+    for (let i = 0; i < list.items.length; i++) {
+      const found = await locate(itemDoc, list.items[i], `${ptr}/parameters/${i}`)
+      if (!found) continue
+      const key = `${stringOf(found.doc, found.node, 'in') ?? ''}\n${stringOf(found.doc, found.node, 'name') ?? `#${params.size}`}`
+      params.delete(key)
+      params.set(key, found.loc)
+    }
+  }
+  const shapes: OpenApiOperationShapes = { parameters: [...params.values()], responses: {} }
+  const body = pairOf(itemDoc, op, 'requestBody')
+  if (body) {
+    const found = await locate(itemDoc, body.value, `${opPtr}/requestBody`)
+    if (found) shapes.requestBody = found.loc
+  }
+  const resp = valueOf(itemDoc, op, 'responses')
+  if (isMap(resp)) {
+    for (const r of resp.items) {
+      const key = keyText(r.key)
+      const found = await locate(itemDoc, r.value, `${opPtr}/responses/${escapePointerSegment(key)}`)
+      if (found) shapes.responses[key] = found.loc
+    }
+  }
+  return shapes
 }
 
 async function checkParameters(reader: SpecReader, d: LoadedDoc, params: unknown): Promise<void> {
