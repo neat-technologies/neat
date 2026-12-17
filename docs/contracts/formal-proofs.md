@@ -136,6 +136,21 @@ This section lands with the #1920 code PRs. On main, `proven-policies` encodes s
 
 The encoding stays TypeScript and trusted (ADR-281 decision 5), including the matching that builds the key sets.
 
+**The OpenAPI route set at the gate.** How the `openapi` row above reads base and head:
+
+- **Which specs.** The rules are head's, as for every policy. Each spec a rule names is read from each checkout, at the path head's rule names, relative to the directory holding `policy.json` in that checkout (the gate's base and head directories), the way `loadPolicySources` reads it for the daemon.
+- **What each side holds.** On each side a rule's service is its `service`, else the spec's owner in that side's graph (ADR-200); its operations are its spec's on that side; and a route is declared when it matches an operation of any named spec covering the service on that side, as `get_divergences` judges it. A divergence is keyed as the evaluator keys its violation, `<check>:<service>:<METHOD> <normalised template>`, so one in head is new when base had none with that key.
+- **A spec head has and base doesn't.** Base is held to head's copy, as base is held to head's `policy.json`. A change that adds a spec and its rule fails only on the divergences its own code change makes; what base's code already did against that spec is not new.
+- **A spec that doesn't load.** A named spec that head can't read, or that base has and can't read, leaves the rules it decides unencoded: the rule naming it, and, on that side, every rule checking `undeclared` for a service the spec covers. Unencoded, a `block` rule fails closed and any other is listed as outside; it never passes. A spec read with parts skipped (a remote or escaping `$ref`) counts as read, with the operations that were read, as in `get_divergences`.
+- **A rule with no service.** A rule with no `service` whose spec no ServiceNode in head contains raises nothing in head, so holding it would pass vacuously: it is unencoded. In base it raises nothing, so its head divergences are all new.
+- **`violated`.** Lean holds `unimplemented` and `undeclared` only. A rule whose checks include `violated`, as the default does, is held on its other checks and is unencoded for `violated` under the rule below: at `block` it fails closed, otherwise it is listed as outside.
+- **A refutation** names each new divergence and the kernel confirms it: for `unimplemented` the operation (method, template, `operationId` when present, and the spec's file and line), for `undeclared` the route (its id, method and template). It carries ids, methods, templates, files and lines, never spec or source text. What to change:
+
+| Check | What to change |
+|---|---|
+| `unimplemented` | Implement the operation in the service, or take it out of the spec if the service no longer offers it. |
+| `undeclared` | Declare the route in the spec, or remove it from the service if it should not be served. |
+
 **Fail closed on a `block` policy that isn't encoded.** Deniz (ADR-297, Q6): "Fail closed". A `block` policy whose rule isn't in the table makes the result `unproven`, and the detail names each such policy. An `openapi` rule's `violated` check counts as held when the run has `--sandbox`, because the sandbox `openapi` check holds it ([`sandbox-qa.md`](./sandbox-qa.md)); without `--sandbox` it is unencoded, so a `block` rule covering `violated` fails the gate (Deniz, ADR-297: "Yes, fail closed"). A policy that isn't encoded and isn't `block` is listed as outside and doesn't change the result.
 
 **Grace period for `compatibility`, `blast-radius` and `field-guard`.** Deniz (ADR-297, open question 3): "Grace period". This softens the rule above for those three rule types only. Until a type's Lean encoding lands, a `block` policy of that type is held by the TypeScript evaluator: `evaluateAllPolicies` on base and head, failing when head has a violation base didn't and passing otherwise, with the detail and evidence marking it as held heuristically, not proven. Once the type's encoding lands, an unproven result fails closed like any other. Every other unencodable `block` policy or check, including `violated` and any rule type added later, fails closed from the start.
