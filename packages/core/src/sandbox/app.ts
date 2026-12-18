@@ -85,28 +85,30 @@ export type BootFailure =
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
  * no Docker, a sandbox network or sidecar that couldn't start, and a container Docker couldn't
- * start are NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are the
- * repo's, and so is an app that exits before it answers (`service-exited`, neat#2214). Other
- * failures carry no reason.
+ * start are NEAT's `sandbox-unavailable`. The rest are the repo's: a failed or timed-out build, a
+ * build context that couldn't be copied, an app that never answered (`repo-timeout`), a missing
+ * plan or start command or a malformed .neat/qa.json (`no-runtime-plan`), and an app that exits
+ * before it answers (`service-exited`, neat#2214). Every failure has one.
  */
-export function bootFailureReason(failure: BootFailure): GateUnknownReason | undefined {
+export function bootFailureReason(failure: BootFailure): GateUnknownReason {
+  // Total over BootFailure: every boot that fails says why and whose it is (neat#2238).
   switch (failure) {
     case 'no-docker':
-      return 'sandbox-unavailable'
-    case 'build-failed':
-      return 'build-failed'
-    case 'build-timed-out':
-      return 'repo-timeout'
-    case 'no-plan':
-    case 'no-start-command':
-      return 'no-runtime-plan'
-    case 'app-exited':
-      return 'service-exited'
     case 'sandbox-failed':
     case 'start-failed':
       return 'sandbox-unavailable'
-    default:
-      return undefined
+    case 'build-failed':
+    case 'context-failed':
+      return 'build-failed'
+    case 'build-timed-out':
+    case 'not-ready':
+      return 'repo-timeout'
+    case 'no-plan':
+    case 'no-start-command':
+    case 'bad-qa-config':
+      return 'no-runtime-plan'
+    case 'app-exited':
+      return 'service-exited'
   }
 }
 
