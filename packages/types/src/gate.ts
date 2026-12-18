@@ -52,6 +52,7 @@ export const GateUnknownReasonSchema = z.enum([
   'finding-refused',
   'nothing-judged',
   'failing-on-base',
+  'advisories-off',
   // NEAT's side.
   'sandbox-unavailable',
   'budget',
@@ -67,6 +68,9 @@ export const GateUnknownReasonSchema = z.enum([
   'visual-unproven',
   'test-data-unavailable',
   'prover-unavailable',
+  'graph-uncovered',
+  'advisories-unavailable',
+  'tests-not-run',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -81,6 +85,7 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'finding-refused': 'repo',
   'nothing-judged': 'repo',
   'failing-on-base': 'repo',
+  'advisories-off': 'repo',
   'sandbox-unavailable': 'neat',
   budget: 'neat',
   allowance: 'neat',
@@ -95,6 +100,9 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'visual-unproven': 'neat',
   'test-data-unavailable': 'neat',
   'prover-unavailable': 'neat',
+  'graph-uncovered': 'neat',
+  'advisories-unavailable': 'neat',
+  'tests-not-run': 'neat',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
