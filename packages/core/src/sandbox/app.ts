@@ -81,14 +81,17 @@ export type BootFailure =
   // The sandbox's own network, or a container beside the app, couldn't be started: NEAT's.
   | 'sandbox-failed'
   | 'not-ready'
+  // It never answered on DEFAULT_PORT, NEAT's guess: neither .neat/qa.json nor the Dockerfile named a port.
+  | 'port-guessed'
 
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
- * no Docker, a sandbox network or sidecar that couldn't start, and a container Docker couldn't
- * start are NEAT's `sandbox-unavailable`. The rest are the repo's: a failed or timed-out build, a
- * build context that couldn't be copied, an app that never answered (`repo-timeout`), a missing
- * plan or start command or a malformed .neat/qa.json (`no-runtime-plan`), and an app that exits
- * before it answers (`service-exited`, neat#2214). Every failure has one.
+ * no Docker, a sandbox network or sidecar that couldn't start, a container Docker couldn't start
+ * and a build context NEAT couldn't copy are NEAT's `sandbox-unavailable`. The rest are the repo's:
+ * a failed or timed-out build, an app that never answered on its declared port (`repo-timeout`), a
+ * missing plan or start command, a malformed .neat/qa.json, or no port when NEAT's guess got no
+ * answer (`no-runtime-plan`), and an app that exits before it answers (`service-exited`,
+ * neat#2214). Every failure has one.
  */
 export function bootFailureReason(failure: BootFailure): GateUnknownReason {
   // Total over BootFailure: every boot that fails says why and whose it is (neat#2238).
@@ -98,14 +101,17 @@ export function bootFailureReason(failure: BootFailure): GateUnknownReason {
     case 'start-failed':
       return 'sandbox-unavailable'
     case 'build-failed':
-    case 'context-failed':
       return 'build-failed'
+    // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
+    case 'context-failed':
+      return 'sandbox-unavailable'
     case 'build-timed-out':
     case 'not-ready':
       return 'repo-timeout'
     case 'no-plan':
     case 'no-start-command':
     case 'bad-qa-config':
+    case 'port-guessed':
       return 'no-runtime-plan'
     case 'app-exited':
       return 'service-exited'
@@ -273,7 +279,8 @@ export async function withSandboxedApp<T>(
     return fail('no-start-command', 'no start command was found (.neat/qa.json, a start script, or a Dockerfile)')
   }
 
-  const port = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null) ?? DEFAULT_PORT
+  const declaredPort = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null)
+  const port = declaredPort ?? DEFAULT_PORT
   const readyPath = appConfig.ready?.path ?? '/'
   const readyMs = (appConfig.ready?.timeoutSeconds ?? DEFAULT_READY_SECONDS) * 1000
 
@@ -401,6 +408,10 @@ export async function withSandboxedApp<T>(
       await sleep(READY_POLL_MS)
     }
     if (!ready) {
+      // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
+      if (declaredPort === null) {
+        return fail('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
+      }
       return fail('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
     }
 

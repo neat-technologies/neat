@@ -119,7 +119,7 @@ describe('steps on a compose topology', () => {
     expect(r.status).toBe('unknown')
     expect(r.detail).toContain('ops: admin runs only under the compose profile ops')
     expect((r.evidence as SandboxStepsEvidence).unjudged).toEqual([{ name: 'ops', service: 'admin' }, { name: 'job', service: 'worker' }])
-    // The first unjudged step names no reason (a profile isn't the repo's fault).
-    expect(r.reason).toBeUndefined()
+    // A profile NEAT doesn't start isn't the repo's fault: NEAT's side (neat#2238, every unknown has a reason).
+    expect(r.reason).toBe('sandbox-unavailable')
   })
 })
