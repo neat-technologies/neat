@@ -9,6 +9,9 @@ import type { Exec, ExecResult } from '../src/sandbox/docker.js'
 import { sandboxTestsProvider } from '../src/sandbox/tests-provider.js'
 import { sandboxRoutesProvider } from '../src/sandbox/routes-provider.js'
 import { reconOracleProviders } from '../src/sandbox/recon-oracle-run.js'
+import { sandboxStepsProvider } from '../src/sandbox/steps-provider.js'
+import { sandboxCasesProvider } from '../src/sandbox/cases-provider.js'
+import { sandboxReplayProvider } from '../src/sandbox/replay-provider.js'
 import { bootFailureReason, type BootFailure } from '../src/sandbox/app.js'
 
 // The standing rule (neat#2238): an unknown condition always carries a reason, and so a side.
@@ -35,6 +38,13 @@ async function monorepo(dir: string): Promise<void> {
   await fs.writeFile(path.join(dir, 'package-lock.json'), '{}')
   await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nCMD ["neatd", "start"]\n')
   await fs.writeFile(path.join(dir, 'packages', 'a', 'package.json'), JSON.stringify({ name: 'a', scripts: { test: 'vitest run' } }))
+  // QA the repo declares, so steps, cases and replay are in the run too (neat#2238's follow-up).
+  await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+  await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({
+    steps: [{ name: 'health', request: { path: '/health' } }],
+    cases: [{ name: 'charge', request: { method: 'POST', path: '/checkout' } }],
+  }))
+  await fs.writeFile(path.join(dir, '.neat', 'traffic.json'), JSON.stringify({ requests: [{ method: 'GET', path: '/health' }] }))
 }
 
 beforeEach(async () => {
@@ -49,7 +59,14 @@ afterEach(async () => {
 })
 
 async function unknownsOf(exec: Exec) {
-  const providers = [sandboxTestsProvider({ exec }), sandboxRoutesProvider({ exec }), ...reconOracleProviders({ exec, sleep: async () => {} })]
+  const providers = [
+    sandboxTestsProvider({ exec }),
+    sandboxRoutesProvider({ exec }),
+    sandboxStepsProvider({ exec }),
+    sandboxCasesProvider({ exec }),
+    sandboxReplayProvider({ exec }),
+    ...reconOracleProviders({ exec, sleep: async () => {} }),
+  ]
   const { evaluated } = await evaluateGateProviders(providers, ctx())
   return evaluated.map((e) => e.condition).filter((c) => c.status === 'unknown')
 }
@@ -68,6 +85,9 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
     expect(unknowns.map((c) => [c.name, c.reason])).toEqual([
       ['tests', 'failing-on-base'],
       ['routes', 'no-runtime-plan'],
+      ['steps', 'no-runtime-plan'],
+      ['cases', 'no-runtime-plan'],
+      ['replay', 'no-runtime-plan'],
       ['recon-errors', 'no-runtime-plan'],
       ['recon-divergences', 'no-runtime-plan'],
       ['recon-observed-breaks', 'no-runtime-plan'],
@@ -89,7 +109,10 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
   })
 
   it('names a reason for every way a boot can fail', () => {
-    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'sandbox-failed', 'not-ready']
+    const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'sandbox-failed', 'not-ready', 'port-guessed']
     for (const f of all) expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason(f)], f).toBeDefined()
+    // NEAT's own git listing of the checkout failing is NEAT's; no answer on NEAT's guessed port is the repo's to say (neat-c7).
+    expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason('context-failed')]).toBe('neat')
+    expect(bootFailureReason('port-guessed')).toBe('no-runtime-plan')
   })
 })
