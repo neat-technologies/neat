@@ -8013,3 +8013,35 @@ This is what the documentation says, not a live call. NEAT has no PlanetScale ac
 - **Token refresh:** an OAuth token expires. The broker refreshes it like any other `RefreshableDriver` grant, and the daemon fetches the current token on each poll through the existing `refreshCredentials` path.
 - **Rejected tokens:** if a customer revokes the grant, or the token lacks the scope, the poll fails and the connection reads as failing. It never falls back to a service token.
 - **Branches:** a customer who wants a non-default branch watched can't pick it on hosted until a later decision adds `read_branches`.
+
+## ADR-315: Every unknown condition carries a reason and a side, the built-in conditions included
+
+### Status
+
+Accepted. Deniz's standing rule is that an unknown always carries a reason and a side. The orchestrator ruled on 2026-12-18, relaying Deniz, on the four reasons below and their sides, after neat#2238.
+
+### Contracts
+
+`no-regression-gate.md` section 5 (the reason list and its sides), `sandbox-qa.md` section 5 (the tests check), and neat-infra's mirror of the list (`GATE_UNKNOWN_REASONS` and the console's wording and sides).
+
+### Context
+
+The first Recon run on prod with 0.13.3 reached the console with five unknown checks and no reason for any. neat#2238 made the worker send each unknown condition's reason, and closed the sandbox checks' gaps. The built-in conditions were still unknown with no reason in four cases, and no reason in the closed list fit any of them:
+
+- `blast-radius`, when changed source files aren't in NEAT's graph, so their reach can't be counted;
+- `security`, when the advisory lookup fails;
+- `security`, when advisories are disabled for the repo;
+- the built-in `tests`, when no test outcome is given to the gate. This is the one the hosted pull-request check fails on when it runs without the sandbox.
+
+Without a reason, a host can't say whose the unknown is, so it can't offer a re-run or say what the repo should change. The rule that a reason never changes `passed` stays: each condition is still unknown.
+
+### Decision
+
+1. Four reasons join the closed list, with these sides: `graph-uncovered` (NEAT), `advisories-unavailable` (NEAT), `advisories-off` (the repo), `tests-not-run` (NEAT).
+2. `buildGateVerdict` sets them: `blast-radius` unknown carries `graph-uncovered`, `security` unknown carries `advisories-off` when advisories are disabled and `advisories-unavailable` otherwise, and `tests` with no outcome carries `tests-not-run`.
+3. A build context NEAT couldn't copy (its own git listing of the checkout failed) is NEAT's `sandbox-unavailable`, not the repo's `build-failed` (neat-c7's review of neat#2239).
+4. neat-infra mirrors the list as for every reason before it, with the console's plain-words text and side for each.
+
+### Consequences
+
+Every unknown the gate makes now carries a reason and a side. The sandbox checks that #2238 didn't cover (`steps`, `cases`, `replay`) are the next gap; a test extended to them holds the rule there too.
