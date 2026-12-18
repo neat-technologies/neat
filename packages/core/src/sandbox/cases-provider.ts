@@ -166,8 +166,8 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   if (!log.settled) {
     return (kase.faults?.length ?? 0) > 0
       ? { name: kase.name, status: 'unknown', reason: 'fault-unproven', detail: 'side effects still arriving at 5 s, so the faults are not proven' }
-      // The app was still sending at the 5 s bound: its own slowness, the repo's side.
-      : { name: kase.name, status: 'unknown', reason: 'repo-timeout', detail: 'side effects still arriving' }
+      // Still arriving at NEAT's fixed 5 s bound, which a polling app never meets however fast it is: NEAT's (neat-c7).
+      : { name: kase.name, status: 'unknown', reason: 'budget', detail: 'side effects still arriving at 5 s' }
   }
   const expected = new Map<number, string[]>()
   for (const [i, e] of (kase.effects ?? []).entries()) {
@@ -311,7 +311,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             for (const c of appCases) {
               const flow = caseFlow(ctx.headGraph, { ...(c.service ? { service: c.service } : {}), rootService: root, composeServices })
               if (!flow.ok) {
-                results.push({ name: c.name, status: 'unknown', reason: 'no-runtime-plan', detail: flow.reason })
+                results.push({ name: c.name, status: 'unknown', reason: flow.gateReason, detail: flow.reason })
                 continue
               }
               const notReady = flow.services.map((n) => byName.get(n)).find((s) => s && s.state !== 'ready')

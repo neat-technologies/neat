@@ -213,7 +213,7 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
             const first = unjudged[0]!
             return {
               ...result('unknown', `${unjudged.length} QA ${unjudged.length === 1 ? 'step' : 'steps'} couldn't be judged: ${first.name}: ${first.detail}`, { ...evidence, outcome: 'not-ready' }),
-              // A step on a service NEAT didn't start (a compose profile it doesn't run) is NEAT's side, not the repo's.
+              // compose-run names whose each unjudged step is; with none, NEAT's runner couldn't place it.
               reason: first.reason ?? 'sandbox-unavailable',
             }
           }

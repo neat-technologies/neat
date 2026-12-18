@@ -97,10 +97,11 @@ A case's `request` and `expect` have exactly a step's shape and rules, including
 | `visual` | every page compared is within the threshold ([`recon-ui.md`](./recon-ui.md) §5) | a page's screenshot differs past it; warns unless `recon.yml` says `checks: { visual: block }` and the determinism experiment has passed | a page couldn't be captured, the determinism experiment hasn't passed, or any reason `ui` gives |
 
 **Every unknown carries a reason (ADR-315, neat#2238).** Each check's unknown carries a reason from the closed list, with its side (no-regression-gate.md section 5). A boot failure takes `bootFailureReason`'s, which names one for every way a boot can fail. Otherwise the check's outcome gives it:
-- a runner, driver or stub of NEAT's that failed (calls that couldn't be made, a stub that couldn't start a case or whose log couldn't be read, a step on a compose service NEAT didn't start) is `sandbox-unavailable`;
+- a runner, driver or stub of NEAT's that failed (calls that couldn't be made, a stub that couldn't start a case or whose log couldn't be read, a compose service the boot never started) is `sandbox-unavailable`;
 - a stub log cut at its cap is `sink-truncated`;
-- a declared QA file, traffic file, stub fixture file or compose file that is missing, malformed or can't be run as declared is `no-runtime-plan`;
-- a case whose side effects were still arriving at the 5 s bound is `repo-timeout`, or `fault-unproven` when it declared faults.
+- a declared QA file, traffic file, stub fixture file or compose file that is missing, malformed or can't be run as declared is `no-runtime-plan`, and so is a step or case on a compose service that only runs under a compose profile NEAT doesn't start, or that the compose file doesn't have (ruled by the orchestrator, 2026-12-18: the repo can change it, a Re-run can't);
+- a case whose side effects were still arriving at the stub's fixed 5 s bound is NEAT's `budget` (a polling app never goes quiet, however fast it is), or `fault-unproven` when it declared faults;
+- a case whose service isn't in the head graph is NEAT's `graph-uncovered`; one whose service isn't a compose service the run boots is the repo's `no-runtime-plan`.
 
 `gate-unknown-reasons.test.ts` drives tests, routes, steps, cases, replay and the three recon oracles through the ways a real repo ends unknown, and fails when any comes back without a reason.
 

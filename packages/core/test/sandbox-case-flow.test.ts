@@ -106,10 +106,13 @@ describe('caseFlow on a graph with runtime edges', () => {
   it("is unknown when the case's service is not booted or not in the head graph", () => {
     expect(caseFlow(graph(), { service: 'web', rootService: 'api', composeServices: compose })).toEqual({
       ok: false,
+      gateReason: 'no-runtime-plan',
       reason: "the case's service web is not a compose service the run boots",
     })
     expect(caseFlow(graph(), { service: 'new', rootService: 'api', composeServices: [...compose, { name: 'new' }] })).toEqual({
       ok: false,
+      // Not in the head graph is NEAT's extraction gap (neat-c7's review).
+      gateReason: 'graph-uncovered',
       reason: "the case's service new is not in the head graph",
     })
   })

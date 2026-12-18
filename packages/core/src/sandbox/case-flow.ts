@@ -1,3 +1,4 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, parseFileId, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { getTransitiveDependencies } from '../traverse.js'
@@ -25,7 +26,8 @@ export interface CaseFlowInput {
   composeServices: readonly ComposeServiceNames[]
 }
 
-export type CaseFlowResult = { ok: true; services: string[] } | { ok: false; reason: string }
+// On a failure, `reason` is the line said and `gateReason` whose it is (neat#2238, neat-c7's review).
+export type CaseFlowResult = { ok: true; services: string[] } | { ok: false; reason: string; gateReason: GateUnknownReason }
 
 // The names a graph node can be known by: its name and its aliases. A file is known by its owning
 // service's, since the file id carries the service's manifest name, which the compose name may
@@ -48,7 +50,7 @@ export function caseFlow(graph: NeatGraph, input: CaseFlowInput): CaseFlowResult
   }
   const start = input.service ?? input.rootService
   if (!input.composeServices.some((s) => s.name === start)) {
-    return { ok: false, reason: `the case's service ${start} is not a compose service the run boots` }
+    return { ok: false, gateReason: 'no-runtime-plan', reason: `the case's service ${start} is not a compose service the run boots` }
   }
 
   // Every ServiceNode's names, by service name, so a file can be matched through its owner.
@@ -75,7 +77,8 @@ export function caseFlow(graph: NeatGraph, input: CaseFlowInput): CaseFlowResult
   })
   const isService = (id: string): number => (graph.getNodeAttributes(id).type === NodeType.ServiceNode ? 0 : 1)
   const origin = candidates.sort((a, b) => isService(a) - isService(b) || a.localeCompare(b))[0]
-  if (origin === undefined) return { ok: false, reason: `the case's service ${start} is not in the head graph` }
+  // Not in the head graph is an extraction gap: NEAT's side.
+  if (origin === undefined) return { ok: false, gateReason: 'graph-uncovered', reason: `the case's service ${start} is not in the head graph` }
 
   // The walk runs on EXTRACTED and OBSERVED edges only (section 7), so every node it returns is
   // on the flow. A depth of the graph's size reaches every node the walk can reach.
