@@ -85,7 +85,7 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
-import { currentPolicyViolations, policyStatus, readPolicySources } from './policy-status.js'
+import { currentPolicyViolations, policyStatus, readAuthoredPolicies, readPolicySources } from './policy-status.js'
 import {
   expandNode,
   getBlastRadius,
@@ -2200,27 +2200,19 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is what the live graph violates now, with the
+  // policy.json and the policy sources beside it (ADR-297 decision 8);
+  // /policies/violations is what the live graph violates now, with the
   // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
   // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    const policyPath = ctx.policyFilePathFor(proj)
-    if (!policyPath) {
-      // No policy file configured for this project — return the empty file
-      // shape so consumers don't have to special-case "no policies yet."
-      return { version: 1, policies: [] }
-    }
-    try {
-      const policies = await loadPolicyFile(policyPath)
-      return { version: 1, policies }
-    } catch (err) {
-      return reply.code(400).send({
-        error: 'policy.json failed to parse',
-        details: (err as Error).message,
-      })
-    }
+    // No policy file is the empty shape, so consumers don't special-case "no policies yet".
+    // A spec that fails to load is listed in sources.errors; a policy.json that fails to
+    // parse is a 400, never an empty set (policy-tools.md).
+    const read = await readAuthoredPolicies(ctx.policyFilePathFor(proj), proj.graph)
+    if (!read.ok) return reply.code(400).send({ error: read.error, details: read.details })
+    return read.body
   })
 
   scope.get<{
