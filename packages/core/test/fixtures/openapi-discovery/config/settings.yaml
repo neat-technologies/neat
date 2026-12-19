@@ -1,0 +1,6 @@
+# Not an OpenAPI file: an app config that happens to have a paths key.
+server:
+  port: 8080
+paths:
+  uploads: /var/uploads
+openapi_docs: false

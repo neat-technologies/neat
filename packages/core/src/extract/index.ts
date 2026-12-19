@@ -1,5 +1,6 @@
 // Static-extraction pipeline. Phase order is load-bearing:
 //   services → aliases → databases (+ compat) → configs → routes → grpc → calls → infra → frontier promotion.
+//   OpenAPI spec discovery (ADR-297) rides along after grpc and writes nothing to the graph.
 //   Routes precede calls so the cross-service matcher (ADR-119) sees the full
 //   RouteNode table when it resolves client call sites to server routes. gRPC
 //   `.proto` extraction (ADR-123) mints the method nodes an OBSERVED span fuses onto.
@@ -38,6 +39,7 @@ import { addTornadoRoutes } from './tornado-routes.js'
 import { addCsharpRoutes } from './csharp-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
+import { discoverOpenApiSpecs } from './openapi.js'
 import { addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
@@ -282,6 +284,11 @@ async function runCountedExtractionPass(
     ? { ...SKIPPED, workflows: 0, rootOwned: false }
     : await addN8nWorkflows(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
+  // OpenAPI spec discovery (ADR-297): the repo's 3.0 and 3.1 specs, read as data
+  // into the project's policy-source state, keyed on the live graph and this
+  // pass's source. It writes nothing to the graph, so its order is not
+  // load-bearing; a security pass leaves the state as it was.
+  if (!securityOnly) await discoverOpenApiSpecs(liveGraph, services, scanPath, { source: opts.source })
   const phase4 = securityOnly ? SKIPPED : await addCallEdges(graph, services)
   // Java RestTemplate / WebClient calls, after routes so a call can land on the
   // RouteNode it names.

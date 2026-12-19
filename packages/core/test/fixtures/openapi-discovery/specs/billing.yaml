@@ -1,0 +1,18 @@
+# Billing API, written by hand.
+openapi: "3.1.0"
+info:
+  title: Billing
+  version: 2.0.0
+servers:
+  - url: https://billing.example.com/v2
+paths:
+  /invoices:
+    get:
+      operationId: listInvoices
+      responses:
+        '200':
+          description: the invoices
+  /invoices/{id}:
+    $ref: 'https://example.com/shared/paths.yaml#/invoice'
+  /refunds:
+    $ref: '../../outside.yaml#/refunds'

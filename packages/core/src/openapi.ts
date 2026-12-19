@@ -2,8 +2,10 @@
 // "Policy sources: OpenAPI files"). A spec is read as data, the way
 // extract/proto.ts reads a .proto file, and never becomes a node: what comes out
 // is a list of operations, each `(METHOD, template)` with where it is declared
-// and the response codes it declares. Only the specs an `openapi` policy rule
-// names are read here (policy.ts loadPolicySources); nothing walks the tree.
+// and the response codes it declares. The specs an `openapi` policy rule names
+// are read through loadOpenApiSpec (policy.ts loadPolicySources); extraction
+// discovers the rest through readDiscoveredSpec (extract/openapi.ts walks the
+// tree), and only the named ones are ever evaluated.
 //
 // OpenAPI 3.0 and 3.1 only, YAML or JSON, both parsed by `yaml` with a line
 // counter so each operation keeps its 1-based line. Local `#/...` refs and
@@ -376,4 +378,216 @@ export async function loadOpenApiSpec(root: string, specPath: string): Promise<O
 async function checkParameters(reader: SpecReader, d: LoadedDoc, params: unknown): Promise<void> {
   if (!isSeq(params)) return
   for (const p of params.items) await reader.check(d, p)
+}
+
+// ── Discovery (ADR-297 decision 1, policy-schema.md "Discovery") ─────────────
+//
+// Extraction finds the specs no rule names as well as the ones a rule does. A
+// repo holds many YAML and JSON files, so a candidate is decided from a bounded
+// prefix rather than parsed in full: a top-level `openapi` key starting 3.0 or
+// 3.1 makes it a spec, a top-level `swagger` key makes it a swagger file (an
+// error), and anything else is left alone. The walk itself is extract/openapi.ts.
+
+/** How much of a candidate is read to decide whether it is a spec. */
+export const SPEC_PREFIX_BYTES = 16 * 1024
+/** A file larger than this is not read; a spec this large is an extraction error. */
+export const MAX_SPEC_BYTES = 32 * 1024 * 1024
+
+const SPEC_FILE_NAME = /^openapi\.(?:ya?ml|json)$/i
+const SPEC_EXTENSION = /\.(?:ya?ml|json)$/i
+// Manifests, lockfiles and tool configs: YAML or JSON that is never a spec.
+const NEVER_SPEC = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|composer\.json|tsconfig.*\.json|jsconfig.*\.json|ormconfig\.(?:json|ya?ml))$/i
+// The fixed fields of an OpenAPI 3.0 or 3.1 document's top level.
+const OPENAPI_TOP_KEYS = new Set([
+  'openapi',
+  'info',
+  'jsonSchemaDialect',
+  'servers',
+  'paths',
+  'webhooks',
+  'components',
+  'security',
+  'tags',
+  'externalDocs',
+])
+
+/** Whether a file is a spec by its name alone (`openapi.yaml`, `openapi.yml`, `openapi.json`). */
+export function isSpecFileName(base: string): boolean {
+  return SPEC_FILE_NAME.test(base)
+}
+
+/** Whether discovery reads a file of this name at all: YAML or JSON, and not a manifest, lockfile or tool config. */
+export function mayBeSpecFile(base: string): boolean {
+  return SPEC_EXTENSION.test(base) && !NEVER_SPEC.test(base)
+}
+
+export type SpecSniff =
+  | { kind: 'spec' }
+  | { kind: 'swagger'; version: string }
+  // The prefix ran out before a decision, and every top-level key it saw is one an
+  // OpenAPI document has: read the rest to decide.
+  | { kind: 'undecided' }
+  | { kind: 'none' }
+
+const isOpenApiVersion = (v: string): boolean => /^3\.[01](?:\.|$)/.test(v)
+
+function topKeyVerdict(key: string, value: string | undefined, plausible: { ok: boolean }): SpecSniff | null {
+  if (key === 'openapi') return value !== undefined && isOpenApiVersion(value) ? { kind: 'spec' } : { kind: 'none' }
+  // A swagger document's `swagger` is its version. A `swagger:` block of settings
+  // (springfox's in a Spring application.yml) is not one.
+  if (key === 'swagger' && value !== undefined && /^\d+(?:\.\d+)*$/.test(value)) return { kind: 'swagger', version: value }
+  if (!OPENAPI_TOP_KEYS.has(key) && !key.startsWith('x-')) plausible.ok = false
+  return null
+}
+
+function unquote(v: string): string {
+  const t = v.trim()
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t.slice(1, -1)
+  return t
+}
+
+// A YAML block mapping's top-level keys sit at column 0. Comments, directives and
+// document markers are skipped; a flow mapping (`{`) is read like JSON.
+function sniffYaml(text: string, complete: boolean): SpecSniff {
+  const lines = text.split(/\r?\n/)
+  // A prefix that stops mid-line can't be trusted for its last line.
+  if (!complete) lines.pop()
+  const plausible = { ok: true }
+  let seen = 0
+  for (const line of lines) {
+    if (line === '' || /^\s/.test(line) || line.startsWith('#') || line.startsWith('%') || line.startsWith('---') || line.startsWith('...')) continue
+    if (line.startsWith('-')) return { kind: 'none' }
+    const m = /^("(?:[^"\\]|\\.)*"|'[^']*'|[^\s:#'"][^:#]*?)\s*:(?:\s+(.*?))?\s*(?:#.*)?$/.exec(line)
+    if (!m) continue
+    seen++
+    const verdict = topKeyVerdict(unquote(m[1]!), m[2] === undefined ? undefined : unquote(m[2]), plausible)
+    if (verdict) return verdict
+  }
+  return !complete && seen > 0 && plausible.ok ? { kind: 'undecided' } : { kind: 'none' }
+}
+
+// The keys of a JSON document's top-level object: strings followed by `:` at
+// depth 1. A scan, not a parse, so a prefix that ends mid-document is fine.
+function sniffJson(text: string, complete: boolean): SpecSniff {
+  const plausible = { ok: true }
+  let seen = 0
+  let depth = 0
+  let i = 0
+  const n = text.length
+  const readString = (from: number): { value: string; end: number } | null => {
+    let j = from + 1
+    let out = ''
+    while (j < n) {
+      const c = text[j]!
+      if (c === '\\') {
+        out += text[j + 1] ?? ''
+        j += 2
+        continue
+      }
+      if (c === '"') return { value: out, end: j }
+      out += c
+      j++
+    }
+    return null
+  }
+  const skipWs = (from: number): number => {
+    let j = from
+    while (j < n && /\s/.test(text[j]!)) j++
+    return j
+  }
+  i = skipWs(0)
+  if (text[i] !== '{') return { kind: 'none' }
+  while (i < n) {
+    const c = text[i]!
+    if (c === '"') {
+      const s = readString(i)
+      if (!s) break
+      i = s.end + 1
+      if (depth !== 1) continue
+      const colon = skipWs(i)
+      if (text[colon] !== ':') continue
+      seen++
+      const at = skipWs(colon + 1)
+      let value: string | undefined
+      if (text[at] === '"') value = readString(at)?.value
+      else {
+        const num = /^[\d.]+/.exec(text.slice(at, at + 16))
+        if (num) value = num[0]
+      }
+      const verdict = topKeyVerdict(s.value, value, plausible)
+      if (verdict) return verdict
+      i = colon + 1
+      continue
+    }
+    if (c === '{' || c === '[') depth++
+    else if (c === '}' || c === ']') {
+      depth--
+      if (depth === 0) return { kind: 'none' }
+    }
+    i++
+  }
+  return !complete && seen > 0 && plausible.ok ? { kind: 'undecided' } : { kind: 'none' }
+}
+
+/**
+ * Decide from a file's text, or a prefix of it, whether it is an OpenAPI 3.0 or
+ * 3.1 spec. `complete` says whether `text` is the whole file.
+ */
+export function sniffSpecText(text: string, complete: boolean): SpecSniff {
+  const body = text.replace(/^\uFEFF/, '')
+  const first = /^(?:\s|#[^\n]*\n)*/.exec(body)![0].length
+  return body[first] === '{' ? sniffJson(body.slice(first), complete) : sniffYaml(body, complete)
+}
+
+async function readPrefix(abs: string, bytes: number): Promise<string> {
+  const handle = await fs.open(abs, 'r')
+  try {
+    const buf = Buffer.alloc(bytes)
+    const { bytesRead } = await handle.read(buf, 0, bytes, 0)
+    return buf.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Read one discovery candidate under `root`. Null when the file is not a spec
+ * (or is gone); otherwise the parsed spec, or null with the error that stopped
+ * the read, and an error for each part a bad `$ref` made it skip.
+ */
+export async function readDiscoveredSpec(root: string, relPath: string): Promise<OpenApiLoadResult | null> {
+  const rel = normalizeSpecPath(relPath)
+  const abs = path.resolve(root, rel)
+  let size: number
+  try {
+    const stat = await fs.stat(abs)
+    if (!stat.isFile()) return null
+    size = stat.size
+  } catch {
+    return null
+  }
+  const tooLarge: OpenApiLoadResult = {
+    spec: null,
+    errors: [{ file: rel, message: `${rel}: ${size} bytes is over the ${MAX_SPEC_BYTES}-byte limit for an OpenAPI file; not read` }],
+  }
+  if (!isSpecFileName(path.basename(rel))) {
+    let sniff: SpecSniff
+    try {
+      sniff = sniffSpecText(await readPrefix(abs, Math.min(size, SPEC_PREFIX_BYTES)), size <= SPEC_PREFIX_BYTES)
+      if (sniff.kind === 'undecided') {
+        if (size > MAX_SPEC_BYTES) return null
+        sniff = sniffSpecText(await fs.readFile(abs, 'utf8'), true)
+      }
+    } catch {
+      return null
+    }
+    if (sniff.kind === 'none' || sniff.kind === 'undecided') return null
+    if (size > MAX_SPEC_BYTES) return tooLarge
+    if (sniff.kind === 'swagger') {
+      return { spec: null, errors: [{ file: rel, message: `${rel}: swagger ${sniff.version} is not read; only OpenAPI 3.0 and 3.1 are read` }] }
+    }
+  } else if (size > MAX_SPEC_BYTES) {
+    return tooLarge
+  }
+  return loadOpenApiSpec(root, rel)
 }
