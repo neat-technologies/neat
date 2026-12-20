@@ -5,9 +5,9 @@
 // under it. The merge and the evaluation are pure; HostedPolicySources is the slot's state.
 
 import { createHash } from 'node:crypto'
-import type { Policy, PolicyAction, PolicySeverity, PolicyViolation } from '@neat.is/types'
+import type { PoliciesResponse, Policy, PolicyAction, PolicySeverity, PolicyViolation } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
-import type { OpenApiSpec } from './openapi.js'
+import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
 import { evaluateAllPolicies, resolveOnViolation, type PolicyEnvironmentScope } from './policy.js'
 import type { DirectoryPolicySources } from './policy-sources.js'
 
@@ -56,6 +56,11 @@ export type MergedPolicySet =
       specErrors: string[]
       /** Parts of loaded specs that were skipped (a remote or escaping ref), each naming its repo. */
       specSkipped: string[]
+      /**
+       * The policy sources as `GET /policies` lists them (policy-tools.md): each repo's named
+       * specs, and their load errors and skipped parts, every file as `owner/name:path`.
+       */
+      sources: PoliciesResponse['sources']
       /** Moves when any repo's sources do. */
       hash: string
     }
@@ -159,7 +164,23 @@ export function mergeRepoPolicies(repos: readonly RepoPolicySources[]): MergedPo
     specs: r.state.specs,
     qualified: qualified.get(r.repo)!,
   }))
-  return { ok: true, policies, units, declared, origins, specErrors, specSkipped, hash: digest }
+  const inRepo = (repo: string, file: string): string => `${repo}:${file}`
+  const sources: PoliciesResponse['sources'] = { specs: [], errors: [], skipped: [] }
+  for (const r of loaded) {
+    const namedBy = new Map<string, string[]>()
+    for (const p of r.state.policies) {
+      if (p.rule.type !== 'openapi') continue
+      const spec = normalizeSpecPath(p.rule.spec)
+      namedBy.set(spec, [...(namedBy.get(spec) ?? []), p.id])
+    }
+    for (const [spec, ids] of namedBy) {
+      const read = r.state.specs.get(spec)
+      sources.specs.push({ file: inRepo(r.repo, spec), policies: ids, loaded: read !== undefined, ...(read ? { operations: read.operations.length } : {}) })
+    }
+    for (const e of r.state.errors) sources.errors.push({ file: inRepo(r.repo, e.file), message: e.message })
+    for (const e of r.state.skipped) sources.skipped.push({ file: inRepo(r.repo, e.file), message: e.message })
+  }
+  return { ok: true, policies, units, declared, origins, specErrors, specSkipped, sources, hash: digest }
 }
 
 /**

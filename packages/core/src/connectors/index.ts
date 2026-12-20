@@ -34,6 +34,7 @@ import {
   retireObservedInfraSpecs,
   upsertObservedEdge,
   type CallSite,
+  readErrorEvents,
 } from '../ingest.js'
 import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import { CRM_OBJECT_KIND, linkN8nCrmSteps } from '../extract/n8n/crm.js'
@@ -57,6 +58,26 @@ export type {
 // signal" (ADR-074 §2) — a connector signal carries no
 // deployment.environment(.name) the way an OTel span might.
 const NO_ENV = 'unknown'
+
+// The incident ids already in each ledger, read once per process from the ledger's tail, for connectors whose ids
+// name one occurrence (`once`, connectors.md §10): a restart doesn't write and announce them again.
+const ledgerIncidentIds = new Map<string, Promise<Set<string>>>()
+
+function incidentIdsIn(errorsPath: string): Promise<Set<string>> {
+  let ids = ledgerIncidentIds.get(errorsPath)
+  if (!ids) {
+    ids = readErrorEvents(errorsPath)
+      .then((events) => new Set(events.map((e) => e.id).filter((id): id is string => typeof id === 'string')))
+      .catch(() => new Set<string>())
+    ledgerIncidentIds.set(errorsPath, ids)
+  }
+  return ids
+}
+
+/** Test seam: forget what was read from the ledgers. */
+export function resetLedgerIncidentIds(): void {
+  ledgerIncidentIds.clear()
+}
 
 /**
  * What a provider's target-resolution step hands back for one signal. The
@@ -180,6 +201,7 @@ function upsertSignalEdges(
   sourceId: string,
   targetId: string,
   via: ObservedVia,
+  env?: string,
 ): 'created' | 'updated' | 'missing' | 'skip' {
   const calls = Math.trunc(signal.callCount)
   if (!Number.isFinite(calls) || calls < 1) return 'skip'
@@ -187,7 +209,7 @@ function upsertSignalEdges(
   const errors = Number.isFinite(signal.errorCount) ? Math.min(Math.max(Math.trunc(signal.errorCount), 0), calls) : 0
   let created = false
   for (let i = 0; i < calls; i++) {
-    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via })
+    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via, ...(env ? { env } : {}) })
     if (!result) return 'missing'
     if (i === 0) created = result.created
   }
@@ -295,6 +317,10 @@ export async function runConnectorPoll(
         unresolved++
         continue
       }
+      // Written once: an occurrence already in the ledger, from this process or before a restart, is skipped.
+      const seen = signal.incident.once ? await incidentIdsIn(ctx.errorsPath) : undefined
+      if (seen?.has(signal.incident.id)) continue
+      seen?.add(signal.incident.id)
       // The workload's deploy context goes onto its node (ADR-243); the incident keeps
       // its identity only.
       if (signal.incident.deployContext) {
@@ -314,6 +340,7 @@ export async function runConnectorPoll(
         errorMessage: signal.incident.errorMessage,
         ...(signal.incident.attributes ? { attributes: signal.incident.attributes } : {}),
         affectedNode: resolved.targetNodeId,
+        ...(ctx.env ? { env: ctx.env } : {}),
       }, ctx.project)
       continue
     }
@@ -330,7 +357,7 @@ export async function runConnectorPoll(
     // edge goes from that node as it stands, with no service auto-create and no
     // call-site fusion, and only when both ends are already in the graph.
     if (resolved.sourceNodeId !== undefined) {
-      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, `connector:${connector.provider}`)
+      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, `connector:${connector.provider}`, ctx.env)
       if (minted === 'skip') continue
       if (minted === 'missing') unresolved++
       else if (minted === 'created') edgesCreated++
@@ -394,7 +421,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        { evidence, via: `connector:${connector.provider}` },
+        { evidence, via: `connector:${connector.provider}`, ...(ctx.env ? { env: ctx.env } : {}) },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md
@@ -489,10 +516,12 @@ export function startConnectorPollLoop(
         // additive to the poll — it never changes what the tick mints or how
         // `since` advances.
         if (connectorId) {
+          const warning = connector.pollWarning?.()
           recordConnectorPoll(connectorId, {
             outcome: 'ok',
             at: tickStartedAt,
             signalsLastPoll: result.signalCount,
+            ...(warning ? { warning } : {}),
           })
         }
       } catch (err) {

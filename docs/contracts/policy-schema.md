@@ -101,6 +101,6 @@ On a hosted project the same holds for the set: one bound repo's `policy.json` t
 
 On main, that is `startPolicyTriggers` (packages/core/src/policy-triggers.ts).
 
-On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies. A named spec that can't be read makes `POST /policies/check`, `GET /policies/violations` and `GET /policies/status` answer 400 naming it; the policy loop logs it and keeps every other policy in force, the `openapi` rule raising nothing until its spec can be read.
+On main, a missing `policy.json` is not an error: `loadPolicyFile` returns no policies. A named spec that can't be read makes `POST /policies/check`, `GET /policies/violations` and `GET /policies/status` answer 400 naming it, and `GET /policies` lists it as not loaded with its error in `sources.errors` ([`policy-tools.md`](./policy-tools.md)); the policy loop logs it and keeps every other policy in force, the `openapi` rule raising nothing until its spec can be read.
 
 Full rationale: [ADR-042](../decisions.md#adr-042--policy-schema-contract). OpenAPI sources and the two new rule types: [ADR-297](../decisions.md#adr-297-policies-read-openapi-specs-and-standing-lean-conditions-and-are-evaluated-wherever-an-agent-reads-them).

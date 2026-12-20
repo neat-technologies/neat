@@ -439,9 +439,45 @@ describe('recon worker (recon-worker.md)', () => {
         revision: expect.any(Number),
         completed: true,
         reason: 'sandbox-unavailable',
-        conditions: [{ name: `${STALLED_PREFIX}check:tests:build`, status: 'unknown', source: 'oracle' }],
+        conditions: [{ name: `${STALLED_PREFIX}check:tests:build`, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }],
       })
     }, 15_000)
   })
-})
 
+  describe("each condition's reason (neat#2238)", () => {
+    it('sends the reason on an unknown condition only, and never the detail', () => {
+      const got = conditionsOf(record({
+        verdict: {
+          conditions: [
+            { name: 'tests', status: 'unknown', reason: 'failing-on-base', detail: 'tests fail on base too' },
+            { name: 'routes', status: 'unknown', reason: 'no-runtime-plan', detail: 'no start command for this monorepo root' },
+            { name: 'blast-radius', status: 'pass', detail: '2 file(s)' },
+          ],
+          findings: [],
+          passed: false,
+        },
+      } as never))
+      expect(got).toEqual([
+        { name: 'tests', status: 'unknown', source: 'oracle', reason: 'failing-on-base' },
+        { name: 'routes', status: 'unknown', source: 'oracle', reason: 'no-runtime-plan' },
+        { name: 'blast-radius', status: 'pass', source: 'oracle' },
+      ])
+    })
+
+    it('strips the reasons from the retry when the control plane refuses them, so the verdict lands', async () => {
+      const cp = fakeCp((c) => {
+        if (!c.url.endsWith('rcn_abc')) return { status: 200, body: {} }
+        const body = JSON.parse(c.body) as { completed?: boolean; conditions?: Array<Record<string, unknown>> }
+        const extra = (body.conditions ?? []).some((x) => 'reason' in x)
+        return body.completed && extra ? { status: 400, body: { error: 'extra field' } } : { status: 200, body: {} }
+      })
+      const withReason = record({ verdict: { conditions: [{ name: 'tests', status: 'unknown', reason: 'failing-on-base', detail: 'x' }], findings: [], passed: false } } as never)
+      const code = await runReconWorker(dispatch(), 't', { ...base, fetch: cp.doFetch, exec: gitAndGate({ stdout: JSON.stringify(withReason) }) })
+      expect(code).toBe(0)
+      const terminal = cp.callbacks().filter((b) => b.completed)
+      expect(terminal).toHaveLength(2)
+      expect(terminal[0].conditions[0].reason).toBe('failing-on-base')
+      expect(terminal[1].conditions).toEqual([{ name: 'tests', status: 'unknown', source: 'oracle' }])
+    })
+  })
+})

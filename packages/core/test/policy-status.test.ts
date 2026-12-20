@@ -203,6 +203,25 @@ describe('policy reads over REST on a hosted project', () => {
     ])
   })
 
+  it("lists each repo's named specs as its sources, a spec that fails to load included, as a local read does", async () => {
+    const api = (id: string, spec: string): Policy => ({ id, name: id, severity: 'error', onViolation: 'log', rule: { type: 'openapi', spec } })
+    store.retain(['acme/a', 'acme/b'])
+    store.set('acme/a', { ...loaded([api('a-api', './openapi.yaml')]), specs: new Map([['openapi.yaml', { operations: [{}, {}] } as never]]) })
+    store.set('acme/b', { ...loaded([api('b-api', 'spec/api.yaml')]), errors: [{ file: 'spec/api.yaml', message: 'spec/api.yaml: file not found' }] })
+    const res = await app.inject({ method: 'GET', url: '/policies' })
+    expect(res.statusCode).toBe(200)
+    expect((res.json() as { sources: unknown }).sources).toEqual({
+      specs: [
+        { file: 'acme/a:openapi.yaml', policies: ['a-api'], loaded: true, operations: 2 },
+        { file: 'acme/b:spec/api.yaml', policies: ['b-api'], loaded: false },
+      ],
+      errors: [{ file: 'acme/b:spec/api.yaml', message: 'spec/api.yaml: file not found' }],
+      skipped: [],
+    })
+    // The reads that evaluate still refuse a set with a spec that didn't load.
+    expect((await app.inject({ method: 'GET', url: '/policies/violations' })).statusCode).toBe(400)
+  })
+
   it('serves the violations of every repo\'s rule, and a status row naming the repos', async () => {
     bind()
     const violations = PoliciesViolationsResponseSchema.parse((await app.inject({ method: 'GET', url: '/policies/violations' })).json()).violations

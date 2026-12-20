@@ -82,7 +82,7 @@ import { readExtractionHealth, extractionHealthPathFor } from './extract/errors.
 import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.js'
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
-import { currentPolicyViolations, mergedPolicySources, policyStatus, readPolicySources, type PolicySources } from './policy-status.js'
+import { currentPolicyViolations, mergedPolicySources, policyStatus, readAuthoredPolicies, readPolicySources, type PolicySources } from './policy-status.js'
 import { evaluatePolicySet, type MergedPolicySet } from './policy-union.js'
 import {
   expandNode,
@@ -124,6 +124,7 @@ import {
   PrVerdictError,
   type PrVerdictRunner,
 } from './pr-verdict.js'
+import type { SpanMeter } from './span-meter.js'
 import { readProjectConnectors, redactCredentialRef } from './connectors-config.js'
 import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -292,6 +293,9 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The span meter (ADR-316) behind GET /usage/spans. The daemon passes its one meter;
+  // absent, the route answers 503.
+  spanMeter?: SpanMeter
   // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
   // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
   reconRunner?: LocalReconRunner
@@ -622,6 +626,7 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  spanMeter?: SpanMeter
   reconRunner: LocalReconRunner
   reconExplore: ReconExploreSessions
   // ADR-302: set on a durable hosted tenant only.
@@ -1107,6 +1112,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // ranking for every surface that names a culprit (ask, the MCP session lead,
   // the search hook, investigate's fallback): onset before volume, traffic
   // sources apart.
+  // The span meter (ADR-316, otel-ingest.md §Span meter): OBSERVED spans this
+  // daemon ingested for the project per UTC day, per boot. Counts only.
+  scope.get<{ Params: { project?: string } }>('/usage/spans', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if (!ctx.spanMeter) return reply.code(503).send({ error: 'span meter unavailable' })
+    return ctx.spanMeter.read(proj.name)
+  })
+
   scope.get<{ Params: { project?: string } }>('/incidents/lead', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -1247,7 +1261,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           proj.graph,
           reg.resolveTarget,
         )
-        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount })
+        // A partial read's warning (connectors.md §8), as the background loop records it.
+        const warning = reg.connector.pollWarning?.()
+        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount, ...(warning ? { warning } : {}) })
         return { id, outcome: 'ok', signalsLastPoll: result.signalCount, status: getConnectorStatus(id) }
       } catch (err) {
         const error = sanitizePollError(err)
@@ -2206,33 +2222,27 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   })
 
   // Policy surface (ADR-045 / contract #18). /policies returns the parsed
-  // policy.json; /policies/violations is what the live graph violates now, with the
+  // policy.json and the policy sources beside it (ADR-297 decision 8);
+  // /policies/violations is what the live graph violates now, with the
   // persistent log at ?history=1 (ADR-297); /policies/status is one row per policy;
   // /policies/check is dry-run evaluation. All dual-mounted via registerRoutes.
   scope.get<{ Params: { project?: string } }>('/policies', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
-    // A hosted project's set is its bound repos' policies, merged, with each repo's own (#2230).
-    if (ctx.hostedPolicies?.(proj.name)) {
-      const sources = await ctx.policySourcesFor(proj)
-      if (!sources.ok) return reply.code(400).send({ error: sources.error, details: sources.details })
-      return { version: 1, policies: sources.policies, repos: sources.declared ?? [] }
+    // A hosted project's set is its bound repos' policies, merged, with each repo's own and
+    // each repo's named specs (#2230). A spec that fails to load is listed, as below.
+    const hosted = ctx.hostedPolicies?.(proj.name)
+    if (hosted) {
+      const set = hosted()
+      if (!set.ok) return reply.code(400).send({ error: set.error, details: set.details })
+      return { version: 1, policies: set.policies, sources: set.sources, repos: set.declared }
     }
-    const policyPath = ctx.policyFilePathFor(proj)
-    if (!policyPath) {
-      // No policy file configured for this project — return the empty file
-      // shape so consumers don't have to special-case "no policies yet."
-      return { version: 1, policies: [] }
-    }
-    try {
-      const policies = await loadPolicyFile(policyPath)
-      return { version: 1, policies }
-    } catch (err) {
-      return reply.code(400).send({
-        error: 'policy.json failed to parse',
-        details: (err as Error).message,
-      })
-    }
+    // No policy file is the empty shape, so consumers don't special-case "no policies yet".
+    // A spec that fails to load is listed in sources.errors; a policy.json that fails to
+    // parse is a 400, never an empty set (policy-tools.md).
+    const read = await readAuthoredPolicies(ctx.policyFilePathFor(proj), proj.graph)
+    if (!read.ok) return reply.code(400).send({ error: read.error, details: read.details })
+    return read.body
   })
 
   scope.get<{
@@ -2811,6 +2821,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    ...(opts.spanMeter ? { spanMeter: opts.spanMeter } : {}),
     reconRunner: opts.reconRunner ?? new LocalReconRunner(),
     reconExplore,
     ...(graphCommit ? { graphCommit } : {}),
