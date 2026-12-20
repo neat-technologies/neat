@@ -188,6 +188,14 @@ describe('createHostedCredentialSource', () => {
     const source = createHostedCredentialSource('planetscale', deps(fetchImpl))
     expect(await source()).toEqual({ accessToken: 'pscale_oauth_abc' })
   })
+
+  it('maps a delivered Stripe restricted key to apiKey', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ provider: 'stripe', accessToken: 'rk_test_abc', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
+    ) as unknown as typeof fetch
+    const source = createHostedCredentialSource('stripe', deps(fetchImpl))
+    expect(await source()).toEqual({ apiKey: 'rk_test_abc' })
+  })
 })
 
 describe('startHostedConnectors — discovery + wiring', () => {
