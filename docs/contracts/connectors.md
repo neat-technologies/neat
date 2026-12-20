@@ -1,6 +1,6 @@
 ---
 name: connectors
-description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, Stripe, PostHog, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
+description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, Stripe, PostHog, App Store Connect, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
 governs:
   - "packages/core/src/connectors/**"
 adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301, ADR-303, ADR-304, ADR-314]
@@ -284,6 +284,19 @@ The `LogEntry` side-output (§7) is out of scope for this shape: a build failure
 - **One incident per issue.** The key is PostHog's issue id, else the fingerprint, else the newest event's first type and value. Each issue mints one incident on its newest event (`posthog:exception:<issue>:<uuid>`), carrying the count and the app versions. The overlap reads the same newest event again until a newer one comes, so the connector writes each incident id once per process. The frame is recorded as the matched file's repo-relative path, line and function, never the device's raw filename. The message (type and value) and the screen name pass `redactSecretValues`.
 - **Hosted.** The pasted key arrives as `apiKey`. The `projectRef` is `<region>:<projectId>`, where `eu` and `us` name PostHog Cloud's private API hosts (`https://eu.posthog.com`, `https://us.posthog.com`) and nothing else decodes. A self-hosted host is local-profile only.
 - **Writes.** None yet. Resolving an issue once its fix merges would need `error_tracking:write` and the gate (§11).
+
+**App Store Connect (neat#2243)** is incident-emitting, for one app, read with GETs only.
+- **The credential.** An App Store Connect API key: the `.p8`, its key id and the issuer id. Each read sends an ES256 JWT for `appstoreconnect-v1`, valid 19 minutes (Apple's limit is 20). Hosted, the control plane mints that token from the sealed key for each delivery, so a hosted daemon never holds the key; locally, the connector mints it. Which role is least privileged for these reads isn't stated by Apple, so the role is the customer's choice (connections, App Store Connect).
+- **What it reads.** The app's bundle id; its 50 newest builds with each one's beta review submission; and its 10 newest App Store versions.
+- **What mints an incident.**
+  - A build uploaded within the lookback (7 days) whose `processingState` is `FAILED` or `INVALID` (`asc:build:<id>:<state>`).
+  - A rejected beta review on such a build (`asc:beta-review:<id>`).
+  - An App Store version in `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (`asc:version:<id>:<state>`), counting only the newest version per platform, since a rejection a later version replaced isn't standing.
+  - Builds are read on every poll inside the lookback, not only since the last poll. A build is still `PROCESSING` when first seen and turns `INVALID` minutes later, and a TestFlight review is rejected days later.
+  - App Store Connect gives no state-change time, so each incident is stamped when the state was seen. The connector writes each incident id once per process, and the dates the API does give ride in the attributes.
+- **Where it lands.** On the one service whose extracted `iosBundleId` (static-extraction.md) is the app's bundle id, chosen once in the poll so each incident's `service` is where it lands. Otherwise the configured service, if the graph holds it; otherwise nothing.
+- **Hosted.** The `projectRef` is the picked app's numeric id, and the token arrives as `accessToken`.
+- **Writes.** None.
 
 ## 11. The gated write path (ADR-295)
 

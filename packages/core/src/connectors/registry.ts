@@ -60,6 +60,7 @@ import {
   type PlanetscaleConnectorConfig,
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
+import { createAscConnector, DEFAULT_ASC_API_URL, mintAscToken, type AscConnectorConfig } from './app-store-connect/index.js'
 import { createStripeConnector, DEFAULT_STRIPE_API_URL, readStripeCredentials, type StripeConnectorConfig } from './stripe/index.js'
 import { createPosthogConnector, readPosthogCredentials, type PosthogConnectorConfig } from './posthog/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
@@ -614,6 +615,35 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
         url: new URL(`/api/projects/${encodeURIComponent(cfg.projectId)}/query/`, cfg.host),
         token: apiKey,
         init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: { kind: 'HogQLQuery', query: 'SELECT 1' } }) },
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  'app-store-connect': {
+    provider: 'app-store-connect',
+    // An App Store Connect API key: the .p8 (`privateKey`), its key id and the issuer id. A token is minted from it
+    // per poll and the key itself never leaves the machine. `appId` is the app's App Store Connect id.
+    primaryCredentialKey: 'privateKey',
+    requiredCredentialFields: ['privateKey', 'keyId', 'issuerId'],
+    requiredOptionFields: ['appId'],
+    build(graph, options) {
+      return createAscConnector(graph, options as unknown as AscConnectorConfig)
+    },
+    // GET the app's bundle id: the first read every poll makes, with the token the key mints.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<AscConnectorConfig>
+      if (!cfg.appId) return Promise.resolve({ ok: false, reason: 'app-store-connect: appId is required to validate' })
+      let token: string
+      try {
+        token = mintAscToken({ privateKey: String(credentials.privateKey ?? ''), keyId: String(credentials.keyId ?? ''), issuerId: String(credentials.issuerId ?? '') })
+      } catch {
+        return Promise.resolve({ ok: false, reason: 'app-store-connect: the private key could not be read as a .p8 key' })
+      }
+      return authProbe({
+        provider: 'app-store-connect',
+        accountKey: cfg.appId,
+        url: `${(cfg.apiUrl ?? DEFAULT_ASC_API_URL).replace(/\/+$/, '')}/v1/apps/${encodeURIComponent(cfg.appId)}?fields[apps]=bundleId`,
+        token,
         ...(fetchImpl ? { fetchImpl } : {}),
       })
     },
