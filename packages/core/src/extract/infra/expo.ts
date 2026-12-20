@@ -66,13 +66,32 @@ export function idsFromSource(source: string): ExpoIds {
 export function readSource(source: string): { ios: SourceValue; android: SourceValue } {
   const tree = parseSource(makeJsParser(), source)
   const found: Record<'ios' | 'android', Set<string | null>> = { ios: new Set(), android: new Set() }
+  const FIELD = { ios: 'bundleIdentifier', android: 'package' } as const
+  // An `ios` / `android` value that is an object literal: its field, when it names one, is that literal's; one
+  // that isn't an object literal (a name, a call) is built elsewhere, so the field is unknown.
+  const platformValue = (platform: 'ios' | 'android', value: Parser.SyntaxNode | null): void => {
+    if (!value) return
+    if (value.type !== 'object') {
+      found[platform].add(null)
+      return
+    }
+    for (const pair of value.namedChildren) {
+      if (pair.type === 'pair' && keyText(pair.childForFieldName('key')) === FIELD[platform]) found[platform].add(literal(pair.childForFieldName('value')))
+    }
+  }
   const visit = (node: Parser.SyntaxNode): void => {
     if (node.type === 'pair') {
       const key = keyText(node.childForFieldName('key'))
-      const parentPair = node.parent?.parent
-      const parentKey = parentPair?.type === 'pair' ? keyText(parentPair.childForFieldName('key')) : null
-      if (key === 'bundleIdentifier' && parentKey === 'ios') found.ios.add(literal(node.childForFieldName('value')))
-      if (key === 'package' && parentKey === 'android') found.android.add(literal(node.childForFieldName('value')))
+      if (key === 'ios' || key === 'android') platformValue(key, node.childForFieldName('value'))
+    } else if (node.type === 'assignment_expression') {
+      // `config.ios.bundleIdentifier = …` sets the field; `config.ios = …` sets the whole platform block.
+      const left = node.childForFieldName('left')
+      const right = node.childForFieldName('right')
+      const path = left?.type === 'member_expression' ? left.text.replace(/\s+/g, '') : ''
+      for (const platform of ['ios', 'android'] as const) {
+        if (path.endsWith(`.${platform}.${FIELD[platform]}`)) found[platform].add(literal(right))
+        else if (path.endsWith(`.${platform}`)) platformValue(platform, right)
+      }
     }
     for (const c of node.namedChildren) visit(c)
   }
