@@ -163,6 +163,9 @@ export const ConnectorStatusSchema = z.object({
   lastOutcome: z.enum(['ok', 'error']).nullable(),
   lastError: z.string().nullable(),
   signalsLastPoll: z.number().int().nonnegative(),
+  // A successful tick that could read only part of what it reads (Google Play's releases when its vitals still
+  // came back, connectors.md §8): short and secret-free like `lastError`. Optional growth; absent otherwise.
+  lastWarning: z.string().nullable().optional(),
 })
 export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>
 
@@ -187,6 +190,10 @@ export const HostedConnectorStatusEntrySchema = z.object({
   provider: z.string(),
   connector: z.string(),
   kind: z.enum(['pull', 'push']),
+  // Which of the provider's connections drives it, and that connection's environment (connectors.md §3c). Absent
+  // from a control plane that lists neither. Optional growth.
+  connectionId: z.string().optional(),
+  environment: z.string().optional(),
   status: ConnectorStatusSchema,
 })
 export type HostedConnectorStatusEntry = z.infer<typeof HostedConnectorStatusEntrySchema>

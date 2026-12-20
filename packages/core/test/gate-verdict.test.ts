@@ -262,3 +262,26 @@ describe('buildGateVerdict (ADR-277)', () => {
     expect(a.findingId).toMatch(/^[0-9a-f]{64}$/)
   })
 })
+
+describe('the built-in conditions say why they are unknown (ADR-315)', () => {
+  const reasonOf = (v: ReturnType<typeof buildGateVerdict>, name: string) => v.conditions.find((c) => c.name === name)
+  it('blast-radius: changed files not in the graph is graph-uncovered, NEAT side', () => {
+    expect(reasonOf(buildGateVerdict(input({ uncoveredPaths: ['src/new.ts'] })), 'blast-radius')).toMatchObject({ status: 'unknown', reason: 'graph-uncovered' })
+  })
+  it('tests: no outcome given is tests-not-run, NEAT side; an outcome carries no reason', () => {
+    expect(reasonOf(buildGateVerdict(input({ gate: {} })), 'tests')).toMatchObject({ status: 'unknown', reason: 'tests-not-run' })
+    expect(reasonOf(buildGateVerdict(input()), 'tests')?.reason).toBeUndefined()
+  })
+  it('security: advisories disabled is the repo side, a lookup that failed is NEAT side', () => {
+    expect(reasonOf(buildGateVerdict(input({ securityDiff: sdiff({ asOf: null, advisories: 'disabled' } as never) })), 'security')).toMatchObject({ status: 'unknown', reason: 'advisories-off' })
+    expect(reasonOf(buildGateVerdict(input({ securityDiff: null })), 'security')).toMatchObject({ status: 'unknown', reason: 'advisories-unavailable' })
+  })
+  it('every unknown built-in condition carries a reason with a side', async () => {
+    const { GATE_UNKNOWN_REASON_SIDE } = await import('@neat.is/types')
+    const v = buildGateVerdict(input({ uncoveredPaths: ['x.ts'], gate: {}, securityDiff: null }))
+    for (const c of v.conditions.filter((c) => c.status === 'unknown')) {
+      expect(c.reason, c.name).toBeDefined()
+      expect(GATE_UNKNOWN_REASON_SIDE[c.reason!], c.name).toBeDefined()
+    }
+  })
+})
