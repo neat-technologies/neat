@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify'
 import {
   EdgeType,
   NodeType,
+  PoliciesResponseSchema,
   PolicyViolationSchema,
   Provenance,
   extractedEdgeId,
@@ -240,5 +241,86 @@ describe('REST: the routes read the specs policy.json names', () => {
     const bad = await app.inject({ method: 'POST', url: '/projects/default/policies/check', payload: {} })
     expect(bad.statusCode).toBe(400)
     expect(bad.json().details).toContain('missing.yaml')
+  })
+})
+
+// GET /policies lists the policy sources beside the parsed file (ADR-297 decision 8,
+// policy-tools.md), at both mounts (ADR-026).
+describe('REST: GET /policies lists the policy sources', () => {
+  let app: FastifyInstance
+
+  afterEach(async () => {
+    await app?.close()
+  })
+
+  it('lists each named spec once, with its owner, the rules naming it and its operation count, at both mounts', async () => {
+    const own: Policy = { id: 'own', name: 'owners', severity: 'info', rule: { type: 'ownership', nodeType: NodeType.ServiceNode, field: 'owner' } }
+    await writePolicies([openapiPolicy(), own, { ...openapiPolicy({ spec: './services/users/openapi.yaml', checks: ['violated'] }), id: 'again' }])
+    app = await buildApi({ graph: newGraph(), scanPath: root })
+    for (const url of ['/policies', '/projects/default/policies']) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode, url).toBe(200)
+      const body = PoliciesResponseSchema.parse(res.json())
+      expect(body.policies.map((p) => p.id), url).toEqual(['users-api', 'own', 'again'])
+      expect(body.sources, url).toEqual({
+        specs: [{ file: 'services/users/openapi.yaml', service: 'users', policies: ['users-api', 'again'], loaded: true, operations: 2 }],
+        errors: [],
+        skipped: [],
+      })
+    }
+  })
+
+  it('reports a spec that fails to load as an error with a 200, and a skipped part apart from it', async () => {
+    writeFileSync(
+      path.join(root, 'partial.yaml'),
+      "openapi: 3.1.0\npaths:\n  /a: { $ref: 'https://example.com/a.yaml' }\n  /b: { get: { responses: {} } }\n",
+      'utf8',
+    )
+    await writePolicies([openapiPolicy({ spec: 'missing.yaml' }), { ...openapiPolicy({ spec: 'partial.yaml' }), id: 'p2' }])
+    app = await buildApi({ graph: newGraph(), scanPath: root })
+    for (const url of ['/policies', '/projects/default/policies']) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode, url).toBe(200)
+      const { sources } = PoliciesResponseSchema.parse(res.json())
+      expect(sources.specs, url).toEqual([
+        { file: 'missing.yaml', policies: ['users-api'], loaded: false },
+        { file: 'partial.yaml', policies: ['p2'], loaded: true, operations: 1 },
+      ])
+      expect(sources.errors.map((e) => e.file), url).toEqual(['missing.yaml'])
+      expect(sources.errors[0]!.message, url).toContain('missing.yaml')
+      expect(sources.skipped.map((e) => e.file), url).toEqual(['partial.yaml'])
+    }
+  })
+
+  it('reports a policy.json that fails to parse as a 400 at both mounts, never an empty set', async () => {
+    writeFileSync(path.join(root, 'policy.json'), '{ "version": 1, "policies": [', 'utf8')
+    app = await buildApi({ graph: newGraph(), scanPath: root })
+    for (const url of ['/policies', '/projects/default/policies']) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode, url).toBe(400)
+      expect(res.json().error, url).toBe('policy.json failed to parse')
+      expect(res.json()).not.toHaveProperty('policies')
+    }
+    writeFileSync(path.join(root, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'x' }] }), 'utf8')
+    expect((await app.inject({ method: 'GET', url: '/policies' })).statusCode).toBe(400)
+  })
+
+  it('answers the empty shape, with no sources, when there is no policy file or no rule names a spec', async () => {
+    app = await buildApi({ graph: newGraph(), scanPath: root })
+    const none = await app.inject({ method: 'GET', url: '/projects/default/policies' })
+    expect(none.statusCode).toBe(200)
+    expect(none.json()).toEqual({ version: 1, policies: [], sources: { specs: [], errors: [], skipped: [] } })
+    await writePolicies([{ id: 'own', name: 'owners', severity: 'info', rule: { type: 'ownership', nodeType: NodeType.ServiceNode, field: 'owner' } }])
+    const plain = PoliciesResponseSchema.parse((await app.inject({ method: 'GET', url: '/policies' })).json())
+    expect(plain.policies.map((p) => p.id)).toEqual(['own'])
+    expect(plain.sources).toEqual({ specs: [], errors: [], skipped: [] })
+  })
+
+  it('leaves the owner out when no discovered service contains the spec', async () => {
+    writeFileSync(path.join(root, 'openapi.yaml'), SPEC, 'utf8')
+    await writePolicies([openapiPolicy({ spec: 'openapi.yaml', service: 'users' })])
+    app = await buildApi({ graph: newGraph(), scanPath: root })
+    const { sources } = PoliciesResponseSchema.parse((await app.inject({ method: 'GET', url: '/policies' })).json())
+    expect(sources.specs).toEqual([{ file: 'openapi.yaml', policies: ['users-api'], loaded: true, operations: 2 }])
   })
 })
