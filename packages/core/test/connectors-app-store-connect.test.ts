@@ -79,7 +79,8 @@ describe('App Store Connect connector', () => {
     const builds = seen.find((u) => u.pathname === '/v1/builds')!
     expect(builds.searchParams.get('filter[app]')).toBe('123')
     expect(builds.searchParams.get('include')).toBe('betaAppReviewSubmission')
-    expect(incidents.map((i) => i.id).sort()).toEqual(['asc:beta-review:r1', 'asc:build:b-failed:INVALID', 'asc:version:v1:REJECTED'])
+    // A version's state carries the time its run began (occurrence.ts); a build or a review is one occurrence.
+    expect(incidents.map((i) => i.id).sort()).toEqual(['asc:beta-review:r1', 'asc:build:b-failed:INVALID', 'asc:version:v1:REJECTED@2026-12-20T20:00:00.000Z'])
     for (const i of incidents) {
       expect(i.service).toBe('mobile')
       expect(i.affectedNode).toBe(serviceId('mobile'))
@@ -135,7 +136,7 @@ describe('App Store Connect connector', () => {
     await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc()), ledger)
     expect(lines()).toBe(first + 1)
     const ids = readFileSync(ledger, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l).id as string)
-    expect(ids.filter((id) => id === 'asc:version:v1:REJECTED')).toHaveLength(2)
+    expect(ids.filter((id) => id.startsWith('asc:version:v1:REJECTED@'))).toHaveLength(2)
     expect(ids.filter((id) => id === 'asc:build:b-failed:INVALID')).toHaveLength(1)
   })
 

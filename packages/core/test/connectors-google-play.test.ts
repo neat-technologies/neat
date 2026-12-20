@@ -53,9 +53,9 @@ function graph(pkg = PKG): NeatGraph {
   return g
 }
 
-async function poll(g: NeatGraph, made: ReturnType<typeof createPlayConnector>) {
+async function poll(g: NeatGraph, made: ReturnType<typeof createPlayConnector>, until = '2026-12-20T20:00:00Z') {
   const errorsPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-play-')), 'errors.ndjson')
-  await runConnectorPoll(made.connector, { projectDir: os.tmpdir(), credentials: { accessToken: TOKEN }, errorsPath, until: '2026-12-20T20:00:00Z' }, g, made.resolveTarget)
+  await runConnectorPoll(made.connector, { projectDir: os.tmpdir(), credentials: { accessToken: TOKEN }, errorsPath, until }, g, made.resolveTarget)
   return readErrorEvents(errorsPath)
 }
 
@@ -83,7 +83,7 @@ describe('Google Play connector', () => {
     const g = graph()
     const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
     const incidents = await poll(g, made)
-    expect(incidents.map((i) => i.id).sort()).toEqual(['play:issue:abc:v42', 'play:release:production:1.4.0 (42):halted'])
+    expect(incidents.map((i) => i.id).sort()).toEqual(['play:issue:abc:v42', 'play:release:production:1.4.0 (42):halted@2026-12-20T20:00:00.000Z'])
     for (const i of incidents) {
       expect(i.service).toBe('mobile')
       expect(incidentMatchesNode(i, serviceId('mobile'))).toBe(true)
@@ -108,13 +108,18 @@ describe('Google Play connector', () => {
   it('writes a release halted again after it was resumed', async () => {
     const g = graph()
     const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
-    const halted = (await poll(g, made)).filter((i) => i.id.startsWith('play:release'))
+    const halted = (await poll(g, made, '2026-12-20T20:00:00Z')).filter((i) => i.id.startsWith('play:release'))
     expect(halted).toHaveLength(1)
+    // Still halted on the next poll: the same occurrence, nothing new.
+    expect((await poll(g, made, '2026-12-20T20:05:00Z')).filter((i) => i.id.startsWith('play:release'))).toEqual([])
     const release = TRACKS.tracks[0]!.releases[0]!
     release.status = 'inProgress'
-    expect((await poll(g, made)).filter((i) => i.id.startsWith('play:release'))).toEqual([])
+    expect((await poll(g, made, '2026-12-20T20:10:00Z')).filter((i) => i.id.startsWith('play:release'))).toEqual([])
     release.status = 'halted'
-    expect((await poll(g, made)).filter((i) => i.id.startsWith('play:release'))).toHaveLength(1)
+    const again = (await poll(g, made, '2026-12-20T20:15:00Z')).filter((i) => i.id.startsWith('play:release'))
+    // A second occurrence, with its own id and time, so reads show it rather than only the first.
+    expect(again.map((i) => [i.id, i.timestamp])).toEqual([['play:release:production:1.4.0 (42):halted@2026-12-20T20:15:00.000Z', '2026-12-20T20:15:00.000Z']])
+    expect(again[0]!.id).not.toBe(halted[0]!.id)
   })
 
   it('adds an issue again only when it reaches a newer build', async () => {

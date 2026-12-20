@@ -5,6 +5,7 @@ import type { NeatGraph } from '../../graph.js'
 import { resolveFusedServiceId } from '../../ingest/service.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
+import { StateOccurrences } from '../occurrence.js'
 import { DEFAULT_MAX_LOOKBACK_MS, DEFAULT_PUBLISHER_URL, DEFAULT_REPORTING_URL, fetchErrorIssues, fetchTracks } from './client.js'
 import { mapPlay } from './map.js'
 import { createPlayResolveTarget, serviceForPackage } from './resolve.js'
@@ -20,6 +21,8 @@ const MAX_REMEMBERED = 2000
 export class PlayConnector implements ObservedConnector {
   readonly provider = 'google-play'
   private readonly written = new Set<string>()
+  // A state's run of being seen, so a recurrence gets its own id (occurrence.ts).
+  private readonly occurrences = new StateOccurrences('play:release:')
   private warning: string | undefined
 
   constructor(
@@ -55,6 +58,7 @@ export class PlayConnector implements ObservedConnector {
       lookbackFloorIso: new Date(now.getTime() - (this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)).toISOString(),
       nowIso: now.toISOString(),
     })
+    this.occurrences.stamp(signals, now.toISOString())
     // A state that cleared is forgotten, so it is written again if it comes back (rejected again, halted again).
     const standing = new Set(signals.map((s) => s.incident!.id).filter((id) => id.startsWith('play:release:')))
     for (const id of [...this.written]) if (id.startsWith('play:release:') && !standing.has(id)) this.written.delete(id)
