@@ -26,7 +26,7 @@ export function webhookRoutes(graph: NeatGraph, path: string): RouteNode[] {
 }
 
 /** The one service that serves the account's webhook routes, or null when none or several do. */
-function callingService(graph: NeatGraph, paths: string[]): string | null {
+export function callingService(graph: NeatGraph, paths: string[]): string | null {
   const services = new Set(paths.flatMap((p) => webhookRoutes(graph, p).map((r) => r.service)))
   return services.size === 1 ? [...services][0]! : null
 }
@@ -36,7 +36,9 @@ export function createStripeResolveTarget(graph: NeatGraph): ResolveConnectorTar
     if (signal.targetKind !== STRIPE_PAYMENTS_KIND && signal.targetKind !== STRIPE_WEBHOOK_KIND) return null
     const t = parseStripeTarget(signal.targetName)
     if (!t) return null
-    const serviceName = callingService(graph, t.webhookPaths) ?? t.serviceName
+    // poll() already chose the calling service with the same graph read (index.ts), so the incident's own
+    // `service` and the node it lands on agree.
+    const serviceName = t.serviceName
     if (!serviceName) return null
 
     if (signal.targetKind === STRIPE_WEBHOOK_KIND && t.path) {

@@ -12,8 +12,8 @@ export function readStripeCredentials(raw: Record<string, unknown>): StripeCrede
   if (typeof apiKey !== 'string' || apiKey.length === 0) {
     throw new Error('stripe connector: credentials.apiKey (a restricted key) must be a non-empty string')
   }
-  // A restricted key only: a secret key (sk_) can move money. Test keys belong to non-production
-  // environments and live keys to production; the connection's binding enforces which (connections.md).
+  // A restricted key only: a secret key (sk_) can move money. Test keys are meant for non-production
+  // environments and live keys for production; nothing enforces that pairing yet (neat#2243).
   if (apiKey.startsWith('rk_test_')) return { apiKey, mode: 'test' }
   if (apiKey.startsWith('rk_live_')) return { apiKey, mode: 'live' }
   throw new Error('stripe connector: only a restricted key (rk_test_... or rk_live_...) is accepted')

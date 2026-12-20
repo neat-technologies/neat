@@ -7,6 +7,7 @@ import { NodeType, infraId, routeId, serviceId, type GraphEdge, type GraphNode }
 import type { NeatGraph } from '../src/graph.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
+import { incidentMatchesNode } from '../src/traverse.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { PROVIDER_DISPATCH } from '../src/connectors/registry.js'
 import {
@@ -111,6 +112,9 @@ describe('mapStripe', () => {
     expect(two).toEqual([])
     const disabled = mapStripe({ mode: 'test', payments: [], undelivered: UNDELIVERED, endpoints: [{ ...ENDPOINT, status: 'disabled' }] })
     expect(disabled).toEqual([])
+    // A disabled endpoint's backlog never lands on a healthy endpoint that shares the type.
+    const shared = mapStripe({ mode: 'test', payments: [], undelivered: UNDELIVERED, endpoints: [{ ...ENDPOINT, id: 'we_off', status: 'disabled' }, ENDPOINT] })
+    expect(shared).toEqual([])
   })
 })
 
@@ -139,6 +143,9 @@ describe('Stripe connector through the pipeline', () => {
     const incidents = await readErrorEvents(errorsPath)
     expect(incidents.find((i) => i.id === 'stripe:event:evt_bad')?.affectedNode).toBe(serviceId('api'))
     expect(incidents.find((i) => i.id.startsWith('stripe:webhook:'))?.affectedNode).toBe(routeId('api', 'POST', '/webhooks/stripe'))
+    // Every incident names the service it landed under, so it is in that service's history, root cause and card.
+    expect(incidents.map((i) => i.service)).toEqual(incidents.map(() => 'api'))
+    for (const i of incidents) expect(incidentMatchesNode(i, serviceId('api'))).toBe(true)
   })
 
   it('drops a signal honestly when no service serves the webhook and none is configured', async () => {

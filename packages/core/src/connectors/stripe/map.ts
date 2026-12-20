@@ -70,15 +70,18 @@ export interface StripeMapInput {
   endpoints: StripeWebhookEndpoint[]
 }
 
-/** Endpoints that would receive an event type: enabled, subscribed to it or to everything. */
+/** Every endpoint subscribed to an event type (or to everything), enabled or not: a disabled endpoint's backlog is its own. */
 function subscribers(endpoints: StripeWebhookEndpoint[], type: string): StripeWebhookEndpoint[] {
-  return endpoints.filter((e) => e.status !== 'disabled' && (e.enabled_events ?? []).some((t) => t === '*' || t === type))
+  return endpoints.filter((e) => (e.enabled_events ?? []).some((t) => t === '*' || t === type))
+}
+
+/** The enabled endpoints' paths: the service serving them is the one that talks to Stripe. */
+export function webhookPaths(endpoints: StripeWebhookEndpoint[]): string[] {
+  return [...new Set(endpoints.filter((e) => e.status !== 'disabled').map((e) => endpointPath(e.url)).filter((p): p is string => p !== null))].sort()
 }
 
 export function mapStripe(input: StripeMapInput): ObservedSignal[] {
-  const enabled = input.endpoints.filter((e) => e.status !== 'disabled')
-  const webhookPaths = [...new Set(enabled.map((e) => endpointPath(e.url)).filter((p): p is string => p !== null))].sort()
-  const base = { mode: input.mode, webhookPaths, ...(input.serviceName ? { serviceName: input.serviceName } : {}) }
+  const base = { mode: input.mode, webhookPaths: webhookPaths(input.endpoints), ...(input.serviceName ? { serviceName: input.serviceName } : {}) }
   const service = input.serviceName ?? 'stripe'
   const out: ObservedSignal[] = []
 
@@ -121,8 +124,10 @@ export function mapStripe(input: StripeMapInput): ObservedSignal[] {
   // Undelivered events, attributed to an endpoint only when exactly one would receive that type.
   const byEndpoint = new Map<string, { endpoint: StripeWebhookEndpoint; events: StripeEvent[] }>()
   for (const event of input.undelivered) {
-    const subs = subscribers(enabled, event.type)
-    if (subs.length !== 1) continue
+    // Attributed only when exactly one endpoint subscribes and it is enabled: a disabled endpoint's backlog
+    // never lands on a healthy one that shares the type.
+    const subs = subscribers(input.endpoints, event.type)
+    if (subs.length !== 1 || subs[0]!.status === 'disabled') continue
     const e = subs[0]!
     const entry = byEndpoint.get(e.id) ?? { endpoint: e, events: [] }
     entry.events.push(event)

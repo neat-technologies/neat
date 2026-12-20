@@ -15,8 +15,8 @@ import {
   fetchUndeliveredEvents,
   fetchWebhookEndpoints,
 } from './client.js'
-import { mapStripe } from './map.js'
-import { createStripeResolveTarget } from './resolve.js'
+import { mapStripe, webhookPaths } from './map.js'
+import { callingService, createStripeResolveTarget } from './resolve.js'
 import { PAYMENT_EVENT_TYPES, readStripeCredentials, type StripeConnectorConfig } from './types.js'
 
 export * from './client.js'
@@ -30,6 +30,8 @@ export class StripeConnector implements ObservedConnector {
   constructor(
     private readonly config: StripeConnectorConfig,
     private readonly fetchImpl?: typeof fetch,
+    // The service that serves the account's webhook paths, read from the graph (resolve.ts).
+    private readonly callingService?: (webhookPaths: string[]) => string | null,
   ) {}
 
   async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
@@ -50,9 +52,12 @@ export class StripeConnector implements ObservedConnector {
     const lookbackSec = nowSec - Math.floor((this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS) / 1000)
     const undelivered = await fetchUndeliveredEvents(apiKey, apiUrl, lookbackSec, nowSec - graceSec, maxPages, this.fetchImpl)
 
+    // The calling service is chosen once, here, so every signal and incident carries the one the resolver lands on.
+    const paths = webhookPaths(endpoints)
+    const serviceName = this.callingService?.(paths) ?? this.config.serviceName
     return mapStripe({
       mode,
-      ...(this.config.serviceName ? { serviceName: this.config.serviceName } : {}),
+      ...(serviceName ? { serviceName } : {}),
       payments,
       undelivered,
       endpoints,
@@ -65,5 +70,8 @@ export function createStripeConnector(
   config: StripeConnectorConfig,
   fetchImpl?: typeof fetch,
 ): { connector: ObservedConnector; resolveTarget: ResolveConnectorTarget } {
-  return { connector: new StripeConnector(config, fetchImpl), resolveTarget: createStripeResolveTarget(graph) }
+  return {
+    connector: new StripeConnector(config, fetchImpl, (paths) => callingService(graph, paths)),
+    resolveTarget: createStripeResolveTarget(graph),
+  }
 }

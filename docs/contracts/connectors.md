@@ -266,14 +266,16 @@ The `LogEntry` side-output (§7) is out of scope for this shape: a build failure
 - **The grant.** A restricted key with `event_read` and `webhook_read` only, since payment events carry the PaymentIntent and charge they report. Its prefix names the mode: `rk_test_` for a non-production environment, `rk_live_` for production. A secret key (`sk_`) can move money, so it is refused before any request, and the connector declares no writes.
 - **What it reads.** Each poll reads three things with GETs only:
   - `payment_intent.succeeded`, `payment_intent.payment_failed` and `charge.failed` events since the last poll;
-  - events some endpoint hasn't acknowledged (`delivery_success=false`) that are older than an hour, since Stripe retries for days and a delivery in flight isn't a failure;
+  - events some endpoint hasn't acknowledged (`delivery_success=false`) from the last 24 hours that are older than an hour, since Stripe retries for days and a delivery in flight isn't a failure;
   - the webhook endpoints.
-- **Who calls Stripe.** The one service that serves the account's enabled webhook path (a `POST` or `ALL` `RouteNode` whose normalized path matches) is the service that talks to Stripe; failing that, the configured service. With neither, every signal drops honestly.
+
+  Each event read stops at 5 pages of 100 (500 events), and a first poll looks back 24 hours.
+- **Who calls Stripe.** The one service that serves the account's enabled webhook path (a `POST` or `ALL` `RouteNode` whose normalized path matches) is the service that talks to Stripe; failing that, the configured service. The poll chooses it once, from the graph, so each incident's `service` is the service it lands under and appears in that service's history and card. With neither, every signal drops honestly.
 - **Faults and declines.** A failure is the integration's fault only by Stripe's own error type:
   - `invalid_request_error`, `api_error` and `idempotency_error` on a PaymentIntent, or an `invalid` outcome on a charge no PaymentIntent owns, are faults. Each mints an incident (`stripe:event:<id>`) on the calling service.
   - A decline (`card_error`, or an issuer decline or block) is the customer's: it is counted, never an incident.
   - The counted edge goes from the calling service to `infra:stripe-account:<mode>` (§4a). `callCount` is the payments seen, and `errorCount` is the faults.
-- **Undelivered webhooks.** They count against an endpoint only when exactly one enabled endpoint would receive that event type. They mint one incident per endpoint and newest undelivered event (`stripe:webhook:<endpoint>:<event>`), on the matching `RouteNode`, so the agent starts at the handler. An event several endpoints would receive is attributed to none.
+- **Undelivered webhooks.** They count against an endpoint only when exactly one endpoint, enabled or not, subscribes to that event type and that endpoint is enabled, so a disabled endpoint's backlog never lands on a healthy one. They mint one incident per endpoint and newest undelivered event (`stripe:webhook:<endpoint>:<event>`), on the matching `RouteNode`, so the agent starts at the handler. An event several endpoints would receive is attributed to none.
 - **What it never reads or keeps.** No customer, card or amount field is read into the graph or an incident, and Stripe's error message passes `redactSecretValues`.
 
 ## 11. The gated write path (ADR-295)
