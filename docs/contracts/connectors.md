@@ -1,6 +1,6 @@
 ---
 name: connectors
-description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, Stripe, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
+description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, Stripe, Google Play, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
 governs:
   - "packages/core/src/connectors/**"
 adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301, ADR-303, ADR-304, ADR-314]
@@ -277,6 +277,14 @@ The `LogEntry` side-output (§7) is out of scope for this shape: a build failure
   - The counted edge goes from the calling service to `infra:stripe-account:<mode>` (§4a). `callCount` is the payments seen, and `errorCount` is the faults.
 - **Undelivered webhooks.** They count against an endpoint only when exactly one endpoint, enabled or not, subscribes to that event type and that endpoint is enabled, so a disabled endpoint's backlog never lands on a healthy one. They mint one incident per endpoint and newest undelivered event (`stripe:webhook:<endpoint>:<event>`), on the matching `RouteNode`, so the agent starts at the handler. An event several endpoints would receive is attributed to none.
 - **What it never reads or keeps.** No customer, card or amount field is read into the graph or an incident, and Stripe's error message passes `redactSecretValues`.
+
+**Google Play (neat#2243)** is incident-emitting, for one app (its package name), read with a service account's access token for two read scopes, `androidpublisher` and `playdeveloperreporting`.
+- **The credential.** Locally, a `serviceAccountKey` mints per tick through the same token source the GCP connectors use (ADR-230), with the two Play scopes. Hosted, the control plane mints the token from the sealed key for each delivery, so a hosted daemon never holds the key.
+- **Releases.** The Android Publisher API reads tracks only inside an edit. The connector opens one (`POST …/edits`), reads `…/edits/<id>/tracks`, and deletes the edit in a `finally`, whether the read worked or not. It never commits an edit: a commit is a write and goes through the gate (§11). A release whose `status` is `halted` mints an incident (`play:release:<track>:<name>:halted`), stamped when seen, since the API gives no halt time.
+- **Vitals.** The Play Developer Reporting API's `errorIssues:search` (up to 100 issues). An issue whose last report falls within the lookback (7 days) mints one incident per issue and newest report (`play:issue:<id>:<lastErrorReportTime>`), carrying the type, report and user counts, the version codes, and Play's link to the issue. The cause and location pass `redactSecretValues`.
+- **Where it lands.** On the one service whose extracted `androidPackage` (static-extraction.md) is the package, chosen once in the poll. Otherwise the configured service, if the graph holds it; otherwise nothing. Each incident id is written once per process.
+- **Hosted.** The `projectRef` is the package name, and the token arrives as `accessToken`.
+- **Writes.** None yet. Halting a staged rollout would need a release permission beyond these read scopes, and the gate.
 
 ## 11. The gated write path (ADR-295)
 
