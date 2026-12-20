@@ -204,6 +204,10 @@ function hostedOptions(
       // Firebase leaves that resource type to it rather than counting each request twice.
       return { inferServices: true, excludeCloudRun: true, ...(firebaseServiceMap ?? {}) }
     }
+    case 'eas':
+      // `projectRef` is the picked Expo app's id (its EAS projectId), verbatim. The Expo app's service is read from
+      // the graph (the one configured by eas.json, else app.json), so none is passed.
+      return summary.projectRef ? { appId: summary.projectRef } : null
     case 'posthog': {
       // `projectRef` is `<region>:<projectId>`, the region being PostHog Cloud's EU or US host (posthog/types.ts).
       // Exceptions land on the file their stack names; this daemon's service is only the fallback.

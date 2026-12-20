@@ -5779,6 +5779,9 @@
                 "_array": "_string"
               }
             },
+            "androidPackage": {
+              "_optional": "_string"
+            },
             "dbConnectionTarget": {
               "_optional": "_string"
             },
@@ -5896,6 +5899,9 @@
                   ]
                 }
               }
+            },
+            "iosBundleId": {
+              "_optional": "_string"
             },
             "language": "_string",
             "name": "_string",
