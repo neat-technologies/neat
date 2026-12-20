@@ -263,7 +263,7 @@ Permissions, all read-only: `list` on `networkpolicies`, `resourcequotas`, `role
 The `LogEntry` side-output (§7) is out of scope for this shape: a build failure has no per-request record to log, and its logs ride in the incident `attributes` (fetched-and-capped, since Expo's log URLs are time-limited and can be large). This mirrors §7's Neon exception: a signal with no discrete event record emits no `LogEntry`.
 
 **Stripe (neat#2243)** is incident-emitting with one counted edge, read through a restricted key and nothing wider.
-- **The grant.** A restricted key with `charge_read`, `payment_intent_read`, `event_read` and `webhook_read`. Its prefix names the mode: `rk_test_` for a non-production environment, `rk_live_` for production. A secret key (`sk_`) can move money, so it is refused before any request, and the connector declares no writes.
+- **The grant.** A restricted key with `event_read` and `webhook_read` only, since payment events carry the PaymentIntent and charge they report. Its prefix names the mode: `rk_test_` for a non-production environment, `rk_live_` for production. A secret key (`sk_`) can move money, so it is refused before any request, and the connector declares no writes.
 - **What it reads.** Each poll reads three things with GETs only:
   - `payment_intent.succeeded`, `payment_intent.payment_failed` and `charge.failed` events since the last poll;
   - events some endpoint hasn't acknowledged (`delivery_success=false`) that are older than an hour, since Stripe retries for days and a delivery in flight isn't a failure;
