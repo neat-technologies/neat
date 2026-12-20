@@ -37,6 +37,30 @@ export default config`
 })
 
 describe('extraction', () => {
+  async function extract(files: Record<string, string>): Promise<ServiceNode> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-expo-ids-'))
+    try {
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', dependencies: { expo: '^52.0.0' } }))
+      await fs.writeFile(path.join(dir, 'App.tsx'), 'export default function App() { return null }\n')
+      for (const [n, t] of Object.entries(files)) await fs.writeFile(path.join(dir, n), t)
+      const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+      await extractFromDirectory(g, dir)
+      return g.getNodeAttributes(serviceId('shop')) as ServiceNode
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  }
+  const appJson = JSON.stringify({ expo: { ios: { bundleIdentifier: 'com.acme.base' }, android: { package: 'com.acme.base' } } })
+
+  it("lets app.config.* win over app.json the way Expo does: its literal, or unknown when it's built", async () => {
+    const built = await extract({ 'app.json': appJson, 'app.config.ts': `export default ({ config }) => ({ ...config, ios: { bundleIdentifier: IS_DEV ? 'com.acme.dev' : 'com.acme.shop' } })` })
+    expect(built.iosBundleId).toBeUndefined()
+    // The source doesn't mention android, so app.json's package stands.
+    expect(built.androidPackage).toBe('com.acme.base')
+    const literal = await extract({ 'app.json': appJson, 'app.config.js': `module.exports = ({ config }) => ({ ...config, ios: { bundleIdentifier: 'com.acme.shop' } })` })
+    expect(literal.iosBundleId).toBe('com.acme.shop')
+  })
+
   it('stamps the identifiers on the app service, and records no other app.json field', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-expo-ids-'))
     try {

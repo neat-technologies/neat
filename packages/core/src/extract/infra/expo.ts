@@ -50,8 +50,20 @@ function literal(node: Parser.SyntaxNode | null): string | null {
   return null
 }
 
+/** What an app.config source file says about one identifier: a literal, something built at build time, or nothing. */
+export type SourceValue = { kind: 'literal'; value: string } | { kind: 'unknown' } | { kind: 'absent' }
+
 /** The two identifiers from app.config.js / .ts, when each is one plain literal under `ios` / `android`. */
 export function idsFromSource(source: string): ExpoIds {
+  const read = readSource(source)
+  return {
+    ...(read.ios.kind === 'literal' ? { iosBundleId: read.ios.value } : {}),
+    ...(read.android.kind === 'literal' ? { androidPackage: read.android.value } : {}),
+  }
+}
+
+/** Per identifier, whether the source assigns it, and to what. */
+export function readSource(source: string): { ios: SourceValue; android: SourceValue } {
   const tree = parseSource(makeJsParser(), source)
   const found: Record<'ios' | 'android', Set<string | null>> = { ios: new Set(), android: new Set() }
   const visit = (node: Parser.SyntaxNode): void => {
@@ -66,25 +78,41 @@ export function idsFromSource(source: string): ExpoIds {
   }
   visit(tree.rootNode)
   // One literal and nothing else: a second value, or any non-literal, makes it unknown.
-  const one = (s: Set<string | null>): string | undefined => (s.size === 1 ? valid([...s][0]) : undefined)
-  const iosBundleId = one(found.ios)
-  const androidPackage = one(found.android)
-  return { ...(iosBundleId ? { iosBundleId } : {}), ...(androidPackage ? { androidPackage } : {}) }
+  const one = (s: Set<string | null>): SourceValue => {
+    if (s.size === 0) return { kind: 'absent' }
+    const v = s.size === 1 ? valid([...s][0]) : undefined
+    return v ? { kind: 'literal', value: v } : { kind: 'unknown' }
+  }
+  return { ios: one(found.ios), android: one(found.android) }
 }
 
 const JSON_FILES = ['app.json', 'app.config.json']
 const SOURCE_FILES = ['app.config.ts', 'app.config.js', 'app.config.mjs', 'app.config.cjs']
 
-/** The service root's Expo identifiers: the first config file that names either one wins. */
+/**
+ * The service root's Expo identifiers, resolved the way Expo resolves its config: app.json / app.config.json is the
+ * base, and an app.config source file, when present, is handed that base and its result wins. So a key the source
+ * assigns is the source's: its literal, or unknown when it is built at build time. Only a key the source doesn't
+ * mention keeps the JSON's value.
+ */
 export async function readExpoIds(dir: string): Promise<ExpoIds> {
-  for (const name of [...JSON_FILES, ...SOURCE_FILES]) {
+  let base: ExpoIds = {}
+  for (const name of JSON_FILES) {
     const abs = path.join(dir, name)
     if (!(await exists(abs))) continue
-    const raw = await fs.readFile(abs, 'utf8')
-    const ids = JSON_FILES.includes(name) ? idsFromJson(JSON.parse(raw)) : idsFromSource(raw)
-    if (ids.iosBundleId || ids.androidPackage) return ids
+    base = idsFromJson(JSON.parse(await fs.readFile(abs, 'utf8')))
+    break
   }
-  return {}
+  for (const name of SOURCE_FILES) {
+    const abs = path.join(dir, name)
+    if (!(await exists(abs))) continue
+    const src = readSource(await fs.readFile(abs, 'utf8'))
+    const pick = (v: SourceValue, fallback: string | undefined): string | undefined => (v.kind === 'literal' ? v.value : v.kind === 'unknown' ? undefined : fallback)
+    const iosBundleId = pick(src.ios, base.iosBundleId)
+    const androidPackage = pick(src.android, base.androidPackage)
+    return { ...(iosBundleId ? { iosBundleId } : {}), ...(androidPackage ? { androidPackage } : {}) }
+  }
+  return base
 }
 
 export async function addExpoAppIds(graph: NeatGraph, services: DiscoveredService[], scanPath: string): Promise<{ nodesAdded: number; edgesAdded: number }> {
@@ -96,11 +124,12 @@ export async function addExpoAppIds(graph: NeatGraph, services: DiscoveredServic
       recordExtractionError('infra expo', path.relative(scanPath, service.dir), err)
       continue
     }
-    if (!ids.iosBundleId && !ids.androidPackage) continue
     if (!graph.hasNode(service.node.id)) continue
     const node = graph.getNodeAttributes(service.node.id) as ServiceNode
     if (node.iosBundleId === ids.iosBundleId && node.androidPackage === ids.androidPackage) continue
-    graph.replaceNodeAttributes(service.node.id, { ...node, ...ids })
+    // A read that no longer finds an identifier clears the one stamped before.
+    const { iosBundleId: _i, androidPackage: _a, ...rest } = node
+    graph.replaceNodeAttributes(service.node.id, { ...rest, ...ids } as ServiceNode)
   }
   return { nodesAdded: 0, edgesAdded: 0 }
 }
