@@ -24,6 +24,11 @@ import type { SpanAttributes, DeployContext } from '@neat.is/types'
 export interface ObservedConnector {
   readonly provider: string
   poll(ctx: ConnectorContext): Promise<ObservedSignal[]>
+  /**
+   * What the last successful poll couldn't read, when it read the rest (connectors.md §8): recorded on the status as
+   * `lastWarning`. Optional; a connector that reads all or nothing never sets it.
+   */
+  pollWarning?(): string | undefined
 }
 
 /**

@@ -21,6 +21,7 @@ import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
 import { decodePlanetscaleTargetRef } from './planetscale/target-ref.js'
+import { PACKAGE_SHAPE } from './google-play/types.js'
 import { decodePosthogProjectRef } from './posthog/types.js'
 import { cpuHold } from '../cpu-hold.js'
 import type { HostedConnectorStatusEntry } from '@neat.is/types'
@@ -133,6 +134,10 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // A token the control plane minted from the sealed API key for this delivery (20 minutes at most); the .p8
       // itself never reaches the daemon.
       return { accessToken: cred.accessToken }
+    case 'google-play':
+      // An access token the control plane minted from the sealed service account key for this delivery; the key
+      // itself never reaches the daemon.
+      return { accessToken: cred.accessToken }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
       // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
@@ -230,6 +235,10 @@ function hostedOptions(
       // `projectRef` is the picked app's App Store Connect id. The app's service is the one whose extracted iOS
       // bundle id matches the app's; this daemon's service is only the fallback.
       return summary.projectRef && /^\d{1,20}$/.test(summary.projectRef) ? { appId: summary.projectRef, serviceName } : null
+    case 'google-play':
+      // `projectRef` is the picked app's package name. The app's service is the one whose extracted Android package
+      // matches; this daemon's service is only the fallback.
+      return summary.projectRef && PACKAGE_SHAPE.test(summary.projectRef) ? { packageName: summary.projectRef, serviceName } : null
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
     case 'stripe':

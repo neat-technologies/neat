@@ -163,6 +163,9 @@ export const ConnectorStatusSchema = z.object({
   lastOutcome: z.enum(['ok', 'error']).nullable(),
   lastError: z.string().nullable(),
   signalsLastPoll: z.number().int().nonnegative(),
+  // A successful tick that could read only part of what it reads (Google Play's releases when its vitals still
+  // came back, connectors.md §8): short and secret-free like `lastError`. Optional growth; absent otherwise.
+  lastWarning: z.string().nullable().optional(),
 })
 export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>
 

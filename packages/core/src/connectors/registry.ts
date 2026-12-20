@@ -23,6 +23,7 @@ import { startConnectorPollLoop } from './index.js'
 import { recordConnectorSkip } from './status.js'
 import type { CredentialSource } from './types.js'
 import { GCP_LOGGING_READ_SCOPE, createGcpTokenSource, parseServiceAccountKey } from './gcp-auth.js'
+import { createPlayConnector, DEFAULT_REPORTING_URL, PLAY_SCOPES, PACKAGE_SHAPE, type PlayConnectorConfig } from './google-play/index.js'
 import { bearerAuthHeader, junctionFetch } from './junction.js'
 import { createSupabaseConnector, DEFAULT_SUPABASE_MANAGEMENT_API_URL, type SupabaseConnectorConfig } from './supabase/index.js'
 import {
@@ -648,6 +649,31 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
       })
     },
   },
+  'google-play': {
+    provider: 'google-play',
+    // A Google access token for the two Play scopes: minted per tick from a `serviceAccountKey` credential locally
+    // (the GCP service-account path below), delivered by the control plane hosted. `packageName` is the app.
+    primaryCredentialKey: 'accessToken',
+    requiredCredentialFields: ['accessToken'],
+    requiredOptionFields: ['packageName'],
+    build(graph, options) {
+      return createPlayConnector(graph, options as unknown as PlayConnectorConfig)
+    },
+    // One vitals read (`errorIssues:search?pageSize=1`), a GET. Releases need an edit, which validate doesn't open.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<PlayConnectorConfig>
+      if (!cfg.packageName || !PACKAGE_SHAPE.test(cfg.packageName)) return Promise.resolve({ ok: false, reason: 'google-play: a packageName like com.acme.shop is required to validate' })
+      // A service-account key was already minted into `accessToken` by validateConnectorEntry (ADR-230).
+      const token = typeof credentials.accessToken === 'string' ? credentials.accessToken : ''
+      return authProbe({
+        provider: 'google-play',
+        accountKey: cfg.packageName,
+        url: `${(cfg.reportingUrl ?? DEFAULT_REPORTING_URL).replace(/\/+$/, '')}/v1beta1/apps/${encodeURIComponent(cfg.packageName)}/errorIssues:search?pageSize=1`,
+        token,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
   n8n: {
     provider: 'n8n',
     // The secret is the instance's API key; a single-string credential maps to it.
@@ -846,7 +872,10 @@ type CredentialResolution =
 // The GCP connectors consume a short-lived Google access token (~1h). When one carries a service-account key
 // instead of a pre-minted token, its credential resolves to a refreshable token source, not a fixed value
 // (ADR-230) — so a long-running local daemon re-mints rather than polling with a dead token past the hour.
-const GCP_SERVICE_ACCOUNT_PROVIDERS: ReadonlySet<string> = new Set(['cloud-run', 'gcp-lb', 'firebase'])
+const GCP_SERVICE_ACCOUNT_PROVIDERS: ReadonlySet<string> = new Set(['cloud-run', 'gcp-lb', 'firebase', 'google-play'])
+// The scope a service-account key is minted for, per provider: Cloud Logging read for the GCP connectors, the two
+// Play scopes for Google Play.
+const SERVICE_ACCOUNT_SCOPE: Record<string, string> = { 'google-play': PLAY_SCOPES.join(' ') }
 
 function resolveEntryCredentials(
   dispatch: ProviderFieldSchema,
@@ -876,7 +905,7 @@ function resolveEntryCredentials(
   ) {
     try {
       const key = parseServiceAccountKey(credentials.serviceAccountKey)
-      const source = createGcpTokenSource(key, GCP_LOGGING_READ_SCOPE, fetchImpl ? { fetchImpl } : {})
+      const source = createGcpTokenSource(key, SERVICE_ACCOUNT_SCOPE[entry.provider] ?? GCP_LOGGING_READ_SCOPE, fetchImpl ? { fetchImpl } : {})
       return { ok: true, credentials: { projectId: key.project_id }, refreshCredentials: source }
     } catch (err) {
       return { ok: false, kind: 'error', reason: (err as Error).message }

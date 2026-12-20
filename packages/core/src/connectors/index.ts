@@ -491,10 +491,12 @@ export function startConnectorPollLoop(
         // additive to the poll — it never changes what the tick mints or how
         // `since` advances.
         if (connectorId) {
+          const warning = connector.pollWarning?.()
           recordConnectorPoll(connectorId, {
             outcome: 'ok',
             at: tickStartedAt,
             signalsLastPoll: result.signalCount,
+            ...(warning ? { warning } : {}),
           })
         }
       } catch (err) {
