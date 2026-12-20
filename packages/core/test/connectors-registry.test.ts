@@ -160,6 +160,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'posthog',
       'railway',
       'render',
+      'stripe',
       'supabase',
     ])
   })

@@ -60,6 +60,7 @@ import {
   type PlanetscaleConnectorConfig,
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
+import { createStripeConnector, DEFAULT_STRIPE_API_URL, readStripeCredentials, type StripeConnectorConfig } from './stripe/index.js'
 import { createPosthogConnector, readPosthogCredentials, type PosthogConnectorConfig } from './posthog/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
 import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
@@ -556,6 +557,35 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
       } catch (err) {
         return { ok: false, reason: `eas auth check failed: ${(err as Error).message}` }
       }
+    },
+  },
+  stripe: {
+    provider: 'stripe',
+    // A restricted key, test or live (rk_test_ / rk_live_); a secret key is refused. The calling service is
+    // read from the graph (the one serving the account's webhook route), so no option is required.
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: [],
+    build(graph, options) {
+      return createStripeConnector(graph, options as unknown as StripeConnectorConfig)
+    },
+    // GET one webhook endpoint: `webhook_read` is in the grant NEAT asks for, so a 2xx confirms the key
+    // and a 401/403 says it was refused. A key that isn't restricted is refused before any request.
+    validate({ credentials, options, fetchImpl }) {
+      let apiKey: string
+      try {
+        apiKey = readStripeCredentials(credentials).apiKey
+      } catch (err) {
+        return Promise.resolve({ ok: false, reason: (err as Error).message })
+      }
+      const baseUrl = ((options as Partial<StripeConnectorConfig>).apiUrl ?? DEFAULT_STRIPE_API_URL).replace(/\/+$/, '')
+      return authProbe({
+        provider: 'stripe',
+        accountKey: 'stripe',
+        url: `${baseUrl}/v1/webhook_endpoints?limit=1`,
+        token: apiKey,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
     },
   },
   posthog: {

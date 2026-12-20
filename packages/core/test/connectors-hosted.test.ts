@@ -189,6 +189,14 @@ describe('createHostedCredentialSource', () => {
     expect(await source()).toEqual({ accessToken: 'pscale_oauth_abc' })
   })
 
+  it('maps a delivered Stripe restricted key to apiKey', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ provider: 'stripe', accessToken: 'rk_test_abc', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
+    ) as unknown as typeof fetch
+    const source = createHostedCredentialSource('stripe', deps(fetchImpl))
+    expect(await source()).toEqual({ apiKey: 'rk_test_abc' })
+  })
+
   it('maps a delivered PostHog personal key to apiKey', async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({ provider: 'posthog', accessToken: 'phx_abc', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),

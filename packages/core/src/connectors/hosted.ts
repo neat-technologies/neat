@@ -116,6 +116,9 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // workflows when no optional workflow read scope (`workflows.all.read`, or the older
       // `automation`) is granted (ADR-295 decision 11).
       return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
+    case 'stripe':
+      // The pasted restricted key (rk_test_ or rk_live_), sent only as Bearer to api.stripe.com.
+      return { apiKey: cred.accessToken }
     case 'posthog':
       // The pasted personal API key (`query:read`), sent only as Bearer to the bound PostHog host.
       return { apiKey: cred.accessToken }
@@ -210,6 +213,10 @@ function hostedOptions(
     }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
+    case 'stripe':
+      // One key is one account, so there is nothing to pick. The calling service is read from the graph (the
+      // one serving the webhook route); this daemon's service is the fallback.
+      return { serviceName }
     case 'hubspot':
       // `projectRef` is the portal (hub id) the grant was bound to at the callback (neat-infra#356).
       return summary.projectRef ? { portalId: summary.projectRef } : null
