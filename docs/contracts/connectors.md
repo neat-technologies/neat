@@ -1,6 +1,6 @@
 ---
 name: connectors
-description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
+description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, Stripe, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
 governs:
   - "packages/core/src/connectors/**"
 adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301, ADR-303, ADR-304, ADR-314]
@@ -261,6 +261,20 @@ Permissions, all read-only: `list` on `networkpolicies`, `resourcequotas`, `role
 - **Undocumented API → fail loud.** The Expo GraphQL API is undocumented and unversioned. The query set is pinned, and a schema/shape error surfaces as a clear connector error (the drift signal §8's status tracker records), never a silent drop of builds.
 
 The `LogEntry` side-output (§7) is out of scope for this shape: a build failure has no per-request record to log, and its logs ride in the incident `attributes` (fetched-and-capped, since Expo's log URLs are time-limited and can be large). This mirrors §7's Neon exception: a signal with no discrete event record emits no `LogEntry`.
+
+**Stripe (neat#2243)** is incident-emitting with one counted edge, read through a restricted key and nothing wider.
+- **The grant.** A restricted key with `charge_read`, `payment_intent_read`, `event_read` and `webhook_read`. Its prefix names the mode: `rk_test_` for a non-production environment, `rk_live_` for production. A secret key (`sk_`) can move money, so it is refused before any request, and the connector declares no writes.
+- **What it reads.** Each poll reads three things with GETs only:
+  - `payment_intent.succeeded`, `payment_intent.payment_failed` and `charge.failed` events since the last poll;
+  - events some endpoint hasn't acknowledged (`delivery_success=false`) that are older than an hour, since Stripe retries for days and a delivery in flight isn't a failure;
+  - the webhook endpoints.
+- **Who calls Stripe.** The one service that serves the account's enabled webhook path (a `POST` or `ALL` `RouteNode` whose normalized path matches) is the service that talks to Stripe; failing that, the configured service. With neither, every signal drops honestly.
+- **Faults and declines.** A failure is the integration's fault only by Stripe's own error type:
+  - `invalid_request_error`, `api_error` and `idempotency_error` on a PaymentIntent, or an `invalid` outcome on a charge no PaymentIntent owns, are faults. Each mints an incident (`stripe:event:<id>`) on the calling service.
+  - A decline (`card_error`, or an issuer decline or block) is the customer's: it is counted, never an incident.
+  - The counted edge goes from the calling service to `infra:stripe-account:<mode>` (§4a). `callCount` is the payments seen, and `errorCount` is the faults.
+- **Undelivered webhooks.** They count against an endpoint only when exactly one enabled endpoint would receive that event type. They mint one incident per endpoint and newest undelivered event (`stripe:webhook:<endpoint>:<event>`), on the matching `RouteNode`, so the agent starts at the handler. An event several endpoints would receive is attributed to none.
+- **What it never reads or keeps.** No customer, card or amount field is read into the graph or an incident, and Stripe's error message passes `redactSecretValues`.
 
 ## 11. The gated write path (ADR-295)
 
