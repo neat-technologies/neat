@@ -61,6 +61,7 @@ import {
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
 import { createStripeConnector, DEFAULT_STRIPE_API_URL, readStripeCredentials, type StripeConnectorConfig } from './stripe/index.js'
+import { createPosthogConnector, readPosthogCredentials, type PosthogConnectorConfig } from './posthog/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
 import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
 import {
@@ -583,6 +584,36 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
         accountKey: 'stripe',
         url: `${baseUrl}/v1/webhook_endpoints?limit=1`,
         token: apiKey,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  posthog: {
+    provider: 'posthog',
+    // A personal API key with the `query:read` scope; `host` is the private API host (PostHog Cloud EU or US, or a
+    // self-hosted instance) and `projectId` the project it reads.
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: ['host', 'projectId'],
+    build(graph, options) {
+      return createPosthogConnector(graph, options as unknown as PosthogConnectorConfig)
+    },
+    // `SELECT 1` through the query API: the one scope the connector uses, against the project it reads.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<PosthogConnectorConfig>
+      if (!cfg.host || !cfg.projectId) return Promise.resolve({ ok: false, reason: 'posthog: host and projectId are required to validate' })
+      let apiKey: string
+      try {
+        apiKey = readPosthogCredentials(credentials).apiKey
+      } catch (err) {
+        return Promise.resolve({ ok: false, reason: (err as Error).message })
+      }
+      return authProbe({
+        provider: 'posthog',
+        accountKey: cfg.projectId,
+        url: new URL(`/api/projects/${encodeURIComponent(cfg.projectId)}/query/`, cfg.host),
+        token: apiKey,
+        init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: { kind: 'HogQLQuery', query: 'SELECT 1' } }) },
         ...(fetchImpl ? { fetchImpl } : {}),
       })
     },

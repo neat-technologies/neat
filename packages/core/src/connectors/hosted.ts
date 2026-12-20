@@ -21,6 +21,7 @@ import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
 import { decodePlanetscaleTargetRef } from './planetscale/target-ref.js'
+import { decodePosthogProjectRef } from './posthog/types.js'
 import { cpuHold } from '../cpu-hold.js'
 import type { HostedConnectorStatusEntry } from '@neat.is/types'
 import { forgetConnectorStatus, getConnectorStatus, recordConnectorPoll, recordConnectorSkip, sanitizePollError } from './status.js'
@@ -118,6 +119,9 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
     case 'stripe':
       // The pasted restricted key (rk_test_ or rk_live_), sent only as Bearer to api.stripe.com.
       return { apiKey: cred.accessToken }
+    case 'posthog':
+      // The pasted personal API key (`query:read`), sent only as Bearer to the bound PostHog host.
+      return { apiKey: cred.accessToken }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
       // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
@@ -204,6 +208,13 @@ function hostedOptions(
       // `projectRef` is the picked Expo app's id (its EAS projectId), verbatim. The Expo app's service is read from
       // the graph (the one configured by eas.json, else app.json), so none is passed.
       return summary.projectRef ? { appId: summary.projectRef } : null
+    case 'posthog': {
+      // `projectRef` is `<region>:<projectId>`, the region being PostHog Cloud's EU or US host (posthog/types.ts).
+      // Exceptions land on the file their stack names; this daemon's service is only the fallback.
+      const target = summary.projectRef ? decodePosthogProjectRef(summary.projectRef) : null
+      if (!target) return null
+      return { ...target, serviceName }
+    }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
     case 'stripe':
