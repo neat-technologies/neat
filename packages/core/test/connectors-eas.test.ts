@@ -8,7 +8,7 @@ import { resetGraph, getGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { runConnectorPoll, type ConnectorContext } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
-import { createEasConnector, fetchErroredBuilds, type EasBuild } from '../src/connectors/eas/index.js'
+import { createEasConnector, fetchErroredBuilds, inferExpoService, type EasBuild } from '../src/connectors/eas/index.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import type { NeatGraph } from '../src/graph.js'
 
@@ -179,6 +179,32 @@ describe('EAS connector — build failures fuse onto the extracted repo nodes (#
     expect(ev.affectedNode).not.toBe(configId('eas.json'))
     expect(ev.affectedNode).not.toBe(configId('app.json'))
     expect(String(ev.attributes?.['eas.logs'])).toContain('Build failed')
+  })
+
+  it('reads the Expo app service from the graph when no service is configured (hosted)', async () => {
+    expect(inferExpoService(graph)).toBe(NEAT_SERVICE)
+    const { connector, resolveTarget } = createEasConnector(
+      graph,
+      { appId: APP_ID, pageSize: 50 },
+      fakeFetch([[build({ id: 'b-hosted', error: { buildPhase: 'RUN_GRADLEW', message: 'compile failed' } })]]),
+    )
+    const errorsPath = await freshErrorsPath()
+    await runConnectorPoll(connector, { projectDir: EAS_FIXTURE, credentials: { token: 'expo-robot-token' }, errorsPath }, graph, resolveTarget)
+    const [ev] = await readErrorEvents(errorsPath)
+    expect(ev?.affectedNode).toBe(serviceId(NEAT_SERVICE))
+    expect(ev?.service).toBe(NEAT_SERVICE)
+  })
+
+  it('infers no service when two services each carry an eas.json', () => {
+    const g = getGraph()
+    const before = inferExpoService(g)
+    expect(before).toBe(NEAT_SERVICE)
+    const twin = 'file:other-app:eas.json'
+    g.addNode('service:other-app', { id: 'service:other-app', type: NodeType.ServiceNode, name: 'other-app', language: 'javascript' } as never)
+    g.addNode(twin, { id: twin, type: NodeType.FileNode, path: 'eas.json' } as never)
+    g.addNode('config:other-app/eas.json', { id: 'config:other-app/eas.json', type: NodeType.ConfigNode, name: 'eas.json' } as never)
+    g.addEdgeWithKey('cfg-other', twin, 'config:other-app/eas.json', { id: 'cfg-other', source: twin, target: 'config:other-app/eas.json', type: 'CONFIGURED_BY', provenance: 'EXTRACTED' } as never)
+    expect(inferExpoService(g)).toBeUndefined()
   })
 
   it('SPIN_UP_BUILDER (infra) failure → mints nothing (transient filter)', async () => {

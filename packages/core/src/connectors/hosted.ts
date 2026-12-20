@@ -199,6 +199,10 @@ function hostedOptions(
     }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
+    case 'eas':
+      // `projectRef` is the picked Expo app's id (its EAS projectId), verbatim. The Expo app's service is read from
+      // the graph (the one configured by eas.json, else app.json), so none is passed.
+      return summary.projectRef ? { appId: summary.projectRef } : null
     case 'hubspot':
       // `projectRef` is the portal (hub id) the grant was bound to at the callback (neat-infra#356).
       return summary.projectRef ? { portalId: summary.projectRef } : null

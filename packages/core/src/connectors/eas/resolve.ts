@@ -86,6 +86,26 @@ function findConfigNode(graph: NeatGraph, basenames: string[], serviceName: stri
 }
 
 /**
+ * The Expo app's service, read from the graph when no service is configured (the hosted profile, which knows
+ * only the picked Expo app): the one service whose files are configured by an `eas.json`, else by an
+ * `app.json` / `app.config.json`. Several, or none, is no answer (connectors.md §10).
+ */
+export function inferExpoService(graph: NeatGraph): string | undefined {
+  for (const basenames of [['eas.json'], ['app.json', 'app.config.json']]) {
+    const owners = new Set<string>()
+    graph.forEachNode((id, attrs) => {
+      const node = attrs as { type?: string; name?: string }
+      if (node.type !== NodeType.ConfigNode || typeof node.name !== 'string' || !basenames.includes(node.name)) return
+      const owner = configNodeService(graph, id)
+      if (owner) owners.add(owner)
+    })
+    if (owners.size === 1) return [...owners][0]
+    if (owners.size > 1) return undefined
+  }
+  return undefined
+}
+
+/**
  * Builds the resolveTarget callback runConnectorPoll (connectors/index.ts) calls
  * once per signal. Closes over `graph` because ResolveConnectorTarget's own
  * signature doesn't carry it — the same closure pattern every connector's
