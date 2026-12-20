@@ -640,7 +640,7 @@ function startConnectionLoops(
       ...(input.gcpLbBackendServiceMap ? { gcpLb: input.gcpLbBackendServiceMap } : {}),
     })
     if (!options) {
-      onSkip(name, c.projectRef ? 'no hosted option mapping for this provider' : 'no project selected yet — not pullable')
+      onSkip(name, c.projectRef ? 'no hosted option mapping for this provider' : 'no project selected yet: not pullable')
       continue
     }
     let built
