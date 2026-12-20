@@ -148,6 +148,7 @@ const validCases: Array<{
 describe('PROVIDER_DISPATCH table', () => {
   it('registers every built provider', () => {
     expect(Object.keys(PROVIDER_DISPATCH).sort()).toEqual([
+      'app-store-connect',
       'cloud-run',
       'cloudflare',
       'eas',
@@ -158,6 +159,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'n8n',
       'neon',
       'planetscale',
+      'posthog',
       'railway',
       'render',
       'stripe',

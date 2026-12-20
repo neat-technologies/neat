@@ -61,7 +61,9 @@ import {
   type PlanetscaleConnectorConfig,
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
+import { createAscConnector, DEFAULT_ASC_API_URL, mintAscToken, type AscConnectorConfig } from './app-store-connect/index.js'
 import { createStripeConnector, DEFAULT_STRIPE_API_URL, readStripeCredentials, type StripeConnectorConfig } from './stripe/index.js'
+import { createPosthogConnector, readPosthogCredentials, type PosthogConnectorConfig } from './posthog/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
 import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
 import {
@@ -588,9 +590,68 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
       })
     },
   },
+  posthog: {
+    provider: 'posthog',
+    // A personal API key with the `query:read` scope; `host` is the private API host (PostHog Cloud EU or US, or a
+    // self-hosted instance) and `projectId` the project it reads.
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: ['host', 'projectId'],
+    build(graph, options) {
+      return createPosthogConnector(graph, options as unknown as PosthogConnectorConfig)
+    },
+    // `SELECT 1` through the query API: the one scope the connector uses, against the project it reads.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<PosthogConnectorConfig>
+      if (!cfg.host || !cfg.projectId) return Promise.resolve({ ok: false, reason: 'posthog: host and projectId are required to validate' })
+      let apiKey: string
+      try {
+        apiKey = readPosthogCredentials(credentials).apiKey
+      } catch (err) {
+        return Promise.resolve({ ok: false, reason: (err as Error).message })
+      }
+      return authProbe({
+        provider: 'posthog',
+        accountKey: cfg.projectId,
+        url: new URL(`/api/projects/${encodeURIComponent(cfg.projectId)}/query/`, cfg.host),
+        token: apiKey,
+        init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: { kind: 'HogQLQuery', query: 'SELECT 1' } }) },
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  'app-store-connect': {
+    provider: 'app-store-connect',
+    // An App Store Connect API key: the .p8 (`privateKey`), its key id and the issuer id. A token is minted from it
+    // per poll and the key itself never leaves the machine. `appId` is the app's App Store Connect id.
+    primaryCredentialKey: 'privateKey',
+    requiredCredentialFields: ['privateKey', 'keyId', 'issuerId'],
+    requiredOptionFields: ['appId'],
+    build(graph, options) {
+      return createAscConnector(graph, options as unknown as AscConnectorConfig)
+    },
+    // GET the app's bundle id: the first read every poll makes, with the token the key mints.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<AscConnectorConfig>
+      if (!cfg.appId) return Promise.resolve({ ok: false, reason: 'app-store-connect: appId is required to validate' })
+      let token: string
+      try {
+        token = mintAscToken({ privateKey: String(credentials.privateKey ?? ''), keyId: String(credentials.keyId ?? ''), issuerId: String(credentials.issuerId ?? '') })
+      } catch {
+        return Promise.resolve({ ok: false, reason: 'app-store-connect: the private key could not be read as a .p8 key' })
+      }
+      return authProbe({
+        provider: 'app-store-connect',
+        accountKey: cfg.appId,
+        url: `${(cfg.apiUrl ?? DEFAULT_ASC_API_URL).replace(/\/+$/, '')}/v1/apps/${encodeURIComponent(cfg.appId)}?fields[apps]=bundleId`,
+        token,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
   'google-play': {
     provider: 'google-play',
-    // A Google access token for the two Play read scopes: minted per tick from a `serviceAccountKey` credential locally
+    // A Google access token for the two Play scopes: minted per tick from a `serviceAccountKey` credential locally
     // (the GCP service-account path below), delivered by the control plane hosted. `packageName` is the app.
     primaryCredentialKey: 'accessToken',
     requiredCredentialFields: ['accessToken'],
@@ -813,7 +874,7 @@ type CredentialResolution =
 // (ADR-230) — so a long-running local daemon re-mints rather than polling with a dead token past the hour.
 const GCP_SERVICE_ACCOUNT_PROVIDERS: ReadonlySet<string> = new Set(['cloud-run', 'gcp-lb', 'firebase', 'google-play'])
 // The scope a service-account key is minted for, per provider: Cloud Logging read for the GCP connectors, the two
-// Play read scopes for Google Play.
+// Play scopes for Google Play.
 const SERVICE_ACCOUNT_SCOPE: Record<string, string> = { 'google-play': PLAY_SCOPES.join(' ') }
 
 function resolveEntryCredentials(
