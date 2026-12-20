@@ -13,6 +13,7 @@ import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { createHostedCredentialSource } from '../src/connectors/hosted.js'
 import { validateConnectorEntry } from '../src/connectors/registry.js'
 import { createPlayConnector, fetchTracks } from '../src/connectors/google-play/index.js'
+import { getConnectorStatus, recordConnectorPoll } from '../src/connectors/status.js'
 
 // The Google Play connector (connectors.md §10, neat#2243). Responses follow the Android Publisher v3 edits and
 // tracks resources and the Play Developer Reporting API's errorIssues:search, trimmed to the fields read.
@@ -82,7 +83,7 @@ describe('Google Play connector', () => {
     const g = graph()
     const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
     const incidents = await poll(g, made)
-    expect(incidents.map((i) => i.id).sort()).toEqual(['play:issue:abc:2026-12-20T08:00:00Z', 'play:release:production:1.4.0 (42):halted'])
+    expect(incidents.map((i) => i.id).sort()).toEqual(['play:issue:abc:v42', 'play:release:production:1.4.0 (42):halted'])
     for (const i of incidents) {
       expect(i.service).toBe('mobile')
       expect(incidentMatchesNode(i, serviceId('mobile'))).toBe(true)
@@ -92,6 +93,26 @@ describe('Google Play connector', () => {
       attributes: { 'play.lastVersionCode': '42', 'play.errorReportCount': '120' },
     })
     expect(await poll(g, made)).toEqual([])
+  })
+
+  it('lands vitals when Play refuses the releases read, and says so as a warning', async () => {
+    const g = graph()
+    const made = createPlayConnector(g, { packageName: PKG }, fakePlay([], { tracksStatus: 403 }))
+    const incidents = await poll(g, made)
+    expect(incidents.map((i) => i.id)).toEqual(['play:issue:abc:v42'])
+    expect(made.connector.pollWarning?.()).toContain('releases not read')
+    recordConnectorPoll('play-test', { outcome: 'ok', at: '2026-12-20T20:00:00Z', signalsLastPoll: 1, warning: made.connector.pollWarning?.() ?? null })
+    expect(getConnectorStatus('play-test')).toMatchObject({ lastOutcome: 'ok', lastError: null, lastWarning: expect.stringContaining('reading tracks answered 403') })
+  })
+
+  it('adds an issue again only when it reaches a newer build', async () => {
+    const g = graph()
+    const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
+    expect(await poll(g, made)).toHaveLength(2)
+    ISSUES.errorIssues[0]!.lastErrorReportTime = '2026-12-20T09:00:00Z'
+    expect(await poll(g, made)).toEqual([])
+    ISSUES.errorIssues[0]!.lastAppVersion = { versionCode: '43' }
+    expect((await poll(g, made)).map((i) => i.id)).toEqual(['play:issue:abc:v43'])
   })
 
   it('falls back to the configured service only when no service has the package, and drops with neither', async () => {

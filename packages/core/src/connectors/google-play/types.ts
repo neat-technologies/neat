@@ -1,5 +1,5 @@
-// Google Play connector types (connectors.md §10, neat#2243). A read-only pull of one app's releases and Android
-// vitals error issues, with a service account's access token.
+// Google Play connector types (connectors.md §10, neat#2243). A pull of one app's releases and Android vitals error
+// issues that only reads, with a service account's access token.
 
 export interface PlayCredentials {
   accessToken: string
@@ -13,7 +13,12 @@ export function readPlayCredentials(raw: Record<string, unknown>): PlayCredentia
   return { accessToken }
 }
 
-/** The two read scopes the connector's token carries: releases (edits) and vitals (the Reporting API). */
+/**
+ * The two OAuth scopes the token carries: releases (edits) and vitals (the Reporting API). `androidpublisher` is not a
+ * read-only scope; it is the whole Publisher API, commit and publish included. What a token can do is what the
+ * service account's Play Console permissions allow, so read-only comes from granting it only read permissions there
+ * (connectors.md §10). The connector itself only reads, and never commits an edit.
+ */
 export const PLAY_SCOPES = ['https://www.googleapis.com/auth/androidpublisher', 'https://www.googleapis.com/auth/playdeveloperreporting'] as const
 
 export interface PlayConnectorConfig {

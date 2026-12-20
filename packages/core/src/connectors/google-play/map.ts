@@ -62,8 +62,10 @@ export function mapPlay(input: PlayMapInput): ObservedSignal[] {
     if (issue.firstAppVersion?.versionCode) attrs['play.firstVersionCode'] = issue.firstAppVersion.versionCode
     if (issue.lastAppVersion?.versionCode) attrs['play.lastVersionCode'] = issue.lastAppVersion.versionCode
     if (issue.issueUri) attrs['play.issueUri'] = issue.issueUri
-    // One incident per issue and newest report: a later report of the same issue is a new incident.
-    out.push(signal(input.service, `play:issue:${id}:${last}`, last, 'play-vitals-issue', `Android ${kind.toLowerCase()}: ${cause}${issue.location ? ` at ${attrs['play.location']}` : ''}`, attrs))
+    // One incident per issue and the newest app version it reached: more reports on the same build don't add one,
+    // the issue reaching a newer build does (and each id is written once per process).
+    const version = issue.lastAppVersion?.versionCode ?? 'unknown'
+    out.push(signal(input.service, `play:issue:${id}:v${version}`, last, 'play-vitals-issue', `Android ${kind.toLowerCase()}: ${cause}${issue.location ? ` at ${attrs['play.location']}` : ''}`, attrs))
   }
   return out
 }

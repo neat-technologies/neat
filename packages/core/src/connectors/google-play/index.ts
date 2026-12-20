@@ -20,6 +20,7 @@ const MAX_REMEMBERED = 2000
 export class PlayConnector implements ObservedConnector {
   readonly provider = 'google-play'
   private readonly written = new Set<string>()
+  private warning: string | undefined
 
   constructor(
     private readonly config: PlayConnectorConfig,
@@ -31,10 +32,16 @@ export class PlayConnector implements ObservedConnector {
     const { accessToken } = readPlayCredentials(ctx.credentials)
     const now = ctx.until ? new Date(ctx.until) : new Date()
     const pkg = this.config.packageName
-    const [tracks, issues] = await Promise.all([
+    // Releases and vitals are read apart: a releases read the service account's Play Console permissions refuse must
+    // not take vitals with it. Vitals failing fails the poll; releases failing is the status's warning.
+    const [tracksRead, issuesRead] = await Promise.allSettled([
       fetchTracks(accessToken, this.config.publisherUrl ?? DEFAULT_PUBLISHER_URL, pkg, this.fetchImpl),
       fetchErrorIssues(accessToken, this.config.reportingUrl ?? DEFAULT_REPORTING_URL, pkg, this.fetchImpl),
     ])
+    if (issuesRead.status === 'rejected') throw issuesRead.reason
+    const issues = issuesRead.value
+    const tracks = tracksRead.status === 'fulfilled' ? tracksRead.value : []
+    this.warning = tracksRead.status === 'rejected' ? `releases not read: ${(tracksRead.reason as Error).message}` : undefined
     // The service is chosen here, once, so each incident's service is the one it lands under.
     const byPackage = this.graph ? serviceForPackage(this.graph, pkg) : null
     const fallback = this.config.serviceName && this.graph?.hasNode(resolveFusedServiceId(this.graph, this.config.serviceName, 'unknown')) ? this.config.serviceName : null
@@ -52,6 +59,10 @@ export class PlayConnector implements ObservedConnector {
     for (const s of fresh) this.written.add(s.incident!.id)
     if (this.written.size > MAX_REMEMBERED) this.written.clear()
     return fresh
+  }
+
+  pollWarning(): string | undefined {
+    return this.warning
   }
 }
 
