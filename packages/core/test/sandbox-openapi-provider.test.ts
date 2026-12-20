@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { Policy } from '@neat.is/types'
+import { GATE_UNKNOWN_REASON_SIDE, type Policy } from '@neat.is/types'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
@@ -23,7 +23,7 @@ interface Sent {
   side: 'base' | 'head'
 }
 
-function fakeDocker(answerFor: (method: string, path: string, side: 'base' | 'head') => Answer, opts: { fail?: string[]; failBaseBuild?: boolean } = {}) {
+function fakeDocker(answerFor: (method: string, path: string, side: 'base' | 'head') => Answer, opts: { fail?: string[]; failBaseBuild?: boolean; failCalls?: 'base' | 'head' } = {}) {
   const sent: Sent[] = []
   const calls: string[][] = []
   const caps: Array<number | undefined> = []
@@ -39,6 +39,8 @@ function fakeDocker(answerFor: (method: string, path: string, side: 'base' | 'he
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ method: string; path: string; json?: boolean; body?: string }>
       caps.push(execOpts.outputCap)
+      // The calls that read bodies back fail on the side asked; the readiness probe still answers.
+      if (opts.failCalls === side && requests.some((r) => r.json)) return ok({ code: 1 })
       // The readiness probe is a bare GET of `/`.
       const out = requests.map((r) => {
         if (r.json) sent.push({ method: r.method, path: r.path, ...(r.body !== undefined ? { body: r.body } : {}), json: true, side })
@@ -216,12 +218,26 @@ describe('the sandbox openapi check', () => {
     ])
   })
 
-  it('counts a spec base does not have as violated nowhere on base', async () => {
+  it("judges base from head's copy of a spec base does not have, so adopting a spec fails only on what the change adds", async () => {
     await fs.rm(path.join(baseDir, 'openapi.yaml'))
-    const docker = fakeDocker((m, p) => (p === '/pets/7' ? { status: 418 } : healthy(m, p)))
+    // The app already answered /pets/7 with an undeclared status before the spec was adopted.
+    const already = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker((m, p) => (p === '/pets/7' ? { status: 418 } : healthy(m, p))).exec }).run(ctx())
+    expect(already.status).toBe('pass')
+    expect(already.evidence).toMatchObject({ alreadyViolating: 1, violationCount: 0 })
+    // The change breaks /pets/7 itself: that is new against head's copy on base too.
+    const broken = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker((m, p, side) => (side === 'head' && p === '/pets/7' ? { status: 418 } : healthy(m, p))).exec }).run(ctx())
+    expect(broken.status).toBe('fail')
+    expect((broken.evidence as SandboxOpenApiEvidence).violations.map((v) => [v.problem, v.status, v.baseStatus])).toEqual([['status-undeclared', 418, 200]])
+  })
+
+  it('is unknown with spec-unreadable, booting no base, when base has the spec and cannot read it', async () => {
+    await fs.writeFile(path.join(baseDir, 'openapi.yaml'), 'swagger: "2.0"\n')
+    const docker = fakeDocker((m, p, side) => (side === 'head' && p === '/pets/7' ? { status: 418 } : healthy(m, p)))
     const r = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: docker.exec }).run(ctx())
-    expect(r.status).toBe('fail')
-    expect((r.evidence as SandboxOpenApiEvidence).violations.map((v) => [v.problem, v.status, v.baseStatus])).toEqual([['status-undeclared', 418, 418]])
+    expect(r).toMatchObject({ status: 'unknown', reason: 'spec-unreadable' })
+    expect(r.detail).toBe("1 of 2 operations violate their spec on head, and base's copy of openapi.yaml could not be read to compare")
+    expect((r.evidence as SandboxOpenApiEvidence).outcome).toBe('base-spec-unreadable')
+    expect(docker.sent.filter((s) => s.side === 'base')).toEqual([])
   })
 
   it('fails a required check only on an operation a block rule covers', async () => {
@@ -259,7 +275,12 @@ describe('the sandbox openapi check', () => {
     const r = await sandboxOpenApiProvider({ policies: [rule('pets', 'block', 'missing.yaml')], exec: docker.exec }).run(ctx())
     expect(r.status).toBe('unknown')
     expect(r.detail).toBe('the spec named by an openapi rule could not be read on head: missing.yaml')
+    expect(r.reason).toBe('spec-unreadable')
     expect(docker.calls).toEqual([])
+    // A spec head has and can't parse is the same: the repo's own spec failing to load.
+    await fs.writeFile(path.join(headDir, 'openapi.yaml'), 'swagger: "2.0"\n')
+    const bad = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: docker.exec }).run(ctx())
+    expect(bad).toMatchObject({ status: 'unknown', reason: 'spec-unreadable' })
   })
 
   it('passes with a coverage note, booting nothing, when no operation can be called', async () => {
@@ -280,5 +301,29 @@ describe('the sandbox openapi check', () => {
     expect(b.status).toBe('unknown')
     expect(b.detail).toBe('1 of 2 operations violate their spec on head, and base could not be booted to compare')
     expect((b.evidence as SandboxOpenApiEvidence).outcome).toBe('base-not-bootable')
+    expect(b.reason).toBe('build-failed')
+  })
+
+  it("is unknown with sandbox-unavailable when the calls can't be made, on head or on base", async () => {
+    const h = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker(healthy, { failCalls: 'head' }).exec }).run(ctx())
+    expect(h).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect((h.evidence as SandboxOpenApiEvidence).outcome).toBe('calls-failed')
+    const b = await sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker((m, p, side) => (side === 'head' && p === '/pets/7' ? { status: 418 } : healthy(m, p)), { failCalls: 'base' }).exec }).run(ctx())
+    expect(b).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect((b.evidence as SandboxOpenApiEvidence).outcome).toBe('base-calls-failed')
+  })
+
+  it('never comes back unknown without a reason from the closed list (ADR-315)', async () => {
+    const unknowns = await Promise.all([
+      sandboxOpenApiProvider({ policies: [rule('pets', 'block', 'missing.yaml')], exec: fakeDocker(healthy).exec }).run(ctx()),
+      sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker(healthy, { fail: ['build'] }).exec }).run(ctx()),
+      sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker(healthy, { failCalls: 'head' }).exec }).run(ctx()),
+      sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker((m, p, side) => (side === 'head' && p === '/pets' ? null : healthy(m, p)), { failBaseBuild: true }).exec }).run(ctx()),
+      sandboxOpenApiProvider({ policies: [rule('pets', 'block')], exec: fakeDocker((m, p, side) => (side === 'head' && p === '/pets' ? null : healthy(m, p)), { failCalls: 'base' }).exec }).run(ctx()),
+    ])
+    for (const u of unknowns) {
+      expect(u.status).toBe('unknown')
+      expect(Object.keys(GATE_UNKNOWN_REASON_SIDE)).toContain(u.reason)
+    }
   })
 })

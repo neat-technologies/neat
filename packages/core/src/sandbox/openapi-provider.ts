@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import type { GateUnknownReason, Policy } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import { normalizePathTemplate } from '../identity/route.js'
@@ -87,6 +89,7 @@ export interface SandboxOpenApiEvidence {
     | 'failed'
     | 'no-operations'
     | 'spec-unreadable'
+    | 'base-spec-unreadable'
     | 'calls-failed'
     | 'base-not-bootable'
     | 'base-calls-failed'
@@ -139,17 +142,33 @@ const refOf = (spec: string, op: OpenApiOperation): OpenApiOperationRef => ({
 const byTemplate = (a: { template: string; method: string }, b: { template: string; method: string }): number =>
   a.template < b.template ? -1 : a.template > b.template ? 1 : a.method.localeCompare(b.method)
 
-async function loadSpecs(root: string, files: readonly string[]): Promise<{ specs: Map<string, OpenApiSpec>; unreadable: string[]; skippedParts: number }> {
+/**
+ * Each named spec read from one checkout. A file that isn't there at all is `absent`, not
+ * `unreadable`: base is judged from head's copy of a spec it doesn't have (sandbox-qa.md
+ * section 5), as the gate's proof holds base to it.
+ */
+async function loadSpecs(root: string, files: readonly string[]): Promise<{ specs: Map<string, OpenApiSpec>; unreadable: string[]; absent: string[]; skippedParts: number }> {
   const specs = new Map<string, OpenApiSpec>()
   const unreadable: string[] = []
+  const absent: string[] = []
   let skippedParts = 0
   for (const file of files) {
     const loaded = await loadOpenApiSpec(root, file, { shapes: true })
     if (loaded.spec) specs.set(file, loaded.spec)
+    else if (await isAbsent(path.resolve(root, file))) absent.push(file)
     else unreadable.push(file)
     skippedParts += loaded.spec ? loaded.errors.length : 0
   }
-  return { specs, unreadable, skippedParts }
+  return { specs, unreadable, absent, skippedParts }
+}
+
+async function isAbsent(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateConditionProvider {
@@ -195,9 +214,10 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
 
         const head = await loadSpecs(ctx.headDir, files)
         base.specErrors = head.skippedParts
-        if (head.unreadable.length > 0) {
+        const missingOnHead = [...head.unreadable, ...head.absent].sort()
+        if (missingOnHead.length > 0) {
           // The rule opts a spec in that can't be read, so nothing holds it: never a pass.
-          return result('unknown', `the spec named by an openapi rule could not be read on head: ${head.unreadable.join(', ')}`, { ...base, outcome: 'spec-unreadable' })
+          return result('unknown', `the spec named by an openapi rule could not be read on head: ${missingOnHead.join(', ')}`, { ...base, outcome: 'spec-unreadable' }, { reason: 'spec-unreadable' })
         }
 
         // Each operation once, with the rules that cover its spec.
@@ -239,7 +259,7 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
         const { responses, bootMs } = ran.value
         base.bootMs = bootMs
         if (responses === null) {
-          return result('unknown', 'the app booted, but the operation calls could not be made', { ...base, outcome: 'calls-failed' })
+          return result('unknown', 'the app booted, but the operation calls could not be made', { ...base, outcome: 'calls-failed' }, { reason: 'sandbox-unavailable' })
         }
 
         // Judge head. Each answer is used here and dropped: only what the judge says is kept.
@@ -262,15 +282,22 @@ export function sandboxOpenApiProvider(options: SandboxOpenApiOptions): GateCond
           return result('pass', `called ${planned.length} ${noun} in the sandbox, none violates its spec`, base, { note })
         }
 
-        // Something violates on head. Ask base the same requests and judge against base's spec.
+        // Something violates on head. Ask base the same requests and judge against base's spec,
+        // or head's copy of one base doesn't have. One base has and can't read holds nothing.
         const baseSpecs = await loadSpecs(ctx.baseDir, files)
+        const violatedSpecs = new Set(onHead.map((v) => planned[v.index]!.ref.spec))
+        const unreadableOnBase = baseSpecs.unreadable.filter((f) => violatedSpecs.has(f))
+        if (unreadableOnBase.length > 0) {
+          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and base's copy of ${unreadableOnBase.join(', ')} could not be read to compare`, { ...base, outcome: 'base-spec-unreadable' }, { note, reason: 'spec-unreadable' })
+        }
+        for (const file of baseSpecs.absent) baseSpecs.specs.set(file, head.specs.get(file)!)
         const baseRan = await withSandboxedApp(ctx.baseDir, appOptions, (app) => sendAll(app, onHead.map((v) => requests[v.index]!.request)))
         for (const n of baseRan.notes) notes.add(n)
         if (!baseRan.ok) {
-          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and base could not be booted to compare`, { ...base, outcome: 'base-not-bootable', baseFailure: baseRan.failure }, { note })
+          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and base could not be booted to compare`, { ...base, outcome: 'base-not-bootable', baseFailure: baseRan.failure }, { note, reason: bootFailureReason(baseRan.failure) })
         }
         if (baseRan.value === null) {
-          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and the calls to base could not be made`, { ...base, outcome: 'base-calls-failed' }, { note })
+          return result('unknown', `${onHead.length} of ${planned.length} operations violate their spec on head, and the calls to base could not be made`, { ...base, outcome: 'base-calls-failed' }, { note, reason: 'sandbox-unavailable' })
         }
         const baseAnswers = baseRan.value
         const baseJudges = new Map([...baseSpecs.specs].map(([file, spec]) => [file, new OpenApiResponseJudge(spec)]))
