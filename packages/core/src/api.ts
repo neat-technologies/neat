@@ -126,6 +126,7 @@ import {
   PrVerdictError,
   type PrVerdictRunner,
 } from './pr-verdict.js'
+import type { SpanMeter } from './span-meter.js'
 import { readProjectConnectors, redactCredentialRef } from './connectors-config.js'
 import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -290,6 +291,9 @@ export interface BuildApiOptions {
   // ADR-235 — test seam for the PR-verdict runner (`POST /pr-verdict`). Absent,
   // the route uses the real one: isomorphic-git clones and the real extractor.
   prVerdict?: PrVerdictRunner
+  // The span meter (ADR-316) behind GET /usage/spans. The daemon passes its one meter;
+  // absent, the route answers 503.
+  spanMeter?: SpanMeter
   // The local Recon runner behind POST /recon/runs (rest-api.md, the Recon run routes). One per
   // daemon, shared by both mounts, so its one-run-per-project limit holds across them.
   reconRunner?: LocalReconRunner
@@ -616,6 +620,7 @@ interface RouteContext {
   // ADR-235 — computes a PR verdict. One runner for the whole daemon, shared by
   // both mounts, so its one-at-a-time limit holds across them.
   prVerdict: PrVerdictRunner
+  spanMeter?: SpanMeter
   reconRunner: LocalReconRunner
   reconExplore: ReconExploreSessions
   // ADR-302: set on a durable hosted tenant only.
@@ -1101,6 +1106,15 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // ranking for every surface that names a culprit (ask, the MCP session lead,
   // the search hook, investigate's fallback): onset before volume, traffic
   // sources apart.
+  // The span meter (ADR-316, otel-ingest.md §Span meter): OBSERVED spans this
+  // daemon ingested for the project per UTC day, per boot. Counts only.
+  scope.get<{ Params: { project?: string } }>('/usage/spans', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    if (!ctx.spanMeter) return reply.code(503).send({ error: 'span meter unavailable' })
+    return ctx.spanMeter.read(proj.name)
+  })
+
   scope.get<{ Params: { project?: string } }>('/incidents/lead', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
@@ -2814,6 +2828,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     singleProject: opts.singleProject?.name,
     repoSync: opts.repoSync,
     prVerdict: opts.prVerdict ?? createPrVerdictRunner(),
+    ...(opts.spanMeter ? { spanMeter: opts.spanMeter } : {}),
     reconRunner: opts.reconRunner ?? new LocalReconRunner(),
     reconExplore,
     ...(graphCommit ? { graphCommit } : {}),

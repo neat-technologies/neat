@@ -80,6 +80,7 @@ import {
   unroutedErrorsPath,
 } from './unrouted.js'
 import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
+import { createSpanMeter, METER_FLUSH_MS } from './span-meter.js'
 
 // ── Per-project daemon self-description (ADR-096 / project-daemon contract) ──
 //
@@ -985,6 +986,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
   await writeAtomically(pidPath, `${process.pid}\n`)
 
   const slots = new Map<string, ProjectSlot>()
+  // The span meter (ADR-316): one per daemon, counting each span a slot accepts.
+  const spanMeter = createSpanMeter({ fileFor: (project) => slots.get(project)?.paths.spanMeterPath })
+  const spanMeterTimer = setInterval(() => void spanMeter.flush(), METER_FLUSH_MS)
+  spanMeterTimer.unref()
   // Projects registry mirrors slots for the REST listener (ADR-063). buildApi
   // reads from this; we keep it in sync as slots come and go.
   const registry = new Projects()
@@ -1247,6 +1252,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       })
       restApp = await buildApi({
         projects: registry,
+        spanMeter,
         authToken: auth.authToken,
         trustProxy: auth.trustProxy,
         publicRead: auth.publicRead,
@@ -1466,6 +1472,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           const slot = await resolveTargetSlot(span.service, span.traceId)
           if (!slot) return
           if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
+          spanMeter.count(slot.entry.name)
           await handleSpan(
             {
               graph: slot.graph,
@@ -1503,6 +1510,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           const slot = await resolveSlotByName(project, span.service, span.traceId)
           if (!slot) return
           if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
+          spanMeter.count(slot.entry.name)
           await handleSpan(
             {
               graph: slot.graph,
@@ -1745,6 +1753,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     if (restApp) await restApp.close().catch(() => {})
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
     incidentRetry.shutdown()
+    clearInterval(spanMeterTimer)
+    await spanMeter.flush()
     // Listeners are down, so the graph is now at its final state. Flush each
     // active slot once before tearing its persist loop down — the loops run
     // with `exitOnSignal: false`, so this is where the shutdown save lives now.
