@@ -153,6 +153,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'eas',
       'firebase',
       'gcp-lb',
+      'google-play',
       'hubspot',
       'n8n',
       'neon',
