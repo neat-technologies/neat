@@ -60,7 +60,7 @@ export type {
 const NO_ENV = 'unknown'
 
 // The incident ids already in each ledger, read once per process from the ledger's tail, for connectors whose ids
-// name one occurrence (`incidentsOnce`, connectors.md §10): a restart doesn't write and announce them again.
+// name one occurrence (`once`, connectors.md §10): a restart doesn't write and announce them again.
 const ledgerIncidentIds = new Map<string, Promise<Set<string>>>()
 
 function incidentIdsIn(errorsPath: string): Promise<Set<string>> {
@@ -317,7 +317,7 @@ export async function runConnectorPoll(
         continue
       }
       // Written once: an occurrence already in the ledger, from this process or before a restart, is skipped.
-      const seen = connector.incidentsOnce ? await incidentIdsIn(ctx.errorsPath) : undefined
+      const seen = signal.incident.once ? await incidentIdsIn(ctx.errorsPath) : undefined
       if (seen?.has(signal.incident.id)) continue
       seen?.add(signal.incident.id)
       // The workload's deploy context goes onto its node (ADR-243); the incident keeps

@@ -121,17 +121,22 @@ describe('App Store Connect connector', () => {
     expect(await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc([], 'com.acme.shop', { builds: { data: [] }, versions })))).toEqual([])
   })
 
-  it("doesn't write a standing rejection again after a restart: the ledger already has it", async () => {
+  it("doesn't write a build's or a review's failure again after a restart; a version's standing state is written again", async () => {
     const g = graph()
     const ledger = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-asc-')), 'errors.ndjson')
     await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc()), ledger)
     const lines = () => readFileSync(ledger, 'utf8').split('\n').filter((l) => l.trim().length > 0).length
     const first = lines()
     expect(first).toBeGreaterThan(0)
-    // A new process: a fresh connector and nothing read from the ledger yet.
+    // A new process: a fresh connector and nothing read from the ledger yet. The build and the review are one
+    // occurrence each and stay written once; the version's state can't be told from a second rejection, so it is
+    // written again rather than risk losing one.
     resetLedgerIncidentIds()
     await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc()), ledger)
-    expect(lines()).toBe(first)
+    expect(lines()).toBe(first + 1)
+    const ids = readFileSync(ledger, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l).id as string)
+    expect(ids.filter((id) => id === 'asc:version:v1:REJECTED')).toHaveLength(2)
+    expect(ids.filter((id) => id === 'asc:build:b-failed:INVALID')).toHaveLength(1)
   })
 
   it('writes a standing rejection once, not on every poll', async () => {

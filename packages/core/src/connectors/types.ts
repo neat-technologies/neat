@@ -29,12 +29,6 @@ export interface ObservedConnector {
    * `lastWarning`. Optional; a connector that reads all or nothing never sets it.
    */
   pollWarning?(): string | undefined
-  /**
-   * Each incident id names one occurrence, so one already in the project's ledger is not written again, across a
-   * restart too (connectors.md §10). For a connector whose stable id stands for a recurring condition (Kubernetes),
-   * leave it unset: a recurrence must be written.
-   */
-  readonly incidentsOnce?: boolean
 }
 
 /**
@@ -108,6 +102,10 @@ export interface ConnectorIncident {
   // incident ledger is append-only, so a re-poll of the same failure must
   // carry the same id to collapse to one incident (ingest.ts `dedupeIncidents`).
   id: string
+  // This id names one occurrence (a build, a review submission, a reported exception), so one already in the
+  // project's ledger is not written again, across a restart too (connectors.md §10). Leave it unset for an id that
+  // stands for a state that can clear and come back (a rejected version, a halted release, a Kubernetes fault).
+  once?: boolean
   // The failure's own event time (ISO8601) — never poll-arrival time.
   timestamp: string
   // The NEAT service the failure belongs to; the edge/incident's originating

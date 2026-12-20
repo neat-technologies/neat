@@ -55,6 +55,8 @@ export function mapExceptions(issues: PosthogException[], land: (ex: PosthogExce
         timestamp: ex.timestamp,
         service: landing.service,
         errorType: 'posthog-exception',
+        // One reported exception: written once, across restarts too.
+        once: true,
         errorMessage: `${message(ex)}${ex.count > 1 ? ` (${ex.count} times)` : ''}`,
         attributes,
       },

@@ -23,8 +23,6 @@ const MAX_REMEMBERED = 2000
 
 export class PosthogConnector implements ObservedConnector {
   readonly provider = 'posthog'
-  // Each incident id names one occurrence: written once, across restarts too (connectors.md §10).
-  readonly incidentsOnce = true
   private readonly written = new Set<string>()
 
   constructor(
