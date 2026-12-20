@@ -29,6 +29,12 @@ export interface ObservedConnector {
    * `lastWarning`. Optional; a connector that reads all or nothing never sets it.
    */
   pollWarning?(): string | undefined
+  /**
+   * Each incident id names one occurrence, so one already in the project's ledger is not written again, across a
+   * restart too (connectors.md §10). For a connector whose stable id stands for a recurring condition (Kubernetes),
+   * leave it unset: a recurrence must be written.
+   */
+  readonly incidentsOnce?: boolean
 }
 
 /**

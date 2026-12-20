@@ -34,6 +34,7 @@ import {
   retireObservedInfraSpecs,
   upsertObservedEdge,
   type CallSite,
+  readErrorEvents,
 } from '../ingest.js'
 import { syncPlatformWorkflows } from '../ingest/platform-workflow.js'
 import { CRM_OBJECT_KIND, linkN8nCrmSteps } from '../extract/n8n/crm.js'
@@ -57,6 +58,26 @@ export type {
 // signal" (ADR-074 §2) — a connector signal carries no
 // deployment.environment(.name) the way an OTel span might.
 const NO_ENV = 'unknown'
+
+// The incident ids already in each ledger, read once per process from the ledger's tail, for connectors whose ids
+// name one occurrence (`incidentsOnce`, connectors.md §10): a restart doesn't write and announce them again.
+const ledgerIncidentIds = new Map<string, Promise<Set<string>>>()
+
+function incidentIdsIn(errorsPath: string): Promise<Set<string>> {
+  let ids = ledgerIncidentIds.get(errorsPath)
+  if (!ids) {
+    ids = readErrorEvents(errorsPath)
+      .then((events) => new Set(events.map((e) => e.id).filter((id): id is string => typeof id === 'string')))
+      .catch(() => new Set<string>())
+    ledgerIncidentIds.set(errorsPath, ids)
+  }
+  return ids
+}
+
+/** Test seam: forget what was read from the ledgers. */
+export function resetLedgerIncidentIds(): void {
+  ledgerIncidentIds.clear()
+}
 
 /**
  * What a provider's target-resolution step hands back for one signal. The
@@ -295,6 +316,10 @@ export async function runConnectorPoll(
         unresolved++
         continue
       }
+      // Written once: an occurrence already in the ledger, from this process or before a restart, is skipped.
+      const seen = connector.incidentsOnce ? await incidentIdsIn(ctx.errorsPath) : undefined
+      if (seen?.has(signal.incident.id)) continue
+      seen?.add(signal.incident.id)
       // The workload's deploy context goes onto its node (ADR-243); the incident keeps
       // its identity only.
       if (signal.incident.deployContext) {

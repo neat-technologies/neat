@@ -19,6 +19,8 @@ const MAX_REMEMBERED = 2000
 
 export class PlayConnector implements ObservedConnector {
   readonly provider = 'google-play'
+  // Each incident id names one occurrence: written once, across restarts too (connectors.md §10).
+  readonly incidentsOnce = true
   private readonly written = new Set<string>()
   private warning: string | undefined
 

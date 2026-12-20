@@ -22,6 +22,8 @@ const MAX_REMEMBERED = 2000
 
 export class AscConnector implements ObservedConnector {
   readonly provider = 'app-store-connect'
+  // Each incident id names one occurrence: written once, across restarts too (connectors.md §10).
+  readonly incidentsOnce = true
   private readonly written = new Set<string>()
 
   constructor(

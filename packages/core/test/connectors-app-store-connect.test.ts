@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
-import { mkdtempSync, } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { generateKeyPairSync, verify } from 'node:crypto'
 import { MultiDirectedGraph } from 'graphology'
 import { NodeType, serviceId, type GraphEdge, type GraphNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
-import { runConnectorPoll } from '../src/connectors/index.js'
+import { resetLedgerIncidentIds, runConnectorPoll } from '../src/connectors/index.js'
 import { readErrorEvents } from '../src/ingest.js'
 import { incidentMatchesNode } from '../src/traverse.js'
 import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
@@ -67,8 +67,7 @@ describe('App Store Connect token', () => {
 describe('App Store Connect connector', () => {
   beforeEach(() => resetJunctionRateLimiters())
 
-  async function poll(g: NeatGraph, connector = createAscConnector(g, { appId: '123' }, fakeAsc())) {
-    const errorsPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-asc-')), 'errors.ndjson')
+  async function poll(g: NeatGraph, connector = createAscConnector(g, { appId: '123' }, fakeAsc()), errorsPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-asc-')), 'errors.ndjson')) {
     await runConnectorPoll(connector.connector, { projectDir: os.tmpdir(), credentials: CREDS, errorsPath, since: '2026-12-19T00:00:00Z', until: '2026-12-20T20:00:00Z' }, g, connector.resolveTarget)
     return readErrorEvents(errorsPath)
   }
@@ -120,6 +119,19 @@ describe('App Store Connect connector', () => {
       { type: 'appStoreVersions', id: 'new', attributes: { versionString: '1.1', platform: 'IOS', appStoreState: 'READY_FOR_SALE', createdDate: '2026-12-01T00:00:00Z' } },
     ] }
     expect(await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc([], 'com.acme.shop', { builds: { data: [] }, versions })))).toEqual([])
+  })
+
+  it("doesn't write a standing rejection again after a restart: the ledger already has it", async () => {
+    const g = graph()
+    const ledger = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-asc-')), 'errors.ndjson')
+    await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc()), ledger)
+    const lines = () => readFileSync(ledger, 'utf8').split('\n').filter((l) => l.trim().length > 0).length
+    const first = lines()
+    expect(first).toBeGreaterThan(0)
+    // A new process: a fresh connector and nothing read from the ledger yet.
+    resetLedgerIncidentIds()
+    await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc()), ledger)
+    expect(lines()).toBe(first)
   })
 
   it('writes a standing rejection once, not on every poll', async () => {
