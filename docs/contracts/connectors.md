@@ -1,6 +1,6 @@
 ---
 name: connectors
-description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
+description: The connectors plane: a second OBSERVED ingestion path (pull) alongside OTLP (push). One provider interface, a passive poll path, a gated write path (every connector write passes `neat gate` through one seam, ADR-295), fusion at the same file-grain call site OTLP ingest already targets. Supabase, Railway, Firebase, Cloudflare Workers/Pages, Neon, Cloud Run, GCP HTTP(S) Load Balancer, Render, PlanetScale, EAS, PostHog, and HubSpot are built providers; every provider's outbound call routes through the shared junction layer (timeout, retry, per-account rate limiting); how a connector gets configured with real credentials lives in the sibling connector-config.md contract.
 governs:
   - "packages/core/src/connectors/**"
 adr: [ADR-124, ADR-127, ADR-128, ADR-129, ADR-130, ADR-131, ADR-132, ADR-133, ADR-136, ADR-156, ADR-165, ADR-166, ADR-175, ADR-185, ADR-218, ADR-248, ADR-266, ADR-295, ADR-299, ADR-301, ADR-303, ADR-304, ADR-314]
@@ -261,6 +261,13 @@ Permissions, all read-only: `list` on `networkpolicies`, `resourcequotas`, `role
 - **Undocumented API → fail loud.** The Expo GraphQL API is undocumented and unversioned. The query set is pinned, and a schema/shape error surfaces as a clear connector error (the drift signal §8's status tracker records), never a silent drop of builds.
 
 The `LogEntry` side-output (§7) is out of scope for this shape: a build failure has no per-request record to log, and its logs ride in the incident `attributes` (fetched-and-capped, since Expo's log URLs are time-limited and can be large). This mirrors §7's Neon exception: a signal with no discrete event record emits no `LogEntry`.
+
+**PostHog (neat#2243)** is incident-emitting, read through a personal API key with one scope, `query:read`.
+- **What it reads.** One HogQL query per poll through the query API (`POST /api/projects/<id>/query/`). It selects `$exception` events in `(since, until]`, oldest first, at most 500 a poll, so a backlog drains over later polls. A first poll looks back 24 hours. The columns are the event's uuid and time, the issue id and fingerprint, `$exception_list`, and the app version, OS, screen name and SDK. Nothing about the person, the distinct id or any other property is selected.
+- **Where an exception lands.** On the file its deepest in-app stack frame names, when exactly one FileNode's service-relative path is a suffix of the frame's path. The scheme, bundler prefix and leading `./`, `~/` or `/` are taken off first. That file's service is the incident's service, decided once in the poll so the two agree. With no such file, the exception lands on the configured service if the graph holds it, and otherwise drops. It never lands on a node the pipeline would create.
+- **One incident per issue.** Exceptions group by PostHog's issue id, else the fingerprint, else the first type and value. Each group mints one incident on its newest event (`posthog:exception:<issue>:<uuid>`), carrying the count and the app versions. The message (type and value) and the screen name pass `redactSecretValues`.
+- **Hosted.** The pasted key arrives as `apiKey`. The `projectRef` is `<region>:<projectId>`, where `eu` and `us` name PostHog Cloud's private API hosts (`https://eu.posthog.com`, `https://us.posthog.com`) and nothing else decodes. A self-hosted host is local-profile only.
+- **Writes.** None yet. Resolving an issue once its fix merges would need `error_tracking:write` and the gate (§11).
 
 ## 11. The gated write path (ADR-295)
 
