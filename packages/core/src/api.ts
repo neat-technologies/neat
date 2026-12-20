@@ -126,6 +126,7 @@ import {
   PrVerdictError,
   type PrVerdictRunner,
 } from './pr-verdict.js'
+import { incidentEpisodes } from './incident-episodes.js'
 import { readProjectConnectors, redactCredentialRef } from './connectors-config.js'
 import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -1101,6 +1102,19 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
   // ranking for every surface that names a culprit (ask, the MCP session lead,
   // the search hook, investigate's fallback): onset before volume, traffic
   // sources apart.
+  // Incident episodes and their mitigation state (ADR-317, incident-mitigation.md):
+  // mitigated from evidence on the failing edges, never from a merge. Pure.
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string } }>('/incidents/episodes', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const epath = errorsPathFor(proj)
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      return reply.code(400).send({ error: 'limit must be a positive whole number' })
+    }
+    return incidentEpisodes(proj.graph, epath ? await readErrorEvents(epath) : [], limit !== undefined ? { limit } : {})
+  })
+
   scope.get<{ Params: { project?: string } }>('/incidents/lead', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return

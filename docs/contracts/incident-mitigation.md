@@ -27,7 +27,7 @@ A **connector row** is one the connector path wrote, with `traceId`, `spanId` an
 - `lastErrorAt`: the span time of the edge's latest failing observation. A failure with an earlier span time than the one held leaves it alone.
 - `okSinceError`: healthy observations whose span time is after `lastErrorAt`. A failure that moves `lastErrorAt` resets it to 0. Absent until the edge first fails.
 
-An episode's **evidence edges** are the OBSERVED edges that touch one of its nodes (each row's `affectedNode`, its `dependencyNode`, and `service:<service>`), and whose `lastErrorAt` is within `[firstAt, lastAt]`.
+An episode's **evidence edges** are the OBSERVED edges that touch one of its nodes (each row's `affectedNode`, its `dependencyNode`, and its service's node, `serviceId(service)`, plus the env-keyed one when the row carries an env), and whose `lastErrorAt` is within `[firstAt, lastAt]`.
 
 ## 3. States
 
