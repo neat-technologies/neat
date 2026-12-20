@@ -5,6 +5,7 @@ import type { NeatGraph } from '../../graph.js'
 import { resolveFusedServiceId } from '../../ingest/service.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
+import { StateOccurrences } from '../occurrence.js'
 import { DEFAULT_ASC_API_URL, DEFAULT_MAX_LOOKBACK_MS, fetchBuilds, fetchBundleId, fetchVersions } from './client.js'
 import { mapAsc } from './map.js'
 import { createAscResolveTarget, serviceForBundleId } from './resolve.js'
@@ -23,6 +24,8 @@ const MAX_REMEMBERED = 2000
 export class AscConnector implements ObservedConnector {
   readonly provider = 'app-store-connect'
   private readonly written = new Set<string>()
+  // A state's run of being seen, so a recurrence gets its own id (occurrence.ts).
+  private readonly occurrences = new StateOccurrences('asc:version:')
 
   constructor(
     private readonly config: AscConnectorConfig,
@@ -51,6 +54,7 @@ export class AscConnector implements ObservedConnector {
 
     const signals = mapAsc({ service, ...(bundleId ? { bundleId } : {}), builds, reviews, versions, lookbackFloorIso, nowIso: now.toISOString() })
     // A rejected version stays rejected across polls with no new time; write each incident once per process.
+    this.occurrences.stamp(signals, now.toISOString())
     // A state that cleared is forgotten, so it is written again if it comes back (rejected again, halted again).
     const standing = new Set(signals.map((s) => s.incident!.id).filter((id) => id.startsWith('asc:version:')))
     for (const id of [...this.written]) if (id.startsWith('asc:version:') && !standing.has(id)) this.written.delete(id)
