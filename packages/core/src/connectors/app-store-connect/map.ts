@@ -23,14 +23,15 @@ export interface AscMapInput {
   nowIso: string
 }
 
-function signal(service: string, id: string, at: string, errorType: string, message: string, attributes: SpanAttributes): ObservedSignal {
+function signal(service: string, id: string, at: string, errorType: string, message: string, attributes: SpanAttributes, once = false): ObservedSignal {
   return {
     targetKind: ASC_TARGET_KIND,
     targetName: packAscTarget(service),
     callCount: 0,
     errorCount: 0,
     lastObservedIso: at,
-    incident: { id, timestamp: at, service, errorType, errorMessage: message, attributes },
+    // A build's or a review submission's failure happens once; a version's state can clear and come back.
+    incident: { id, timestamp: at, service, errorType, errorMessage: message, attributes, ...(once ? { once } : {}) },
   }
 }
 
@@ -45,14 +46,14 @@ export function mapAsc(input: AscMapInput): ObservedSignal[] {
     const version = str(a['version']) ?? b.id
     const state = str(a['processingState'])
     if (state && FAILED_BUILD_STATES.has(state)) {
-      out.push(signal(input.service, `asc:build:${b.id}:${state}`, input.nowIso, 'app-store-build-failed', `App Store Connect refused build ${version} (${state})`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.processingState': state }))
+      out.push(signal(input.service, `asc:build:${b.id}:${state}`, input.nowIso, 'app-store-build-failed', `App Store Connect refused build ${version} (${state})`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.processingState': state }, true))
     }
     const reviewRef = b.relationships?.['betaAppReviewSubmission']?.data
     const review = reviewRef ? input.reviews.get(reviewRef.id) : undefined
     const reviewState = str(review?.attributes?.['betaReviewState'])
     if (review && reviewState === 'REJECTED') {
       const submitted = str(review.attributes?.['submittedDate'])
-      out.push(signal(input.service, `asc:beta-review:${review.id}`, input.nowIso, 'testflight-review-rejected', `TestFlight review rejected build ${version}`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.betaReviewState': reviewState, ...(submitted ? { 'asc.submittedDate': submitted } : {}) }))
+      out.push(signal(input.service, `asc:beta-review:${review.id}`, input.nowIso, 'testflight-review-rejected', `TestFlight review rejected build ${version}`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.betaReviewState': reviewState, ...(submitted ? { 'asc.submittedDate': submitted } : {}) }, true))
     }
   }
   // Only the newest version per platform: an older rejected version a later one replaced isn't a standing problem.

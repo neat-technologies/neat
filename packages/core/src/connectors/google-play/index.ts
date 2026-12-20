@@ -55,6 +55,9 @@ export class PlayConnector implements ObservedConnector {
       lookbackFloorIso: new Date(now.getTime() - (this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)).toISOString(),
       nowIso: now.toISOString(),
     })
+    // A state that cleared is forgotten, so it is written again if it comes back (rejected again, halted again).
+    const standing = new Set(signals.map((s) => s.incident!.id).filter((id) => id.startsWith('play:release:')))
+    for (const id of [...this.written]) if (id.startsWith('play:release:') && !standing.has(id)) this.written.delete(id)
     const fresh = signals.filter((s) => !this.written.has(s.incident!.id))
     for (const s of fresh) this.written.add(s.incident!.id)
     if (this.written.size > MAX_REMEMBERED) this.written.clear()
