@@ -65,6 +65,10 @@ export interface ConnectorContext {
   // OTLP-derived incidents use. Absent for a programmatic caller that opts out —
   // the incident is still written to the ledger, it just isn't pushed.
   project?: string
+  // The runtime environment this connection's evidence belongs to: its project environment's runtime label
+  // (connectors.md §3c). The shared pipeline stamps it on every OBSERVED edge and incident, so one environment's
+  // evidence never fuses into another's. Absent: written as before. `poll()` never reads it.
+  env?: string
 }
 
 /**
