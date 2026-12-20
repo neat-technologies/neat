@@ -1,0 +1,55 @@
+// The PostHog connector (connectors.md §10, neat#2243): the project's `$exception` events, read through the query
+// API with a `query:read` personal API key, as incidents on the file their stack names.
+
+import type { NeatGraph } from '../../graph.js'
+import { resolveFusedServiceId } from '../../ingest/service.js'
+import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
+import type { ResolveConnectorTarget } from '../index.js'
+import { boundedSinceIso } from '../eas/index.js'
+import { DEFAULT_MAX_LOOKBACK_MS, DEFAULT_MAX_ROWS, fetchExceptions } from './client.js'
+import { fileIndex, landException } from './land.js'
+import { mapExceptions, type Landing } from './map.js'
+import { createPosthogResolveTarget } from './resolve.js'
+import { readPosthogCredentials, type PosthogConnectorConfig } from './types.js'
+
+export * from './client.js'
+export * from './land.js'
+export * from './map.js'
+export * from './resolve.js'
+export * from './types.js'
+
+export class PosthogConnector implements ObservedConnector {
+  readonly provider = 'posthog'
+
+  constructor(
+    private readonly config: PosthogConnectorConfig,
+    private readonly graph?: NeatGraph,
+    private readonly fetchImpl?: typeof fetch,
+  ) {}
+
+  async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
+    const { apiKey } = readPosthogCredentials(ctx.credentials)
+    const now = ctx.until ? new Date(ctx.until) : new Date()
+    const sinceIso = boundedSinceIso(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)
+    const exceptions = await fetchExceptions(apiKey, this.config, sinceIso, now.toISOString(), this.config.maxRows ?? DEFAULT_MAX_ROWS, this.fetchImpl)
+
+    // Landing is decided here, once, from the graph, so the incident's service is the one it lands under.
+    const index = this.graph ? fileIndex(this.graph) : new Map<string, string[]>()
+    const fallback = this.config.serviceName
+    const land = (ex: Parameters<typeof landException>[1]): Landing | null => {
+      const hit = landException(index, ex)
+      if (hit) return hit
+      if (fallback && this.graph?.hasNode(resolveFusedServiceId(this.graph, fallback, 'unknown'))) return { service: fallback }
+      return null
+    }
+    return mapExceptions(exceptions, land)
+  }
+}
+
+export function createPosthogConnector(
+  graph: NeatGraph,
+  config: PosthogConnectorConfig,
+  fetchImpl?: typeof fetch,
+): { connector: ObservedConnector; resolveTarget: ResolveConnectorTarget } {
+  return { connector: new PosthogConnector(config, graph, fetchImpl), resolveTarget: createPosthogResolveTarget(graph) }
+}

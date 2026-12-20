@@ -157,6 +157,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'n8n',
       'neon',
       'planetscale',
+      'posthog',
       'railway',
       'render',
       'supabase',

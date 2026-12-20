@@ -21,6 +21,7 @@ import type { NeatGraph } from '../graph.js'
 import type { FirebaseServiceMap } from './firebase/resolve.js'
 import { startConnectorPollLoop } from './index.js'
 import { decodePlanetscaleTargetRef } from './planetscale/target-ref.js'
+import { decodePosthogProjectRef } from './posthog/types.js'
 import { cpuHold } from '../cpu-hold.js'
 import type { HostedConnectorStatusEntry } from '@neat.is/types'
 import { forgetConnectorStatus, getConnectorStatus, recordConnectorPoll, recordConnectorSkip, sanitizePollError } from './status.js'
@@ -115,6 +116,9 @@ function credentialRecord(provider: string, cred: DeliveredCredential): Record<s
       // workflows when no optional workflow read scope (`workflows.all.read`, or the older
       // `automation`) is granted (ADR-295 decision 11).
       return { token: cred.accessToken, ...(cred.scopes ? { scopes: cred.scopes } : {}) }
+    case 'posthog':
+      // The pasted personal API key (`query:read`), sent only as Bearer to the bound PostHog host.
+      return { apiKey: cred.accessToken }
     case 'neon':
       // The CP doesn't deliver a Neon API token here: at the picker step it provisions a least-privilege
       // `neat_observer` role on the picked project and delivers that role's connection string (neat-infra
@@ -196,6 +200,13 @@ function hostedOptions(
       // Cloud Run (also fanned out from a gcp grant) reads the `cloud_run_revision` request logs, so
       // Firebase leaves that resource type to it rather than counting each request twice.
       return { inferServices: true, excludeCloudRun: true, ...(firebaseServiceMap ?? {}) }
+    }
+    case 'posthog': {
+      // `projectRef` is `<region>:<projectId>`, the region being PostHog Cloud's EU or US host (posthog/types.ts).
+      // Exceptions land on the file their stack names; this daemon's service is only the fallback.
+      const target = summary.projectRef ? decodePosthogProjectRef(summary.projectRef) : null
+      if (!target) return null
+      return { ...target, serviceName }
     }
     // Same no-setup rule as Firebase: infer the owning service from the graph; an unknown one stays coarse.
     // NEAT_CLOUD_RUN_SERVICE_MAP / NEAT_GCP_LB_BACKEND_SERVICE_MAP are optional overrides whose entries win.
