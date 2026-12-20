@@ -342,3 +342,36 @@ export const PolicyStatusResponseSchema = z.object({
   policies: z.array(PolicyStatusRowSchema),
 })
 export type PolicyStatusResponse = z.infer<typeof PolicyStatusResponseSchema>
+
+// One OpenAPI spec an `openapi` rule names, as `GET /policies` lists it among the policy
+// sources (policy-tools.md, ADR-297 decision 8). `service` is the nearest discovered
+// service containing the file (ADR-200); a rule that names its own service carries it on
+// the policy. `operations` is present when the spec loaded.
+export const PolicySpecSourceSchema = z.object({
+  file: z.string().min(1),
+  service: z.string().optional(),
+  policies: z.array(z.string().min(1)),
+  loaded: z.boolean(),
+  operations: z.number().int().nonnegative().optional(),
+})
+export type PolicySpecSource = z.infer<typeof PolicySpecSourceSchema>
+
+// A spec that could not be read, or a part of a read spec that was skipped.
+export const PolicySourceErrorSchema = z.object({
+  file: z.string().min(1),
+  message: z.string().min(1),
+})
+export type PolicySourceError = z.infer<typeof PolicySourceErrorSchema>
+
+// Response shape of `GET /policies`: the parsed policy.json and the policy sources beside
+// it. A policy.json that fails to parse is a 400, never this shape with no policies.
+export const PoliciesResponseSchema = z.object({
+  version: z.literal(1),
+  policies: z.array(PolicySchema),
+  sources: z.object({
+    specs: z.array(PolicySpecSourceSchema),
+    errors: z.array(PolicySourceErrorSchema),
+    skipped: z.array(PolicySourceErrorSchema),
+  }),
+})
+export type PoliciesResponse = z.infer<typeof PoliciesResponseSchema>

@@ -7,10 +7,10 @@ import {
   getIncidentLead,
   getEdges,
   connectorHealth,
-  policyRead,
 } from '../src/tools.js'
 
-// The #1694 read-only ops + policy tools over the REST surface.
+// The #1694 read-only ops tools over the REST surface. The authored policy read is
+// check_policies with authored (ADR-297), tested in tools.test.ts.
 
 function clientFor(map: Record<string, unknown>): HttpClient {
   return {
@@ -162,23 +162,5 @@ describe('connector_health', () => {
   })
   it('reports no connectors', async () => {
     expect((await connectorHealth(clientFor({ '/connectors': { connectors: [] } }), {})).content[0]!.text).toContain('No connectors')
-  })
-})
-
-describe('policy_read', () => {
-  it('lists the authored policies and points violations/applicable at check_policies', async () => {
-    const client = clientFor({
-      '/policies': {
-        version: 1,
-        policies: [{ id: 'svc-owner', name: 'services declare an owner', severity: 'critical', onViolation: 'block', rule: { type: 'ownership' } }],
-      },
-    })
-    const text = (await policyRead(client, {})).content[0]!.text
-    expect(text).toContain('1 authored policy')
-    expect(text).toContain('[critical/block] svc-owner (ownership): services declare an owner')
-    expect(text).toContain('check_policies')
-  })
-  it('says when no policies are authored', async () => {
-    expect((await policyRead(clientFor({ '/policies': { version: 1, policies: [] } }), {})).content[0]!.text).toContain('No policies are authored')
   })
 })
