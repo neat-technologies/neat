@@ -772,9 +772,12 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
       ? `${input.affectedFiles} file(s)`
       : `${reachFiles} file(s) (${input.affectedFiles} changed, ${input.dependentFiles} depend on them)`
   const seenCount = `${fileCount}, ${input.affectedServices} service(s) (ceiling ${ceiling.maxFiles}/${ceiling.maxServices})`
+  // Every unknown carries a reason and a side (no-regression-gate.md section 5, ADR-315).
+  const blastUnknown = !over && uncovered.length > 0
   const blastRadius: GateCondition = {
     name: 'blast-radius',
-    status: over ? 'fail' : uncovered.length > 0 ? 'unknown' : 'pass',
+    status: over ? 'fail' : blastUnknown ? 'unknown' : 'pass',
+    ...(blastUnknown ? { reason: 'graph-uncovered' as const } : {}),
     detail:
       !over && uncovered.length > 0
         ? `${seenCount}; ${uncovered.length} changed source file(s) are not in NEAT's graph, so the reach is unknown: ${uncovered.slice(0, 5).join(', ')}${uncovered.length > 5 ? `, and ${uncovered.length - 5} more` : ''}`
@@ -783,6 +786,7 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   const tests: GateCondition = {
     name: 'tests',
     status: input.gate?.tests ?? 'unknown',
+    ...(input.gate?.tests ? {} : { reason: 'tests-not-run' as const }),
     // An outcome handed in by the caller is attested, not run by NEAT. Saying so keeps a
     // flag from reading as a test run NEAT made (a 'tests' gate provider replaces this).
     detail: input.gate?.tests
@@ -796,10 +800,13 @@ export function buildGateVerdict(input: GateVerdictInput): NoRegressionGateVerdi
   }
   let security: GateCondition
   if (!input.securityDiff || input.securityDiff.asOf === null) {
+    const off = input.securityDiff?.advisories === 'disabled'
     security = {
       name: 'security',
       status: 'unknown',
-      detail: input.securityDiff?.advisories === 'disabled' ? 'advisories disabled' : 'advisory lookup unavailable',
+      // Disabled is the repo's choice; a lookup that failed is NEAT's (ADR-315).
+      reason: off ? 'advisories-off' : 'advisories-unavailable',
+      detail: off ? 'advisories disabled' : 'advisory lookup unavailable',
     }
   } else {
     security = {

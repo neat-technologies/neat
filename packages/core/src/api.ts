@@ -1241,7 +1241,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
           proj.graph,
           reg.resolveTarget,
         )
-        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount })
+        // A partial read's warning (connectors.md §8), as the background loop records it.
+        const warning = reg.connector.pollWarning?.()
+        recordConnectorPoll(id, { outcome: 'ok', at, signalsLastPoll: result.signalCount, ...(warning ? { warning } : {}) })
         return { id, outcome: 'ok', signalsLastPoll: result.signalCount, status: getConnectorStatus(id) }
       } catch (err) {
         const error = sanitizePollError(err)

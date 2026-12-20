@@ -24,6 +24,7 @@ import {
   type N8nWorkflowsEvidence,
   type ReconSubject,
   type ReconWorkerDispatch as ReconDispatch,
+  type GateUnknownReason,
 } from '@neat.is/types'
 import { scrubRecord } from './credential-scrub.js'
 import { parseReconSuite } from './sandbox/recon-suite.js'
@@ -46,6 +47,8 @@ export interface WorkerCondition {
   status: 'pass' | 'fail' | 'unknown'
   source: 'oracle' | 'agent'
   coverage?: WorkerCoverage
+  /** On an unknown condition only: why, from the closed list (no-regression-gate.md section 5, neat#2238). */
+  reason?: GateUnknownReason
 }
 
 /** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
@@ -124,7 +127,14 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
   const sendable = all.filter((c) => CONDITION_NAME.test(c.name))
   const mapped = sendable.map((c): WorkerCondition => {
     const coverage = coverageOf(c.coverage)
-    return { name: c.name, status: c.status, source: advisory.has(c.name) ? 'agent' : 'oracle', ...(coverage ? { coverage } : {}) }
+    // The reason, never the detail: the control plane stores no free text (neat-infra recon-runs rule 10).
+    return {
+      name: c.name,
+      status: c.status,
+      source: advisory.has(c.name) ? 'agent' : 'oracle',
+      ...(coverage ? { coverage } : {}),
+      ...(c.status === 'unknown' && c.reason ? { reason: c.reason } : {}),
+    }
   })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
   return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' }]
@@ -347,15 +357,19 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
-    // A 400 to a callback that carried evidence or coverage notes: the verdict must still land, so it is sent once
-    // more with the conditions alone, no note, and the directives (recon-worker.md rule 7).
-    const extras = t.workflows !== undefined || t.cases !== undefined || (t.conditions ?? []).some((c) => c.coverage !== undefined)
+    // A 400 to a callback that carried evidence, coverage notes or reasons: the verdict must still land, so
+    // it is sent once more with the conditions alone (name, status, source) and the directives (recon-worker.md rule 7).
+    const extras =
+      t.workflows !== undefined ||
+      t.cases !== undefined ||
+      (t.conditions ?? []).some((c) => c.coverage !== undefined || c.reason !== undefined)
     if (lastStatus !== 400 || !extras) return 1
     err('neat recon worker: the control plane refused the evidence, so the conditions are sent without it\n')
     const plain = {
       completed: true as const,
       ...(t.reason ? { reason: t.reason } : {}),
-      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, ...c }) => c) } : {}),
+      // A control plane that doesn't take a condition's reason yet still gets the verdict (neat#2238).
+      ...(t.conditions ? { conditions: t.conditions.map(({ coverage: _coverage, reason: _reason, ...c }) => c) } : {}),
       ...(t.directives ? { directives: t.directives } : {}),
     }
     return (await callback(plain)) ? 0 : 1
@@ -447,7 +461,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
       return finish({
         completed: true,
         reason: 'sandbox-unavailable',
-        conditions: [{ name: `${STALLED_PREFIX}${watch.stalledAt()}`, status: 'unknown', source: 'oracle' }],
+        conditions: [{ name: `${STALLED_PREFIX}${watch.stalledAt()}`, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }],
       })
     }
     if (gate.timedOut) return finish({ completed: true, reason: 'budget' })

@@ -111,6 +111,8 @@ export interface RunN8nWorkflowUpdateInput {
   recorder: ConnectorWriteRecorder
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  // The connection's writes setting on a hosted daemon (connectors.md §3c); absent locally.
+  writes?: boolean
 }
 
 /** Propose to the gate and, only on a pass for this exact request, send it. */
@@ -123,6 +125,7 @@ export async function runN8nWorkflowUpdate(input: RunN8nWorkflowUpdateInput): Pr
     accountKey: n8nAccountKey(input.baseUrl),
     origin: input.baseUrl,
     recorder: input.recorder,
+    ...(input.writes !== undefined ? { writes: input.writes } : {}),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
   })

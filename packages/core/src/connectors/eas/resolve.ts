@@ -71,18 +71,39 @@ function configNodeService(graph: NeatGraph, configNodeId: string): string | nul
 // serviceName is the app id rather than the package name). Null when the
 // extractor minted no such ConfigNode — the caller then falls back to the
 // service anchor rather than inventing one.
+// The service's own config file, else the only one of its kind in the graph. With several and none of them the
+// service's, there is no answer: a failure never lands on another app's file (connectors.md §3b).
 function findConfigNode(graph: NeatGraph, basenames: string[], serviceName: string): string | null {
   let scoped: string | null = null
-  let anyMatch: string | null = null
+  const matches: string[] = []
   graph.forEachNode((id, attrs) => {
-    if (scoped) return
     const node = attrs as { type?: string; name?: string }
     if (node.type !== NodeType.ConfigNode) return
     if (typeof node.name !== 'string' || !basenames.includes(node.name)) return
-    if (anyMatch === null) anyMatch = id
-    if (configNodeService(graph, id) === serviceName) scoped = id
+    matches.push(id)
+    if (scoped === null && configNodeService(graph, id) === serviceName) scoped = id
   })
-  return scoped ?? anyMatch
+  return scoped ?? (matches.length === 1 ? matches[0]! : null)
+}
+
+/**
+ * The Expo app's service, read from the graph when no service is configured (the hosted profile, which knows
+ * only the picked Expo app): the one service whose files are configured by an `eas.json`, else by an
+ * `app.json` / `app.config.json`. Several, or none, is no answer (connectors.md §3b).
+ */
+export function inferExpoService(graph: NeatGraph): string | undefined {
+  for (const basenames of [['eas.json'], ['app.json', 'app.config.json']]) {
+    const owners = new Set<string>()
+    graph.forEachNode((id, attrs) => {
+      const node = attrs as { type?: string; name?: string }
+      if (node.type !== NodeType.ConfigNode || typeof node.name !== 'string' || !basenames.includes(node.name)) return
+      const owner = configNodeService(graph, id)
+      if (owner) owners.add(owner)
+    })
+    if (owners.size === 1) return [...owners][0]
+    if (owners.size > 1) return undefined
+  }
+  return undefined
 }
 
 /**
@@ -117,10 +138,10 @@ export function createEasResolveTarget(graph: NeatGraph): ResolveConnectorTarget
     // the app's ServiceNode through the shared fused-service lookup, so the
     // incident fuses onto the extracted node. The pipeline drops it honestly if
     // this id names no node yet (an unmapped app id, an un-extracted service).
-    return {
-      targetNodeId: resolveFusedServiceId(graph, serviceName, NO_ENV),
-      serviceName,
-      edgeType: EdgeType.CALLS,
-    }
+    // Only an extracted service: the pipeline would otherwise create `service:<appId>` for an unmapped app and land
+    // the incident on that phantom (connectors.md §3b).
+    const targetNodeId = resolveFusedServiceId(graph, serviceName, NO_ENV)
+    if (!graph.hasNode(targetNodeId)) return null
+    return { targetNodeId, serviceName, edgeType: EdgeType.CALLS }
   }
 }

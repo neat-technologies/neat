@@ -80,7 +80,8 @@ export const TESTS_UNKNOWN_REASON: Partial<Record<SandboxTestsOutcome, GateUnkno
   'no-test-command': 'no-test-command',
   'no-tests-ran': 'no-test-command',
   'build-failed': 'build-failed',
-  'context-failed': 'build-failed',
+  // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
+  'context-failed': 'sandbox-unavailable',
   'build-timed-out': 'repo-timeout',
   'timed-out': 'repo-timeout',
   'out-of-memory': 'capacity',

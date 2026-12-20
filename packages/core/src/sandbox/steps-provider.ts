@@ -1,6 +1,6 @@
 import type { GateUnknownReason } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
-import { sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
+import { bootFailureReason, sendAll, withSandboxedApp, type AppRequest, type AppResponse, type BootFailure } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { QaStepSchema, readQaConfig, STEPS_LIMIT, type QaStep } from './qa-config.js'
 import { planQaSteps, type DeniedStep } from './flow-steps.js'
@@ -104,11 +104,19 @@ export function gradeStep(step: QaStep, response: AppResponse, from: StepSource 
 export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  // Every unknown carries a reason (no-regression-gate.md section 5, ADR-315): its outcome's, unless a
+  // more precise one is spread over it.
   const result = (
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxStepsEvidence,
-  ): GateProviderResult => ({ name: 'steps', status, detail, evidence })
+  ): GateProviderResult => ({
+    name: 'steps',
+    status,
+    detail,
+    evidence,
+    ...(status === 'unknown' ? { reason: stepsUnknownReason(evidence.outcome) } : {}),
+  })
 
   return {
     name: 'steps',
@@ -205,7 +213,8 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
             const first = unjudged[0]!
             return {
               ...result('unknown', `${unjudged.length} QA ${unjudged.length === 1 ? 'step' : 'steps'} couldn't be judged: ${first.name}: ${first.detail}`, { ...evidence, outcome: 'not-ready' }),
-              ...(first.reason ? { reason: first.reason } : {}),
+              // compose-run names whose each unjudged step is; with none, NEAT's runner couldn't place it.
+              reason: first.reason ?? 'sandbox-unavailable',
             }
           }
           return result('pass', `ran ${steps.length} QA ${noun} in the sandbox, all passed`, { ...evidence, outcome: 'passed' })
@@ -242,5 +251,24 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
+  }
+}
+
+/** The reason a steps outcome carries when it leaves the check unknown (neat#2238). */
+export function stepsUnknownReason(outcome: SandboxStepsEvidence['outcome']): GateUnknownReason {
+  switch (outcome) {
+    // The steps runner and its driver are NEAT's.
+    case 'calls-failed':
+      return 'sandbox-unavailable'
+    // What the repo declared couldn't be run as declared.
+    case 'bad-steps':
+    case 'no-steps':
+    case 'no-selected-flows':
+    case 'all-denied':
+    case 'passed':
+    case 'failed':
+      return 'no-runtime-plan'
+    default:
+      return bootFailureReason(outcome)
   }
 }
