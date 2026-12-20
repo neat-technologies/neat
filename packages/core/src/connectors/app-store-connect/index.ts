@@ -5,7 +5,6 @@ import type { NeatGraph } from '../../graph.js'
 import { resolveFusedServiceId } from '../../ingest/service.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
-import { boundedSinceIso } from '../eas/index.js'
 import { DEFAULT_ASC_API_URL, DEFAULT_MAX_LOOKBACK_MS, fetchBuilds, fetchBundleId, fetchVersions } from './client.js'
 import { mapAsc } from './map.js'
 import { createAscResolveTarget, serviceForBundleId } from './resolve.js'
@@ -36,7 +35,7 @@ export class AscConnector implements ObservedConnector {
     const token = 'accessToken' in creds ? creds.accessToken : mintAscToken(creds)
     const apiUrl = this.config.apiUrl ?? DEFAULT_ASC_API_URL
     const now = ctx.until ? new Date(ctx.until) : new Date()
-    const sinceIso = boundedSinceIso(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)
+    const lookbackFloorIso = new Date(now.getTime() - (this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)).toISOString()
 
     const [bundleId, { builds, reviews }, versions] = await Promise.all([
       fetchBundleId(token, apiUrl, this.config.appId, this.fetchImpl),
@@ -50,7 +49,7 @@ export class AscConnector implements ObservedConnector {
     const service = byBundle ?? fallback
     if (!service) return []
 
-    const signals = mapAsc({ service, ...(bundleId ? { bundleId } : {}), builds, reviews, versions, sinceIso, nowIso: now.toISOString() })
+    const signals = mapAsc({ service, ...(bundleId ? { bundleId } : {}), builds, reviews, versions, lookbackFloorIso, nowIso: now.toISOString() })
     // A rejected version stays rejected across polls with no new time; write each incident once per process.
     const fresh = signals.filter((s) => !this.written.has(s.incident!.id))
     for (const s of fresh) this.written.add(s.incident!.id)

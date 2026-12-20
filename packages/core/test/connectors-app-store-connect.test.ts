@@ -33,15 +33,15 @@ const VERSIONS = { data: [
   { type: 'appStoreVersions', id: 'v0', attributes: { versionString: '1.3.0', platform: 'IOS', appStoreState: 'READY_FOR_SALE', createdDate: '2026-12-01T10:00:00-08:00' } },
 ] }
 
-function fakeAsc(seen: URL[] = [], bundleId = 'com.acme.shop'): typeof fetch {
+function fakeAsc(seen: URL[] = [], bundleId = 'com.acme.shop', docs: { builds: object; versions: object } = { builds: BUILDS, versions: VERSIONS }): typeof fetch {
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(input))
     seen.push(u)
     expect(init?.method ?? 'GET').toBe('GET')
     expect((init?.headers as Record<string, string>).Authorization).toMatch(/^Bearer ey/)
     if (u.pathname === '/v1/apps/123') return Response.json({ data: { type: 'apps', id: '123', attributes: { bundleId } } })
-    if (u.pathname === '/v1/builds') return Response.json(BUILDS)
-    if (u.pathname === '/v1/apps/123/appStoreVersions') return Response.json(VERSIONS)
+    if (u.pathname === '/v1/builds') return Response.json(docs.builds)
+    if (u.pathname === '/v1/apps/123/appStoreVersions') return Response.json(docs.versions)
     return new Response('', { status: 404 })
   }) as unknown as typeof fetch
 }
@@ -87,6 +87,39 @@ describe('App Store Connect connector', () => {
       expect(incidentMatchesNode(i, serviceId('mobile'))).toBe(true)
     }
     expect(incidents.find((i) => i.id.startsWith('asc:version'))?.errorMessage).toBe('App Store version 1.4.0 is rejected')
+  })
+
+  it('catches a build that turns INVALID after the poll that first saw it PROCESSING', async () => {
+    const g = graph()
+    const docs = { builds: { data: [{ type: 'builds', id: 'b1', attributes: { version: '50', uploadedDate: '2026-12-20T09:00:00Z', processingState: 'PROCESSING' } }] }, versions: { data: [] } }
+    const c = createAscConnector(g, { appId: '123' }, fakeAsc([], 'com.acme.shop', docs))
+    expect(await poll(g, c)).toEqual([])
+    docs.builds.data[0]!.attributes.processingState = 'INVALID'
+    expect((await poll(g, c)).map((i) => i.id)).toEqual(['asc:build:b1:INVALID'])
+  })
+
+  it('catches a TestFlight review rejected after it was waiting', async () => {
+    const g = graph()
+    const review = { type: 'betaAppReviewSubmissions', id: 'r9', attributes: { betaReviewState: 'WAITING_FOR_REVIEW' } }
+    const docs = {
+      builds: { data: [{ type: 'builds', id: 'b2', attributes: { version: '51', uploadedDate: '2026-12-19T09:00:00Z', processingState: 'VALID' }, relationships: { betaAppReviewSubmission: { data: { type: 'betaAppReviewSubmissions', id: 'r9' } } } }], included: [review] },
+      versions: { data: [] },
+    }
+    const c = createAscConnector(g, { appId: '123' }, fakeAsc([], 'com.acme.shop', docs))
+    expect(await poll(g, c)).toEqual([])
+    review.attributes.betaReviewState = 'REJECTED'
+    const [ev] = await poll(g, c)
+    expect(ev?.id).toBe('asc:beta-review:r9')
+    expect(ev?.timestamp).toBe('2026-12-20T20:00:00.000Z')
+  })
+
+  it('counts only the newest version per platform', async () => {
+    const g = graph()
+    const versions = { data: [
+      { type: 'appStoreVersions', id: 'old', attributes: { versionString: '1.0', platform: 'IOS', appStoreState: 'REJECTED', createdDate: '2026-11-01T00:00:00Z' } },
+      { type: 'appStoreVersions', id: 'new', attributes: { versionString: '1.1', platform: 'IOS', appStoreState: 'READY_FOR_SALE', createdDate: '2026-12-01T00:00:00Z' } },
+    ] }
+    expect(await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc([], 'com.acme.shop', { builds: { data: [] }, versions })))).toEqual([])
   })
 
   it('writes a standing rejection once, not on every poll', async () => {

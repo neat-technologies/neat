@@ -13,8 +13,13 @@ export interface AscMapInput {
   builds: AscResource[]
   reviews: Map<string, AscResource>
   versions: AscResource[]
-  /** Only builds uploaded after this count; a version has no state-change time, so its state is read as current. */
-  sinceIso: string
+  /**
+   * Builds uploaded before this are left alone. Not the last poll: a build is still PROCESSING when first seen and
+   * turns INVALID minutes later, and a TestFlight review is rejected days later, so a build is read again on every
+   * poll inside the lookback and its incident id keeps it from being written twice.
+   */
+  lookbackFloorIso: string
+  // When the state was seen: App Store Connect gives no state-change time, so that is the incident's time.
   nowIso: string
 }
 
@@ -31,36 +36,45 @@ function signal(service: string, id: string, at: string, errorType: string, mess
 
 export function mapAsc(input: AscMapInput): ObservedSignal[] {
   const out: ObservedSignal[] = []
-  const since = Date.parse(input.sinceIso)
+  const floor = Date.parse(input.lookbackFloorIso)
   const base: SpanAttributes = input.bundleId ? { 'asc.bundleId': input.bundleId } : {}
   for (const b of input.builds) {
     const a = b.attributes ?? {}
     const uploaded = str(a['uploadedDate'])
-    if (!uploaded || !(Date.parse(uploaded) > since)) continue
+    if (!uploaded || !(Date.parse(uploaded) > floor)) continue
     const version = str(a['version']) ?? b.id
     const state = str(a['processingState'])
     if (state && FAILED_BUILD_STATES.has(state)) {
-      out.push(signal(input.service, `asc:build:${b.id}:${state}`, uploaded, 'app-store-build-failed', `App Store Connect refused build ${version} (${state})`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.processingState': state }))
+      out.push(signal(input.service, `asc:build:${b.id}:${state}`, input.nowIso, 'app-store-build-failed', `App Store Connect refused build ${version} (${state})`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.processingState': state }))
     }
     const reviewRef = b.relationships?.['betaAppReviewSubmission']?.data
     const review = reviewRef ? input.reviews.get(reviewRef.id) : undefined
     const reviewState = str(review?.attributes?.['betaReviewState'])
     if (review && reviewState === 'REJECTED') {
-      const at = str(review.attributes?.['submittedDate']) ?? uploaded
-      out.push(signal(input.service, `asc:beta-review:${review.id}`, at, 'testflight-review-rejected', `TestFlight review rejected build ${version}`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.betaReviewState': reviewState }))
+      const submitted = str(review.attributes?.['submittedDate'])
+      out.push(signal(input.service, `asc:beta-review:${review.id}`, input.nowIso, 'testflight-review-rejected', `TestFlight review rejected build ${version}`, { ...base, 'asc.buildId': b.id, 'asc.buildVersion': version, 'asc.betaReviewState': reviewState, ...(submitted ? { 'asc.submittedDate': submitted } : {}) }))
     }
   }
+  // Only the newest version per platform: an older rejected version a later one replaced isn't a standing problem.
+  const newest = new Map<string, AscResource>()
   for (const v of input.versions) {
+    const platform = str(v.attributes?.['platform']) ?? 'IOS'
+    const cur = newest.get(platform)
+    const t = Date.parse(str(v.attributes?.['createdDate']) ?? '')
+    if (!cur || t > Date.parse(str(cur.attributes?.['createdDate']) ?? '')) newest.set(platform, v)
+  }
+  for (const v of newest.values()) {
     const a = v.attributes ?? {}
     const state = str(a['appStoreState'])
     if (!state || !REJECTED_VERSION_STATES.has(state)) continue
     const versionString = str(a['versionString']) ?? v.id
     out.push(
-      signal(input.service, `asc:version:${v.id}:${state}`, str(a['createdDate']) ?? input.nowIso, 'app-store-review-rejected', `App Store version ${versionString} is ${state.toLowerCase().replace(/_/g, ' ')}`, {
+      signal(input.service, `asc:version:${v.id}:${state}`, input.nowIso, 'app-store-review-rejected', `App Store version ${versionString} is ${state.toLowerCase().replace(/_/g, ' ')}`, {
         ...base,
         'asc.versionId': v.id,
         'asc.versionString': versionString,
         'asc.appStoreState': state,
+        ...(str(a['createdDate']) ? { 'asc.createdDate': str(a['createdDate'])! } : {}),
         ...(str(a['platform']) ? { 'asc.platform': str(a['platform'])! } : {}),
       }),
     )

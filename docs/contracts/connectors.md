@@ -282,10 +282,11 @@ The `LogEntry` side-output (§7) is out of scope for this shape: a build failure
 - **The credential.** An App Store Connect API key: the `.p8`, its key id and the issuer id. Each read sends an ES256 JWT for `appstoreconnect-v1`, valid 19 minutes (Apple's limit is 20). Hosted, the control plane mints that token from the sealed key for each delivery, so a hosted daemon never holds the key; locally, the connector mints it. Which role is least privileged for these reads isn't stated by Apple, so the role is the customer's choice (connections, App Store Connect).
 - **What it reads.** The app's bundle id; its 50 newest builds with each one's beta review submission; and its 10 newest App Store versions.
 - **What mints an incident.**
-  - A build uploaded since the last poll whose `processingState` is `FAILED` or `INVALID` (`asc:build:<id>:<state>`).
-  - A rejected beta review (`asc:beta-review:<id>`).
-  - An App Store version in `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (`asc:version:<id>:<state>`).
-  - A version carries no state-change time, so its state is read as current, and the connector writes each incident id once per process.
+  - A build uploaded within the lookback (7 days) whose `processingState` is `FAILED` or `INVALID` (`asc:build:<id>:<state>`).
+  - A rejected beta review on such a build (`asc:beta-review:<id>`).
+  - An App Store version in `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (`asc:version:<id>:<state>`), counting only the newest version per platform, since a rejection a later version replaced isn't standing.
+  - Builds are read on every poll inside the lookback, not only since the last poll. A build is still `PROCESSING` when first seen and turns `INVALID` minutes later, and a TestFlight review is rejected days later.
+  - App Store Connect gives no state-change time, so each incident is stamped when the state was seen. The connector writes each incident id once per process, and the dates the API does give ride in the attributes.
 - **Where it lands.** On the one service whose extracted `iosBundleId` (static-extraction.md) is the app's bundle id, chosen once in the poll so each incident's `service` is where it lands. Otherwise the configured service, if the graph holds it; otherwise nothing.
 - **Hosted.** The `projectRef` is the picked app's numeric id, and the token arrives as `accessToken`.
 - **Writes.** None.
