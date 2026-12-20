@@ -17,14 +17,15 @@ export interface PlayMapInput {
   nowIso: string
 }
 
-function signal(service: string, id: string, at: string, errorType: string, message: string, attributes: SpanAttributes): ObservedSignal {
+function signal(service: string, id: string, at: string, errorType: string, message: string, attributes: SpanAttributes, once = false): ObservedSignal {
   return {
     targetKind: PLAY_TARGET_KIND,
     targetName: packPlayTarget(service),
     callCount: 0,
     errorCount: 0,
     lastObservedIso: at,
-    incident: { id, timestamp: at, service, errorType, errorMessage: message, attributes },
+    // An issue on a build is one occurrence; a halted release can be resumed and halted again.
+    incident: { id, timestamp: at, service, errorType, errorMessage: message, attributes, ...(once ? { once } : {}) },
   }
 }
 
@@ -65,7 +66,7 @@ export function mapPlay(input: PlayMapInput): ObservedSignal[] {
     // One incident per issue and the newest app version it reached: more reports on the same build don't add one,
     // the issue reaching a newer build does (and each id is written once per process).
     const version = issue.lastAppVersion?.versionCode ?? 'unknown'
-    out.push(signal(input.service, `play:issue:${id}:v${version}`, last, 'play-vitals-issue', `Android ${kind.toLowerCase()}: ${cause}${issue.location ? ` at ${attrs['play.location']}` : ''}`, attrs))
+    out.push(signal(input.service, `play:issue:${id}:v${version}`, last, 'play-vitals-issue', `Android ${kind.toLowerCase()}: ${cause}${issue.location ? ` at ${attrs['play.location']}` : ''}`, attrs, true))
   }
   return out
 }

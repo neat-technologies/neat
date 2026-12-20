@@ -105,6 +105,18 @@ describe('Google Play connector', () => {
     expect(getConnectorStatus('play-test')).toMatchObject({ lastOutcome: 'ok', lastError: null, lastWarning: expect.stringContaining('reading tracks answered 403') })
   })
 
+  it('writes a release halted again after it was resumed', async () => {
+    const g = graph()
+    const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
+    const halted = (await poll(g, made)).filter((i) => i.id.startsWith('play:release'))
+    expect(halted).toHaveLength(1)
+    const release = TRACKS.tracks[0]!.releases[0]!
+    release.status = 'inProgress'
+    expect((await poll(g, made)).filter((i) => i.id.startsWith('play:release'))).toEqual([])
+    release.status = 'halted'
+    expect((await poll(g, made)).filter((i) => i.id.startsWith('play:release'))).toHaveLength(1)
+  })
+
   it('adds an issue again only when it reaches a newer build', async () => {
     const g = graph()
     const made = createPlayConnector(g, { packageName: PKG }, fakePlay([]))
