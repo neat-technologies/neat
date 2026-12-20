@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -472,13 +472,37 @@ describe('prVerdictTimeoutFromEnv (#1995)', () => {
   it('is the budget a runner uses when it is given none', async () => {
     const before = process.env.NEAT_PR_VERDICT_TIMEOUT_MS
     process.env.NEAT_PR_VERDICT_TIMEOUT_MS = '50'
+    const graph = await liveGraph()
+    // A fake clock, so the budget is measured on time we move by hand and never on how busy the
+    // runner is. Which of the runner's two timers fires first (the overall one or the clone stage's)
+    // is not what this pins; the budget is: nothing settles at 49ms, and a 504 is out at 50ms.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
+      let cloneStarted!: () => void
+      const started = new Promise<void>((resolve) => (cloneStarted = resolve))
       // A clone that never finishes: only the budget ends this verdict.
-      const run = createPrVerdictRunner({ cloneCommit: () => new Promise<void>(() => {}) })
-      const err = await run(request(), { liveGraph: await liveGraph() }).catch((e: PrVerdictError) => e)
-      expect((err as PrVerdictError).status).toBe(504)
-      expect((err as PrVerdictError).message).toContain('50ms')
+      const run = createPrVerdictRunner({
+        cloneCommit: () => {
+          cloneStarted()
+          return new Promise<void>(() => {})
+        },
+      })
+      let err: PrVerdictError | undefined
+      const settled = run(request(), { liveGraph: graph }).then(
+        () => undefined,
+        (e: PrVerdictError) => {
+          err = e
+        },
+      )
+      await started
+      await vi.advanceTimersByTimeAsync(49)
+      expect(err).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      await settled
+      expect(err).toBeInstanceOf(PrVerdictError)
+      expect(err!.status).toBe(504)
     } finally {
+      vi.useRealTimers()
       if (before === undefined) delete process.env.NEAT_PR_VERDICT_TIMEOUT_MS
       else process.env.NEAT_PR_VERDICT_TIMEOUT_MS = before
     }

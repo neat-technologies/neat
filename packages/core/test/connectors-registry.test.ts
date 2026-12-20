@@ -159,6 +159,7 @@ describe('PROVIDER_DISPATCH table', () => {
       'planetscale',
       'railway',
       'render',
+      'stripe',
       'supabase',
     ])
   })

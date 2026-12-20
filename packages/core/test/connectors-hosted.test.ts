@@ -188,6 +188,14 @@ describe('createHostedCredentialSource', () => {
     const source = createHostedCredentialSource('planetscale', deps(fetchImpl))
     expect(await source()).toEqual({ accessToken: 'pscale_oauth_abc' })
   })
+
+  it('maps a delivered Stripe restricted key to apiKey', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ provider: 'stripe', accessToken: 'rk_test_abc', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }),
+    ) as unknown as typeof fetch
+    const source = createHostedCredentialSource('stripe', deps(fetchImpl))
+    expect(await source()).toEqual({ apiKey: 'rk_test_abc' })
+  })
 })
 
 describe('startHostedConnectors — discovery + wiring', () => {
@@ -220,6 +228,7 @@ describe('startHostedConnectors — discovery + wiring', () => {
           { provider: 'supabase', projectRef: 'abcdefghijklmnopqrst' },
           { provider: 'railway', needsProjectSelection: true },
           { provider: 'mystery', projectRef: 'x' },
+          { provider: 'eas', needsProjectSelection: true },
         ]),
       ),
       graph: newGraph(),
@@ -232,6 +241,7 @@ describe('startHostedConnectors — discovery + wiring', () => {
     expect(started.map((s) => s.provider)).toEqual(['supabase'])
     expect(skips).toContain('railway') // no project picked
     expect(skips).toContain('mystery') // no pull connector
+    expect(skips).toContain('eas') // no Expo app picked
 
     // The wired credential source pulls a live token from the control plane.
     expect(await started[0]!.refreshCredentials!()).toEqual({ managementToken: 'at1' })
