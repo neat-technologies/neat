@@ -6,7 +6,7 @@ import { MultiDirectedGraph } from 'graphology'
 import { serviceId, type GraphEdge, type GraphNode, type ServiceNode } from '@neat.is/types'
 import type { NeatGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract/index.js'
-import { idsFromJson, idsFromSource } from '../src/extract/infra/expo.js'
+import { idsFromJson, idsFromSource, readSource } from '../src/extract/infra/expo.js'
 
 // An Expo app's two store identifiers onto its ServiceNode, and nothing else from its config (static-extraction.md,
 // neat#2243).
@@ -28,6 +28,15 @@ describe('idsFromSource', () => {
 const config: ExpoConfig = { name: 'Shop', ios: { bundleIdentifier: 'com.acme.shop' }, android: { package: \`com.acme.shop\` } }
 export default config`
     expect(idsFromSource(src)).toEqual({ iosBundleId: 'com.acme.shop', androidPackage: 'com.acme.shop' })
+  })
+
+  it('reads an assigned field, and treats a platform block built elsewhere as unknown', () => {
+    expect(idsFromSource(`export default ({ config }) => { config.ios.bundleIdentifier = 'com.acme.shop'; return config }`)).toEqual({ iosBundleId: 'com.acme.shop' })
+    expect(readSource(`export default ({ config }) => { config.ios.bundleIdentifier = process.env.ID; return config }`).ios).toEqual({ kind: 'unknown' })
+    expect(readSource(`const iosConfig = makeIos(); export default { ios: iosConfig }`).ios).toEqual({ kind: 'unknown' })
+    expect(readSource(`export default ({ config }) => { config.android = { package: 'com.acme.shop' }; return config }`).android).toEqual({ kind: 'literal', value: 'com.acme.shop' })
+    // A spread of the base with no field of its own leaves the field to app.json.
+    expect(readSource(`export default ({ config }) => ({ ...config, ios: { ...config.ios } })`).ios).toEqual({ kind: 'absent' })
   })
 
   it('leaves a value built at build time, or two different values, unknown', () => {

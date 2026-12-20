@@ -201,6 +201,7 @@ function upsertSignalEdges(
   sourceId: string,
   targetId: string,
   via: ObservedVia,
+  env?: string,
 ): 'created' | 'updated' | 'missing' | 'skip' {
   const calls = Math.trunc(signal.callCount)
   if (!Number.isFinite(calls) || calls < 1) return 'skip'
@@ -208,7 +209,7 @@ function upsertSignalEdges(
   const errors = Number.isFinite(signal.errorCount) ? Math.min(Math.max(Math.trunc(signal.errorCount), 0), calls) : 0
   let created = false
   for (let i = 0; i < calls; i++) {
-    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via })
+    const result = upsertObservedEdge(graph, edgeType, sourceId, targetId, signal.lastObservedIso, i < errors, { via, ...(env ? { env } : {}) })
     if (!result) return 'missing'
     if (i === 0) created = result.created
   }
@@ -339,6 +340,7 @@ export async function runConnectorPoll(
         errorMessage: signal.incident.errorMessage,
         ...(signal.incident.attributes ? { attributes: signal.incident.attributes } : {}),
         affectedNode: resolved.targetNodeId,
+        ...(ctx.env ? { env: ctx.env } : {}),
       }, ctx.project)
       continue
     }
@@ -355,7 +357,7 @@ export async function runConnectorPoll(
     // edge goes from that node as it stands, with no service auto-create and no
     // call-site fusion, and only when both ends are already in the graph.
     if (resolved.sourceNodeId !== undefined) {
-      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, `connector:${connector.provider}`)
+      const minted = upsertSignalEdges(graph, signal, resolved.edgeType, resolved.sourceNodeId, resolved.targetNodeId, `connector:${connector.provider}`, ctx.env)
       if (minted === 'skip') continue
       if (minted === 'missing') unresolved++
       else if (minted === 'created') edgesCreated++
@@ -419,7 +421,7 @@ export async function runConnectorPoll(
         resolved.targetNodeId,
         signal.lastObservedIso,
         i < errors,
-        { evidence, via: `connector:${connector.provider}` },
+        { evidence, via: `connector:${connector.provider}`, ...(ctx.env ? { env: ctx.env } : {}) },
       )
       if (!result) {
         // Target node doesn't exist yet — an extractor gap (supabase.md

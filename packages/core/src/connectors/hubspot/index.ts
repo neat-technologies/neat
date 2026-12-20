@@ -85,6 +85,8 @@ export interface RunHubspotWriteInput {
   fetchImpl?: typeof fetch
   // The n8n sandbox replay for `tests` (ADR-303). Without it, `tests` is unknown.
   replay?: HubspotReplayDeps
+  // The connection's writes setting on a hosted daemon (connectors.md §3c); absent locally.
+  writes?: boolean
 }
 
 /**
@@ -104,6 +106,7 @@ export function runHubspotWrite(input: RunHubspotWriteInput): Promise<ConnectorW
     accountKey: input.portalId,
     origin: apiUrl,
     recorder: input.recorder,
+    ...(input.writes !== undefined ? { writes: input.writes } : {}),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   })
 }
