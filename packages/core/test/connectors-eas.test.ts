@@ -207,6 +207,22 @@ describe('EAS connector — build failures fuse onto the extracted repo nodes (#
     expect(inferExpoService(g)).toBeUndefined()
   })
 
+  it('writes no config-phase incident when two services each own an eas.json and the app names neither', async () => {
+    const twin = 'file:other-app:eas.json'
+    graph.addNode('service:other-app', { id: 'service:other-app', type: NodeType.ServiceNode, name: 'other-app', language: 'javascript' } as never)
+    graph.addNode(twin, { id: twin, type: NodeType.FileNode, path: 'eas.json' } as never)
+    graph.addNode('config:other-app/eas.json', { id: 'config:other-app/eas.json', type: NodeType.ConfigNode, name: 'eas.json' } as never)
+    graph.addEdgeWithKey('cfg-other-2', twin, 'config:other-app/eas.json', { id: 'cfg-other-2', source: twin, target: 'config:other-app/eas.json', type: 'CONFIGURED_BY', provenance: 'EXTRACTED' } as never)
+    const { connector, resolveTarget } = createEasConnector(
+      graph,
+      { appId: APP_ID, pageSize: 50 },
+      fakeFetch([[build({ id: 'b-ambiguous', error: { buildPhase: 'READ_EAS_JSON', message: 'invalid eas.json' } })]]),
+    )
+    const errorsPath = await freshErrorsPath()
+    await runConnectorPoll(connector, { projectDir: EAS_FIXTURE, credentials: { token: 'expo-robot-token' }, errorsPath }, graph, resolveTarget)
+    expect(await readErrorEvents(errorsPath)).toEqual([])
+  })
+
   it('SPIN_UP_BUILDER (infra) failure → mints nothing (transient filter)', async () => {
     const incidents = await pollIncidents(graph, [
       [build({ id: 'b-spin', error: { buildPhase: 'SPIN_UP_BUILDER', message: 'could not provision builder' } })],
