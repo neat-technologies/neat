@@ -1,0 +1,111 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import path from 'node:path'
+import os from 'node:os'
+import { mkdtempSync, } from 'node:fs'
+import { generateKeyPairSync, verify } from 'node:crypto'
+import { MultiDirectedGraph } from 'graphology'
+import { NodeType, serviceId, type GraphEdge, type GraphNode } from '@neat.is/types'
+import type { NeatGraph } from '../src/graph.js'
+import { runConnectorPoll } from '../src/connectors/index.js'
+import { readErrorEvents } from '../src/ingest.js'
+import { incidentMatchesNode } from '../src/traverse.js'
+import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
+import { createHostedCredentialSource } from '../src/connectors/hosted.js'
+import { createAscConnector, mintAscToken } from '../src/connectors/app-store-connect/index.js'
+
+// The App Store Connect connector (connectors.md §10, neat#2243). Responses follow the API's JSON:API documents
+// for apps, builds (with betaAppReviewSubmission included) and appStoreVersions, trimmed to the fields read.
+
+const { privateKey: KEY_OBJ, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+const P8 = KEY_OBJ.export({ type: 'pkcs8', format: 'pem' }).toString()
+const CREDS = { privateKey: P8, keyId: 'ABC123DEFG', issuerId: '57246542-96fe-1a63-e053-0824d011072a' }
+
+const BUILDS = {
+  data: [
+    { type: 'builds', id: 'b-failed', attributes: { version: '42', uploadedDate: '2026-12-20T09:30:00-08:00', processingState: 'INVALID' }, relationships: { betaAppReviewSubmission: { data: null } } },
+    { type: 'builds', id: 'b-ok', attributes: { version: '43', uploadedDate: '2026-12-20T10:00:00-08:00', processingState: 'VALID' }, relationships: { betaAppReviewSubmission: { data: { type: 'betaAppReviewSubmissions', id: 'r1' } } } },
+    { type: 'builds', id: 'b-old', attributes: { version: '30', uploadedDate: '2026-11-01T10:00:00-08:00', processingState: 'FAILED' } },
+  ],
+  included: [{ type: 'betaAppReviewSubmissions', id: 'r1', attributes: { betaReviewState: 'REJECTED', submittedDate: '2026-12-20T10:10:00-08:00' } }],
+}
+const VERSIONS = { data: [
+  { type: 'appStoreVersions', id: 'v1', attributes: { versionString: '1.4.0', platform: 'IOS', appStoreState: 'REJECTED', createdDate: '2026-12-19T10:00:00-08:00' } },
+  { type: 'appStoreVersions', id: 'v0', attributes: { versionString: '1.3.0', platform: 'IOS', appStoreState: 'READY_FOR_SALE', createdDate: '2026-12-01T10:00:00-08:00' } },
+] }
+
+function fakeAsc(seen: URL[] = [], bundleId = 'com.acme.shop'): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(input))
+    seen.push(u)
+    expect(init?.method ?? 'GET').toBe('GET')
+    expect((init?.headers as Record<string, string>).Authorization).toMatch(/^Bearer ey/)
+    if (u.pathname === '/v1/apps/123') return Response.json({ data: { type: 'apps', id: '123', attributes: { bundleId } } })
+    if (u.pathname === '/v1/builds') return Response.json(BUILDS)
+    if (u.pathname === '/v1/apps/123/appStoreVersions') return Response.json(VERSIONS)
+    return new Response('', { status: 404 })
+  }) as unknown as typeof fetch
+}
+
+function graph(bundle = 'com.acme.shop'): NeatGraph {
+  const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
+  g.addNode(serviceId('mobile'), { id: serviceId('mobile'), type: NodeType.ServiceNode, name: 'mobile', language: 'typescript', iosBundleId: bundle } as unknown as GraphNode)
+  g.addNode(serviceId('api'), { id: serviceId('api'), type: NodeType.ServiceNode, name: 'api', language: 'typescript' } as GraphNode)
+  return g
+}
+
+describe('App Store Connect token', () => {
+  it('is an ES256 JWT for appstoreconnect-v1, valid under 20 minutes, verifiable with the key', () => {
+    const jwt = mintAscToken(CREDS, 1_766_000_000)
+    const [h, p, s] = jwt.split('.')
+    expect(JSON.parse(Buffer.from(h!, 'base64url').toString())).toEqual({ alg: 'ES256', kid: 'ABC123DEFG', typ: 'JWT' })
+    const payload = JSON.parse(Buffer.from(p!, 'base64url').toString())
+    expect(payload).toEqual({ iss: CREDS.issuerId, iat: 1_766_000_000, exp: 1_766_000_000 + 1140, aud: 'appstoreconnect-v1' })
+    expect(verify('sha256', Buffer.from(`${h}.${p}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(s!, 'base64url'))).toBe(true)
+  })
+})
+
+describe('App Store Connect connector', () => {
+  beforeEach(() => resetJunctionRateLimiters())
+
+  async function poll(g: NeatGraph, connector = createAscConnector(g, { appId: '123' }, fakeAsc())) {
+    const errorsPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-asc-')), 'errors.ndjson')
+    await runConnectorPoll(connector.connector, { projectDir: os.tmpdir(), credentials: CREDS, errorsPath, since: '2026-12-19T00:00:00Z', until: '2026-12-20T20:00:00Z' }, g, connector.resolveTarget)
+    return readErrorEvents(errorsPath)
+  }
+
+  it('reads with GETs and lands refused builds, rejected reviews and rejected versions on the service with that bundle id', async () => {
+    const seen: URL[] = []
+    const g = graph()
+    const incidents = await poll(g, createAscConnector(g, { appId: '123' }, fakeAsc(seen)))
+    const builds = seen.find((u) => u.pathname === '/v1/builds')!
+    expect(builds.searchParams.get('filter[app]')).toBe('123')
+    expect(builds.searchParams.get('include')).toBe('betaAppReviewSubmission')
+    expect(incidents.map((i) => i.id).sort()).toEqual(['asc:beta-review:r1', 'asc:build:b-failed:INVALID', 'asc:version:v1:REJECTED'])
+    for (const i of incidents) {
+      expect(i.service).toBe('mobile')
+      expect(i.affectedNode).toBe(serviceId('mobile'))
+      expect(incidentMatchesNode(i, serviceId('mobile'))).toBe(true)
+    }
+    expect(incidents.find((i) => i.id.startsWith('asc:version'))?.errorMessage).toBe('App Store version 1.4.0 is rejected')
+  })
+
+  it('writes a standing rejection once, not on every poll', async () => {
+    const g = graph()
+    const c = createAscConnector(g, { appId: '123' }, fakeAsc())
+    expect(await poll(g, c)).toHaveLength(3)
+    expect(await poll(g, c)).toHaveLength(0)
+  })
+
+  it('falls back to the configured service only when no service carries the bundle id, and drops with neither', async () => {
+    const g = graph('com.other.app')
+    expect(await poll(g)).toEqual([])
+    const withFallback = await poll(g, createAscConnector(g, { appId: '123', serviceName: 'api' }, fakeAsc()))
+    expect(withFallback.every((i) => i.service === 'api')).toBe(true)
+    expect(await poll(g, createAscConnector(g, { appId: '123', serviceName: 'ghost' }, fakeAsc()))).toEqual([])
+  })
+
+  it('takes a hosted token as accessToken and never mints one itself', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ provider: 'app-store-connect', accessToken: 'eyJminted', expiresAt: new Date(Date.now() + 600_000).toISOString() })) as unknown as typeof fetch
+    expect(await createHostedCredentialSource('app-store-connect', { cpUrl: 'https://cp.example', projectId: 'prj_1', daemonToken: 'daemon-auth-token', fetchImpl })()).toEqual({ accessToken: 'eyJminted' })
+  })
+})
