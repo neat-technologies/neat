@@ -128,6 +128,45 @@ describe('the span meter (ADR-316)', () => {
     expect((await n.read('p')).boots).toEqual([{ bootId: 'now', current: true, days: [{ day: '2026-12-20', spans: 1 }] }])
   })
 
+  it("a file it can't read is never overwritten, and is read again on the next flush", async () => {
+    const dir = await tmp('neat-span-meter-')
+    // A directory where the file should be: reading it fails with EISDIR, not ENOENT.
+    const file = path.join(dir, 'span-meter.json')
+    await fs.mkdir(file)
+    const errors: string[] = []
+    const original = console.error
+    console.error = (msg: string) => { errors.push(msg) }
+    try {
+      const m = createSpanMeter({ now: () => T0, bootId: 'now', fileFor: () => file })
+      m.count('p')
+      await m.flush()
+      expect((await fs.stat(file)).isDirectory()).toBe(true)
+      expect(errors.join('\n')).toMatch(/couldn't read/)
+      // Once the file reads, its earlier boots join and the next flush writes.
+      await fs.rmdir(file)
+      await fs.writeFile(file, JSON.stringify({ boots: [{ bootId: 'old', days: [{ day: '2026-12-20', spans: 5 }] }] }))
+      await m.flush()
+      const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { boots: { bootId: string }[] }
+      expect(saved.boots.map((b) => b.bootId)).toEqual(['now', 'old'])
+    } finally {
+      console.error = original
+    }
+  })
+
+  it('flushes one at a time, so the last flush started is the one on disk', async () => {
+    const dir = await tmp('neat-span-meter-')
+    const file = path.join(dir, 'span-meter.json')
+    const m = createSpanMeter({ now: () => T0, bootId: 'b1', fileFor: () => file })
+    m.count('p')
+    const first = m.flush()
+    for (let i = 0; i < 9; i++) m.count('p')
+    const second = m.flush()
+    await Promise.all([first, second])
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as { boots: { days: { spans: number }[] }[] }
+    expect(saved.boots[0]!.days[0]!.spans).toBe(10)
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([])
+  })
+
   it('holds counts only: the file has no field but bootId, day and spans', async () => {
     const dir = await tmp('neat-span-meter-')
     const file = path.join(dir, 'span-meter.json')
