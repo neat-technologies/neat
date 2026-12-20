@@ -39,6 +39,13 @@ export default config`
     expect(readSource(`export default ({ config }) => ({ ...config, ios: { ...config.ios } })`).ios).toEqual({ kind: 'absent' })
   })
 
+  it('reads ??=, bracket access and Object.assign the same way', () => {
+    expect(readSource(`export default ({ config }) => { config.ios.bundleIdentifier ??= 'com.acme.shop'; return config }`).ios).toEqual({ kind: 'literal', value: 'com.acme.shop' })
+    expect(readSource(`export default ({ config }) => { config['android']['package'] = 'com.acme.shop'; return config }`).android).toEqual({ kind: 'literal', value: 'com.acme.shop' })
+    expect(readSource(`export default ({ config }) => { Object.assign(config.ios, { bundleIdentifier: 'com.acme.shop' }); return config }`).ios).toEqual({ kind: 'literal', value: 'com.acme.shop' })
+    expect(readSource(`export default ({ config }) => { Object.assign(config.ios, extra); return config }`).ios).toEqual({ kind: 'unknown' })
+  })
+
   it('leaves a value built at build time, or two different values, unknown', () => {
     expect(idsFromSource(`export default { ios: { bundleIdentifier: process.env.BUNDLE_ID }, android: { package: \`com.acme.\${env}\` } }`)).toEqual({})
     expect(idsFromSource(`export default ({ config }) => IS_DEV ? { ios: { bundleIdentifier: 'com.acme.dev' } } : { ios: { bundleIdentifier: 'com.acme.shop' } }`)).toEqual({})

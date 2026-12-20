@@ -50,6 +50,26 @@ function literal(node: Parser.SyntaxNode | null): string | null {
   return null
 }
 
+/**
+ * A member expression as a dotted path, bracket access with a string literal read as a dot
+ * (`config['ios']['bundleIdentifier']` is `config.ios.bundleIdentifier`). Empty for anything else.
+ */
+function memberPath(node: Parser.SyntaxNode | null): string {
+  if (!node) return ''
+  if (node.type === 'identifier' || node.type === 'this') return node.text
+  if (node.type === 'member_expression') {
+    const obj = memberPath(node.childForFieldName('object'))
+    const prop = node.childForFieldName('property')?.text
+    return obj && prop ? `${obj}.${prop}` : ''
+  }
+  if (node.type === 'subscript_expression') {
+    const obj = memberPath(node.childForFieldName('object'))
+    const index = literal(node.childForFieldName('index'))
+    return obj && index ? `${obj}.${index}` : ''
+  }
+  return ''
+}
+
 /** What an app.config source file says about one identifier: a literal, something built at build time, or nothing. */
 export type SourceValue = { kind: 'literal'; value: string } | { kind: 'unknown' } | { kind: 'absent' }
 
@@ -83,14 +103,20 @@ export function readSource(source: string): { ios: SourceValue; android: SourceV
     if (node.type === 'pair') {
       const key = keyText(node.childForFieldName('key'))
       if (key === 'ios' || key === 'android') platformValue(key, node.childForFieldName('value'))
-    } else if (node.type === 'assignment_expression') {
-      // `config.ios.bundleIdentifier = …` sets the field; `config.ios = …` sets the whole platform block.
-      const left = node.childForFieldName('left')
+    } else if (node.type === 'assignment_expression' || node.type === 'augmented_assignment_expression') {
+      // `config.ios.bundleIdentifier = …` (or `??=`, `||=`) sets the field; `config.ios = …` the whole platform block.
+      const path = memberPath(node.childForFieldName('left'))
       const right = node.childForFieldName('right')
-      const path = left?.type === 'member_expression' ? left.text.replace(/\s+/g, '') : ''
       for (const platform of ['ios', 'android'] as const) {
         if (path.endsWith(`.${platform}.${FIELD[platform]}`)) found[platform].add(literal(right))
         else if (path.endsWith(`.${platform}`)) platformValue(platform, right)
+      }
+    } else if (node.type === 'call_expression' && node.childForFieldName('function')?.text.replace(/\s+/g, '') === 'Object.assign') {
+      // `Object.assign(config.ios, { … })` merges its later arguments into the platform block it names.
+      const args = node.childForFieldName('arguments')?.namedChildren ?? []
+      const target = memberPath(args[0] ?? null)
+      for (const platform of ['ios', 'android'] as const) {
+        if (target.endsWith(`.${platform}`)) for (const arg of args.slice(1)) platformValue(platform, arg)
       }
     }
     for (const c of node.namedChildren) visit(c)
