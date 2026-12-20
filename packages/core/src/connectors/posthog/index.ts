@@ -6,7 +6,7 @@ import { resolveFusedServiceId } from '../../ingest/service.js'
 import type { ConnectorContext, ObservedConnector, ObservedSignal } from '../types.js'
 import type { ResolveConnectorTarget } from '../index.js'
 import { boundedSinceIso } from '../eas/index.js'
-import { DEFAULT_MAX_LOOKBACK_MS, DEFAULT_MAX_ROWS, fetchExceptions } from './client.js'
+import { DEFAULT_MAX_ISSUES, DEFAULT_MAX_LOOKBACK_MS, DEFAULT_OVERLAP_MS, fetchExceptions } from './client.js'
 import { fileIndex, landException } from './land.js'
 import { mapExceptions, type Landing } from './map.js'
 import { createPosthogResolveTarget } from './resolve.js'
@@ -18,8 +18,12 @@ export * from './map.js'
 export * from './resolve.js'
 export * from './types.js'
 
+/** How many incident ids a connector remembers having written. */
+const MAX_REMEMBERED = 2000
+
 export class PosthogConnector implements ObservedConnector {
   readonly provider = 'posthog'
+  private readonly written = new Set<string>()
 
   constructor(
     private readonly config: PosthogConnectorConfig,
@@ -30,8 +34,10 @@ export class PosthogConnector implements ObservedConnector {
   async poll(ctx: ConnectorContext): Promise<ObservedSignal[]> {
     const { apiKey } = readPosthogCredentials(ctx.credentials)
     const now = ctx.until ? new Date(ctx.until) : new Date()
-    const sinceIso = boundedSinceIso(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)
-    const exceptions = await fetchExceptions(apiKey, this.config, sinceIso, now.toISOString(), this.config.maxRows ?? DEFAULT_MAX_ROWS, this.fetchImpl)
+    const bounded = boundedSinceIso(ctx.since, now, this.config.maxLookbackMs ?? DEFAULT_MAX_LOOKBACK_MS)
+    // Reach back past the last poll: a phone sends events late, stamped with when they happened.
+    const sinceIso = new Date(Date.parse(bounded) - (ctx.since ? (this.config.overlapMs ?? DEFAULT_OVERLAP_MS) : 0)).toISOString()
+    const exceptions = await fetchExceptions(apiKey, this.config, sinceIso, now.toISOString(), this.config.maxIssues ?? DEFAULT_MAX_ISSUES, this.fetchImpl)
 
     // Landing is decided here, once, from the graph, so the incident's service is the one it lands under.
     const index = this.graph ? fileIndex(this.graph) : new Map<string, string[]>()
@@ -42,7 +48,11 @@ export class PosthogConnector implements ObservedConnector {
       if (fallback && this.graph?.hasNode(resolveFusedServiceId(this.graph, fallback, 'unknown'))) return { service: fallback }
       return null
     }
-    return mapExceptions(exceptions, land)
+    // The overlap reads an issue's newest event again until a newer one comes; write each incident once per process.
+    const fresh = mapExceptions(exceptions, land).filter((s) => !this.written.has(s.incident!.id))
+    for (const s of fresh) this.written.add(s.incident!.id)
+    if (this.written.size > MAX_REMEMBERED) this.written.clear()
+    return fresh
   }
 }
 

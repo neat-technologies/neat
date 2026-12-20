@@ -12,14 +12,15 @@ import { resetJunctionRateLimiters } from '../src/connectors/junction.js'
 import { createPosthogConnector, decodePosthogProjectRef, framePath } from '../src/connectors/posthog/index.js'
 
 // The PostHog connector (connectors.md §10, neat#2243). Rows follow the query API's HogQL answer (`results`, one
-// array per row in the selected column order) and PostHog's `$exception_list` shape.
+// array per row in the selected column order: one row per issue, aggregated by the query) and PostHog's
+// `$exception_list` shape.
 
 const KEY = 'phx_' + 'k'.repeat(40)
 const T = '2026-12-20T10:00:00.000Z'
 const frames = (filename: string, extra: object[] = []) => JSON.stringify([
   { type: 'TypeError', value: "Cannot read property 'total' of undefined", stacktrace: { frames: [...extra, { filename, lineno: 42, function: 'CheckoutScreen', in_app: true }] } },
 ])
-const row = (uuid: string, at: string, list: string, issue = 'iss_1') => [uuid, at, issue, 'fp_1', list, '1.4.0', 'iOS', 'Checkout', 'posthog-react-native']
+const row = (uuid: string, at: string, list: string, issue = 'iss_1', n = 1) => [issue, n, at, uuid, list, ['1.4.0'], 'iOS', 'Checkout', 'posthog-react-native']
 
 function graph(extraFiles: string[] = []): NeatGraph {
   const g: NeatGraph = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false })
@@ -39,8 +40,8 @@ function fakePosthog(results: unknown[][], seen: { url: string; body: { query: {
   }) as unknown as typeof fetch
 }
 
-async function poll(g: NeatGraph, results: unknown[][], serviceName?: string, seen?: Parameters<typeof fakePosthog>[1]) {
-  const { connector, resolveTarget } = createPosthogConnector(g, { host: 'https://eu.posthog.com', projectId: '123', ...(serviceName ? { serviceName } : {}) }, fakePosthog(results, seen))
+async function poll(g: NeatGraph, results: unknown[][], serviceName?: string, seen?: Parameters<typeof fakePosthog>[1], made?: ReturnType<typeof createPosthogConnector>) {
+  const { connector, resolveTarget } = made ?? createPosthogConnector(g, { host: 'https://eu.posthog.com', projectId: '123', ...(serviceName ? { serviceName } : {}) }, fakePosthog(results, seen))
   const errorsPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'neat-posthog-')), 'errors.ndjson')
   await runConnectorPoll(connector, { projectDir: os.tmpdir(), credentials: { apiKey: KEY }, errorsPath, since: '2026-12-20T09:00:00.000Z', until: '2026-12-20T11:00:00.000Z' }, g, resolveTarget)
   return readErrorEvents(errorsPath)
@@ -49,7 +50,7 @@ async function poll(g: NeatGraph, results: unknown[][], serviceName?: string, se
 describe('PostHog connector', () => {
   beforeEach(() => resetJunctionRateLimiters())
 
-  it('queries $exception events in the window with query:read only, and reads nothing about the person', async () => {
+  it('counts every event in the window by grouping in the query, newest issues first, reaching back past the last poll', async () => {
     const seen: { url: string; body: { query: { kind: string; query: string } }; auth: string }[] = []
     await poll(graph(), [], undefined, seen)
     expect(seen[0]!.url).toBe('https://eu.posthog.com/api/projects/123/query/')
@@ -57,14 +58,17 @@ describe('PostHog connector', () => {
     const q = seen[0]!.body.query
     expect(q.kind).toBe('HogQLQuery')
     expect(q.query).toContain("event = '$exception'")
-    expect(q.query).toContain("timestamp > toDateTime('2026-12-20 09:00:00', 'UTC')")
+    // 15 minutes before the last poll, for events a phone sends late.
+    expect(q.query).toContain("timestamp > toDateTime('2026-12-20 08:45:00', 'UTC')")
+    expect(q.query).toContain('GROUP BY issue ORDER BY last DESC')
+    expect(q.query).toContain('count() AS n')
     expect(q.query).toContain("timestamp <= toDateTime('2026-12-20 11:00:00', 'UTC')")
     expect(q.query).not.toMatch(/distinct_id|person/)
   })
 
   it('groups an issue into one incident on the file its deepest in-app frame names, under that file\'s service', async () => {
     const list = frames('app:///src/screens/Checkout.tsx', [{ filename: 'node_modules/react-native/Libraries/Renderer.js', lineno: 1, in_app: false }])
-    const incidents = await poll(graph(), [row('u1', T, list), row('u2', '2026-12-20T10:05:00.000Z', list), row('u3', '2026-12-20T10:01:00.000Z', list)])
+    const incidents = await poll(graph(), [row('u2', '2026-12-20T10:05:00.000Z', list, 'iss_1', 3)])
     expect(incidents).toHaveLength(1)
     const ev = incidents[0]!
     expect(ev).toMatchObject({
@@ -72,7 +76,7 @@ describe('PostHog connector', () => {
       service: 'mobile',
       errorType: 'posthog-exception',
       affectedNode: fileId('mobile', 'src/screens/Checkout.tsx'),
-      attributes: { 'posthog.count': 3, 'posthog.appVersions': '1.4.0', 'posthog.os': 'iOS', 'posthog.frame': 'app:///src/screens/Checkout.tsx:42 in CheckoutScreen' },
+      attributes: { 'posthog.count': 3, 'posthog.appVersions': '1.4.0', 'posthog.os': 'iOS', 'posthog.frame': 'src/screens/Checkout.tsx:42 in CheckoutScreen' },
     })
     expect(ev.errorMessage).toContain("TypeError: Cannot read property 'total' of undefined (3 times)")
     expect(incidentMatchesNode(ev, serviceId('mobile'))).toBe(true)
@@ -83,6 +87,19 @@ describe('PostHog connector', () => {
     expect(await poll(g, [row('u1', T, frames('src/screens/Checkout.tsx'))])).toEqual([])
     const [ev] = await poll(g, [row('u1', T, frames('src/screens/Checkout.tsx'))], 'mobile')
     expect(ev?.affectedNode).toBe(serviceId('mobile'))
+  })
+
+  it("stores the repo's relative path for the frame, never the device's raw filename", async () => {
+    const [ev] = await poll(graph(), [row('u1', T, frames('/Users/someone/dev/shop/src/screens/Checkout.tsx'))])
+    expect(ev?.attributes?.['posthog.frame']).toBe('src/screens/Checkout.tsx:42 in CheckoutScreen')
+    expect(JSON.stringify(ev)).not.toContain('someone')
+  })
+
+  it('writes an issue once while the overlap keeps reading the same newest event', async () => {
+    const g = graph()
+    const made = createPosthogConnector(g, { host: 'https://eu.posthog.com', projectId: '123' }, fakePosthog([row('u1', T, frames('src/screens/Checkout.tsx'))]))
+    expect(await poll(g, [], undefined, undefined, made)).toHaveLength(1)
+    expect(await poll(g, [], undefined, undefined, made)).toHaveLength(0)
   })
 
   it('never lands on a service the graph does not hold', async () => {

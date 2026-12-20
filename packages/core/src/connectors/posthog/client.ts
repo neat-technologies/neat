@@ -1,35 +1,31 @@
 // The PostHog read client (connectors.md §2): one HogQL query per poll through the query API, which needs only
-// the `query:read` scope. It reads `$exception` events and a few non-personal properties; never a person,
-// a distinct id or an event's other properties.
+// the `query:read` scope. It aggregates `$exception` events by issue and reads a few non-personal properties;
+// never a person, a distinct id or an event's other properties.
 
 import { bearerAuthHeader, junctionFetch } from '../junction.js'
 import type { PosthogConnectorConfig, PosthogException, PosthogExceptionEntry } from './types.js'
 
 export const DEFAULT_MAX_LOOKBACK_MS = 24 * 60 * 60 * 1000
-export const DEFAULT_MAX_ROWS = 500
-
-const COLUMNS = [
-  'uuid',
-  'timestamp',
-  'properties.$exception_issue_id',
-  'properties.$exception_fingerprint',
-  'properties.$exception_list',
-  'properties.$app_version',
-  'properties.$os',
-  'properties.$screen_name',
-  'properties.$lib',
-] as const
+export const DEFAULT_MAX_ISSUES = 500
+export const DEFAULT_OVERLAP_MS = 15 * 60 * 1000
 
 /** A UTC `YYYY-MM-DD HH:MM:SS` literal for HogQL, from our own clock only (never user input). */
 function hogqlTime(iso: string): string {
   return new Date(iso).toISOString().replace('T', ' ').slice(0, 19)
 }
 
+/**
+ * Every `$exception` event in the window, grouped by issue in the query itself, so none is lost to a row cap: the
+ * count, the newest event's id, time and stack, and the app versions seen. Newest issues first.
+ */
 export function exceptionQuery(sinceIso: string, untilIso: string, limit: number): string {
   return (
-    `SELECT ${COLUMNS.join(', ')} FROM events WHERE event = '$exception' ` +
+    "SELECT coalesce(nullIf(toString(properties.$exception_issue_id), ''), nullIf(toString(properties.$exception_fingerprint), ''), '') AS issue, " +
+    'count() AS n, max(timestamp) AS last, argMax(uuid, timestamp), argMax(properties.$exception_list, timestamp), ' +
+    'groupUniqArray(properties.$app_version), argMax(properties.$os, timestamp), argMax(properties.$screen_name, timestamp), argMax(properties.$lib, timestamp) ' +
+    "FROM events WHERE event = '$exception' " +
     `AND timestamp > toDateTime('${hogqlTime(sinceIso)}', 'UTC') AND timestamp <= toDateTime('${hogqlTime(untilIso)}', 'UTC') ` +
-    `ORDER BY timestamp ASC LIMIT ${Math.max(1, Math.floor(limit))}`
+    `GROUP BY issue ORDER BY last DESC LIMIT ${Math.max(1, Math.floor(limit))}`
   )
 }
 
@@ -47,16 +43,19 @@ function exceptionList(v: unknown): PosthogExceptionEntry[] {
   return Array.isArray(value) ? (value.filter((e) => e && typeof e === 'object') as PosthogExceptionEntry[]) : []
 }
 
+const isoOf = (t: string): string => new Date(t.includes('T') || t.endsWith('Z') ? t : `${t.replace(' ', 'T')}Z`).toISOString()
+
 export function rowToException(row: unknown[]): PosthogException | null {
-  const [uuid, timestamp, issueId, fingerprint, list, appVersion, os, screen, lib] = row
-  if (typeof uuid !== 'string' || typeof timestamp !== 'string') return null
+  const [issue, n, last, uuid, list, versions, os, screen, lib] = row
+  if (typeof uuid !== 'string' || typeof last !== 'string') return null
+  const count = typeof n === 'number' ? n : Number(n)
   return {
+    issue: typeof issue === 'string' ? issue : '',
+    count: Number.isFinite(count) && count > 0 ? count : 1,
     uuid,
-    timestamp: new Date(timestamp.includes('T') || timestamp.endsWith('Z') ? timestamp : `${timestamp.replace(' ', 'T')}Z`).toISOString(),
+    timestamp: isoOf(last),
     exceptionList: exceptionList(list),
-    ...(str(issueId) ? { issueId: str(issueId)! } : {}),
-    ...(str(fingerprint) ? { fingerprint: str(fingerprint)! } : {}),
-    ...(str(appVersion) ? { appVersion: str(appVersion)! } : {}),
+    appVersions: Array.isArray(versions) ? versions.filter((v): v is string => typeof v === 'string' && v.length > 0).sort() : [],
     ...(str(os) ? { os: str(os)! } : {}),
     ...(str(screen) ? { screen: str(screen)! } : {}),
     ...(str(lib) ? { lib: str(lib)! } : {}),

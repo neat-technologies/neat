@@ -24,18 +24,24 @@ export interface PosthogConnectorConfig {
   // The service exceptions land under when no stack frame names a file in the graph.
   serviceName?: string
   maxLookbackMs?: number
-  // Rows read per poll; the query orders oldest first, so a backlog drains over the next polls.
-  maxRows?: number
+  // Issues read per poll, newest first. Every event of a read issue is counted.
+  maxIssues?: number
+  // How far before the last poll each read reaches back, for events a phone sends late.
+  overlapMs?: number
 }
 
-/** One `$exception` event, as the query returns it. Nothing about the person is read. */
+/**
+ * One issue's `$exception` events in the window, aggregated by the query: every event counted, with the newest
+ * event's id, time and stack. Nothing about the person is read.
+ */
 export interface PosthogException {
+  // PostHog's issue id, else the fingerprint; empty when the event carries neither.
+  issue: string
+  count: number
   uuid: string
   timestamp: string
-  issueId?: string
-  fingerprint?: string
   exceptionList: PosthogExceptionEntry[]
-  appVersion?: string
+  appVersions: string[]
   os?: string
   screen?: string
   lib?: string
