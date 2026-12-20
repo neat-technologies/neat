@@ -75,6 +75,11 @@ export const ServiceNodeSchema = z.object({
   // the Vercel project name from `.vercel/project.json`, the Supabase
   // `project_id` (ADR-138). Optional growth (ADR-031); absent elsewhere.
   platformName: z.string().optional(),
+  // An Expo app's store identifiers, read from app.json / app.config.* (`expo.ios.bundleIdentifier`,
+  // `expo.android.package`) and nothing else from those files. Public (they are on the store listing); the key
+  // App Store Connect and Google Play connections land on (static-extraction.md, neat#2243). Optional growth.
+  iosBundleId: z.string().optional(),
+  androidPackage: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
   version: z.string().optional(),
   dbConnectionTarget: z.string().optional(),

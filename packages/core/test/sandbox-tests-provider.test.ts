@@ -264,7 +264,7 @@ describe('the reason on each unknown (neat#2214)', () => {
       'no-test-command': 'no-test-command',
       'no-tests-ran': 'no-test-command',
       'build-failed': 'build-failed',
-      'context-failed': 'build-failed',
+      'context-failed': 'sandbox-unavailable',
       'build-timed-out': 'repo-timeout',
       'timed-out': 'repo-timeout',
       'out-of-memory': 'capacity',

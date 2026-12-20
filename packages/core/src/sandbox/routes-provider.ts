@@ -191,11 +191,12 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }
         const { responses, bootMs } = ran.value
         if (responses === null) {
+          // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
             ...none,
             bootMs,
             outcome: 'calls-failed',
-          })
+          }, 'sandbox-unavailable')
         }
         const statuses = responses.map((r) => r.status)
         const pages = [
@@ -246,7 +247,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          })
+          }, bootFailureReason(base.failure))
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
@@ -255,7 +256,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             errored: [],
             alreadyErroring: 0,
             outcome: 'base-calls-failed',
-          })
+          }, 'sandbox-unavailable')
         }
         const compared = onHead.map(({ call, status }, i) => ({
           method: call.method,

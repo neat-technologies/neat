@@ -24,6 +24,11 @@ import type { SpanAttributes, DeployContext } from '@neat.is/types'
 export interface ObservedConnector {
   readonly provider: string
   poll(ctx: ConnectorContext): Promise<ObservedSignal[]>
+  /**
+   * What the last successful poll couldn't read, when it read the rest (connectors.md §8): recorded on the status as
+   * `lastWarning`. Optional; a connector that reads all or nothing never sets it.
+   */
+  pollWarning?(): string | undefined
 }
 
 /**
@@ -65,6 +70,10 @@ export interface ConnectorContext {
   // OTLP-derived incidents use. Absent for a programmatic caller that opts out —
   // the incident is still written to the ledger, it just isn't pushed.
   project?: string
+  // The runtime environment this connection's evidence belongs to: its project environment's runtime label
+  // (connectors.md §3c). The shared pipeline stamps it on every OBSERVED edge and incident, so one environment's
+  // evidence never fuses into another's. Absent: written as before. `poll()` never reads it.
+  env?: string
 }
 
 /**
@@ -97,6 +106,10 @@ export interface ConnectorIncident {
   // incident ledger is append-only, so a re-poll of the same failure must
   // carry the same id to collapse to one incident (ingest.ts `dedupeIncidents`).
   id: string
+  // This id names one occurrence (a build, a review submission, a reported exception), so one already in the
+  // project's ledger is not written again, across a restart too (connectors.md §10). Leave it unset for an id that
+  // stands for a state that can clear and come back (a rejected version, a halted release, a Kubernetes fault).
+  once?: boolean
   // The failure's own event time (ISO8601) — never poll-arrival time.
   timestamp: string
   // The NEAT service the failure belongs to; the edge/incident's originating
