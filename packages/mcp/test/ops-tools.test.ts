@@ -147,6 +147,19 @@ describe('connector_health', () => {
     expect(text).toContain('railway c2: error')
     expect(text).toContain('error: Not Authorized')
   })
+  it('shows the warning of a poll that read only part of what it reads', async () => {
+    const client = clientFor({
+      '/connectors': {
+        connectors: [
+          { id: 'c3', provider: 'google-play', status: { state: 'healthy', lastPollAt: '2026-12-20T10:00:00Z', lastOutcome: 'ok', lastError: null, lastWarning: 'releases not read: google-play: opening an edit answered 403', signalsLastPoll: 1 } },
+        ],
+      },
+    })
+    const text = (await connectorHealth(client, {})).content[0]!.text
+    expect(text).toContain('google-play c3: healthy')
+    expect(text).toContain('warning: releases not read: google-play: opening an edit answered 403')
+    expect(text).not.toContain('error:')
+  })
   it('reports no connectors', async () => {
     expect((await connectorHealth(clientFor({ '/connectors': { connectors: [] } }), {})).content[0]!.text).toContain('No connectors')
   })
