@@ -124,6 +124,8 @@ export async function appendErrorEvent(ctx: IngestContext, ev: ErrorEvent): Prom
 export interface ConnectorIncidentInput {
   // Stable dedupe key for the one failure (e.g. `eas:build:<buildId>`).
   id: string
+  // The runtime environment the failure came from (the connection's, connectors.md §3c); absent when unknown.
+  env?: string
   // The failure's own event time (ISO8601).
   timestamp: string
   // The NEAT service the failure belongs to.
@@ -171,6 +173,7 @@ export async function appendConnectorIncident(
       ? { attributes: input.attributes }
       : {}),
     affectedNode: input.affectedNode,
+    ...(input.env ? { env: input.env } : {}),
   }
   // Never throws (#1678): a sink failure holds the incident for retry, so the
   // poll that found it keeps applying its other signals and its cursor advances.
