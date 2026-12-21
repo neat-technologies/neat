@@ -12,8 +12,9 @@ import {
 } from '@neat.is/types'
 import type { NeatGraph } from './graph.js'
 import path from 'node:path'
-import { evaluateAllPolicies, loadPolicySpecs, resolveOnViolation } from './policy.js'
-import { normalizeSpecPath, type OpenApiSpec } from './openapi.js'
+import { loadPolicySpecs, resolveOnViolation } from './policy.js'
+import { evaluatePolicySet, type MergedPolicySet, type PolicySet } from './policy-union.js'
+import { normalizeSpecPath } from './openapi.js'
 import { specOwner } from './spec-divergences.js'
 import { mutationCount } from './ref-registry.js'
 
@@ -22,10 +23,31 @@ import { mutationCount } from './ref-registry.js'
 // under bare `neat` nothing writes. The answer is cached on the graph's mutation count and
 // a hash of the policy file, so a read between changes costs one comparison.
 
-/** The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. */
+/**
+ * The loaded policy sources: the parsed `policy.json`, or why it couldn't be read. On a
+ * hosted project, the merged set of the bound repos (policy-union.ts): `units` is how it
+ * evaluates, `declared` each repo's own policies, `origins` the repos behind each id.
+ */
 export type PolicySources =
-  | { ok: true; policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> }
+  | ({
+      ok: true
+      hash: string
+      declared?: Array<{ repo: string; policies: Policy[] }>
+      origins?: Record<string, string[]>
+    } & PolicySet)
   | { ok: false; error: string; details: string }
+
+/**
+ * A hosted project's merged set as a policy read takes it. A spec that failed to load is
+ * an error on the read, as it is for a local policy.json (policy-schema.md, Validation).
+ */
+export function mergedPolicySources(set: MergedPolicySet): PolicySources {
+  if (!set.ok) return { ok: false, error: set.error, details: set.details }
+  if (set.specErrors.length > 0) {
+    return { ok: false, error: 'an OpenAPI spec a policy names failed to load', details: set.specErrors.join('; ') }
+  }
+  return { ok: true, policies: set.policies, units: set.units, hash: set.hash, declared: set.declared, origins: set.origins }
+}
 
 /**
  * Read and parse `policy.json`. No path, or no file, is an empty set of policies. A file
@@ -129,13 +151,13 @@ const cache = new WeakMap<NeatGraph, { mutation: number; hash: string; result: C
  */
 export function currentPolicyViolations(
   graph: NeatGraph,
-  sources: { policies: Policy[]; hash: string; specs?: ReadonlyMap<string, OpenApiSpec> },
+  sources: PolicySet & { hash: string },
   now: () => number = Date.now,
 ): CurrentViolations {
   const mutation = mutationCount(graph)
   const hit = cache.get(graph)
   if (hit && hit.mutation === mutation && hit.hash === sources.hash) return hit.result
-  const violations = evaluateAllPolicies(graph, sources.policies, { now, ...(sources.specs ? { specs: sources.specs } : {}) }, 'all').sort((a, b) =>
+  const violations = evaluatePolicySet(graph, sources, { now }, 'all').sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   )
   const result = { violations, evaluatedAt: new Date(now()).toISOString() }
@@ -165,11 +187,15 @@ export function proofFor(run: GateRunRecord | null, policyId: string): PolicyPro
   return evidence.status === 'proven' ? 'proven' : 'unproven'
 }
 
-/** One status row per policy (policy-tools.md, `GET /policies/status`). */
+/**
+ * One status row per policy (policy-tools.md, `GET /policies/status`). `origins`, on a
+ * hosted project, names the repos that declare each policy, for the row's `source`.
+ */
 export function policyStatus(
   current: CurrentViolations,
   policies: Policy[],
   latestRun: GateRunRecord | null,
+  origins?: Record<string, string[]>,
 ): PolicyStatusResponse {
   const counts = new Map<string, number>()
   for (const v of current.violations) counts.set(v.policyId, (counts.get(v.policyId) ?? 0) + 1)
@@ -181,7 +207,7 @@ export function policyStatus(
       name: p.name,
       ruleType: p.rule.type,
       onViolation: resolveOnViolation(p),
-      source: 'policy.json',
+      source: origins?.[p.id]?.map((repo) => `${repo}:policy.json`).join(', ') || 'policy.json',
       status: violations > 0 ? 'fail' : 'pass',
       violations,
       evaluatedAt: current.evaluatedAt,
