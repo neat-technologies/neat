@@ -125,6 +125,7 @@ import {
   type PrVerdictRunner,
 } from './pr-verdict.js'
 import type { SpanMeter } from './span-meter.js'
+import { incidentEpisodes } from './incident-episodes.js'
 import { readProjectConnectors, redactCredentialRef } from './connectors-config.js'
 import { isReachable, scanProjectCves } from './security-scan.js'
 import { scanDiffLocal } from './security-diff.js'
@@ -1108,10 +1109,6 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return { count: sliced.length, total, events: sliced, ...(omitted > 0 ? { omitted } : {}) }
   })
 
-  // The incident lead (ADR-264): where to start when something is failing. One
-  // ranking for every surface that names a culprit (ask, the MCP session lead,
-  // the search hook, investigate's fallback): onset before volume, traffic
-  // sources apart.
   // The span meter (ADR-316, otel-ingest.md §Span meter): OBSERVED spans this
   // daemon ingested for the project per UTC day, per boot. Counts only.
   scope.get<{ Params: { project?: string } }>('/usage/spans', async (req, reply) => {
@@ -1121,6 +1118,23 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return ctx.spanMeter.read(proj.name)
   })
 
+  // Incident episodes and their mitigation state (ADR-317, incident-mitigation.md):
+  // mitigated from evidence on the failing edges, never from a merge. Pure.
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string } }>('/incidents/episodes', async (req, reply) => {
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return
+    const epath = errorsPathFor(proj)
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      return reply.code(400).send({ error: 'limit must be a positive whole number' })
+    }
+    return incidentEpisodes(proj.graph, epath ? await readErrorEvents(epath) : [], limit !== undefined ? { limit } : {})
+  })
+
+  // The incident lead (ADR-264): where to start when something is failing. One
+  // ranking for every surface that names a culprit (ask, the MCP session lead,
+  // the search hook, investigate's fallback): onset before volume, traffic
+  // sources apart.
   scope.get<{ Params: { project?: string } }>('/incidents/lead', async (req, reply) => {
     const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
     if (!proj) return
