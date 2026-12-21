@@ -8080,6 +8080,47 @@ Experiment on the real otel-node shop capture (`test/fixtures/otel-node-shop`, 5
 
 The hosted control plane can read the meter through its tenant relay and store a per-day series for the console and for metering (neat-infra#648). The meter adds under half a percent to ingest. A day's count is exact for a daemon that shuts down cleanly. After a crash it can be short by up to a minute of spans, and never over.
 
+## ADR-317: An incident is mitigated when its failing edges carry healthy traffic again, never because a fix merged
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Incidents mitigated" count and an incident's lifecycle from detected to mitigated (neat#2261). Mitigation is defined from evidence, not from a PR merging. The orchestrator ruled on grouping by episode, and on giving an unconfirmed mitigation a reason and a side.
+
+### Contracts
+
+`incident-mitigation.md` (new), `otel-ingest.md` (two `EdgeSignal` fields), `rest-api.md` (`GET /incidents/episodes`).
+
+### Context
+
+Nothing decides that an incident is over. `recoveryNote` says a cause "has since recovered" after one call observed past its last failure, with no hold and no minimum traffic. `isRecoveredK8sIncident` reads a Ready workload as a deploy fault cleared at read time. The durable "resolved" state the connectors contract points at was never written. A count of mitigated incidents needs a definition that holds up.
+
+The ledger isn't one row per incident. Replaying the real otel-node shop capture (`test/fixtures/otel-node-shop`) with Postgres stopped for three one-minute rounds wrote 84 rows under four failure keys on three nodes. Every row of one request's cascade shares its trace.
+
+To pin K (healthy spans each errored edge needs since its last failure) and H (time with no new failure), the experiment replayed that capture a minute at a time through five scenarios, each under five settings:
+- **Steady recovery:** three failing minutes, then healthy traffic. Every setting calls it mitigated. H sets how soon: 1, 2, 5 or 10 minutes after the last failure.
+- **One request, then silence:** one healthy request burst (5 requests, so 5 to 10 spans per edge), then no traffic. K=5 calls it mitigated on that one burst. K=10 holds it as quiet, so this is the case that sets K.
+- **Flapping:** failing, healthy and failing again a minute apart. Each failure reopens the episode, and K=10 with H=10m calls it only after ten quiet minutes.
+- **A failure every 6 minutes, healthy between:** H=5m calls it mitigated and is wrong every time. H=10m never calls it.
+- **A failure every 12 minutes:** H=10m calls it after 10 minutes, and the next failure proves it wrong. No H short enough to be useful avoids that, so a recurrence has to reopen the same episode rather than start a new one.
+
+### Decision
+
+1. **An episode is the unit.** Ledger rows join one episode when they share a trace, or when they share a failure key (`affectedNode` and `dependencyNode`) and the second comes within 60 minutes of the first. The episode's id is its earliest row's id. A failure that comes back within the hour reopens its episode.
+2. **Two edge fields.** `EdgeSignal` gains `lastErrorAt` (the span time of the edge's latest failure) and `okSinceError` (healthy observations with a later span time). A failure resets `okSinceError` to 0. Both are O(1), additive, and absent on an edge that has never failed since they shipped.
+3. **The evidence edges.** An episode's evidence edges are the OBSERVED edges whose `lastErrorAt` falls within the episode and that touch its nodes: each row's `affectedNode`, its `dependencyNode`, and its service's node.
+4. **States, with defaults K = 10, H = 10 minutes and a 60-minute reopen window:**
+   - `open`: the episode's last failure is under H old, or a connector fault is still standing.
+   - `mitigated` (spans): no failure for H, and every evidence edge has at least K healthy spans since its last failure.
+   - `mitigated` (connector): a k8s deploy fault whose workload the poll observes Ready, the condition #1488 reads.
+   - `unconfirmed`, with a reason and a side. `quiet` (the repo's side): no failure for H, but an evidence edge has had fewer than K healthy spans, so nothing shows the path works again. `no-runtime-evidence` (NEAT's side): no edge carries the failure. `connector-cannot-confirm` (NEAT's side): a connector fault other than a k8s deploy fault, whose clearing the connector can't observe.
+5. **Connector rows** are the ones the connector path writes with `traceId` equal to `spanId` equal to `id`.
+6. **`GET /incidents/episodes`** serves the newest episodes first, with state, reason, side and evidence (the quiet time, and each evidence edge's `okSinceError`, `lastErrorAt` and `lastObserved`). It carries no time of mitigation: core can't know when the K-th healthy span arrived, so a reader that keeps one records when it first saw `mitigated`. The read is pure, computed from the ledger and the graph.
+7. **No other module decides.** A merge, a deploy or a closed issue never sets `mitigated`. A reader that joins fix PRs and deploys to an episode states them beside the evidence.
+
+### Consequences
+
+The hosted control plane can count mitigated episodes, and show an incident's lifecycle with each stage evidenced (neat-infra#649). An intermittent fault that comes back less often than every 10 minutes reads as mitigated between occurrences, then reopens. A count that drops a reopened episode stays honest. The evidence lasts as long as the edge does: a later failure on the same edge resets it, so a reader that wants a durable record stores the state it saw.
+
 ## ADR-318: A hosted daemon pushes its span meter to the control plane
 
 ### Status

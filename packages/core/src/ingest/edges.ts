@@ -1,5 +1,6 @@
 import { hasObservedIn } from '../runtime-env.js'
 import type {
+  EdgeSignal,
   GraphEdge,
   ObservedVia,
 } from '@neat.is/types'
@@ -177,6 +178,25 @@ export interface ObservedEdgeOptions {
   via?: ObservedVia
 }
 
+// Incident mitigation (ADR-317, otel-ingest.md): when the edge last failed, on the
+// span clock, and how many healthy observations came after it. A failure older
+// than the one held changes nothing, and a healthy observation older than the
+// last failure doesn't count toward recovery. O(1).
+function recoveryAfter(
+  prev: EdgeSignal | undefined,
+  ts: string,
+  isError: boolean,
+): { lastErrorAt?: string; okSinceError?: number } {
+  const at = prev?.lastErrorAt
+  if (isError) {
+    if (at === undefined || Date.parse(ts) >= Date.parse(at)) return { lastErrorAt: ts, okSinceError: 0 }
+    return { lastErrorAt: at, okSinceError: prev?.okSinceError ?? 0 }
+  }
+  if (at === undefined) return {}
+  const ok = prev?.okSinceError ?? 0
+  return { lastErrorAt: at, okSinceError: Date.parse(ts) > Date.parse(at) ? ok + 1 : ok }
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,
@@ -219,6 +239,7 @@ export function upsertObservedEdge(
       isError && errorDetail
         ? buildEdgeErrorExemplar(errorDetail, ts)
         : existing.signal?.lastError
+    const recovery = recoveryAfter(existing.signal, ts, isError)
     const newSignal = {
       spanCount: newSpanCount,
       errorCount: newErrorCount,
@@ -229,6 +250,7 @@ export function upsertObservedEdge(
         ? { anomalous: existing.signal.anomalous }
         : {}),
       ...(lastError ? { lastError } : {}),
+      ...recovery,
     }
     // ADR-066 §2 — confidence grades from the signal block. PROV_RANK stays;
     // the grade reflects volume + recency + error ratio within the OBSERVED
@@ -257,6 +279,7 @@ export function upsertObservedEdge(
     ...(latencyHist ? { latencyHist } : {}),
     ...(latencyMs ? { latencyMs } : {}),
     ...(lastError ? { lastError } : {}),
+    ...recoveryAfter(undefined, ts, isError),
   }
   const edge: GraphEdge = {
     id,

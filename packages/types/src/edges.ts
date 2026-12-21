@@ -147,6 +147,12 @@ export const EdgeSignalSchema = z.object({
   // failed, not just how many times. Additive optional growth (ADR-031); absent
   // on a clean edge, on a legacy edge, and on a connector edge with no detail.
   lastError: EdgeErrorExemplarSchema.optional(),
+  // Incident mitigation (ADR-317, incident-mitigation.md section 2): the span time
+  // of the edge's latest failure, and the healthy observations with a later span
+  // time. A failure that moves `lastErrorAt` resets `okSinceError`. Absent until
+  // the edge first fails.
+  lastErrorAt: z.string().optional(),
+  okSinceError: z.number().int().nonnegative().optional(),
 })
 export type EdgeSignal = z.infer<typeof EdgeSignalSchema>
 

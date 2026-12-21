@@ -475,6 +475,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -506,6 +509,14 @@
                                       ]
                                     }
                                   }
+                                }
+                              },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
                                 }
                               },
                               "spanCount": {
@@ -867,6 +878,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -898,6 +912,14 @@
                                       ]
                                     }
                                   }
+                                }
+                              },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
                                 }
                               },
                               "spanCount": {
@@ -1295,6 +1317,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -1326,6 +1351,14 @@
                                       ]
                                     }
                                   }
+                                }
+                              },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
                                 }
                               },
                               "spanCount": {
@@ -1748,6 +1781,9 @@
                                 }
                               }
                             },
+                            "lastErrorAt": {
+                              "_optional": "_string"
+                            },
                             "lastObservedAgeMs": {
                               "_optional": {
                                 "_number": [
@@ -1779,6 +1815,14 @@
                                     ]
                                   }
                                 }
+                              }
+                            },
+                            "okSinceError": {
+                              "_optional": {
+                                "_number": [
+                                  "int",
+                                  "min"
+                                ]
                               }
                             },
                             "spanCount": {
@@ -2308,6 +2352,9 @@
                                   }
                                 }
                               },
+                              "lastErrorAt": {
+                                "_optional": "_string"
+                              },
                               "lastObservedAgeMs": {
                                 "_optional": {
                                   "_number": [
@@ -2339,6 +2386,14 @@
                                       ]
                                     }
                                   }
+                                }
+                              },
+                              "okSinceError": {
+                                "_optional": {
+                                  "_number": [
+                                    "int",
+                                    "min"
+                                  ]
                                 }
                               },
                               "spanCount": {
@@ -3100,6 +3155,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -3131,6 +3189,14 @@
                                 ]
                               }
                             }
+                          }
+                        },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
                           }
                         },
                         "spanCount": {
@@ -3492,6 +3558,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -3523,6 +3592,14 @@
                                 ]
                               }
                             }
+                          }
+                        },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
                           }
                         },
                         "spanCount": {
@@ -3920,6 +3997,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -3951,6 +4031,14 @@
                                 ]
                               }
                             }
+                          }
+                        },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
                           }
                         },
                         "spanCount": {
@@ -4373,6 +4461,9 @@
                           }
                         }
                       },
+                      "lastErrorAt": {
+                        "_optional": "_string"
+                      },
                       "lastObservedAgeMs": {
                         "_optional": {
                           "_number": [
@@ -4404,6 +4495,14 @@
                               ]
                             }
                           }
+                        }
+                      },
+                      "okSinceError": {
+                        "_optional": {
+                          "_number": [
+                            "int",
+                            "min"
+                          ]
                         }
                       },
                       "spanCount": {
@@ -4933,6 +5032,9 @@
                             }
                           }
                         },
+                        "lastErrorAt": {
+                          "_optional": "_string"
+                        },
                         "lastObservedAgeMs": {
                           "_optional": {
                             "_number": [
@@ -4964,6 +5066,14 @@
                                 ]
                               }
                             }
+                          }
+                        },
+                        "okSinceError": {
+                          "_optional": {
+                            "_number": [
+                              "int",
+                              "min"
+                            ]
                           }
                         },
                         "spanCount": {
@@ -5695,6 +5805,9 @@
                 }
               }
             },
+            "lastErrorAt": {
+              "_optional": "_string"
+            },
             "lastObservedAgeMs": {
               "_optional": {
                 "_number": [
@@ -5726,6 +5839,14 @@
                     ]
                   }
                 }
+              }
+            },
+            "okSinceError": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
               }
             },
             "spanCount": {
