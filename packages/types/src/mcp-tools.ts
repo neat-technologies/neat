@@ -77,14 +77,13 @@ export const MCP_TOOL_NAMES = [
   'neat_disconnect',
   // Read-only operational tools (#1694). The six below form the opt-in `ops`
   // family (session-surface.ts), hidden by default so the per-turn surface stays
-  // flat; policy_read joins the default-on policy family.
+  // flat. The authored policy set is check_policies with authored (ADR-297).
   'get_logs',
   'get_changes',
   'graph_trust',
   'get_incident_lead',
   'get_edges',
   'connector_health',
-  'policy_read',
   // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
   // `sessions` family: a read-only tool for which recorded sessions touched a file,
   // and a submit tool through which an agent hands the daemon its own session (the

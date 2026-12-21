@@ -23,6 +23,7 @@ import { startConnectorPollLoop } from './index.js'
 import { recordConnectorSkip } from './status.js'
 import type { CredentialSource } from './types.js'
 import { GCP_LOGGING_READ_SCOPE, createGcpTokenSource, parseServiceAccountKey } from './gcp-auth.js'
+import { createPlayConnector, DEFAULT_REPORTING_URL, PLAY_SCOPES, PACKAGE_SHAPE, type PlayConnectorConfig } from './google-play/index.js'
 import { bearerAuthHeader, junctionFetch } from './junction.js'
 import { createSupabaseConnector, DEFAULT_SUPABASE_MANAGEMENT_API_URL, type SupabaseConnectorConfig } from './supabase/index.js'
 import {
@@ -60,6 +61,9 @@ import {
   type PlanetscaleConnectorConfig,
 } from './planetscale/index.js'
 import { createEasConnector, fetchErroredBuilds, type EasConnectorConfig } from './eas/index.js'
+import { createAscConnector, DEFAULT_ASC_API_URL, mintAscToken, type AscConnectorConfig } from './app-store-connect/index.js'
+import { createStripeConnector, DEFAULT_STRIPE_API_URL, readStripeCredentials, type StripeConnectorConfig } from './stripe/index.js'
+import { createPosthogConnector, readPosthogCredentials, type PosthogConnectorConfig } from './posthog/index.js'
 import { createN8nConnector, fetchWorkflowPage, n8nApiBase, type N8nConnectorConfig } from './n8n/index.js'
 import { createHubspotConnector, DEFAULT_HUBSPOT_API_URL, type HubspotConnectorConfig } from './hubspot/index.js'
 import {
@@ -557,6 +561,119 @@ export const PROVIDER_DISPATCH: Record<string, ProviderDispatch> = {
       }
     },
   },
+  stripe: {
+    provider: 'stripe',
+    // A restricted key, test or live (rk_test_ / rk_live_); a secret key is refused. The calling service is
+    // read from the graph (the one serving the account's webhook route), so no option is required.
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: [],
+    build(graph, options) {
+      return createStripeConnector(graph, options as unknown as StripeConnectorConfig)
+    },
+    // GET one webhook endpoint: `webhook_read` is in the grant NEAT asks for, so a 2xx confirms the key
+    // and a 401/403 says it was refused. A key that isn't restricted is refused before any request.
+    validate({ credentials, options, fetchImpl }) {
+      let apiKey: string
+      try {
+        apiKey = readStripeCredentials(credentials).apiKey
+      } catch (err) {
+        return Promise.resolve({ ok: false, reason: (err as Error).message })
+      }
+      const baseUrl = ((options as Partial<StripeConnectorConfig>).apiUrl ?? DEFAULT_STRIPE_API_URL).replace(/\/+$/, '')
+      return authProbe({
+        provider: 'stripe',
+        accountKey: 'stripe',
+        url: `${baseUrl}/v1/webhook_endpoints?limit=1`,
+        token: apiKey,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  posthog: {
+    provider: 'posthog',
+    // A personal API key with the `query:read` scope; `host` is the private API host (PostHog Cloud EU or US, or a
+    // self-hosted instance) and `projectId` the project it reads.
+    primaryCredentialKey: 'apiKey',
+    requiredCredentialFields: ['apiKey'],
+    requiredOptionFields: ['host', 'projectId'],
+    build(graph, options) {
+      return createPosthogConnector(graph, options as unknown as PosthogConnectorConfig)
+    },
+    // `SELECT 1` through the query API: the one scope the connector uses, against the project it reads.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<PosthogConnectorConfig>
+      if (!cfg.host || !cfg.projectId) return Promise.resolve({ ok: false, reason: 'posthog: host and projectId are required to validate' })
+      let apiKey: string
+      try {
+        apiKey = readPosthogCredentials(credentials).apiKey
+      } catch (err) {
+        return Promise.resolve({ ok: false, reason: (err as Error).message })
+      }
+      return authProbe({
+        provider: 'posthog',
+        accountKey: cfg.projectId,
+        url: new URL(`/api/projects/${encodeURIComponent(cfg.projectId)}/query/`, cfg.host),
+        token: apiKey,
+        init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: { kind: 'HogQLQuery', query: 'SELECT 1' } }) },
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  'app-store-connect': {
+    provider: 'app-store-connect',
+    // An App Store Connect API key: the .p8 (`privateKey`), its key id and the issuer id. A token is minted from it
+    // per poll and the key itself never leaves the machine. `appId` is the app's App Store Connect id.
+    primaryCredentialKey: 'privateKey',
+    requiredCredentialFields: ['privateKey', 'keyId', 'issuerId'],
+    requiredOptionFields: ['appId'],
+    build(graph, options) {
+      return createAscConnector(graph, options as unknown as AscConnectorConfig)
+    },
+    // GET the app's bundle id: the first read every poll makes, with the token the key mints.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<AscConnectorConfig>
+      if (!cfg.appId) return Promise.resolve({ ok: false, reason: 'app-store-connect: appId is required to validate' })
+      let token: string
+      try {
+        token = mintAscToken({ privateKey: String(credentials.privateKey ?? ''), keyId: String(credentials.keyId ?? ''), issuerId: String(credentials.issuerId ?? '') })
+      } catch {
+        return Promise.resolve({ ok: false, reason: 'app-store-connect: the private key could not be read as a .p8 key' })
+      }
+      return authProbe({
+        provider: 'app-store-connect',
+        accountKey: cfg.appId,
+        url: `${(cfg.apiUrl ?? DEFAULT_ASC_API_URL).replace(/\/+$/, '')}/v1/apps/${encodeURIComponent(cfg.appId)}?fields[apps]=bundleId`,
+        token,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
+  'google-play': {
+    provider: 'google-play',
+    // A Google access token for the two Play scopes: minted per tick from a `serviceAccountKey` credential locally
+    // (the GCP service-account path below), delivered by the control plane hosted. `packageName` is the app.
+    primaryCredentialKey: 'accessToken',
+    requiredCredentialFields: ['accessToken'],
+    requiredOptionFields: ['packageName'],
+    build(graph, options) {
+      return createPlayConnector(graph, options as unknown as PlayConnectorConfig)
+    },
+    // One vitals read (`errorIssues:search?pageSize=1`), a GET. Releases need an edit, which validate doesn't open.
+    validate({ credentials, options, fetchImpl }) {
+      const cfg = options as Partial<PlayConnectorConfig>
+      if (!cfg.packageName || !PACKAGE_SHAPE.test(cfg.packageName)) return Promise.resolve({ ok: false, reason: 'google-play: a packageName like com.acme.shop is required to validate' })
+      // A service-account key was already minted into `accessToken` by validateConnectorEntry (ADR-230).
+      const token = typeof credentials.accessToken === 'string' ? credentials.accessToken : ''
+      return authProbe({
+        provider: 'google-play',
+        accountKey: cfg.packageName,
+        url: `${(cfg.reportingUrl ?? DEFAULT_REPORTING_URL).replace(/\/+$/, '')}/v1beta1/apps/${encodeURIComponent(cfg.packageName)}/errorIssues:search?pageSize=1`,
+        token,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      })
+    },
+  },
   n8n: {
     provider: 'n8n',
     // The secret is the instance's API key; a single-string credential maps to it.
@@ -755,7 +872,10 @@ type CredentialResolution =
 // The GCP connectors consume a short-lived Google access token (~1h). When one carries a service-account key
 // instead of a pre-minted token, its credential resolves to a refreshable token source, not a fixed value
 // (ADR-230) — so a long-running local daemon re-mints rather than polling with a dead token past the hour.
-const GCP_SERVICE_ACCOUNT_PROVIDERS: ReadonlySet<string> = new Set(['cloud-run', 'gcp-lb', 'firebase'])
+const GCP_SERVICE_ACCOUNT_PROVIDERS: ReadonlySet<string> = new Set(['cloud-run', 'gcp-lb', 'firebase', 'google-play'])
+// The scope a service-account key is minted for, per provider: Cloud Logging read for the GCP connectors, the two
+// Play scopes for Google Play.
+const SERVICE_ACCOUNT_SCOPE: Record<string, string> = { 'google-play': PLAY_SCOPES.join(' ') }
 
 function resolveEntryCredentials(
   dispatch: ProviderFieldSchema,
@@ -785,7 +905,7 @@ function resolveEntryCredentials(
   ) {
     try {
       const key = parseServiceAccountKey(credentials.serviceAccountKey)
-      const source = createGcpTokenSource(key, GCP_LOGGING_READ_SCOPE, fetchImpl ? { fetchImpl } : {})
+      const source = createGcpTokenSource(key, SERVICE_ACCOUNT_SCOPE[entry.provider] ?? GCP_LOGGING_READ_SCOPE, fetchImpl ? { fetchImpl } : {})
       return { ok: true, credentials: { projectId: key.project_id }, refreshCredentials: source }
     } catch (err) {
       return { ok: false, kind: 'error', reason: (err as Error).message }

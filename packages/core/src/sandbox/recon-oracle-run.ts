@@ -122,10 +122,10 @@ async function runComposeSide(
   const dir = which === 'base' ? ctx.baseDir : ctx.headDir
   const extracted = which === 'base' ? ctx.baseGraph : ctx.headGraph
   const services = await readComposeServices(composeFile).catch(() => null)
-  if (!services) return { ok: false, result: { status: 'unknown', detail: `the ${which} compose file could not be read` } }
+  if (!services) return { ok: false, result: { status: 'unknown', reason: 'no-runtime-plan', detail: `the ${which} compose file could not be read` } }
   const plan = planComposeBoot({ services })
   if (!plan.ok) {
-    return { ok: false, result: { status: 'unknown', ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), detail: `${which}: ${plan.detail}` } }
+    return { ok: false, result: { status: 'unknown', reason: plan.reason === 'capacity' ? 'capacity' : 'no-runtime-plan', detail: `${which}: ${plan.detail}` } }
   }
   const id = `${which}-${Math.random().toString(16).slice(2, 10)}`
   const network = `neat-recon-net-${id}`
@@ -142,7 +142,9 @@ async function runComposeSide(
     const target = boot.services.find((s) => s.name === root.name)
     if (!target || target.state !== 'ready' || target.port === undefined) {
       const state = target && target.state !== 'ready' ? target.state : undefined
-      return { ok: false, result: { status: 'unknown', ...(state ? { reason: STATE_REASON[state] } : {}), detail: `the ${which} root service ${root.name} is not ready` } }
+      // A state says whose; with none, a root the boot never started is NEAT's, and one with no port to reach is the repo's.
+      const reason = state ? STATE_REASON[state] : !target ? 'sandbox-unavailable' : 'no-runtime-plan'
+      return { ok: false, result: { status: 'unknown', reason, detail: `the ${which} root service ${root.name} is not ready` } }
     }
     // Each request to the service its step names, else the root, as the steps check sends it.
     // A target that isn't in the topology or isn't ready gets nothing: the oracles judge spans.
@@ -214,8 +216,7 @@ async function runSide(ctx: GateContext, which: 'base' | 'head', requests: Traff
     return readSink(exec, sinkName!, work)
   })
   if (!ran.ok) {
-    const reason = bootFailureReason(ran.failure)
-    return { ok: false, result: { status: 'unknown', ...(reason ? { reason } : {}), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
+    return { ok: false, result: { status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the ${which} app could not be booted in the sandbox: ${ran.detail}` } }
   }
   if (ran.value === null) return { ok: false, result: { status: 'unknown', reason: 'sandbox-unavailable', detail: `the ${which} run's sink could not be read` } }
   const side = await buildScratchGraph({
@@ -236,7 +237,7 @@ export async function runReconOracles(ctx: GateContext, options: ReconOracleOpti
   const all = (r: Omit<GateProviderResult, 'name'>) =>
     Object.fromEntries(ORACLES.map((name) => [name, { ...r, name }])) as Record<OracleName, GateProviderResult>
   const traffic = await oracleTraffic(ctx, options)
-  if (!Array.isArray(traffic)) return all({ status: 'unknown', detail: `.neat/qa.json: ${traffic.malformed}` })
+  if (!Array.isArray(traffic)) return all({ status: 'unknown', reason: 'no-runtime-plan', detail: `.neat/qa.json: ${traffic.malformed}` })
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-recon-'))
   try {
     // Base first, then head: each side its own boot, network and sink, fresh (recon-oracles.md section 2).

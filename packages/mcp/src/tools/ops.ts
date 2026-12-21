@@ -307,6 +307,8 @@ interface ConnectorStatus {
   lastPollAt: string | null
   lastOutcome: string | null
   lastError: string | null
+  // A successful poll that read only part of what it reads (Google Play's releases when its vitals came back).
+  lastWarning?: string | null
   signalsLastPoll: number
 }
 interface ConnectorEntry {
@@ -334,7 +336,8 @@ export async function connectorHealth(
       const s = c.status
       const poll = s.lastPollAt ? `last poll ${s.lastPollAt}` : 'never polled'
       const err = s.lastError ? `, error: ${oneLine(s.lastError)}` : ''
-      return `  • ${c.provider} ${c.id}: ${s.state}; ${poll}; ${s.signalsLastPoll} signal${s.signalsLastPoll === 1 ? '' : 's'} last poll${err}`
+      const warn = s.lastWarning ? `, warning: ${oneLine(s.lastWarning)}` : ''
+      return `  • ${c.provider} ${c.id}: ${s.state}; ${poll}; ${s.signalsLastPoll} signal${s.signalsLastPoll === 1 ? '' : 's'} last poll${err}${warn}`
     }
     return formatToolResponse({
       summary: `${r.connectors.length} connector${r.connectors.length === 1 ? '' : 's'}: ${tallyLine}.`,
@@ -400,7 +403,7 @@ export const opsTools = [
   defineTool({
     name: 'connector_health',
     description:
-      "This self-hosted daemon's provider connectors and their poll health: idle, healthy, error or stale, with the last poll time, the last outcome, how many signals the last poll returned, and any error. Distinct from neat_connection_status, which reads the hosted control plane. Use it to check whether provider evidence is flowing.",
+      "This self-hosted daemon's provider connectors and their poll health: idle, healthy, error or stale, with the last poll time, the last outcome, how many signals the last poll returned, any error, and a warning when a poll succeeded but couldn't read part of what it reads. Distinct from neat_connection_status, which reads the hosted control plane. Use it to check whether provider evidence is flowing.",
     schema: { project: projectField },
     build: (ctx) => async (input) => connectorHealth(ctx.client, { project: ctx.projectFor(input) }),
   }),

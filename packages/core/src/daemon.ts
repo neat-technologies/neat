@@ -50,7 +50,7 @@ import { incidentRetry } from './incident-retry.js'
 import { reconcileFrontierSurfaces } from './hang-sensor.js'
 import { sessionSaltPath, trimSessionLedger } from './ingest/session-sequence.js'
 import type { ConnectorRegistration } from './connectors/index.js'
-import { maybeStartRepoSync, type RepoSyncRequestResult } from './connectors/hosted-repos.js'
+import { maybeStartRepoSync, repoSyncConfigured, type RepoSyncRequestResult } from './connectors/hosted-repos.js'
 import {
   declaredNamespacesByProject,
   namespaceAllowed,
@@ -60,7 +60,8 @@ import { startDependencyCodeLoop } from './dependency-code-loop.js'
 import { startSessionRecorderLoop } from './sessions/recorder-loop.js'
 import { sessionRecordingEnabled } from './sessions/config.js'
 import { startFindingsLoop } from './findings-ledger.js'
-import { startPolicyTriggers } from './policy-triggers.js'
+import { startPolicyTriggers, suppliedFromMerged } from './policy-triggers.js'
+import { HostedPolicySources, type MergedPolicySet } from './policy-union.js'
 import { startExtractionLedger } from './extraction-ledger.js'
 import { startProjectConnectorsPlane } from './daemon-project-plane.js'
 import { startMachinePlane } from './daemon-machine-plane.js'
@@ -80,6 +81,8 @@ import {
   unroutedErrorsPath,
 } from './unrouted.js'
 import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
+import { createSpanMeter, METER_FLUSH_MS } from './span-meter.js'
+import { meterPushFromEnv, SHUTDOWN_PUSH_TIMEOUT_MS } from './meter-push.js'
 
 // ── Per-project daemon self-description (ADR-096 / project-daemon contract) ──
 //
@@ -326,6 +329,10 @@ export interface ProjectSlot {
   // Runs a repo-sync pass now instead of waiting for the timer (#1293). Present
   // only on a hosted daemon — the REST `repo-sync` route answers from it.
   syncRepos?: () => RepoSyncRequestResult
+  // A hosted slot's policy set: the merged policies of its bound repos, as the
+  // repo sync last read them (#2230). Absent on a local daemon, whose policies
+  // are the project's policy.json. The REST policy routes answer from it.
+  hostedPolicies?: () => MergedPolicySet
   // Stops the agent-session recorder loop for this slot (sessions/recorder-loop.ts,
   // ADR-287): the loop that reads local Claude Code transcripts into the graph
   // when NEAT_RECORD_SESSIONS is set. A no-op when recording is off (the loop never
@@ -706,10 +713,15 @@ async function bootstrapProject(
     // disk before the receiver opens; after that it runs on each stale tick, each
     // span (coalesced), each repo-sync pass and each change to policy.json.
     const policyWarnings = new Set<string>()
+    // A hosted slot's policies are its bound repos', read from each clone by the
+    // repo sync below; it has no policy.json of its own (policy-evaluation.md).
+    const hostedPolicies = repoSyncConfigured() ? new HostedPolicySources() : undefined
     const policyLoop = await startPolicyTriggers({
       project: entry.name,
       graph,
-      policyPath: path.join(entry.path, 'policy.json'),
+      ...(hostedPolicies
+        ? { sources: () => suppliedFromMerged(hostedPolicies.merged()) }
+        : { policyPath: path.join(entry.path, 'policy.json') }),
       violationsPath: paths.policyViolationsPath,
       onLoaded: (state) => {
         if (state.status === 'loaded' && state.policies.length > 0) {
@@ -723,7 +735,11 @@ async function bootstrapProject(
         console.warn(`neatd: policies for project "${entry.name}": ${err.message}`)
       },
     })
-    stopPolicies = policyLoop.stop
+    const stopHostedPolicies = hostedPolicies?.onChange(() => void policyLoop.reload())
+    stopPolicies = () => {
+      stopHostedPolicies?.()
+      policyLoop.stop()
+    }
     // The daemon owns shutdown, so the persist loop must not exit the process
     // on a signal — that would end us before `stop()` clears the daemon.json,
     // discovery copy, and pid file. `stop()` flushes this graph one last time
@@ -834,6 +850,12 @@ async function bootstrapProject(
         findings.schedule()
         policyLoop.schedule()
       },
+      ...(hostedPolicies
+        ? {
+            onPolicySources: (repo, sources) => hostedPolicies.set(repo, sources),
+            onBoundRepos: (repos) => hostedPolicies.retain(repos),
+          }
+        : {}),
     })
     // The agent-session recorder (ADR-287, agent-sessions.md): reads this machine's
     // local Claude Code transcripts into the slot's graph as a skipped layer, on its
@@ -865,6 +887,7 @@ async function bootstrapProject(
       schedulePolicies: policyLoop.schedule,
       stopRepoSync,
       ...(stopRepoSync.syncNow ? { syncRepos: stopRepoSync.syncNow } : {}),
+      ...(hostedPolicies ? { hostedPolicies: () => hostedPolicies.merged() } : {}),
       stopSessionRecorder,
       detachEvents,
       status: 'active',
@@ -985,6 +1008,17 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
   await writeAtomically(pidPath, `${process.pid}\n`)
 
   const slots = new Map<string, ProjectSlot>()
+  // The span meter (ADR-316): one per daemon, counting each span a slot accepts.
+  const spanMeter = createSpanMeter({ fileFor: (project) => slots.get(project)?.paths.spanMeterPath })
+  // On a hosted tenant the meter also goes to the control plane after each flush (ADR-318).
+  const meterPush = meterPushFromEnv(spanMeter, singleProject)
+  const spanMeterTimer = setInterval(() => {
+    void spanMeter
+      .flush()
+      .then(() => meterPush?.push())
+      .catch(() => {})
+  }, METER_FLUSH_MS)
+  spanMeterTimer.unref()
   // Projects registry mirrors slots for the REST listener (ADR-063). buildApi
   // reads from this; we keep it in sync as slots come and go.
   const registry = new Projects()
@@ -1247,6 +1281,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       })
       restApp = await buildApi({
         projects: registry,
+        spanMeter,
         authToken: auth.authToken,
         trustProxy: auth.trustProxy,
         publicRead: auth.publicRead,
@@ -1274,6 +1309,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
         // #1293 — "sync this project's repos now". Looked up per request: the
         // slot, and with it the trigger, appears once bootstrap has run.
         repoSync: (name) => slots.get(name)?.syncRepos,
+        // #2230: a hosted project's merged policy set, looked up per request the same way.
+        hostedPolicies: (name) => slots.get(name)?.hostedPolicies,
         // OTLP answers on this listener too, so a host that routes a single
         // port still delivers a tenant app's spans. Bound late: the receiver
         // is built below, once the REST bind has succeeded.
@@ -1466,6 +1503,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           const slot = await resolveTargetSlot(span.service, span.traceId)
           if (!slot) return
           if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
+          spanMeter.count(slot.entry.name)
           await handleSpan(
             {
               graph: slot.graph,
@@ -1503,6 +1541,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
           const slot = await resolveSlotByName(project, span.service, span.traceId)
           if (!slot) return
           if (!spanAllowedInProjectNamespace(slot.entry.name, span.k8sNamespace)) return
+          spanMeter.count(slot.entry.name)
           await handleSpan(
             {
               graph: slot.graph,
@@ -1745,6 +1784,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     if (restApp) await restApp.close().catch(() => {})
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
     incidentRetry.shutdown()
+    clearInterval(spanMeterTimer)
+    await spanMeter.flush()
+    // The last push skips any backoff and gives up quickly, so it never holds shutdown past the grace.
+    await meterPush?.push({ timeoutMs: SHUTDOWN_PUSH_TIMEOUT_MS, ignoreBackoff: true }).catch(() => {})
     // Listeners are down, so the graph is now at its final state. Flush each
     // active slot once before tearing its persist loop down — the loops run
     // with `exitOnSignal: false`, so this is where the shutdown save lives now.

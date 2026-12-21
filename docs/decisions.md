@@ -8013,3 +8013,143 @@ This is what the documentation says, not a live call. NEAT has no PlanetScale ac
 - **Token refresh:** an OAuth token expires. The broker refreshes it like any other `RefreshableDriver` grant, and the daemon fetches the current token on each poll through the existing `refreshCredentials` path.
 - **Rejected tokens:** if a customer revokes the grant, or the token lacks the scope, the poll fails and the connection reads as failing. It never falls back to a service token.
 - **Branches:** a customer who wants a non-default branch watched can't pick it on hosted until a later decision adds `read_branches`.
+
+## ADR-315: Every unknown condition carries a reason and a side, the built-in conditions included
+
+### Status
+
+Accepted. Deniz's standing rule is that an unknown always carries a reason and a side. The orchestrator ruled on 2026-12-18, relaying Deniz, on the four reasons below and their sides, after neat#2238.
+
+### Contracts
+
+`no-regression-gate.md` section 5 (the reason list and its sides), `sandbox-qa.md` section 5 (the tests check), and neat-infra's mirror of the list (`GATE_UNKNOWN_REASONS` and the console's wording and sides).
+
+### Context
+
+The first Recon run on prod with 0.13.3 reached the console with five unknown checks and no reason for any. neat#2238 made the worker send each unknown condition's reason, and closed the sandbox checks' gaps. The built-in conditions were still unknown with no reason in four cases, and no reason in the closed list fit any of them:
+
+- `blast-radius`, when changed source files aren't in NEAT's graph, so their reach can't be counted;
+- `security`, when the advisory lookup fails;
+- `security`, when advisories are disabled for the repo;
+- the built-in `tests`, when no test outcome is given to the gate. This is the one the hosted pull-request check fails on when it runs without the sandbox.
+
+Without a reason, a host can't say whose the unknown is, so it can't offer a re-run or say what the repo should change. The rule that a reason never changes `passed` stays: each condition is still unknown.
+
+### Decision
+
+1. Four reasons join the closed list, with these sides: `graph-uncovered` (NEAT), `advisories-unavailable` (NEAT), `advisories-off` (the repo), `tests-not-run` (NEAT).
+2. `buildGateVerdict` sets them: `blast-radius` unknown carries `graph-uncovered`, `security` unknown carries `advisories-off` when advisories are disabled and `advisories-unavailable` otherwise, and `tests` with no outcome carries `tests-not-run`.
+3. A build context NEAT couldn't copy (its own git listing of the checkout failed) is NEAT's `sandbox-unavailable`, not the repo's `build-failed` (neat-c7's review of neat#2239).
+4. neat-infra mirrors the list as for every reason before it, with the console's plain-words text and side for each.
+
+### Consequences
+
+Every unknown the gate makes now carries a reason and a side. The sandbox checks that #2238 didn't cover (`steps`, `cases`, `replay`) are the next gap; a test extended to them holds the rule there too.
+
+## ADR-316: The daemon counts the OBSERVED spans it ingests per project and UTC day, and a reader sums its boots
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Spans a day" stat and as the basis for hosted metering (neat#2260). Billing from it is a separate decision.
+
+### Contracts
+
+`otel-ingest.md` §Span meter, `rest-api.md` (`GET /usage/spans`), `persistence.md` (the meter file).
+
+### Context
+
+Nothing counts ingested spans today. `EdgeSignal.spanCount` is per edge and cumulative, so it can't give a day and it can't be summed without double counting spans that land on more than one edge. The hosted control plane has a usage store and a route for a span count, and its metering design reads the count from the daemon, but no daemon produces one.
+
+The count has to be cheap: it sits on the ingest hot path. It has to be bounded and keep no span content, since it leaves the tenant. And it has to survive a restart, because a hosted instance's disk doesn't persist.
+
+Experiment on the real otel-node shop capture (`test/fixtures/otel-node-shop`, 55 spans a replay, 200 replays):
+
+- `handleSpan` took 7.0 to 7.6 µs a span, and the meter's increment 31.8 to 32.7 ns a span. That is 0.43% to 0.47% of ingest, over three runs at load 18 to 26.
+- A restart in the middle of a day: 700 spans were counted and read, 300 more counted and flushed, 40 counted after the last flush, then the daemon "crashed". A new boot counted 520 more, 20 of them after midnight. A reader that kept the highest count it saw per (day, boot) and summed the boots got 1,520 of the true 1,560. The 40 it missed are exactly the ones counted after the last flush, and nothing was counted twice.
+
+### Decision
+
+1. The daemon counts a span once it has been accepted for a project, at the two places it hands spans to ingest (the one routed by `service.name` and the project-scoped one), after the namespace check. A span dropped for no project or a foreign namespace isn't counted.
+2. The meter keys on the UTC day of ingest, not span time, so a backdated or skewed span counts on the day it arrived. It holds counts only: no span content, attribute, service name or id.
+3. Counts belong to a boot. Each daemon start gets a new `bootId`. The meter file `<neat-out>/span-meter[.<project>].json` holds the current boot's days and the earlier boots' days. It is written every 60 seconds and at shutdown, through a temp file and a rename, and read back at slot start.
+4. Bounded: 35 days per boot and 16 boots per project. Older days and empty boots drop out.
+5. `GET /usage/spans` returns `{ days, boots }`: `days` is the sum over boots per day, oldest first, and `boots` is each boot's own days, current first. A reader that stores counts keeps the highest it has seen per (project, day, bootId), so a restart never lowers a day and an earlier boot's flushed counts can still be collected.
+6. A crash loses at most what the current boot counted since its last flush. That only ever undercounts.
+
+### Consequences
+
+The hosted control plane can read the meter through its tenant relay and store a per-day series for the console and for metering (neat-infra#648). The meter adds under half a percent to ingest. A day's count is exact for a daemon that shuts down cleanly. After a crash it can be short by up to a minute of spans, and never over.
+
+## ADR-317: An incident is mitigated when its failing edges carry healthy traffic again, never because a fix merged
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Incidents mitigated" count and an incident's lifecycle from detected to mitigated (neat#2261). Mitigation is defined from evidence, not from a PR merging. The orchestrator ruled on grouping by episode, and on giving an unconfirmed mitigation a reason and a side.
+
+### Contracts
+
+`incident-mitigation.md` (new), `otel-ingest.md` (two `EdgeSignal` fields), `rest-api.md` (`GET /incidents/episodes`).
+
+### Context
+
+Nothing decides that an incident is over. `recoveryNote` says a cause "has since recovered" after one call observed past its last failure, with no hold and no minimum traffic. `isRecoveredK8sIncident` reads a Ready workload as a deploy fault cleared at read time. The durable "resolved" state the connectors contract points at was never written. A count of mitigated incidents needs a definition that holds up.
+
+The ledger isn't one row per incident. Replaying the real otel-node shop capture (`test/fixtures/otel-node-shop`) with Postgres stopped for three one-minute rounds wrote 84 rows under four failure keys on three nodes. Every row of one request's cascade shares its trace.
+
+To pin K (healthy spans each errored edge needs since its last failure) and H (time with no new failure), the experiment replayed that capture a minute at a time through five scenarios, each under five settings:
+- **Steady recovery:** three failing minutes, then healthy traffic. Every setting calls it mitigated. H sets how soon: 1, 2, 5 or 10 minutes after the last failure.
+- **One request, then silence:** one healthy request burst (5 requests, so 5 to 10 spans per edge), then no traffic. K=5 calls it mitigated on that one burst. K=10 holds it as quiet, so this is the case that sets K.
+- **Flapping:** failing, healthy and failing again a minute apart. Each failure reopens the episode, and K=10 with H=10m calls it only after ten quiet minutes.
+- **A failure every 6 minutes, healthy between:** H=5m calls it mitigated and is wrong every time. H=10m never calls it.
+- **A failure every 12 minutes:** H=10m calls it after 10 minutes, and the next failure proves it wrong. No H short enough to be useful avoids that, so a recurrence has to reopen the same episode rather than start a new one.
+
+### Decision
+
+1. **An episode is the unit.** Ledger rows join one episode when they share a trace, or when they share a failure key (`affectedNode` and `dependencyNode`) and the second comes within 60 minutes of the first. The episode's id is its earliest row's id. A failure that comes back within the hour reopens its episode.
+2. **Two edge fields.** `EdgeSignal` gains `lastErrorAt` (the span time of the edge's latest failure) and `okSinceError` (healthy observations with a later span time). A failure resets `okSinceError` to 0. Both are O(1), additive, and absent on an edge that has never failed since they shipped.
+3. **The evidence edges.** An episode's evidence edges are the OBSERVED edges whose `lastErrorAt` falls within the episode and that touch its nodes: each row's `affectedNode`, its `dependencyNode`, and its service's node.
+4. **States, with defaults K = 10, H = 10 minutes and a 60-minute reopen window:**
+   - `open`: the episode's last failure is under H old, or a connector fault is still standing.
+   - `mitigated` (spans): no failure for H, and every evidence edge has at least K healthy spans since its last failure.
+   - `mitigated` (connector): a k8s deploy fault whose workload the poll observes Ready, the condition #1488 reads.
+   - `unconfirmed`, with a reason and a side. `quiet` (the repo's side): no failure for H, but an evidence edge has had fewer than K healthy spans, so nothing shows the path works again. `no-runtime-evidence` (NEAT's side): no edge carries the failure. `connector-cannot-confirm` (NEAT's side): a connector fault other than a k8s deploy fault, whose clearing the connector can't observe.
+5. **Connector rows** are the ones the connector path writes with `traceId` equal to `spanId` equal to `id`.
+6. **`GET /incidents/episodes`** serves the newest episodes first, with state, reason, side and evidence (the quiet time, and each evidence edge's `okSinceError`, `lastErrorAt` and `lastObserved`). It carries no time of mitigation: core can't know when the K-th healthy span arrived, so a reader that keeps one records when it first saw `mitigated`. The read is pure, computed from the ledger and the graph.
+7. **No other module decides.** A merge, a deploy or a closed issue never sets `mitigated`. A reader that joins fix PRs and deploys to an episode states them beside the evidence.
+
+### Consequences
+
+The hosted control plane can count mitigated episodes, and show an incident's lifecycle with each stage evidenced (neat-infra#649). An intermittent fault that comes back less often than every 10 minutes reads as mitigated between occurrences, then reopens. A count that drops a reopened episode stays honest. The evidence lasts as long as the edge does: a later failure on the same edge resets it, so a reader that wants a durable record stores the state it saw.
+
+## ADR-318: A hosted daemon pushes its span meter to the control plane
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that the hosted control plane receives the span meter by push, not by pull (neat#2260). The control plane's side is its own decision record.
+
+### Contracts
+
+`otel-ingest.md` §Span meter.
+
+### Context
+
+ADR-316 serves the span meter on `GET /usage/spans`, for a reader that keeps the highest count per (day, bootId). On the hosted platform that reader is the control plane, and pulling doesn't fit how tenants run:
+- A tenant scales to zero. A pull every few minutes would wake every tenant and keep it warm.
+- The meter's file is on the instance's local disk, which goes with the instance. Everything counted since the last pull would be lost at every scale-down.
+
+A hosted daemon already holds the control plane's URL, its project id and its daemon token. The hosted connectors and repo sync use them to reach the control plane's `/internal` routes.
+
+### Decision
+
+1. **When it pushes.** A daemon with `NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, serving one project, pushes that project's meter after each 60-second flush and once more at shutdown. A local daemon never pushes.
+2. **What it sends.** `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/usage/spans`, with the daemon token as bearer and body `{ boots: [{ bootId, days: [{ day, spans }] }] }`: every boot the meter holds, current first. The push is idempotent on the receiving side, so sending the same counts again is harmless.
+3. **Failure.**
+   - A failed push is skipped for a while, then retried, with the wait doubling from one minute up to 15.
+   - A 404 means the control plane doesn't serve the route yet. It is logged once and backed off the same way.
+   - A 401 is logged and backed off. Nothing else fails loudly.
+   - Counting never stops.
+4. **Shutdown.** The shutdown push ignores the backoff and gives up after 3 seconds, so it never holds shutdown past the platform's grace.
+
+### Consequences
+
+The control plane's count is behind by at most a minute while a tenant is up. A clean scale-down loses nothing. A hard kill loses at most the last minute, so the count can only be under. A tenant that pushes before its control plane serves the route keeps its counts in the meter, and the first push after the route ships carries every boot the meter still holds.

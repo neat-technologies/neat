@@ -1,5 +1,6 @@
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
-import type { AppRequest, BootFailure } from './app.js'
+import type { GateUnknownReason } from '@neat.is/types'
+import { bootFailureReason, type AppRequest, type BootFailure } from './app.js'
 import { sendToSide } from './compose-run.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readTraffic, type RecordedRequest } from './traffic.js'
@@ -48,11 +49,19 @@ function toRequest(recorded: RecordedRequest): AppRequest {
 export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateConditionProvider {
   const exec = options.exec ?? spawnExec
   const limits: SandboxLimits = { ...DEFAULT_LIMITS, ...options.limits }
+  // Every unknown carries a reason (no-regression-gate.md section 5, ADR-315): its outcome's, unless a
+  // more precise one is spread over it.
   const result = (
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxReplayEvidence,
-  ): GateProviderResult => ({ name: 'replay', status, detail, evidence })
+  ): GateProviderResult => ({
+    name: 'replay',
+    status,
+    detail,
+    evidence,
+    ...(status === 'unknown' ? { reason: replayUnknownReason(evidence) } : {}),
+  })
 
   return {
     name: 'replay',
@@ -134,5 +143,23 @@ export function sandboxReplayProvider(options: SandboxReplayOptions = {}): GateC
       // without stage labels).
       return notes.size === 0 ? out : { ...out, detail: `${out.detail}; ${[...notes].join('; ')}` }
     },
+  }
+}
+
+/** The reason a replay outcome carries when it leaves the check unknown (neat#2238). */
+export function replayUnknownReason(evidence: Pick<SandboxReplayEvidence, 'outcome'> & { baseFailure?: BootFailure }): GateUnknownReason {
+  switch (evidence.outcome) {
+    case 'calls-failed':
+      return 'sandbox-unavailable'
+    // The repo's recorded traffic file, missing or malformed.
+    case 'no-traffic':
+    case 'bad-traffic':
+    case 'passed':
+    case 'failed':
+      return 'no-runtime-plan'
+    case 'base-not-bootable':
+      return evidence.baseFailure ? bootFailureReason(evidence.baseFailure) : 'sandbox-unavailable'
+    default:
+      return bootFailureReason(evidence.outcome)
   }
 }

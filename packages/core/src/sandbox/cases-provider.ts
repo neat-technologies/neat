@@ -6,7 +6,7 @@ import { NodeType, type CaseTarget, type CasesEvidence, type GateUnknownReason, 
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { findComposeFile, readComposeServices } from '../extract/shared.js'
 import type { NeatGraph } from '../graph.js'
-import { withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
+import { bootFailureReason, withSandboxedApp, type AppRequest, type AppResponse, type BeforeStart } from './app.js'
 import { bootCompose, type ServiceState } from './compose-boot.js'
 import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { driverSend } from './compose-run.js'
@@ -142,7 +142,7 @@ export function stubCasePayload(kase: QaCase): unknown {
 /** Run one case against `send`: start it in the stub, send its request, read the log once quiet, grade. */
 export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock, workflow?: WorkflowTrigger): Promise<CaseResult> {
   const started = await ctl(exec, stub, 'case', stubCasePayload(kase))
-  if (!started) return { name: kase.name, status: 'unknown', detail: "the stub couldn't start the case" }
+  if (!started) return { name: kase.name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the stub couldn't start the case" }
   let judgeRun: ((rows: readonly StubLogRow[]) => CaseResult | null) | undefined
   let response: AppResponse | null = null
   if (kase.request) response = await send(toRequest({ request: kase.request, ...(kase.expect ? { expect: kase.expect } : {}) }))
@@ -159,14 +159,15 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   const log = hasEffects
     ? await quietLog(readLog, clock, LOG_EFFECTS_FLOOR_MS)
     : await readLog().then((rows) => (rows ? { rows, settled: true } : null))
-  if (!log) return { name: kase.name, status: 'unknown', detail: "the stub log couldn't be read" }
+  if (!log) return { name: kase.name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the stub log couldn't be read" }
   // Rows the stub dropped past its cap could hold the fault or the call that decides the case:
   // never a pass or a fail on missing evidence (sandbox-qa.md section 9).
-  if (truncated) return { name: kase.name, status: 'unknown', detail: 'the stub log was truncated' }
+  if (truncated) return { name: kase.name, status: 'unknown', reason: 'sink-truncated', detail: 'the stub log was truncated' }
   if (!log.settled) {
     return (kase.faults?.length ?? 0) > 0
       ? { name: kase.name, status: 'unknown', reason: 'fault-unproven', detail: 'side effects still arriving at 5 s, so the faults are not proven' }
-      : { name: kase.name, status: 'unknown', detail: 'side effects still arriving' }
+      // Still arriving at NEAT's fixed 5 s bound, which a polling app never meets however fast it is: NEAT's (neat-c7).
+      : { name: kase.name, status: 'unknown', reason: 'budget', detail: 'side effects still arriving at 5 s' }
   }
   const expected = new Map<number, string[]>()
   for (const [i, e] of (kase.effects ?? []).entries()) {
@@ -193,8 +194,8 @@ function summarize(results: CaseResult[], hosts: SandboxCasesEvidence['hosts'], 
   const detail = `${results.length} cases: ${results.length - failed.length - unknown.length} passed, ${failed.length} failed, ${unknown.length} unknown${first ? `; ${first.name}: ${first.detail}` : ''}`
   if (failed.length > 0) return { name: 'cases', status: 'fail', detail, coverage, evidence }
   if (unknown.length > 0) {
-    const reason = unknown[0]!.reason
-    return { name: 'cases', status: 'unknown', detail, ...(reason ? { reason } : {}), coverage, evidence }
+    const reason = unknown.find((r) => r.reason)?.reason ?? 'sandbox-unavailable'
+    return { name: 'cases', status: 'unknown', detail, reason, coverage, evidence }
   }
   return { name: 'cases', status: 'pass', detail, coverage, evidence }
 }
@@ -207,6 +208,11 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
     required: true,
     section: 'sandbox',
     async run(ctx: GateContext): Promise<GateProviderResult> {
+      return withCasesReason(await runCases(ctx))
+    },
+  }
+
+  async function runCases(ctx: GateContext): Promise<GateProviderResult> {
       const none = (outcome: SandboxCasesEvidence['outcome']): SandboxCasesEvidence => ({ outcome, cases: [], hosts: { served: 0, unservable: 0 } })
       const read = await readCases(ctx.baseDir, ctx.headDir)
       if (!read.ok) return { name: 'cases', status: 'unknown', detail: `.neat/qa.json: ${read.reason}`, evidence: none('bad-qa-config') }
@@ -240,9 +246,9 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           const composeFile = await findComposeFile(ctx.headDir)
           const composeNames = composeFile ? Object.keys((await readComposeServices(composeFile).catch(() => null)) ?? {}) : []
           if (n8nWorkflows(ctx.headGraph).length === 0) {
-            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, detail: `case ${c.name} targets n8n, and the checkout has no n8n workflows` }))
+            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'no-runtime-plan' as const, detail: `case ${c.name} targets n8n, and the checkout has no n8n workflows` }))
           } else if (composeNames.includes(N8N_SERVICE) && n8nCases.some((c) => c.service === N8N_SERVICE)) {
-            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, detail: `the compose file has a service named ${N8N_SERVICE}, which webhook cases reserve` }))
+            n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'no-runtime-plan' as const, detail: `the compose file has a service named ${N8N_SERVICE}, which webhook cases reserve` }))
           } else {
             // n8n reads base's fixtures only (section 10).
             const baseFixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
@@ -305,7 +311,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             for (const c of appCases) {
               const flow = caseFlow(ctx.headGraph, { ...(c.service ? { service: c.service } : {}), rootService: root, composeServices })
               if (!flow.ok) {
-                results.push({ name: c.name, status: 'unknown', detail: flow.reason })
+                results.push({ name: c.name, status: 'unknown', reason: flow.gateReason, detail: flow.reason })
                 continue
               }
               const notReady = flow.services.map((n) => byName.get(n)).find((s) => s && s.state !== 'ready')
@@ -313,7 +319,9 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               if (notReady || !target || target.state !== 'ready' || target.port === undefined) {
                 const s = notReady ?? target
                 const state = s && s.state !== 'ready' ? s.state : undefined
-                results.push({ name: c.name, status: 'unknown', ...(state ? { reason: STATE_REASON[state] } : {}), detail: `${s?.name ?? c.service ?? root} is not ready${state ? ` (${state})` : ''}` })
+                // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
+                const reason = state ? STATE_REASON[state] : !s ? 'sandbox-unavailable' : 'no-runtime-plan'
+                results.push({ name: c.name, status: 'unknown', reason, detail: `${s?.name ?? c.service ?? root} is not ready${state ? ` (${state})` : ''}` })
                 continue
               }
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
@@ -369,13 +377,30 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           return results
         })
         if (!ran.ok) {
-          const reason: GateUnknownReason | undefined = ran.failure === 'no-docker' ? 'sandbox-unavailable' : ran.failure === 'build-failed' ? 'build-failed' : undefined
-          return { name: 'cases', status: 'unknown', ...(reason ? { reason } : {}), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') }
+          return { name: 'cases', status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') }
         }
         return withN8n(ran.value, hosts)
       } finally {
         await fs.rm(scratch, { recursive: true, force: true })
       }
-    },
   }
+}
+
+/** What leaves the check unknown with no more precise reason, by its outcome (neat#2238). */
+const CASES_OUTCOME_REASON: Partial<Record<SandboxCasesEvidence['outcome'], GateUnknownReason>> = {
+  'bad-qa-config': 'no-runtime-plan',
+  'bad-stubs': 'no-runtime-plan',
+  'overlapping-faults': 'no-runtime-plan',
+  'no-cases': 'no-runtime-plan',
+  'boot-failed': 'no-runtime-plan',
+  'no-docker': 'sandbox-unavailable',
+  capacity: 'capacity',
+  unknown: 'sandbox-unavailable',
+}
+
+/** Every unknown carries a reason (no-regression-gate.md section 5): a precise one stands, else the outcome's. */
+function withCasesReason(r: GateProviderResult): GateProviderResult {
+  if (r.status !== 'unknown' || r.reason) return r
+  const outcome = (r.evidence as SandboxCasesEvidence | undefined)?.outcome
+  return { ...r, reason: (outcome && CASES_OUTCOME_REASON[outcome]) || 'sandbox-unavailable' }
 }
