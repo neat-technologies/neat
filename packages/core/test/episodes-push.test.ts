@@ -97,6 +97,69 @@ describe('the incident episodes push (ADR-319)', () => {
     expect(episodesPushFromEnv('p', () => undefined, () => undefined, { ...env, NEAT_CP_URL: undefined })).toBeUndefined()
   })
 
+  it("splits 200 full episodes into posts under the control plane's 256 KiB limit, each accepted as it lands", async () => {
+    // 200 episodes of 20 rows, each row id a real trace id and span id (49 bytes), on long node names: c7's
+    // measure of a realistic worst case, about 289 KB in one body.
+    const hex = (n: number, len: number) => n.toString(16).padStart(len, '0')
+    const rows: ErrorEvent[] = []
+    for (let e = 0; e < 200; e++) {
+      for (let r = 0; r < 20; r++) {
+        const n = e * 20 + r
+        rows.push(row(n, T + n, {
+          id: `${hex(n, 32)}:${hex(n, 16)}`, traceId: hex(n, 32), spanId: hex(n, 16),
+          affectedNode: `file:checkout-service-${e}:src/handlers/payments/authorize-card-${e}.ts`,
+          dependencyNode: `database:postgresql:orders-primary-${e}.internal.example.com`,
+        }))
+      }
+    }
+    const file = await ledger(rows)
+    const sizes: number[] = []
+    let failNext = false
+    const sent: string[][] = []
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const body = init.body as string
+      sizes.push(Buffer.byteLength(body, 'utf8'))
+      if (Buffer.byteLength(body, 'utf8') > 256 * 1024) return new Response(null, { status: 413 })
+      if (failNext) { failNext = false; return new Response(null, { status: 500 }) }
+      sent.push((JSON.parse(body) as { episodes: { id: string }[] }).episodes.map((x) => x.id))
+      return new Response(null, { status: 204 })
+    }) as unknown as typeof fetch
+    let now = T + 60_000
+    const push = createEpisodesPush({
+      project: 'shop', cpUrl: 'https://cp', projectId: 'prj', daemonToken: 't', fetchImpl,
+      graph: () => makeGraph(), errorsPath: () => file, now: () => now, log: () => {},
+    })
+    expect(await push.push()).toBe('sent')
+    expect(sizes.length).toBeGreaterThan(1)
+    for (const size of sizes) expect(size).toBeLessThanOrEqual(200_000 + 100)
+    expect(new Set(sent.flat()).size).toBe(200)
+    expect(await push.push()).toBe('unchanged')
+
+    // Everything turns unconfirmed; the second post fails: the first batch stays accepted, the rest go next time.
+    now = T + MITIGATION_QUIET_MS + 10_000
+    sent.length = 0
+    let calls = 0
+    const fetchFailingSecond = (async (url: string, init: RequestInit) => {
+      calls++
+      if (calls === 2) failNext = true
+      return fetchImpl(url, init)
+    }) as unknown as typeof fetch
+    const push2 = createEpisodesPush({
+      project: 'shop', cpUrl: 'https://cp', projectId: 'prj', daemonToken: 't', fetchImpl: fetchFailingSecond,
+      graph: () => makeGraph(), errorsPath: () => file, now: () => now, log: () => {},
+    })
+    expect(await push2.push()).toBe('failed')
+    const firstBatch = sent.flat()
+    expect(firstBatch.length).toBeGreaterThan(0)
+    expect(firstBatch.length).toBeLessThan(200)
+    now += 60_000
+    sent.length = 0
+    expect(await push2.push()).toBe('sent')
+    const rest = sent.flat()
+    expect(rest.length).toBe(200 - firstBatch.length)
+    expect(rest.some((id) => firstBatch.includes(id))).toBe(false)
+  }, 60_000)
+
   it("keeps to the control plane's bounds and sends no evidence", () => {
     const wire = episodeWire({
       id: 'e', firstAt: 'a', lastAt: 'b', rows: 30, source: 'spans',

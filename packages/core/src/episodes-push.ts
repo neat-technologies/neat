@@ -10,6 +10,8 @@ import { createCpPost, type PushOutcome } from './meter-push.js'
 // 200 episodes, 50 nodes, 20 services and 20 row ids each. No evidence edges, messages or attributes.
 
 export const EPISODES_PUSHED = 200
+/** The most one post carries, encoded, under the control plane's 256 KiB limit with room to spare. */
+export const EPISODES_BATCH_BYTES = 200_000
 const MAX_NODES = 50
 const MAX_SERVICES = 20
 const MAX_ROW_IDS = 20
@@ -53,6 +55,29 @@ function fingerprint(e: IncidentEpisode): string {
   return JSON.stringify([e.state, e.reason ?? null, e.side ?? null, e.lastAt, e.rows])
 }
 
+type Wired = { episode: IncidentEpisode; wire: ReturnType<typeof episodeWire> }
+
+// Split the episodes so each post's encoded body stays under EPISODES_BATCH_BYTES. One episode is at most a few
+// tens of KB at the bounds above, so every batch holds at least one.
+function batches(episodes: readonly IncidentEpisode[]): Wired[][] {
+  const out: Wired[][] = []
+  let batch: Wired[] = []
+  let bytes = 0
+  for (const episode of episodes) {
+    const wire = episodeWire(episode)
+    const size = Buffer.byteLength(JSON.stringify(wire), 'utf8') + 1
+    if (batch.length > 0 && bytes + size > EPISODES_BATCH_BYTES) {
+      out.push(batch)
+      batch = []
+      bytes = 0
+    }
+    batch.push({ episode, wire })
+    bytes += size
+  }
+  if (batch.length > 0) out.push(batch)
+  return out
+}
+
 export function createEpisodesPush(deps: EpisodesPushDeps): EpisodesPush {
   const cp = createCpPost({ ...deps, route: 'incidents/episodes', label: 'incident episodes' })
   // What the control plane last accepted, by episode id. Empty at boot, so the first push sends everything.
@@ -66,11 +91,21 @@ export function createEpisodesPush(deps: EpisodesPushDeps): EpisodesPush {
       const read = incidentEpisodes(graph, events, { limit: EPISODES_PUSHED, ...(deps.now ? { now: deps.now() } : {}) })
       const changed = read.episodes.filter((e) => accepted.get(e.id) !== fingerprint(e))
       if (changed.length === 0) return 'unchanged'
-      const outcome = await cp.post({ episodes: changed.map(episodeWire) }, options)
-      if (outcome === 'sent') {
-        for (const e of changed) accepted.set(e.id, fingerprint(e))
-        const current = new Set(read.episodes.map((e) => e.id))
-        for (const id of accepted.keys()) if (!current.has(id)) accepted.delete(id)
+      const current = new Set(read.episodes.map((e) => e.id))
+      for (const id of accepted.keys()) if (!current.has(id)) accepted.delete(id)
+      // In batches under EPISODES_BATCH_BYTES, each marked accepted when it lands. The first that isn't stops the
+      // push: what's left goes on a later tick. The whole push keeps to one deadline when it is given one.
+      const deadline = options.timeoutMs !== undefined ? Date.now() + options.timeoutMs : undefined
+      let outcome: PushOutcome = 'unchanged'
+      for (const batch of batches(changed)) {
+        const left = deadline !== undefined ? deadline - Date.now() : undefined
+        if (left !== undefined && left <= 0) break
+        outcome = await cp.post(
+          { episodes: batch.map((b) => b.wire) },
+          { ...options, ...(left !== undefined ? { timeoutMs: left } : {}) },
+        )
+        if (outcome !== 'sent') return outcome
+        for (const b of batch) accepted.set(b.episode.id, fingerprint(b.episode))
       }
       return outcome
     },
