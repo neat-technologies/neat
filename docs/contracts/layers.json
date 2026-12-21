@@ -25,7 +25,7 @@
         "producers": [
           "extract/", "extract.ts", "ingest/", "ingest.ts", "sessions/", "connectors/", "advisories/", "flag-stores/",
           "otel.ts", "otel-grpc.ts", "incident-retry.ts", "otel-code-attrs.ts", "durable-incident.ts", "durable-graph.ts", "ledger-scrub.ts",
-          "unrouted.ts", "runtime-view.ts", "dependency-code-loop.ts", "healthy-baseline.ts", "hang-sensor.ts"
+          "unrouted.ts", "runtime-view.ts", "dependency-code-loop.ts", "healthy-baseline.ts", "hang-sensor.ts", "meter-push.ts"
         ],
         "queries": [
           "traverse.ts", "assess.ts", "divergences.ts", "config-drift.ts", "spec-divergences.ts", "policy.ts", "policy-status.ts", "policy-union.ts", "formal/", "security/", "security-card.ts",

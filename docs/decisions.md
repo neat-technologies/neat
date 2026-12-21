@@ -8120,3 +8120,36 @@ To pin K (healthy spans each errored edge needs since its last failure) and H (t
 ### Consequences
 
 The hosted control plane can count mitigated episodes, and show an incident's lifecycle with each stage evidenced (neat-infra#649). An intermittent fault that comes back less often than every 10 minutes reads as mitigated between occurrences, then reopens. A count that drops a reopened episode stays honest. The evidence lasts as long as the edge does: a later failure on the same edge resets it, so a reader that wants a durable record stores the state it saw.
+
+## ADR-318: A hosted daemon pushes its span meter to the control plane
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that the hosted control plane receives the span meter by push, not by pull (neat#2260). The control plane's side is its own decision record.
+
+### Contracts
+
+`otel-ingest.md` §Span meter.
+
+### Context
+
+ADR-316 serves the span meter on `GET /usage/spans`, for a reader that keeps the highest count per (day, bootId). On the hosted platform that reader is the control plane, and pulling doesn't fit how tenants run:
+- A tenant scales to zero. A pull every few minutes would wake every tenant and keep it warm.
+- The meter's file is on the instance's local disk, which goes with the instance. Everything counted since the last pull would be lost at every scale-down.
+
+A hosted daemon already holds the control plane's URL, its project id and its daemon token. The hosted connectors and repo sync use them to reach the control plane's `/internal` routes.
+
+### Decision
+
+1. **When it pushes.** A daemon with `NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, serving one project, pushes that project's meter after each 60-second flush and once more at shutdown. A local daemon never pushes.
+2. **What it sends.** `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/usage/spans`, with the daemon token as bearer and body `{ boots: [{ bootId, days: [{ day, spans }] }] }`: every boot the meter holds, current first. The push is idempotent on the receiving side, so sending the same counts again is harmless.
+3. **Failure.**
+   - A failed push is skipped for a while, then retried, with the wait doubling from one minute up to 15.
+   - A 404 means the control plane doesn't serve the route yet. It is logged once and backed off the same way.
+   - A 401 is logged and backed off. Nothing else fails loudly.
+   - Counting never stops.
+4. **Shutdown.** The shutdown push ignores the backoff and gives up after 3 seconds, so it never holds shutdown past the platform's grace.
+
+### Consequences
+
+The control plane's count is behind by at most a minute while a tenant is up. A clean scale-down loses nothing. A hard kill loses at most the last minute, so the count can only be under. A tenant that pushes before its control plane serves the route keeps its counts in the meter, and the first push after the route ships carries every boot the meter still holds.

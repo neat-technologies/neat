@@ -9,7 +9,8 @@ governs:
   - "packages/core/src/incident-retry.ts"
   - "packages/core/src/stacktrace.ts"
   - "packages/core/src/span-meter.ts"
-adr: [ADR-317, ADR-316, ADR-280, ADR-274, ADR-033, ADR-113, ADR-117, ADR-118, ADR-121, ADR-122, ADR-123, ADR-124, ADR-125, ADR-132, ADR-029, ADR-030, ADR-068, ADR-152, ADR-157, ADR-179, ADR-190, ADR-191, ADR-208, ADR-210, ADR-211, ADR-216, ADR-236, ADR-248, ADR-251, ADR-253, ADR-272, ADR-297]
+  - "packages/core/src/meter-push.ts"
+adr: [ADR-318, ADR-317, ADR-316, ADR-280, ADR-274, ADR-033, ADR-113, ADR-117, ADR-118, ADR-121, ADR-122, ADR-123, ADR-124, ADR-125, ADR-132, ADR-029, ADR-030, ADR-068, ADR-152, ADR-157, ADR-179, ADR-190, ADR-191, ADR-208, ADR-210, ADR-211, ADR-216, ADR-236, ADR-248, ADR-251, ADR-253, ADR-272, ADR-297]
 enforcement: [lint, review]
 ---
 
@@ -415,6 +416,8 @@ Neither signal creates a DependencyNode. Dependencies come from extraction (depe
 The daemon counts each span it accepts for a project, once, in `span-meter.ts`. Accepted means the span resolved to a project slot and passed the namespace check, at both of the daemon's span doors. A span dropped there isn't counted. The count is keyed by the UTC day of ingest, not span time. It holds counts only: no span content, attribute, service name or id enters the meter. On the hot path it is one Map lookup and one increment, and the day is worked out once per day boundary.
 
 Counts belong to a boot. Each daemon start has a new `bootId`. The meter file (`persistence.md`) keeps the current boot's days beside earlier boots' days, and is written every 60 seconds and at shutdown. Bounds: 35 days per boot, 16 boots per project. `GET /usage/spans` (`rest-api.md`) serves `{ days, boots }`. A reader that stores the count keeps the highest it has seen per (project, day, bootId) and sums a day's boots, so a restart never lowers a day. A crash loses at most the current boot's counts since its last flush.
+
+A hosted daemon (`NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, one project) also pushes its project's meter to the control plane after each flush and once at shutdown (ADR-318): `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/usage/spans`, the daemon token as bearer, body `{ boots: [{ bootId, days }] }`. A failure, a 404 from a control plane without the route, or a 401 backs off from one minute, doubling to 15, and counting goes on. The shutdown push ignores the backoff and gives up after 3 seconds. A local daemon never pushes.
 
 ## Authority
 
