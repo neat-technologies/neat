@@ -97,6 +97,7 @@ export function createSpanMeter(options: SpanMeterOptions = {}): SpanMeter {
   const loads = new Map<string, Promise<void>>()
   let day = ''
   let dayStart = 0
+  let flushing: Promise<void> = Promise.resolve()
 
   const today = (): string => {
     const t = now()
@@ -114,15 +115,22 @@ export function createSpanMeter(options: SpanMeterOptions = {}): SpanMeter {
     for (const d of days.keys()) if (d < from) days.delete(d)
   }
 
+  // Only a missing file means no earlier boots. Any other read error is loud, and the project's load stays
+  // failed: a flush never writes over a file it couldn't read, and the next flush or read tries it again.
+  const failed = new Set<string>()
   const load = async (project: string): Promise<void> => {
     const file = options.fileFor?.(project)
     if (!file) return
     let text: string
     try {
       text = await fs.readFile(file, 'utf8')
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      failed.add(project)
+      console.error(`neat: span meter for project "${project}" couldn't read ${file}, so it won't be rewritten until it can: ${(err as Error).message}`)
       return
     }
+    failed.delete(project)
     const from = cutoff()
     const boots = parseBoots(text).filter((b) => b.bootId !== bootId)
     for (const b of boots) trim(b.days, from)
@@ -130,7 +138,11 @@ export function createSpanMeter(options: SpanMeterOptions = {}): SpanMeter {
   }
   const ensure = (project: string): Promise<void> => {
     let loading = loads.get(project)
-    if (!loading) {
+    if (loading && failed.has(project)) {
+      // The last read failed: try it again, once it has settled.
+      loading = loading.then(() => load(project))
+      loads.set(project, loading)
+    } else if (!loading) {
       loading = load(project)
       loads.set(project, loading)
     }
@@ -150,7 +162,7 @@ export function createSpanMeter(options: SpanMeterOptions = {}): SpanMeter {
     return { days: toList(total), boots }
   }
 
-  return {
+  const meter: SpanMeter = {
     bootId,
     count(project) {
       if (!loads.has(project)) void ensure(project)
@@ -172,22 +184,32 @@ export function createSpanMeter(options: SpanMeterOptions = {}): SpanMeter {
       await ensure(project)
       return snapshot(project)
     },
-    async flush() {
-      for (const [project, loading] of [...loads]) {
-        const file = options.fileFor?.(project)
-        if (!file) continue
-        await loading
-        const { boots } = snapshot(project)
-        const body = JSON.stringify({ boots: boots.map((b) => ({ bootId: b.bootId, days: b.days })) })
-        try {
-          await fs.mkdir(path.dirname(file), { recursive: true })
-          const tmp = `${file}.${process.pid}.tmp`
-          await fs.writeFile(tmp, body)
-          await fs.rename(tmp, file)
-        } catch (err) {
-          console.warn(`neat: span meter for project "${project}" not saved: ${(err as Error).message}`)
-        }
-      }
+    flush() {
+      // One flush at a time, in order, so an interval flush that started first can never land its older counts
+      // after the shutdown flush's.
+      const run = flushing.then(() => flushAll())
+      flushing = run.catch(() => {})
+      return run
     },
+  }
+  return meter
+
+  async function flushAll(): Promise<void> {
+    for (const project of [...loads.keys()]) {
+      const file = options.fileFor?.(project)
+      if (!file) continue
+      await ensure(project)
+      if (failed.has(project)) continue
+      const { boots } = snapshot(project)
+      const body = JSON.stringify({ boots: boots.map((b) => ({ bootId: b.bootId, days: b.days })) })
+      try {
+        await fs.mkdir(path.dirname(file), { recursive: true })
+        const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`
+        await fs.writeFile(tmp, body)
+        await fs.rename(tmp, file)
+      } catch (err) {
+        console.warn(`neat: span meter for project "${project}" not saved: ${(err as Error).message}`)
+      }
+    }
   }
 }
