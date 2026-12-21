@@ -69,6 +69,7 @@ A PR merging, a deploy, a closed issue or Sniper's hand-back never sets `mitigat
 ## 6. The hosted push (ADR-319)
 
 A hosted daemon (`NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, one project) posts its project's episodes to `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/incidents/episodes` after each span meter flush and once at shutdown, under the daemon token.
-- It sends the newest 200 that are new or whose `state`, `reason`, `side`, `lastAt` or `rows` changed since its last accepted push. The first push of a boot sends all of them.
+- It sends the newest 200 that are new or whose `state`, `reason`, `side`, `lastAt` or `rows` changed since they were last accepted. The first push of a boot sends all of them.
+- They go in batches whose encoded body is under 200 KB, each counted as accepted when it lands. The first batch that doesn't land stops the push, and the rest go on a later tick.
 - Each carries `id`, `firstAt`, `lastAt`, `rows`, `source`, `state`, `reason` and `side` when unconfirmed, `services` (at most 20), `nodes` (at most 50) and `rowIds` (at most 20). Never evidence edges, messages or attributes.
-- A failure, a 404 or a 401 backs off as the meter push does, on its own clock. The shutdown push ignores the backoff and gives up after 3 seconds.
+- A failure, a 404 or a 401 backs off as the meter push does, on its own clock. The shutdown push ignores the backoff and keeps all its batches within one 3-second deadline.
