@@ -34,6 +34,8 @@ export const IncidentEpisodeSchema = z
     firstAt: z.string(),
     lastAt: z.string(),
     rows: z.number().int().positive(),
+    // The episode's first 20 ledger row ids, oldest first (ADR-319), so a fix named by a row id can be found in it.
+    rowIds: z.array(z.string()).max(20).optional(),
     source: z.enum(['spans', 'connector']),
     nodes: z.array(z.string()),
     services: z.array(z.string()),

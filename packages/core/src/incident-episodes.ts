@@ -173,6 +173,7 @@ export function incidentEpisodes(
       firstAt: first.timestamp,
       lastAt: new Date(lastMs).toISOString(),
       rows: rows.length,
+      rowIds: rows.slice(0, 20).map((r) => r.id),
       source: connector ? 'connector' : 'spans',
       nodes: [...nodes].sort(),
       services: [...services].sort(),
