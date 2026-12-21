@@ -82,6 +82,7 @@ import {
 } from './unrouted.js'
 import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
 import { createSpanMeter, METER_FLUSH_MS } from './span-meter.js'
+import { meterPushFromEnv, SHUTDOWN_PUSH_TIMEOUT_MS } from './meter-push.js'
 
 // ── Per-project daemon self-description (ADR-096 / project-daemon contract) ──
 //
@@ -1009,7 +1010,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
   const slots = new Map<string, ProjectSlot>()
   // The span meter (ADR-316): one per daemon, counting each span a slot accepts.
   const spanMeter = createSpanMeter({ fileFor: (project) => slots.get(project)?.paths.spanMeterPath })
-  const spanMeterTimer = setInterval(() => void spanMeter.flush(), METER_FLUSH_MS)
+  // On a hosted tenant the meter also goes to the control plane after each flush (ADR-318).
+  const meterPush = meterPushFromEnv(spanMeter, singleProject)
+  const spanMeterTimer = setInterval(() => {
+    void spanMeter
+      .flush()
+      .then(() => meterPush?.push())
+      .catch(() => {})
+  }, METER_FLUSH_MS)
   spanMeterTimer.unref()
   // Projects registry mirrors slots for the REST listener (ADR-063). buildApi
   // reads from this; we keep it in sync as slots come and go.
@@ -1778,6 +1786,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     incidentRetry.shutdown()
     clearInterval(spanMeterTimer)
     await spanMeter.flush()
+    // The last push skips any backoff and gives up quickly, so it never holds shutdown past the grace.
+    await meterPush?.push({ timeoutMs: SHUTDOWN_PUSH_TIMEOUT_MS, ignoreBackoff: true }).catch(() => {})
     // Listeners are down, so the graph is now at its final state. Flush each
     // active slot once before tearing its persist loop down — the loops run
     // with `exitOnSignal: false`, so this is where the shutdown save lives now.

@@ -86,7 +86,9 @@
             "message": "Cannot read properties of undefined (reading 'map')",
             "httpStatusCode": 500,
             "at": "2026-11-18T11:59:04.000Z"
-          }
+          },
+          "lastErrorAt": "2026-11-18T11:59:04.000Z",
+          "okSinceError": 0
         },
         "observedVia": [
           "otel"
@@ -333,7 +335,9 @@
               "message": "Cannot read properties of undefined (reading 'map')",
               "at": "2026-11-18T11:59:04.000Z",
               "httpStatusCode": 500
-            }
+            },
+            "lastErrorAt": "2026-11-18T11:59:04.000Z",
+            "okSinceError": 0
           },
           "grain": "service",
           "observedVia": [
@@ -812,7 +816,9 @@
             "message": "Cannot read properties of undefined (reading 'map')",
             "httpStatusCode": 500,
             "at": "2026-11-18T11:59:04.000Z"
-          }
+          },
+          "lastErrorAt": "2026-11-18T11:59:04.000Z",
+          "okSinceError": 0
         },
         "observedVia": [
           "otel"
@@ -1059,7 +1065,9 @@
               "message": "Cannot read properties of undefined (reading 'map')",
               "at": "2026-11-18T11:59:04.000Z",
               "httpStatusCode": 500
-            }
+            },
+            "lastErrorAt": "2026-11-18T11:59:04.000Z",
+            "okSinceError": 0
           },
           "grain": "service",
           "observedVia": [
