@@ -8153,3 +8153,30 @@ A hosted daemon already holds the control plane's URL, its project id and its da
 ### Consequences
 
 The control plane's count is behind by at most a minute while a tenant is up. A clean scale-down loses nothing. A hard kill loses at most the last minute, so the count can only be under. A tenant that pushes before its control plane serves the route keeps its counts in the meter, and the first push after the route ships carries every boot the meter still holds.
+
+## ADR-319: A hosted daemon pushes the incident episodes whose state changed, on the span meter's tick
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that episode changes ride the same push as the span meter (ADR-318), bounded, and that the control plane keeps the first time it saw an episode mitigated (neat#2261).
+
+### Contracts
+
+`incident-mitigation.md` §4 and §6.
+
+### Context
+
+ADR-317 decides an episode's state from evidence and serves it on `GET /incidents/episodes`. That read is computed from the live graph, and the evidence lasts only as long as the edges do. The control plane can't pull it, for the reasons ADR-318 gives. Its record of when an episode was first seen mitigated is only as good as how soon it hears.
+
+### Decision
+
+1. **Same tick, its own route.** After each 60-second meter flush, and once at shutdown, a hosted daemon serving one project computes that project's episodes (ADR-317, the newest 200). It posts the ones that changed since they were last accepted to `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/incidents/episodes` under the daemon token.
+2. **Changed** means new, or a different `state`, `reason`, `side`, `lastAt` or `rows`. The first push of a boot sends all 200, so a restart never leaves the control plane behind.
+3. **Batches.** The changed episodes go in batches whose encoded body stays under 200 KB, under the control plane's 256 KiB limit. 200 full episodes, 20 row ids each, encode to about 290 KB, so one body would be refused on every tick (neat-c7's review). Each batch counts as accepted when it lands. The first batch that doesn't land stops the push, and what's left goes on a later tick.
+4. **What goes.** Per episode: `id`, `firstAt`, `lastAt`, `rows`, `source`, `state`, and `reason` and `side` when unconfirmed. Also `services` (at most 20), `nodes` (at most 50) and `rowIds` (at most 20), so a fix named by a ledger row id, as a Sniper run's is, can be found in its episode. No evidence edges, messages or attributes.
+5. **Failure.** The same backoff as the meter (ADR-318 decision 3), kept separately, so one route failing doesn't hold the other back. The shutdown push ignores the backoff and keeps all its batches within one 3-second deadline.
+6. **`rowIds`.** `IncidentEpisode` carries the episode's first 20 ledger row ids, oldest first, on `GET /incidents/episodes` too.
+
+### Consequences
+
+The control plane hears of a mitigation within a minute while a tenant is up, or at its next wake when it scaled down meanwhile. A push carries only what changed, so a quiet tenant sends almost nothing after its first push of a boot.

@@ -122,11 +122,17 @@ describe('a hosted daemon pushes its meter at shutdown (ADR-318)', () => {
 
   it('posts the spans it counted to the control plane', async () => {
     const posts: { url: string; auth: string | undefined; body: { boots: { days: { spans: number }[] }[] } }[] = []
+    const episodePosts: { url: string; body: { episodes: Array<{ state: string; rows: number }> } }[] = []
     const cp = http.createServer((req, res) => {
       let raw = ''
       req.on('data', (c) => (raw += c))
       req.on('end', () => {
         // The daemon's other hosted loops (connectors, repo sync) read here too; only the meter push is recorded.
+        if (req.method === 'POST' && req.url?.endsWith('/incidents/episodes')) {
+          episodePosts.push({ url: req.url, body: JSON.parse(raw) })
+          res.statusCode = 204
+          return res.end()
+        }
         if (req.method === 'POST' && req.url?.endsWith('/usage/spans')) {
           posts.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) })
           res.statusCode = 204
@@ -177,13 +183,20 @@ describe('a hosted daemon pushes its meter at shutdown (ADR-318)', () => {
     for (const id of ['1111111111111111', '2222222222222222']) {
       await fetch(`${daemon.otlpAddress}/v1/traces`, { method: 'POST', headers: auth, body: span(id) })
     }
+    // One failing call, so the ledger holds an incident and the project an open episode (ADR-319).
+    await fetch(`${daemon.otlpAddress}/v1/traces`, { method: 'POST', headers: auth, body: span('3333333333333333').replace('"status":{"code":0}', '"status":{"code":2,"message":"upstream down"}') })
     const deadline = Date.now() + 10_000
     const counted = async () => {
       const r = await fetch(`${daemon.restAddress}/usage/spans`, { headers: auth })
       return r.ok ? ((await r.json()) as { days: { spans: number }[] }).days.reduce((n, d) => n + d.spans, 0) : 0
     }
-    while ((await counted()) < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
-    expect(await counted()).toBe(2)
+    while ((await counted()) < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+    expect(await counted()).toBe(3)
+    const opened = async () => {
+      const r = await fetch(`${daemon.restAddress}/incidents/episodes`, { headers: auth })
+      return r.ok ? ((await r.json()) as { total: number }).total : 0
+    }
+    while ((await opened()) < 1 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
 
     await daemon.stop()
     stopped = true
@@ -191,6 +204,10 @@ describe('a hosted daemon pushes its meter at shutdown (ADR-318)', () => {
     const last = posts.at(-1)!
     expect(last.url).toBe('/internal/projects/prj_push/usage/spans')
     expect(last.auth).toBe(`Bearer ${'daemon-token-for-this-test-0123456789'}`)
-    expect(last.body.boots[0]!.days.reduce((n, d) => n + d.spans, 0)).toBe(2)
+    expect(last.body.boots[0]!.days.reduce((n, d) => n + d.spans, 0)).toBe(3)
+    expect(episodePosts).toHaveLength(1)
+    expect(episodePosts[0]!.url).toBe('/internal/projects/prj_push/incidents/episodes')
+    // The spans carry a fixed time long past, so the failure is quiet past H with no healthy calls after it.
+    expect(episodePosts[0]!.body.episodes.map((e) => e.state)).toEqual(['unconfirmed'])
   }, 60_000)
 })
