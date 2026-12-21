@@ -39,7 +39,8 @@ import { emitNeatEvent } from './events.js'
 import { previewCondition } from './formal/conditions-check.js'
 import { getBlastRadius, serviceConnectsToEdges } from './traverse.js'
 import { normalizePathTemplate } from './identity/route.js'
-import { loadOpenApiSpec, normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
+import { normalizeSpecPath, type OpenApiSpec, type OpenApiSpecError } from './openapi.js'
+import { readNamedSpecs } from './policy-sources.js'
 import { OPENAPI_CHECKS, specCoverage, specFindings, specOwner } from './spec-divergences.js'
 
 // Policy evaluation engine (ADR-043). The entry point evaluateAllPolicies is
@@ -965,21 +966,7 @@ export async function loadPolicySpecs(
   policies: readonly Policy[],
   root: string,
 ): Promise<Omit<PolicySources, 'policies'>> {
-  const specs = new Map<string, OpenApiSpec>()
-  const errors: OpenApiSpecError[] = []
-  const skipped: OpenApiSpecError[] = []
-  const files = new Set<string>()
-  for (const p of policies) if (p.rule.type === 'openapi') files.add(normalizeSpecPath(p.rule.spec))
-  for (const file of files) {
-    const r = await loadOpenApiSpec(root, file)
-    if (r.spec) {
-      specs.set(file, r.spec)
-      skipped.push(...r.errors)
-    } else {
-      errors.push(...r.errors)
-    }
-  }
-  return { specs, errors, skipped }
+  return readNamedSpecs(policies, root)
 }
 
 // ──────────────────────────────────────────────────────────────────────────

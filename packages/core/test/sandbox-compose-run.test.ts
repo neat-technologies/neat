@@ -74,9 +74,8 @@ describe('withComposeTopology', () => {
     expect(v.root).toBe('api')
     expect(v.api).toMatchObject({ ok: true, service: 'api' })
     expect(v.billing).toMatchObject({ ok: true, service: 'billing' })
-    expect(v.admin).toMatchObject({ ok: false, detail: expect.stringContaining('profile ops') })
-    expect('reason' in v.admin).toBe(false)
-    expect(v.ghost).toMatchObject({ ok: false, detail: 'ghost is not a service in the compose topology' })
+    expect(v.admin).toMatchObject({ ok: false, reason: 'no-runtime-plan', detail: expect.stringContaining("compose profile NEAT doesn't start (ops)") })
+    expect(v.ghost).toMatchObject({ ok: false, reason: 'no-runtime-plan', detail: 'ghost is not a service in the compose topology' })
     expect(v.worker).toMatchObject({ ok: false, reason: 'build-failed' })
   })
 
@@ -117,9 +116,10 @@ describe('steps on a compose topology', () => {
     const r = await sandboxStepsProvider({ exec }).run(ctx(dir))
     expect(sent).toHaveLength(1)
     expect(r.status).toBe('unknown')
-    expect(r.detail).toContain('ops: admin runs only under the compose profile ops')
+    expect(r.detail).toContain("ops: admin only runs under a compose profile NEAT doesn't start (ops)")
     expect((r.evidence as SandboxStepsEvidence).unjudged).toEqual([{ name: 'ops', service: 'admin' }, { name: 'job', service: 'worker' }])
-    // The first unjudged step names no reason (a profile isn't the repo's fault).
-    expect(r.reason).toBeUndefined()
+    // A service that only runs under a compose profile NEAT doesn't start: the repo's to change, so no Re-run
+    // (ruled by the orchestrator, 2026-12-18; neat#2238, every unknown has a reason).
+    expect(r.reason).toBe('no-runtime-plan')
   })
 })

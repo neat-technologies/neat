@@ -10,7 +10,10 @@ describe('lean session switches', () => {
     const def = hiddenTools({})
     for (const t of TOOL_FAMILIES.ops) expect(def.has(t)).toBe(true)
     expect(def.has('ask')).toBe(false)
-    expect(def.has('policy_read')).toBe(false)
+    expect(def.has('check_policies')).toBe(false)
+    // One policy tool (ADR-297 decision 8): policy_read is folded into check_policies.
+    expect(TOOL_FAMILIES.policy).toEqual(['check_policies'])
+    expect(MCP_TOOL_NAMES).not.toContain('policy_read')
     expect(hiddenTools({ NEAT_MCP_TOOLS: 'all' }).size).toBe(0)
     // Empty and unknown values fall back to the default set, never an empty surface.
     expect([...hiddenTools({ NEAT_MCP_TOOLS: '' })].sort()).toEqual([...def].sort())
@@ -22,7 +25,7 @@ describe('lean session switches', () => {
       [...TOOL_GROUPS.extend, ...TOOL_GROUPS.connectors, ...TOOL_FAMILIES.ops, ...TOOL_FAMILIES.sessions].sort(),
     )
     for (const name of hidden) expect(MCP_TOOL_NAMES).toContain(name)
-    for (const kept of ['ask', 'investigate', 'get_incident_card', 'get_root_cause', 'policy_read']) {
+    for (const kept of ['ask', 'investigate', 'get_incident_card', 'get_root_cause', 'check_policies']) {
       expect(hidden.has(kept as never)).toBe(false)
     }
   })

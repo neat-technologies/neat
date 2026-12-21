@@ -20,6 +20,7 @@ import type { NeatGraph } from '../graph.js'
 import { cpuHold } from '../cpu-hold.js'
 import { extractFromDirectory } from '../extract.js'
 import { invalidateSourceBaseline, retainSourceBaselines } from '../extract/source-baseline.js'
+import { readDirectoryPolicySources, type DirectoryPolicySources } from '../policy-sources.js'
 
 // Mirror of the CP's repo-delivery shape (INFRA-ADR-011 repo half). Kept structural here so neat-core takes
 // no dependency on the CP package — the same stance connectors/hosted.ts takes on DeliveredCredential.
@@ -229,6 +230,14 @@ export interface RepoSyncInput {
   forceResync?: boolean | ((repo: string) => boolean)
   /** Called with `owner/name` once a repo's clone has been extracted this pass, complete or not. */
   onExtracted?: (repo: string) => void
+  /**
+   * Called with `owner/name` and the repo's `policy.json` and the specs it names, read from
+   * the clone after it was extracted and before it is removed (policy-evaluation.md, "A
+   * hosted project's policy set"). Not called for a repo whose clone or extraction failed.
+   */
+  onPolicySources?: (repo: string, sources: DirectoryPolicySources) => void
+  /** Called with every bound repo's `owner/name` each time the control plane's list is read. */
+  onBoundRepos?: (repos: string[]) => void
 }
 
 /**
@@ -284,6 +293,8 @@ async function syncOneRepo(r: RepoToSync, input: RepoSyncInput): Promise<boolean
       defaultBranch: true,
       ...(typeof sha === 'string' ? { sourceCommit: { repository: label, sha } } : {}),
     })
+    // The repo's policies, read while the clone is still here: nothing keeps the directory.
+    if (input.onPolicySources) input.onPolicySources(label, await readDirectoryPolicySources(dir))
     input.onExtracted?.(label)
     // A returned pass can still be incomplete: parser failures and deliberately skipped files leave part of
     // the source unrepresented. That decides the source baseline and nothing else. The graph did land, and
@@ -364,6 +375,7 @@ export async function runRepoSyncPassCounted(input: RepoSyncInput): Promise<Repo
   }
   // Evidence is per repo: an unbound repo's entry goes, and one the CP now calls failed stops counting.
   retainSourceBaselines(input.graph, validRepos.map((r) => `${r.owner}/${r.name}`))
+  input.onBoundRepos?.(validRepos.map((r) => `${r.owner}/${r.name}`))
   for (const r of validRepos) {
     if (r.syncStatus === 'failed') invalidateSourceBaseline(input.graph, `${r.owner}/${r.name}`)
   }
@@ -489,6 +501,13 @@ export interface MaybeStartRepoSyncInput {
   onError?: (repo: string, err: Error) => void
   /** Called with `owner/name` once a repo's clone has been extracted, complete or not. */
   onExtracted?: (repo: string) => void
+  onPolicySources?: RepoSyncInput['onPolicySources']
+  onBoundRepos?: RepoSyncInput['onBoundRepos']
+}
+
+/** Whether `maybeStartRepoSync` would start the loop: the hosted-profile env is present (NEAT_CP_URL, NEAT_CP_PROJECT_ID, NEAT_AUTH_TOKEN). */
+export function repoSyncConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.NEAT_CP_URL && env.NEAT_CP_PROJECT_ID && env.NEAT_AUTH_TOKEN)
 }
 
 /**
@@ -516,5 +535,7 @@ export async function maybeStartRepoSync(
     ...(input.onSkip ? { onSkip: input.onSkip } : {}),
     ...(input.onError ? { onError: input.onError } : {}),
     ...(input.onExtracted ? { onExtracted: input.onExtracted } : {}),
+    ...(input.onPolicySources ? { onPolicySources: input.onPolicySources } : {}),
+    ...(input.onBoundRepos ? { onBoundRepos: input.onBoundRepos } : {}),
   })
 }
