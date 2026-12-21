@@ -450,6 +450,9 @@ describe('neat watch: policy.json and spec edits reload policies without a needl
     logs.length = 0
     await write(root, 'orders/openapi.yaml', spec30('  /orders:\n    get:\n      responses:\n        "200":\n          description: ok\n  /internal/health:\n    get:\n      responses:\n        "200":\n          description: ok\n  /orders/{id}/cancel:\n    post:\n      responses:\n        "200":\n          description: ok\n'))
     await until(async () => (await ids()).includes('orders-spec:unimplemented:orders-api:POST /orders/:param/cancel'), 20_000)
+    // The policy loop watches the named spec itself (#2228), so the new violation can land
+    // before the re-extract pass finishes and logs. Wait for that pass's log, not a delay.
+    await until(() => logs.some((l) => l.includes('[watch] re-extract')), 20_000)
     const passes = logs.filter((l) => l.includes('[watch] re-extract'))
     expect(passes.length).toBeGreaterThan(0)
     for (const p of passes) expect(p).toMatch(/phases=(?=\S*openapi)(?:databases|configs|openapi)(?:,(?:databases|configs|openapi))* /)

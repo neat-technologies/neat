@@ -8041,6 +8041,7 @@ Without a reason, a host can't say whose the unknown is, so it can't offer a re-
 2. `buildGateVerdict` sets them: `blast-radius` unknown carries `graph-uncovered`, `security` unknown carries `advisories-off` when advisories are disabled and `advisories-unavailable` otherwise, and `tests` with no outcome carries `tests-not-run`.
 3. A build context NEAT couldn't copy (its own git listing of the checkout failed) is NEAT's `sandbox-unavailable`, not the repo's `build-failed` (neat-c7's review of neat#2239).
 4. neat-infra mirrors the list as for every reason before it, with the console's plain-words text and side for each.
+5. Amended 2026-12-20 (neat#2229, ruled by the orchestrator): `spec-unreadable` (the repo) joins the list for the `openapi` sandbox check, when a spec an `openapi` rule names can't be read on head, or on base when base has it. neat-infra mirrors it (neat-infra#650), deployed before a core release that sets it.
 
 ### Consequences
 

@@ -34,12 +34,26 @@ export function isOpenApiPolicy(p: Policy): p is OpenApiPolicy {
 }
 
 /**
- * The checks of an `openapi` rule nothing in this run holds: today `violated`, whatever the
- * run. The sandbox `openapi` check is to hold `violated` on a `--sandbox` run (#2229); that
- * lands here, as a set of checks held elsewhere, and nowhere else changes.
+ * What the run's sandbox holds for the policy proof (formal-proofs.md section 7). With
+ * `openapiViolated`, the sandbox `openapi` check is in the run and holds every `openapi`
+ * rule's `violated` check (sandbox-qa.md section 5, #2229); without it nothing does.
  */
-export function unheldChecks(rule: OpenApiRule): OpenApiCheck[] {
-  return (rule.checks ?? OPENAPI_CHECKS).filter((c) => !LEAN_OPENAPI_CHECKS.includes(c))
+export interface SandboxHolds {
+  openapiViolated?: boolean
+}
+
+/**
+ * The checks of an `openapi` rule nothing in this run holds. Lean holds `unimplemented` and
+ * `undeclared`; the sandbox `openapi` check holds `violated` when it is in the run. This is
+ * the one place a check counts as held.
+ */
+export function unheldChecks(rule: OpenApiRule, sandbox: SandboxHolds = {}): OpenApiCheck[] {
+  return (rule.checks ?? OPENAPI_CHECKS).filter((c) => !LEAN_OPENAPI_CHECKS.includes(c) && !(c === 'violated' && sandbox.openapiViolated))
+}
+
+/** Whether the run's sandbox holds one of the rule's checks: its `violated`, with the sandbox `openapi` check in the run. */
+export function sandboxHolds(rule: OpenApiRule, sandbox: SandboxHolds): boolean {
+  return sandbox.openapiViolated === true && (rule.checks ?? OPENAPI_CHECKS).includes('violated')
 }
 
 /** The specs one checkout read for the head's `openapi` rules: `loadPolicySpecs`'s answer. */

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { EdgeType, NodeType, Provenance, type GraphEdge, type Policy } from '@neat.is/types'
 import { makeGraph, type NeatGraph } from '../src/graph.js'
 import { holdingOf, proveNoNewPolicyViolation } from '../src/formal/proofs.js'
-import { policyProofProvider } from '../src/formal/gate-providers.js'
+import { formalGateProviders, policyProofProvider } from '../src/formal/gate-providers.js'
 import { LeanUnavailableError } from '../src/formal/lean.js'
 
 // formal-proofs.md section 7 (ADR-297 decision 5): the gate holds every policy, a block
@@ -58,6 +58,70 @@ const radius = (severity: Policy['severity'], id = `radius-${severity}`): Policy
 // later would be. The schema has none today, so it is cast.
 const future = (onViolation: Policy['onViolation']): Policy =>
   ({ id: `future-${onViolation}`, name: 'future', severity: 'info', onViolation, rule: { type: 'future-rule' } }) as unknown as Policy
+
+// An `openapi` rule. Its `violated` check is held by the sandbox `openapi` check when that is
+// in the run (sandbox-qa.md section 5), and by nothing otherwise.
+const spec = (onViolation: Policy['onViolation'], checks?: Array<'unimplemented' | 'undeclared' | 'violated'>, id = `spec-${onViolation}`): Policy => ({
+  id,
+  name: 'implements its spec',
+  severity: 'info',
+  onViolation,
+  rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) },
+})
+
+describe('how the gate holds an openapi rule\'s violated check (formal-proofs.md section 7)', () => {
+  it('fails a block violated rule closed without the sandbox check, and leaves it to the check with it', () => {
+    const bodies = spec('block', ['violated'])
+    expect(holdingOf([bodies]).failClosed.map((p) => p.id)).toEqual(['spec-block'])
+    expect(holdingOf([bodies], { openapiViolated: false }).failClosed.map((p) => p.id)).toEqual(['spec-block'])
+    const held = holdingOf([bodies], { openapiViolated: true })
+    expect(held.sandbox.map((p) => p.id)).toEqual(['spec-block'])
+    expect([...held.failClosed, ...held.heuristic, ...held.outside]).toEqual([])
+  })
+
+  it('holds a block rule with all three checks between Lean and the sandbox, and only names the sandbox for violated', () => {
+    const sandbox = { openapiViolated: true }
+    // Lean holds unimplemented and undeclared (#2227); the sandbox holds violated.
+    const all = holdingOf([spec('block')], sandbox)
+    expect(all.sandbox.map((p) => p.id)).toEqual(['spec-block'])
+    expect([...all.failClosed, ...all.heuristic, ...all.outside]).toEqual([])
+    // Without the sandbox, violated is unheld and fails the rule closed.
+    expect(holdingOf([spec('block')]).failClosed.map((p) => p.id)).toEqual(['spec-block'])
+    // A rule with no violated check owes the sandbox nothing.
+    const lean = holdingOf([spec('block', ['undeclared'])], sandbox)
+    expect([...lean.sandbox, ...lean.failClosed, ...lean.outside]).toEqual([])
+  })
+
+  it('lists a non-block violated rule as outside without the sandbox, and as held with it', () => {
+    expect(holdingOf([spec('alert', ['violated'])]).outside).toHaveLength(1)
+    const held = holdingOf([spec('alert', ['violated'])], { openapiViolated: true })
+    expect([...held.outside, ...held.sandbox, ...held.failClosed]).toEqual([])
+  })
+
+  it('names the sandbox-held policy on the proof result, and not as failing closed', async () => {
+    const policies = [spec('block', ['violated'])]
+    const without = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies }, noLean)
+    expect(without).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi: violated)'] })
+    const withCheck = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies, sandbox: { openapiViolated: true } }, noLean)
+    expect(withCheck).toMatchObject({ sandbox: ['spec-block (openapi: violated)'], failClosed: [] })
+  })
+
+  it('passes what the run\'s sandbox holds from the gate providers to the proof', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'neat-policy-holding-'))
+    try {
+      writeFileSync(path.join(dir, 'policy.json'), JSON.stringify({ version: 1, policies: [spec('block', ['violated'])] }))
+      const ctx = { baseDir: '', headDir: dir, baseGraph: shop(), headGraph: shop(), changedPaths: [] }
+      const evidenceOf = async (sandbox?: { openapiViolated: boolean }) => {
+        const [provider] = await formalGateProviders({ headDir: dir, headConditions: null, prove: noLean, ...(sandbox ? { sandbox } : {}) })
+        return (await provider!.run(ctx)).evidence as { sandbox: string[]; failClosed: string[] }
+      }
+      expect(await evidenceOf()).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi: violated)'] })
+      expect(await evidenceOf({ openapiViolated: true })).toMatchObject({ sandbox: ['spec-block (openapi: violated)'], failClosed: [] })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('how the gate holds each policy', () => {
   it('sorts unencoded policies by action and type, leaving encoded ones alone', () => {
@@ -154,6 +218,16 @@ lean('the gate with Lean', () => {
     node(head, 'service:orphan', NodeType.ServiceNode)
     const r = await proveNoNewPolicyViolation({ base: shop(), head, policies: [own('critical'), future('block')] })
     expect(r.status).toBe('refuted')
+  }, 120_000)
+
+  it('passes a block violated rule with the sandbox check in the run, and fails it closed without', async () => {
+    const policies = [own('critical'), spec('block', ['violated'])]
+    const held = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies, sandbox: { openapiViolated: true } })
+    expect(held.status).toBe('proven')
+    expect(held.detail).toBe('held by the sandbox openapi check, not proven: spec-block (openapi: violated)')
+    const alone = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies })
+    expect(alone.status).toBe('unproven')
+    expect(alone.detail).toBe('block, not encoded: spec-block (openapi: violated)')
   }, 120_000)
 
   it('passes with the proof, and says which policies were held heuristically', async () => {
