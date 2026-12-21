@@ -79,24 +79,31 @@ describe('how the gate holds an openapi rule\'s violated check (formal-proofs.md
     expect([...held.failClosed, ...held.heuristic, ...held.outside]).toEqual([])
   })
 
-  it('still fails closed a block rule with a check the sandbox does not hold, all three by default', () => {
+  it('holds a block rule with all three checks between Lean and the sandbox, and only names the sandbox for violated', () => {
     const sandbox = { openapiViolated: true }
-    expect(holdingOf([spec('block')], sandbox).failClosed.map((p) => p.id)).toEqual(['spec-block'])
-    expect(holdingOf([spec('block', ['undeclared', 'violated'])], sandbox).failClosed).toHaveLength(1)
-    expect(holdingOf([spec('block', ['undeclared', 'violated'])], sandbox).sandbox).toEqual([])
+    // Lean holds unimplemented and undeclared (#2227); the sandbox holds violated.
+    const all = holdingOf([spec('block')], sandbox)
+    expect(all.sandbox.map((p) => p.id)).toEqual(['spec-block'])
+    expect([...all.failClosed, ...all.heuristic, ...all.outside]).toEqual([])
+    // Without the sandbox, violated is unheld and fails the rule closed.
+    expect(holdingOf([spec('block')]).failClosed.map((p) => p.id)).toEqual(['spec-block'])
+    // A rule with no violated check owes the sandbox nothing.
+    const lean = holdingOf([spec('block', ['undeclared'])], sandbox)
+    expect([...lean.sandbox, ...lean.failClosed, ...lean.outside]).toEqual([])
   })
 
-  it('lists a non-block rule as outside either way', () => {
-    expect(holdingOf([spec('alert', ['violated'])], { openapiViolated: true }).outside).toHaveLength(1)
+  it('lists a non-block violated rule as outside without the sandbox, and as held with it', () => {
     expect(holdingOf([spec('alert', ['violated'])]).outside).toHaveLength(1)
+    const held = holdingOf([spec('alert', ['violated'])], { openapiViolated: true })
+    expect([...held.outside, ...held.sandbox, ...held.failClosed]).toEqual([])
   })
 
   it('names the sandbox-held policy on the proof result, and not as failing closed', async () => {
     const policies = [spec('block', ['violated'])]
     const without = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies }, noLean)
-    expect(without).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi)'] })
+    expect(without).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi: violated)'] })
     const withCheck = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies, sandbox: { openapiViolated: true } }, noLean)
-    expect(withCheck).toMatchObject({ sandbox: ['spec-block (openapi)'], failClosed: [] })
+    expect(withCheck).toMatchObject({ sandbox: ['spec-block (openapi: violated)'], failClosed: [] })
   })
 
   it('passes what the run\'s sandbox holds from the gate providers to the proof', async () => {
@@ -108,8 +115,8 @@ describe('how the gate holds an openapi rule\'s violated check (formal-proofs.md
         const [provider] = await formalGateProviders({ headDir: dir, headConditions: null, prove: noLean, ...(sandbox ? { sandbox } : {}) })
         return (await provider!.run(ctx)).evidence as { sandbox: string[]; failClosed: string[] }
       }
-      expect(await evidenceOf()).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi)'] })
-      expect(await evidenceOf({ openapiViolated: true })).toMatchObject({ sandbox: ['spec-block (openapi)'], failClosed: [] })
+      expect(await evidenceOf()).toMatchObject({ sandbox: [], failClosed: ['spec-block (openapi: violated)'] })
+      expect(await evidenceOf({ openapiViolated: true })).toMatchObject({ sandbox: ['spec-block (openapi: violated)'], failClosed: [] })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -217,10 +224,10 @@ lean('the gate with Lean', () => {
     const policies = [own('critical'), spec('block', ['violated'])]
     const held = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies, sandbox: { openapiViolated: true } })
     expect(held.status).toBe('proven')
-    expect(held.detail).toBe('held by the sandbox openapi check, not proven: spec-block (openapi)')
+    expect(held.detail).toBe('held by the sandbox openapi check, not proven: spec-block (openapi: violated)')
     const alone = await proveNoNewPolicyViolation({ base: shop(), head: shop(), policies })
     expect(alone.status).toBe('unproven')
-    expect(alone.detail).toBe('block, not encoded: spec-block (openapi)')
+    expect(alone.detail).toBe('block, not encoded: spec-block (openapi: violated)')
   }, 120_000)
 
   it('passes with the proof, and says which policies were held heuristically', async () => {

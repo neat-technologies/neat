@@ -490,8 +490,8 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
       await fs.rm(path.join(headDir, 'policy.json'))
     }
     expect(results).toEqual([
-      { status: 'pass', failClosed: [], sandbox: ['spec (openapi)'] },
-      { status: 'unknown', failClosed: ['spec (openapi)'], sandbox: [] },
+      { status: 'pass', failClosed: [], sandbox: ['spec (openapi: violated)'] },
+      { status: 'unknown', failClosed: ['spec (openapi: violated)'], sandbox: [] },
     ])
   }, 120_000)
 

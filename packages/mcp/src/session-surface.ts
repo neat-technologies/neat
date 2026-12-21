@@ -48,7 +48,8 @@ export const TOOL_FAMILIES = {
     'get_recent_stale_edges',
     'get_divergences',
   ],
-  policy: ['check_policies', 'policy_read'],
+  // One policy tool (ADR-297 decision 8): check_policies also reads the authored set.
+  policy: ['check_policies'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
   // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
   // the conditions an agent states its change keeps true (ADR-281 target 4).

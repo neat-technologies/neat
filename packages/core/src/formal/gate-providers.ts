@@ -4,8 +4,10 @@ import git from 'isomorphic-git'
 import type { GateStatus, Policy, PolicyViolation } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
-import { evaluateAllPolicies, loadPolicyFile } from '../policy.js'
-import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type SandboxHolds, type StatedCondition } from './proofs.js'
+import { normalizeSpecPath } from '../openapi.js'
+import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
+import type { GateSpecs, SandboxHolds } from './openapi-encode.js'
+import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
 // The gate's proof conditions (ADR-281), plugged in through the provider seam (#1776).
 // Each maps a proof result onto a gate status: proven is `pass`, refuted is `fail`,
@@ -76,12 +78,38 @@ export function holdHeuristically(base: NeatGraph, head: NeatGraph, policies: Po
 }
 
 /**
+ * The specs head's `openapi` rules name, read from each checkout (formal-proofs.md section 7):
+ * head's from `headDir`, which `sources` already read, and base's from `baseDir`, at the same
+ * paths. A named file base doesn't have at all is listed in `baseAbsent`, so base is held to
+ * head's copy; one base has and can't read stays unread, so the rule fails closed at `block`.
+ */
+export async function readGateSpecs(baseDir: string, sources: PolicySources): Promise<GateSpecs> {
+  const base = await loadPolicySpecs(sources.policies, baseDir)
+  const named = new Set(sources.policies.flatMap((p) => (p.rule.type === 'openapi' ? [normalizeSpecPath(p.rule.spec)] : [])))
+  const baseAbsent: string[] = []
+  for (const file of named) {
+    if (base.specs.has(file)) continue
+    if (await isAbsent(path.resolve(baseDir, file))) baseAbsent.push(file)
+  }
+  return { head: sources, base, baseAbsent: baseAbsent.sort() }
+}
+
+async function isAbsent(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
+/**
  * `proven-policies`: the change creates no new violation of the head's policy.json. Every
  * policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
  * proven over NEAT's graph; a `block` policy of a grace-period type is held by the
  * TypeScript evaluator and fails the condition on a new violation, marked as heuristic;
- * a `block` policy the run's sandbox holds (`sandbox`) is left to that sandbox condition;
- * a `block` policy nothing holds leaves it unknown.
+ * an `openapi` rule's `violated` the run's sandbox holds (`sandbox`) is left to that sandbox
+ * condition; a `block` policy nothing holds leaves it unknown.
  */
 export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}): GateConditionProvider {
   return {
@@ -89,8 +117,10 @@ export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHo
     required: true,
     section: 'proofs',
     async run(ctx) {
-      const policies = await loadPolicyFile(path.join(ctx.headDir, 'policy.json'))
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox }, prove)
+      const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
+      const policies = sources.policies
+      const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
+      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
       const condition = toCondition(r)
       if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
       const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)

@@ -372,6 +372,12 @@ This is the honest fidelity axis: a confident wrong answer (a 0.85 edge to a rou
 
 This realises the cross-service contract-matching idea: the route-grained edge is the shared target an OBSERVED server-span edge (issue #576) also lands on, so `get_divergences` compares declared against observed at route grain, not only at service grain; see [`divergence-query.md`](./divergence-query.md). Per [ADR-119](../decisions.md#adr-119--http-client-call-site--cross-service-route-matching).
 
+## OpenAPI spec discovery (ADR-297)
+
+A full extraction pass discovers the repo's OpenAPI 3.0 and 3.1 files and reads them **as data**, the way `proto.ts` reads `.proto` files, but writes nothing to the graph: a spec is a policy source, not a node (ADR-297 decision 1). The parsed specs go into the project's policy-source state, per extraction source, replaced on each full pass. Where discovery looks, how it bounds what it reads, what is an extraction error, where the set lives and how `neat watch`'s `classifyChange` treats `policy.json` and spec files are settled in [`policy-schema.md`](./policy-schema.md) §Policy sources. A swagger file, an unreadable `openapi.*` file and a remote or root-escaping `$ref` are extraction errors under §Loud failure mode, like any other producer's. A pass scoped to `security` skips discovery.
+
+On main, that is `discoverOpenApiSpecs` (packages/core/src/extract/openapi.ts:57), called from the full pass (packages/core/src/extract/index.ts:291) and from `neat watch`'s `openapi` phase (packages/core/src/watch.ts:353). It writes no node or edge, so it is not an `addX` producer and takes the pass's `source` as a fourth argument.
+
 ## gRPC `.proto` method extraction (ADR-123)
 
 Static extraction reaches gRPC method grain. `proto.ts` reads each service's `.proto` files **as data**: a bounded, brace-balanced line-scan for `service X { rpc Method(Req) returns (Res); }`, the way `calls/kafka.ts` scans for topics and the infra extractors read terraform / Dockerfiles. No tree-sitter grammar and no new language enter the toolchain (CLAUDE.md: Node 20 + TS only; polyglot files are read as data). Each `rpc` becomes a `GrpcMethodNode`, owned by the service the proto lives in through a `service ──CONTAINS──▶ method` edge (structural, evidence pinned to the `rpc` line). Streaming qualifiers (`stream Req` / `stream Res`) don't change method identity; they set `streaming: true` on the method node (ADR-272), so its spans' stream lifetimes never read as request latency.

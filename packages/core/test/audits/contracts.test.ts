@@ -3017,7 +3017,10 @@ describe('Policy contracts (ADRs 042-045)', () => {
     // With the OpenAPI specs its `openapi` rules name (ADR-297).
     expect(loopTs).toMatch(/loadPolicySpecs\s*\(/)
     expect(loopTs).toMatch(/PolicyViolationsLog/)
-    expect(loopTs).toMatch(/evaluateAllPolicies\s*\(/)
+    // Through evaluatePolicySet, which is evaluateAllPolicies for one policy.json and
+    // runs it repo by repo for a hosted project's merged set (#2230).
+    expect(loopTs).toMatch(/evaluatePolicySet\s*\(/)
+    expect(readFileSync(join(CORE_SRC, 'policy-union.ts'), 'utf8')).toMatch(/evaluateAllPolicies\s*\(/)
     // Reloaded on a change to policy.json (policy-schema.md, Loading).
     expect(loopTs).toMatch(/watchFile\s*\(/)
     for (const file of ['watch.ts', 'daemon.ts']) {

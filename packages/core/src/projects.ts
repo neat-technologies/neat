@@ -32,6 +32,8 @@ export interface ProjectPaths {
   // Its salt, in NEAT home rather than beside the ledger (recon-flows.md section 1). Set by the
   // caller that knows NEAT home, never by pathsForProject.
   sessionSaltPath?: string
+  // The span meter's file (ADR-316, persistence.md). Optional so a hand-built ProjectPaths reads as memory only.
+  spanMeterPath?: string
 }
 
 // Default project keeps the legacy filenames so existing M5 / β / γ users
@@ -48,6 +50,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
       extractionsPath: path.join(baseDir, 'extractions.ndjson'),
       gateRunsPath: path.join(baseDir, 'gate-runs.ndjson'),
       sessionsPath: path.join(baseDir, 'sessions.ndjson'),
+      spanMeterPath: path.join(baseDir, 'span-meter.json'),
     }
   }
   return {
@@ -60,6 +63,7 @@ export function pathsForProject(project: string, baseDir: string): ProjectPaths 
     extractionsPath: path.join(baseDir, `extractions.${project}.ndjson`),
     gateRunsPath: path.join(baseDir, `gate-runs.${project}.ndjson`),
     sessionsPath: path.join(baseDir, `sessions.${project}.ndjson`),
+    spanMeterPath: path.join(baseDir, `span-meter.${project}.json`),
   }
 }
 
