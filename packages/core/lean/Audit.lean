@@ -10,3 +10,7 @@ import NeatProofs
 #print axioms NeatProofs.Policy.check_sound
 #print axioms NeatProofs.Conditions.allHold_sound
 #print axioms NeatProofs.Conditions.holds_sound
+#print axioms NeatProofs.OpenApi.check_sound
+#print axioms NeatProofs.OpenApi.checkAll_sound
+#print axioms NeatProofs.OpenApi.new_unimplemented
+#print axioms NeatProofs.OpenApi.new_undeclared

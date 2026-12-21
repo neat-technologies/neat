@@ -4,6 +4,17 @@ import { EdgeType, NodeType } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
 import { resolveOnViolation } from '../policy.js'
 import { edgesOf, internNodes, leanGraph, LEAN_PRELUDE, maskOf, newTables, type EncodedEdge, type Tables } from './encode.js'
+import {
+  describeOpenApiWitness,
+  isOpenApiPolicy,
+  openApiClaim,
+  openApiFix,
+  openApiPlan,
+  openApiSubject,
+  unheldChecks,
+  type GateSpecs,
+  type OpenApiWitness,
+} from './openapi-encode.js'
 import { checkLean, ensureLean, LeanUnavailableError, STANDARD_AXIOMS, type LeanCheck, type LeanEnv } from './lean.js'
 
 // The three graph proofs (ADR-281): a change creates no new policy violation, a
@@ -212,8 +223,11 @@ export interface PolicyHolding {
 export function holdingOf(policies: readonly Policy[]): PolicyHolding {
   const holding: PolicyHolding = { heuristic: [], failClosed: [], outside: [] }
   for (const p of policies) {
-    // Standing conditions are proved alongside the encoded rules (section 7).
+    // Standing conditions are proved alongside the encoded rules (section 7), and so are the
+    // `unimplemented` and `undeclared` checks of an `openapi` rule. An `openapi` rule with a
+    // check nothing holds (`violated`) is held on the rest and sorted here for that one.
     if (isEncodable(p.rule) || isStandingCondition(p)) continue
+    if (isOpenApiPolicy(p) && unheldChecks(p.rule).length === 0) continue
     if (resolveOnViolation(p) !== 'block') holding.outside.push(p)
     else if (HEURISTIC_RULE_TYPES.has(p.rule.type)) holding.heuristic.push(p)
     else holding.failClosed.push(p)
@@ -221,7 +235,7 @@ export function holdingOf(policies: readonly Policy[]): PolicyHolding {
   return holding
 }
 
-const label = (p: Policy): string => `${p.id} (${p.rule.type})`
+const label = (p: Policy): string => (isOpenApiPolicy(p) ? `${p.id} (openapi: ${unheldChecks(p.rule).join(', ')})` : `${p.id} (${p.rule.type})`)
 
 export function ruleLiteral(t: Tables, rule: Encodable): string {
   switch (rule.type) {
@@ -246,6 +260,8 @@ export interface PolicyCounterexample {
   provenance?: string
   /** For a `condition` rule: the witness section 6 gives the condition, confirmed by the kernel, and what to change. */
   witness?: ConditionWitness
+  /** For an `openapi` rule: the operation (`unimplemented`) or route (`undeclared`) Lean named, confirmed by the kernel. */
+  openapi?: OpenApiWitness
   fix?: string
 }
 
@@ -267,15 +283,25 @@ export interface PolicyProofResult extends ProofResult {
 }
 
 export async function proveNoNewPolicyViolation(
-  input: { base: NeatGraph; head: NeatGraph; policies: Policy[] },
+  input: {
+    base: NeatGraph
+    head: NeatGraph
+    policies: Policy[]
+    /** The specs each checkout read for the `openapi` rules. Without them no `openapi` check is encoded. */
+    specs?: GateSpecs
+  },
   opts: ProveOptions = {},
 ): Promise<PolicyProofResult> {
   const encodable = input.policies.filter((p) => isEncodable(p.rule))
   const standing = input.policies.filter(isStandingCondition)
-  const holding = holdingOf(input.policies)
+  const spec = openApiPlan(input)
+  // A rule this run can't encode at all is sorted once, by why; one held but for `violated` by holdingOf.
+  const unencoded = new Set<Policy>(spec.unencoded.map((u) => u.policy))
+  const holding = holdingOf(input.policies.filter((p) => !unencoded.has(p)))
   const outside = holding.outside.map(label)
-  const heuristic = holding.heuristic.map(label)
   const failClosed = holding.failClosed.map(label)
+  for (const u of spec.unencoded) (resolveOnViolation(u.policy) === 'block' ? failClosed : outside).push(`${u.policy.id} (openapi: ${u.why})`)
+  const heuristic = holding.heuristic.map(label)
   const t = newTables()
   internNodes(t, [input.base, input.head])
   const rules = encodable.map((p) => ruleLiteral(t, p.rule as Encodable))
@@ -293,14 +319,20 @@ export async function proveNoNewPolicyViolation(
 
   const data =
     `${LEAN_PRELUDE}open NeatProofs.Policy\n\ndef base : G where${base}\n\ndef head : G where${head}\n\n` +
-    `def rules : List Rule := [${rules.join(', ')}]\n\n`
+    `def rules : List Rule := [${rules.join(', ')}]\n\n` +
+    spec.source
   const conditions = standingPlan(t, input, standing)
+  const specSource = spec.rules.length
+    ? `#eval do\n  for l in NeatProofs.OpenApi.newDivergences specRules do\n    IO.println s!"NEAT-SX {l}"\n\n` +
+      theoremLine('okspec', 'NeatProofs.OpenApi.checkAll specRules = true')
+    : ''
   const source =
     data +
     `#eval do\n  for v in newViolations base head ${bound} rules do\n    IO.println s!"NEAT-CX {v.render}"\n\n` +
     theoremLine('ok', `check base head ${bound} rules = true`) +
+    specSource +
     conditions.source
-  const heldIds = [...encodable, ...standing].map((p) => p.id)
+  const heldIds = [...encodable, ...standing, ...spec.rules].map((p) => p.id)
   const scope = `${heldIds.length} encoded polic${heldIds.length === 1 ? 'y' : 'ies'}`
   const check = await runLean(source, opts)
   const result = (status: ProofStatus, claim: string, detail: string, src = source, ran: LeanCheck | { unavailable: string } = check): PolicyProofResult => ({
@@ -312,13 +344,15 @@ export async function proveNoNewPolicyViolation(
     failClosed,
   })
   const held = 'unavailable' in check ? [] : conditions.read(check)
-  if (!('unavailable' in check) && theoremProven(check, 'ok') && held.every((h) => h.status === 'held')) {
+  const specProven = spec.rules.length === 0 || (!('unavailable' in check) && theoremProven(check, 'okspec'))
+  if (!('unavailable' in check) && theoremProven(check, 'ok') && specProven && held.every((h) => h.status === 'held')) {
     // A block policy nothing holds fails closed, whatever Lean proved about the rest.
     if (failClosed.length > 0) {
       const n = failClosed.length
       return result('unproven', `unproven: ${n} block polic${n === 1 ? 'y' : 'ies'} Lean can't encode, so the gate fails closed`, `block, not encoded: ${failClosed.join(', ')}`)
     }
     const notes = [
+      ...spec.notes,
       ...(heuristic.length ? [`held heuristically, not proven: ${heuristic.join(', ')}`] : []),
       ...(outside.length ? [`not encoded: ${outside.join(', ')}`] : []),
     ]
@@ -329,9 +363,10 @@ export async function proveNoNewPolicyViolation(
   // The check failed. Read Lean's own counterexamples, then have the kernel confirm each.
   const okProven = theoremProven(check, 'ok')
   const lines = okProven ? [] : [...check.output.matchAll(/^NEAT-CX (node|edge) (\d+(?: \d+)*)$/gm)]
+  const specLines = specProven ? [] : [...check.output.matchAll(/^NEAT-SX (unimplemented|undeclared) (\d+) (\d+)$/gm)]
   const refutedConditions = held.flatMap((h, i) => (h.status === 'refuted' ? [i] : []))
-  if (lines.length === 0 && refutedConditions.length === 0) {
-    const why = okProven ? held.flatMap((h, i) => (h.status === 'unproven' ? [`${standing[i]!.id}: ${h.why}`] : [])).join('; ') : unprovenReason(check)
+  if (lines.length === 0 && specLines.length === 0 && refutedConditions.length === 0) {
+    const why = okProven && specProven ? held.flatMap((h, i) => (h.status === 'unproven' ? [`${standing[i]!.id}: ${h.why}`] : [])).join('; ') : unprovenReason(check)
     return result('unproven', `unproven: no new violation of ${scope}`, why)
   }
   let confirm = data
@@ -356,8 +391,20 @@ export async function proveNoNewPolicyViolation(
       })
     }
   })
-  // A standing condition base met and head doesn't: its head witness, and base meeting it.
   const confirmNames = cxs.map((_, i) => `cx${i}`)
+  // A new `unimplemented` or `undeclared` divergence: the operation or route, and the kernel's word for it.
+  for (const [i, m] of specLines.slice(0, 50).entries()) {
+    const check = m[1] as 'unimplemented' | 'undeclared'
+    const r = Number(m[2])
+    const key = Number(m[3])
+    const w = spec.witness(r, check, key)
+    if (!w) return result('unproven', `unproven: no new violation of ${scope}`, `${spec.rules[r]?.id ?? 'an openapi rule'}: Lean named a divergence NEAT could not map back`)
+    const claim = openApiClaim(r, check, key)
+    confirm += theoremLine(`sx${i}`, claim.statement, claim.proof)
+    confirmNames.push(`sx${i}`)
+    cxs.push({ policyId: spec.rules[r]!.id, ruleType: 'openapi', path: [openApiSubject(w)], openapi: w, fix: openApiFix(w) })
+  }
+  // A standing condition base met and head doesn't: its head witness, and base meeting it.
   for (const i of refutedConditions) {
     const w = conditions.refutation(i)
     if (!w) return result('unproven', `unproven: no new violation of ${scope}`, `${standing[i]!.id}: NEAT found the condition false but could not build a witness`)
@@ -374,7 +421,12 @@ export async function proveNoNewPolicyViolation(
       : result('unproven', `unproven: no new violation of ${scope}`, 'Lean found violations but did not confirm them')
   }
   return {
-    ...result('refuted', `refuted over NEAT's graph: the change creates ${lines.length + refutedConditions.length} new policy violation(s)`, cxs.map((c) => `${c.policyId}: ${c.path.join(' -> ')}`).join('; '), confirm),
+    ...result(
+      'refuted',
+      `refuted over NEAT's graph: the change creates ${lines.length + specLines.length + refutedConditions.length} new policy violation(s)`,
+      cxs.map((c) => `${c.policyId}: ${c.openapi ? describeOpenApiWitness(c.openapi) : c.path.join(' -> ')}`).join('; '),
+      confirm,
+    ),
     counterexamples: cxs,
   }
 }
