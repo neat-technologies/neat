@@ -38,7 +38,17 @@ export interface AppRequest {
   // When set, the response body is read inside the sandbox and checked for this text. The
   // body itself never leaves the sandbox.
   contains?: string
+  // When set, a JSON answer's body is read back, parsed, for the `openapi` check to validate in
+  // the gate's process (sandbox-qa.md section 5). Capped at BODY_CAP; it is dropped once judged
+  // and never stored, logged or put in a verdict.
+  json?: boolean
 }
+
+// The most of a body the request container reads back for a `json` request.
+export const BODY_CAP = 1024 * 1024
+
+/** A JSON answer's body as read back for a `json` request, or why it couldn't be. */
+export type AppJsonBody = { value: unknown } | { error: 'empty' | 'not-json' | 'too-large' }
 
 // The HTTP status the app answered with, or null when it did not answer at all.
 export type AppStatus = number | null
@@ -53,6 +63,9 @@ export interface AppResponse {
   // A redirect's Location header, for a 3xx only (recon-ui.md section 3 follows it within the
   // app's origin). Stays in the run: it can carry a concrete path.
   location?: string | null
+  // For a `json` request whose answer has a JSON media type: its body. Stays in the gate's
+  // process, for validation only.
+  body?: AppJsonBody
 }
 
 export interface BootedApp {
@@ -172,10 +185,25 @@ export const DRIVER_IMAGE = 'node:20-slim@sha256:2cf067cfed83d5ea958367df9f96619
 
 // Calls each request in turn and prints one result per request: the status, the media type
 // (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.
+// For a `json` request with a JSON answer, the parsed body, read up to the cap and no further.
 // Redirects are reported, not followed, so a redirect to an outside host is never chased.
 export const DRIVER_SCRIPT = `
 const [base, json] = process.argv.slice(1)
 const out = []
+const capped = async (res) => {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > ${BODY_CAP}) { await reader.cancel().catch(() => {}); return null }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
 const main = async () => {
   for (const r of JSON.parse(json)) {
     try {
@@ -184,6 +212,12 @@ const main = async () => {
       const answer = { status: res.status, type }
       if (res.status >= 300 && res.status < 400) answer.location = res.headers.get('location')
       if (r.contains !== undefined) answer.contains = (await res.text()).includes(r.contains)
+      else if (r.json && type && (type === 'application/json' || type.endsWith('+json'))) {
+        const text = await capped(res)
+        if (text === null) answer.body = { error: 'too-large' }
+        else if (text.trim() === '') answer.body = { error: 'empty' }
+        else { try { answer.body = { value: JSON.parse(text) } } catch { answer.body = { error: 'not-json' } } }
+      }
       out.push(answer)
     } catch { out.push(null) }
   }
@@ -208,19 +242,31 @@ export function parseDriverAnswers(stdout: string, count: number): AppResponse[]
   return answers.map((answer: unknown): AppResponse => {
     if (typeof answer === 'number') return { status: answer, contains: null, contentType: null }
     if (answer && typeof answer === 'object') {
-      const { status, contains, type, location } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown }
+      const { status, contains, type, location, body } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown; body?: unknown }
       if (typeof status === 'number') {
+        const read = jsonBodyOf(body)
         return {
           status,
           contains: typeof contains === 'boolean' ? contains : null,
           contentType: typeof type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type) ? type : null,
           ...(typeof location === 'string' && location.length > 0 && location.length <= 2048 ? { location } : {}),
+          ...(read ? { body: read } : {}),
         }
       }
     }
     return { status: null, contains: null, contentType: null }
   })
 }
+
+function jsonBodyOf(body: unknown): AppJsonBody | undefined {
+  if (typeof body !== 'object' || body === null) return undefined
+  if ('value' in body) return { value: (body as { value: unknown }).value }
+  const error = (body as { error?: unknown }).error
+  return error === 'empty' || error === 'not-json' || error === 'too-large' ? { error } : undefined
+}
+
+// Room on the driver's stdout for a batch of `json` answers (sendAll's ten, each up to BODY_CAP).
+const JSON_OUTPUT_CAP = 32 * 1024 * 1024
 
 const DEFAULT_PORT = 3000
 const DEFAULT_READY_SECONDS = 60
@@ -327,7 +373,7 @@ export async function withSandboxedApp<T>(
           `http://${appName}:${port}`,
           JSON.stringify(requests),
         ],
-        { timeoutMs },
+        { timeoutMs, ...(requests.some((r) => r.json) ? { outputCap: JSON_OUTPUT_CAP } : {}) },
       )
       if (result.code !== 0 || result.timedOut) return null
       return parseDriverAnswers(result.stdout, requests.length)

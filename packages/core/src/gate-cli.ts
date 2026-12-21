@@ -11,6 +11,8 @@ import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
+import { loadPolicyFile } from './policy.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
@@ -147,7 +149,8 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * tests condition. The methods the route calls may use come from the base checkout's QA file,
  * so a change cannot opt itself into more. The steps check is only there when steps were
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
- * a checkout has recorded traffic.
+ * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
+ * has an `openapi` rule covering `violated`.
  */
 async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
@@ -160,6 +163,12 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
+  // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
+  const headPolicies = await loadPolicyFile(path.join(headDir, 'policy.json')).catch(() => [])
+  if (openApiCheckRules(headPolicies).length > 0) {
+    providers.push(sandboxOpenApiProvider({ policies: headPolicies, methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
   const flows = { accepted: suiteFlowRefs(baseSuite, headSuite) }
@@ -335,15 +344,22 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // only when it applies; see formal/gate-providers.ts.
   // `headConditions` is where the head's .neat/conditions.json is: the ref form works it
   // out from the repository, and the checkout form leaves it to the git root above headDir.
-  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => [
-    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()),
-    ...(await formalGateProviders({
-      headDir,
-      ...(headConditions !== undefined ? { headConditions } : {}),
-      ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
-      ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
-    })),
-  ]
+  // With the sandbox `openapi` check in the run, `proven-policies` counts each `openapi` rule's
+  // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
+  // (formal-proofs.md section 7).
+  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()
+    return [
+      ...checks,
+      ...(await formalGateProviders({
+        headDir,
+        sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
+        ...(headConditions !== undefined ? { headConditions } : {}),
+        ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
+        ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
+      })),
+    ]
+  }
   const gateInput: GateInput = {
     blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
     ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
