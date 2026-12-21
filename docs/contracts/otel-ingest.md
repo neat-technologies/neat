@@ -9,6 +9,7 @@ governs:
   - "packages/core/src/incident-retry.ts"
   - "packages/core/src/stacktrace.ts"
   - "packages/core/src/span-meter.ts"
+  - "packages/core/src/meter-push.ts"
 adr: [ADR-318, ADR-316, ADR-280, ADR-274, ADR-033, ADR-113, ADR-117, ADR-118, ADR-121, ADR-122, ADR-123, ADR-124, ADR-125, ADR-132, ADR-029, ADR-030, ADR-068, ADR-152, ADR-157, ADR-179, ADR-190, ADR-191, ADR-208, ADR-210, ADR-211, ADR-216, ADR-236, ADR-248, ADR-251, ADR-253, ADR-272, ADR-297]
 enforcement: [lint, review]
 ---
