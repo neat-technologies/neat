@@ -6591,6 +6591,16 @@
         },
         "SymbolNode": {
           "_object": {
+            "credentials": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "id": "_string",
+                    "type": "_string"
+                  }
+                }
+              }
+            },
             "crmAccess": {
               "_optional": {
                 "_object": {
