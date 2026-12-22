@@ -17,9 +17,17 @@ opentelemetry-bootstrap -a install          # instrumentations for your librarie
 opentelemetry-instrument python app.py      # or: opentelemetry-instrument uvicorn app:app
 ```
 
-That's it, no import, no edit to your entry point. Point NEAT's OTLP endpoint
-at your app the usual way (`OTEL_EXPORTER_OTLP_ENDPOINT`), run it, and the
-spans arrive already carrying their call site.
+That's it, no import, no edit to your entry point. Run it, and the spans
+arrive at NEAT already carrying their call site.
+
+With no `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+set, `neat-otel` finds the local NEAT daemon itself: it walks up from the
+working directory (at most 8 levels) to the nearest `neat-out/daemon.json` and
+sends traces to that project's route over OTLP/HTTP protobuf. `NEAT_OTEL_TOKEN`,
+when set, becomes the bearer header. Logs and metrics exporters default to
+`none`, since NEAT reads traces. An endpoint you set always wins; a deployed
+service sets its endpoint and token in its environment. Set
+`NEAT_OTEL_DISCOVERY_DISABLED=1` to turn discovery off.
 
 ## If you configure OpenTelemetry yourself
 
