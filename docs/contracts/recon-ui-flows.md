@@ -38,11 +38,11 @@ A UI step's result carries the closed list of what the explorer may do next. It 
 These words in a label, matched case-insensitively at a word boundary, leave the element out, unless the label is one of the not-destructive shapes below:
 - `delete`, `remove`;
 - `cancel`, `withdraw`;
-- `pay` (not "pay as you go"), `buy`, `purchase`, `checkout`, `place order`, `confirm booking`;
+- `pay`, `buy`, `purchase`, `checkout`, `place order`, `confirm booking`, `refund`, and undoing, reversing or cancelling a payment;
 - `send`, `submit payment`;
 - `sign out`, `log out`.
 
-Not destructive though they name one of those words, matched as the **whole** label so a real action that merely mentions one stays out: `undo …`, "Remove filter" / "Clear all filters", "Purchase history" (or order, payment, search, view history), "Send verification code" / "Resend link" / "Send OTP", and "Pay as you go" (neat-c7's reviews of #2275 and #2279). A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`, `send`, `logout`. The list is core's and fixed, like the destructive-GET words (`recon-flows.md` §5).
+Not destructive though they name one of those words, matched as the **whole** label so a real action that merely mentions one stays out: "Undo" alone or "Undo delete" (or deletion, remove, removal, archive), "Remove filter" / "Clear all filters", "Purchase history" (or order, payment, search, view history), "Send verification code" / "Resend link" / "Send OTP", and "Pay as you go" (neat-c7's reviews of #2275 and #2279). A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`, `send`, `logout`. The list is core's and fixed, like the destructive-GET words (`recon-flows.md` §5).
 
 ## 2. A recording
 

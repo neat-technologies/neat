@@ -22,7 +22,7 @@ import { redactSecretValues } from '../credential-scrub.js'
 const DESTRUCTIVE: Readonly<Record<UiDestructiveClass, RegExp>> = {
   delete: /\b(delete|remove)\b/i,
   cancel: /\b(cancel|withdraw)\b/i,
-  pay: /\b(pay|buy|purchase|checkout|place order|confirm booking)\b/i,
+  pay: /\b(pay|buy|purchase|checkout|place order|confirm booking|refund|(undo|reverse|cancel) payment)\b/i,
   send: /\b(send|submit payment)\b/i,
   logout: /\b(sign ?out|log ?out)\b/i,
 }
@@ -31,7 +31,7 @@ const DESTRUCTIVE: Readonly<Record<UiDestructiveClass, RegExp>> = {
 // label so a real action that merely mentions one ("Delete history", "Send payment link",
 // "Checkout with promo code") is never let through (neat-c7's review of #2279).
 const NOT_DESTRUCTIVE: readonly RegExp[] = [
-  /^undo\b/i,
+  /^undo( (delete|deletion|remove|removal|archive))?$/i,
   /^(remove|clear)( all)? filters?$/i,
   /^(purchase|order|payment|search|view) history$/i,
   /^(re)?send( (a|the))?( verification)? (code|link|otp)$/i,

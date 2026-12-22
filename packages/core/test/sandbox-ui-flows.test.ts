@@ -55,7 +55,7 @@ describe('uiCandidates (recon-ui-flows.md §1)', () => {
     for (const [label, cls] of [
       ['Delete account and history', 'delete'], ['Delete history', 'delete'], ['Delete link', 'delete'], ['Remove payment link', 'delete'],
       ['Send payment link', 'send'], ['Delete code', 'delete'], ['Cancel verification', 'cancel'], ['Buy with code', 'pay'],
-      ['Checkout with promo code', 'pay'],
+      ['Checkout with promo code', 'pay'], ['Undo payment', 'pay'], ['Undo-delete everything', 'delete'],
     ] as const) {
       expect(destructiveClass(label), label).toBe(cls)
     }
