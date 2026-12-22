@@ -22,13 +22,18 @@ import { redactSecretValues } from '../credential-scrub.js'
 const DESTRUCTIVE: Readonly<Record<UiDestructiveClass, RegExp>> = {
   delete: /\b(delete|remove)\b/i,
   cancel: /\b(cancel|withdraw)\b/i,
-  pay: /\b(pay(?! as you go)|buy|purchase|checkout|place order|confirm booking)\b/i,
+  pay: /\b(pay|buy|purchase|checkout|place order|confirm booking)\b/i,
   send: /\b(send|submit payment)\b/i,
   logout: /\b(sign ?out|log ?out)\b/i,
 }
 
+// Labels that name a destructive word without doing the destructive thing: undoing it, a filter or
+// a history to look at, a code to verify with, a pay-as-you-go plan (neat-c7's review of #2275).
+const NOT_DESTRUCTIVE = /^undo\b|\bfilters?\b|\bhistory\b|\bverification\b|\b(code|link|otp)\b|\bpay[- ]as[- ]you[- ]go\b/i
+
 /** The destructive class a label falls in, if any. */
 export function destructiveClass(label: string): UiDestructiveClass | undefined {
+  if (NOT_DESTRUCTIVE.test(label)) return undefined
   for (const [cls, re] of Object.entries(DESTRUCTIVE) as [UiDestructiveClass, RegExp][]) if (re.test(label)) return cls
   return undefined
 }

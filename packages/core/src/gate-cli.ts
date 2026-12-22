@@ -21,6 +21,7 @@ import { sandboxTestsProvider } from './sandbox/tests-provider.js'
 import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
+import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
@@ -204,6 +205,8 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
       ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
       methods: base.ok ? base.config.routes?.methods : undefined,
     }),
+    // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
+    sandboxUiReplayProvider({ checks: resolved.suite.checks }),
   )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
