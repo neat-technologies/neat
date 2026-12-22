@@ -152,6 +152,15 @@ describe('an advisory about a node a workflow uses', () => {
     expect(card.headline).toContain('and 23 more steps use it')
   })
 
+  it('gives the same card whatever order the graph holds the steps in', async () => {
+    const g = await graphOf(await project({ 'a.json': workflow('A', [gitStep('One'), gitStep('Two')]), 'b.json': workflow('B', [gitStep('Three')]) }))
+    const reversed = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
+    const data = g.export()
+    reversed.import({ ...data, nodes: [...data.nodes].reverse(), edges: [...data.edges].reverse() })
+    expect(cardOf(reversed, GIT)).toEqual(cardOf(g, GIT))
+    expect(cardOf(reversed, GIT).reachability.workflowSteps!.steps.map((s) => s.step)).toEqual(['One', 'Two', 'Three'])
+  })
+
   it('quotes a name from the export, so a line break in it stays inside the headline', async () => {
     const card = cardOf(await graphOf(await project({ 'x.json': workflow('Two\nlines', [gitStep('a\nb')]) })), GIT)
     expect(card.headline).toContain('workflow "Two\\nlines"')
