@@ -27,6 +27,7 @@ import path from 'node:path'
 import semver from 'semver'
 import { readPackageVersion } from '../package-version.js'
 import { prismaTracingWarning } from './prisma-tracing.js'
+import { installedPrismaClientVersion } from '../extract/databases/prisma-schema.js'
 import type {
   ApplyResult,
   DependencyEdit,
@@ -123,19 +124,33 @@ export function getMajor(versionRange: string | undefined): number {
   return match ? parseInt(match[1]!, 10) : 0
 }
 
+// The `@prisma/instrumentation` range for a client. Prisma publishes the two
+// in lockstep (every client release from 4.1.0 has an instrumentation release
+// of the same version), and the interface the client calls on the
+// instrumentation changed between releases, not only majors: #381 hit
+// `dispatchEngineSpans is not a function` pairing ^5 with Prisma 6, and a 4.16
+// client sent no spans through ^5 (#2271). So the exact client version when it
+// is known, else the client's major, else the old ^5 default.
+export function prismaInstrumentationRange(clientRange: string | undefined, clientVersion?: string | null): string {
+  if (clientVersion && semver.valid(clientVersion)) return clientVersion
+  const major = getMajor(clientRange)
+  return major >= 4 ? `^${major}.0.0` : '^5.0.0'
+}
+
+// The installed or locked `@prisma/client` version, read only when the
+// service depends on Prisma.
+async function prismaClientVersionFor(serviceDir: string, pkg: PackageJsonShape): Promise<string | null> {
+  return '@prisma/client' in allDeps(pkg) ? installedPrismaClientVersion(serviceDir) : null
+}
+
 export function detectNonBundledInstrumentations(
   pkg: PackageJsonShape,
+  prismaClientVersion?: string | null,
 ): NonBundledInstrumentation[] {
   const deps = allDeps(pkg)
   const out: NonBundledInstrumentation[] = []
   if ('@prisma/client' in deps) {
-    // Issue #381 — `@prisma/instrumentation@^5` doesn't speak Prisma 6's
-    // tracing-helper API. Connecting the client throws
-    // `this.getGlobalTracingHelper(...).dispatchEngineSpans is not a function`
-    // before any user query lands. Mirror the Prisma major so the
-    // instrumentation package matches the client surface.
-    const prismaMajor = getMajor(deps['@prisma/client'])
-    const prismaInstrVersion = prismaMajor >= 6 ? '^6.0.0' : '^5.0.0'
+    const prismaInstrVersion = prismaInstrumentationRange(deps['@prisma/client'], prismaClientVersion)
     out.push({
       pkg: '@prisma/instrumentation',
       version: prismaInstrVersion,
@@ -812,7 +827,7 @@ async function planNext(
     }
     dependencyEdits.push({ file: manifestPath, kind: 'add', name: sdk.name, version: sdk.version })
   }
-  const nonBundled = detectNonBundledInstrumentations(pkg)
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
   for (const inst of nonBundled) {
     if (inst.pkg in existingDeps) {
       if (needsVersionUpgrade(existingDeps[inst.pkg]!, inst.version)) {
@@ -1401,7 +1416,7 @@ async function planAttachment(
   }
   // Instrumentations outside the auto bundle (Prisma, Nest 11): the same
   // dependency edits source-edit makes, named for the preload to load.
-  const nonBundled = detectNonBundledInstrumentations(pkg)
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
   for (const inst of nonBundled) {
     if (inst.pkg in existingDeps) {
       if (needsVersionUpgrade(existingDeps[inst.pkg]!, inst.version)) {
@@ -1562,7 +1577,7 @@ async function planInstall(serviceDir: string, opts?: PlanOptions): Promise<Inst
     }
     dependencyEdits.push({ file: manifestPath, kind: 'add', name: sdk.name, version: sdk.version })
   }
-  const nonBundled = detectNonBundledInstrumentations(pkg)
+  const nonBundled = detectNonBundledInstrumentations(pkg, await prismaClientVersionFor(serviceDir, pkg))
   for (const inst of nonBundled) {
     if (inst.pkg in existingDeps) {
       if (needsVersionUpgrade(existingDeps[inst.pkg]!, inst.version)) {
