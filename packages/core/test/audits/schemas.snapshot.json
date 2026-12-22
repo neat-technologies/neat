@@ -6711,6 +6711,24 @@
             "stepType": {
               "_optional": "_string"
             },
+            "subWorkflow": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "ambiguous",
+                      "expression",
+                      "no-id",
+                      "not-in-scan",
+                      "source"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
             "type": {
               "_literal": "SymbolNode"
             },

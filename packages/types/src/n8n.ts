@@ -22,7 +22,22 @@ const N8nOutputsSchema = z.array(z.array(N8nEndpointSchema).nullable())
 // and a HubSpot trigger's event names. Each is kept only when it is a string and is
 // dropped otherwise, so another node's parameter of the same name, whatever its
 // shape, never fails the parse. The producer reads them for HubSpot steps alone.
+// A sub-workflow step's `source` and `workflowId` are read too (see below).
 const literal = z.string().optional().catch(undefined)
+
+// A sub-workflow reference (static-extraction.md, "Sub-workflow calls"): an Execute
+// Workflow or Call n8n Workflow Tool step's `workflowId`, a plain string on early
+// versions and a resource locator `{ __rl, value, mode }` on later ones. Only the
+// locator's `value` and `mode` are kept, each when it is a string: its
+// `cachedResultName` and `cachedResultUrl` are stripped here and never reach the
+// producer. Any other shape is dropped.
+const N8nWorkflowReferenceSchema = z
+  .union([
+    z.string(),
+    z.object({ value: literal, mode: literal }),
+  ])
+  .optional()
+  .catch(undefined)
 const N8nStepParametersSchema = z
   .object({
     url: literal,
@@ -41,6 +56,11 @@ const N8nStepParametersSchema = z
       })
       .optional()
       .catch(undefined),
+    // Where a sub-workflow step loads its callee from. A value that isn't a string
+    // reads as the empty string, never as absent: absent means n8n's default,
+    // `database`, and a malformed source must not be read as that.
+    source: z.string().optional().catch(''),
+    workflowId: N8nWorkflowReferenceSchema,
   })
   .optional()
   .catch(undefined)
