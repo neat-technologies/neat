@@ -4420,7 +4420,7 @@ Nothing was found that depends on the automatic pause. Ports are separated by al
 
 ## ADR-232 — NEAT instruments by runtime attachment, not by editing the user's source
 
-**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`.
+**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`. §1 amended by ADR-322: NEAT writes the start path, so only the app process loads the SDK.
 **Contract:** `docs/contracts/sdk-install.md`, `docs/contracts/one-command-cli.md`
 
 ### Context
@@ -8227,3 +8227,46 @@ A UI flow that a model found once becomes a free, repeatable check on every PR. 
 - with no model call.
 
 This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
+
+## ADR-322: NEAT writes the start path, so only the app process loads the SDK
+
+**Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271.
+**Contract:** `docs/contracts/sdk-install.md` (Start path, ADR-322)
+
+### Context
+
+ADR-232 made attachment the default and kept the repo diff to dependencies and `.env.neat`. The preload reached the app through `NODE_OPTIONS` in `.env.neat`, which the user had to load before the start command. Two things go wrong with that.
+
+- **Nothing loads `.env.neat`.** An app started the usual way (`npm start`, a Dockerfile `CMD`, a platform's start command) runs uninstrumented. A deployed service needs the same variables copied into each platform's environment by hand. Most of the friction in #2270 comes from here.
+- **When it is loaded, it reaches every process, not only the app.** `NODE_OPTIONS` is inherited by npm, by task runners and by their helper processes. On an Express + Prisma + Nx app (#2271), `set -a; . ./.env.neat; set +a; npm start` preloaded the SDK into npm and Nx's daemon client. Each process took the app's `OTEL_SERVICE_NAME`, and Nx's failed connects to its own unix socket became 80 errors on the app's service in one run, which `investigate` then blamed.
+
+### Experiment (2026-12-22, a temporary VM in neat-is-stg)
+
+App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Postgres 15, `npx neat.is@0.13.6`, then 60 requests across three routes.
+
+| Start | Processes carrying the preload | Errors on the app's service | Routes observed during the run |
+|---|---|---|---|
+| `set -a; . ./.env.neat; set +a; npm start` (today) | npm, nx, the app | 80, all `connection to /tmp/<id>/d.sock failed` | 5 |
+| `npm start` with no `NODE_OPTIONS`, and `--require @neat.is/otel-node/register` in the Nx serve target's `runtimeArgs` | the app only | 0 | 5, each refreshed during the run |
+
+### Decision
+
+1. **NEAT writes the start path.** The command that launches the app process carries the preload itself. Depending on the stack that's a `package.json` script, a task runner's target (such as Nx's `runtimeArgs`), a Dockerfile `CMD`, `ENTRYPOINT` or `ENV`, a Procfile line, or a Python launch command. Attachment stays the delivery: no application source file is edited, and the SDK still arrives as a preload. ADR-232's source-edit fallback is unchanged.
+2. **Only the app process.** The flag goes on the runtime invocation that runs the app. It never goes into an environment that package managers and task runners inherit. `NODE_OPTIONS` in `.env.neat` stays only as the fallback for a start NEAT can't rewrite. Then the preload skips the processes a data list names as tooling (package managers, task runners), read from data, not hard-coded.
+3. **Deterministic.**
+   - The same repo gives the same patch every time, and no prompt changes what it contains.
+   - Every start-path edit is listed with its file and what changed.
+   - A second run changes nothing, and each start-path edit can be reversed (the restore is built with the writer; `neat init` has no rollback verb on main yet).
+4. **Reviewed, never silent.**
+   - `neat init` writes the patch, and `--apply` (and the bare `neat` run) applies it and prints each start-path edit.
+   - On a hosted project the change arrives as a pull request the gate checks.
+   - NEAT doesn't write a deployed environment's start command directly; deploy-target settings go through a connector's gated write (ADR-295) or a pull request (#2270 step 3).
+5. **The endpoint is never committed.** Locally the preload finds the daemon from `neat-out/daemon.json`. A deployed service gets its endpoint and token from the platform's environment.
+6. **What the rules can't settle** (an unusual entrypoint, a custom framework) goes to one final agent pass on the customer's own model, which produces a pull request the gate checks. That pass is specified in its own ADR when #2270 step 5 is built. It is never a guess written by the deterministic installer.
+
+### Consequences
+
+- An app started the way its owner already starts it is instrumented, locally and once deployed.
+- Tooling processes no longer report as the app, so the #2271 class of false incidents goes away at the source.
+- The repo diff grows from dependencies and `.env.neat` to include the start path. That is the trade #2270 asked for, and it arrives as a reviewed change.
+- The rules for each stack (which scripts, runners and image forms NEAT rewrites) live in `sdk-install.md`, one subsection per language, each filled by the PR that builds it.
