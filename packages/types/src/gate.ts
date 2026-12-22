@@ -73,6 +73,10 @@ export const GateUnknownReasonSchema = z.enum([
   'graph-uncovered',
   'advisories-unavailable',
   'tests-not-run',
+  // ui-replay's (ADR-320): two on the repo's side, one on NEAT's.
+  'expectation-changed',
+  'recording-stale',
+  'platform-unavailable',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -106,6 +110,10 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'graph-uncovered': 'neat',
   'advisories-unavailable': 'neat',
   'tests-not-run': 'neat',
+  // ui-replay's (ADR-320, recon-ui-flows.md §4).
+  'expectation-changed': 'repo',
+  'recording-stale': 'repo',
+  'platform-unavailable': 'neat',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the
