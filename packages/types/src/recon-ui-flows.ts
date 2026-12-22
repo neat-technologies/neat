@@ -87,3 +87,11 @@ export const UiFlowSideResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('not-run'), reason: z.string() }),
 ])
 export type UiFlowSideResult = z.infer<typeof UiFlowSideResultSchema>
+
+/** The UI driver's answer to a replay plan (recon-ui-flows.md §3): one result per flow, by name. */
+export const UiDriverReplayOutputSchema = z
+  .object({
+    replays: z.array(z.object({ name: z.string(), result: UiFlowSideResultSchema }).strict()),
+  })
+  .strict()
+export type UiDriverReplayOutput = z.infer<typeof UiDriverReplayOutputSchema>
