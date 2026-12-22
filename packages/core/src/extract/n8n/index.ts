@@ -62,6 +62,28 @@ export async function addN8nWorkflows(
   services: DiscoveredService[],
   scanPath: string,
 ): Promise<N8nPhaseResult> {
+  return mintWorkflows(graph, services, scanPath, false)
+}
+
+/**
+ * The workflows and their steps, and nothing they connect to. A security-scoped pass
+ * reads these: an n8n advisory's card names the steps that use its node (security-card.md
+ * §2f).
+ */
+export async function addN8nWorkflowSteps(
+  graph: NeatGraph,
+  services: DiscoveredService[],
+  scanPath: string,
+): Promise<N8nPhaseResult> {
+  return mintWorkflows(graph, services, scanPath, true)
+}
+
+async function mintWorkflows(
+  graph: NeatGraph,
+  services: DiscoveredService[],
+  scanPath: string,
+  stepsOnly: boolean,
+): Promise<N8nPhaseResult> {
   let nodesAdded = 0
   let edgesAdded = 0
 
@@ -171,6 +193,8 @@ export async function addN8nWorkflows(
         edgesAdded += addEdge(written, graph, file.fileNodeId, sid, EdgeType.CONTAINS, relPath, line, mark)
         edgesAdded += addEdge(written, graph, wid, sid, EdgeType.CONTAINS, relPath, line, mark)
 
+        if (stepsOnly) continue
+
         // Where the step calls out: a literal host, or the curated vendor table's, as a
         // FrontierNode. Promotion at the end of the pass rewires one a discovered service
         // answers to that service (frontier-promotion.md).
@@ -206,6 +230,8 @@ export async function addN8nWorkflows(
           edgesAdded += addEdge(written, graph, rid, sid, EdgeType.CALLS, relPath, line, mark)
         }
       }
+
+      if (stepsOnly) continue
 
       // Connections. A target that names no step in this workflow gets no edge.
       for (const [sourceName, byType] of Object.entries(workflow.connections)) {
@@ -249,7 +275,7 @@ export async function addN8nWorkflows(
   reconcileWorkflowKeys(graph, minted, extractionSource())
   // HubSpot steps to the object nodes a HubSpot read already put in the graph
   // (ADR-304). It mints no node and counts what doesn't resolve.
-  edgesAdded += linkN8nCrmSteps(graph).linked
+  if (!stepsOnly) edgesAdded += linkN8nCrmSteps(graph).linked
   return { nodesAdded, edgesAdded, workflows: parsed.length, rootOwned }
 }
 

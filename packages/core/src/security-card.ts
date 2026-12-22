@@ -7,6 +7,7 @@ import { advisorySymbolTargets, changedTargetSets } from './security/fix-diff-ta
 import { GO_STDLIB } from './extract/dependencies/go-mod.js'
 import { callsIntoPackage, dependsOnEdge, importersOf, instrumented, reachPath } from './security/reachability.js'
 import { headlineFor } from './security/presentation.js'
+import { workflowStepUse } from './security/workflow-steps.js'
 import { evaluatePrecondition, type PreconditionResult } from './security/precondition.js'
 
 // The reachability ladder, fix-diff target resolution, headline and ranking each
@@ -88,21 +89,26 @@ export function buildSecurityCard(
   // which grades lower because it may be an unrelated change (§2c).
   // The Go stdlib has no symbols in the graph: a call into a function the advisory
   // names is an edge to the stdlib node itself, naming its callee (ADR-290 decision 6).
-  // The targets are the functions the advisory names: as symbols in the graph, or as
-  // stdlib callees.
-  const curated = bySymbols || (isStdlib && named.length > 0)
   const stdlibHop = isStdlib && importers.length > 0 && named.length > 0 ? stdlibCallInto(graph, serviceName, match.dependencyId, new Set(named)) : null
-  const strongHops = stdlibHop
-    ? [stdlibHop]
-    : importers.length > 0 && sets.strong.size > 0
-      ? reachPath(graph, serviceName, match.dependencyId, sets.strong)
-      : null
-  const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? reachPath(graph, serviceName, match.dependencyId, sets.weak) : null
-  const hops = strongHops ?? weakHops
+  // An n8n advisory about a node reaches the workflow steps of that type (§2f), whether
+  // or not any first-party file imports n8n.
+  const n8n = workflowStepUse(graph, advisory, depNode, serviceName)
+  // The targets are what the advisory names: functions, as symbols in the graph or as
+  // stdlib callees, or the n8n node types it is about.
+  const curated = bySymbols || (isStdlib && named.length > 0) || !!n8n?.hop
+  const strongHops: PathHop[] | null = n8n?.hop
+    ? [n8n.hop]
+    : stdlibHop
+      ? [hopOf(stdlibHop)]
+      : importers.length > 0 && sets.strong.size > 0
+        ? hopsOf(reachPath(graph, serviceName, match.dependencyId, sets.strong))
+        : null
+  const weakHops = !strongHops && importers.length > 0 && sets.weak.size > 0 ? hopsOf(reachPath(graph, serviceName, match.dependencyId, sets.weak)) : null
+  const path = strongHops ?? weakHops
   // A path to the advisory's own change, checked against the option guards that
   // change runs under (§2d, ADR-292). Only a fix commit's hunks carry guards.
   const precondition: PreconditionResult | null =
-    strongHops && fixDiff?.fixScope === 'fix-commit' && fixDiff.preconditions
+    strongHops && !n8n?.hop && fixDiff?.fixScope === 'fix-commit' && fixDiff.preconditions
       ? evaluatePrecondition(graph, serviceName, match.dependencyId, sets.strong, fixDiff.preconditions)
       : null
   const level = strongHops
@@ -184,6 +190,7 @@ export function buildSecurityCard(
       )
     }
   }
+  if (n8n) limits.push(...n8n.limits)
   // Last, after the specific reasons. A reachable card is a call path, not a triggered
   // vulnerability, so every reachable level says which preconditions weren't checked.
   // Where the option-guard check (security-card.md §2d, ADR-292) ran and the guard is
@@ -191,9 +198,6 @@ export function buildSecurityCard(
   if (level.startsWith('reachable')) {
     limits.push(precondition?.status === 'met' ? INPUT_PRECONDITION_UNCHECKED : PRECONDITIONS_UNCHECKED)
   }
-  const path: PathHop[] | null = hops
-    ? hops.map((e) => ({ from: e.source, to: e.target, provenance: Provenance.EXTRACTED, ...(e.callee ? { callee: e.callee } : {}) }))
-    : null
 
   // An advisory every entry of which is limited to some operating systems (OSV goos) is
   // graded against the OS the service builds for, read from its Dockerfile's image
@@ -273,6 +277,7 @@ export function buildSecurityCard(
         ? { precondition: { status: precondition.status, guards: precondition.guards, sites: precondition.sites } }
         : {}),
       ...(platform ? { platform } : {}),
+      ...(n8n?.use ? { workflowSteps: n8n.use } : {}),
       method: 'call-graph, no dataflow',
       limits,
     },
@@ -308,6 +313,14 @@ export function buildSecurityCards(
     .sort()
     .map((s) => buildSecurityCard(graph, match, snapshot, s, context))
     .filter((c): c is SecurityCard => c !== null)
+}
+
+function hopOf(e: GraphEdge): PathHop {
+  return { from: e.source, to: e.target, provenance: Provenance.EXTRACTED, ...(e.callee ? { callee: e.callee } : {}) }
+}
+
+function hopsOf(edges: GraphEdge[] | null): PathHop[] | null {
+  return edges ? edges.map(hopOf) : null
 }
 
 // A Docker image name that is a Windows image. Every other image runs on Linux.

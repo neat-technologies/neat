@@ -17,7 +17,7 @@ The incident card says "this broke, here is where and why". The security card sa
 
 `buildSecurityCard(graph, match, snapshot)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3) and the advisory snapshot: no I/O, no mutation, no clock. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
 
-On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:40).
+On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:17, :46).
 
 ## 2. The reachability ladder
 
@@ -67,6 +67,8 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 - **What it doesn't show.** The step's mode, operation and options are not checked, so a listed step may not use the part the advisory is about. `limits` says that, and names the part when the advisory does ("the Merge node's SQL Query mode"), beside the usual line that reaching code doesn't show the vulnerability can be triggered.
 - **An advisory not in the map** gives the same card as before.
 
+On main, the map is `N8N_ADVISORY_NODE_TYPES` (packages/core/src/extract/n8n/advisory-node-types.ts:60), the steps are found by `workflowStepUse` (packages/core/src/security/workflow-steps.ts:25), called once per card (packages/core/src/security-card.ts:95), and `workflowSteps` is at packages/types/src/security-card.ts:136. ADR-293 names the map as a `.json` file. It is a module, as the vendor host table is, so it ships in the bundle and its entries are typed.
+
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
 **Limits stated on the card.** `method` is `'call-graph, no dataflow'`. NEAT does not claim that untrusted input reaches the symbol. Every `reachable-*` card also says, in `limits`, that the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so reaching the code does not show the vulnerability can be triggered. The line changes only where a precondition check has actually run: on a card whose option guard was checked and met (§2d, ADR-292), the options half is checked, so the line says only that the triggering input is not checked. A card says it once, curated or not. A call that doesn't go through code (a template string invoking a filter, a dynamic `require`, reflection) isn't resolved. When an import exists but no path is found, the card stays at `imported`, and `limits` names the reason where one is known. When the caller that loaded dependency code looked for the installed copy and found none (dependency-inventory.md §5), the limit says the package was not found installed, so a reader can tell "not installed" from "not reachable".
@@ -111,7 +113,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 }
 ```
 
-On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :139).
+On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :181).
 
 Every claim on the card carries its provenance.
 - `coverage.instrumented` is per service. When it isn't `'yes'`, the absence of `reachable-observed` is never presented as "not running". The headline says the service isn't instrumented.
