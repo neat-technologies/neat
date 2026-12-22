@@ -17,7 +17,7 @@
         "substrate": [
           "graph.ts", "ref-registry.ts", "runtime-env.ts", "project-environments.ts", "persist.ts", "events.ts", "projects.ts", "registry.ts", "registry-index.ts",
           "project-identity.ts", "project-resolve.ts", "ports.ts", "loopback.ts", "daemon-binding.ts", "identity/", "profiles.ts",
-          "compat.ts", "columns.ts", "spec-diff.ts", "openapi.ts", "spec-sources.ts", "policy-sources.ts", "credential-scrub.ts", "ledger-write.ts", "serial-queue.ts", "keychain.ts",
+          "compat.ts", "invocation.ts", "columns.ts", "spec-diff.ts", "openapi.ts", "spec-sources.ts", "policy-sources.ts", "credential-scrub.ts", "ledger-write.ts", "serial-queue.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
           "stacktrace.ts", "flags.ts", "connectors-config.ts", "process-log.ts", "gitignore.ts", "auth.ts",
           "agent-directive.generated.ts", "debug-mode.ts", "cpu-hold.ts", "gate-progress.ts", "span-meter.ts"
@@ -38,7 +38,7 @@
           "api.ts", "episodes-push.ts", "assess-cli.ts", "gate-cli.ts", "scan-supervisor.ts", "streaming.ts", "feed.ts", "cli-client.ts", "cli-verbs.ts", "claude-cli.ts", "codex-cli.ts",
           "connector-cli.ts", "doctor-cli.ts", "editors-cli.ts", "hooks-cli.ts", "hosted-connect-cli.ts",
           "login-cli.ts", "login-connect.ts", "login-sso.ts", "project-cli.ts", "project-clone.ts",
-          "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts",
+          "project-promote.ts", "security-cli.ts", "up-cli.ts", "monitor.ts", "summary.ts", "banner.ts", "cli-suggest.ts",
           "welcome.ts", "style.ts", "connector-health.ts", "daemon-probe.ts", "version-skew.ts",
           "debug-cli.ts", "debug-recorder.ts", "cp-creds.ts", "recon-subject.ts", "recon-run.ts", "recon-cli.ts", "recon-local.ts", "recon-explore.ts", "recon-hook-cli.ts", "recon-worker.ts"
         ],
