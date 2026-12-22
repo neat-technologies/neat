@@ -145,7 +145,7 @@ describe('printSummary leads with MCP/CLI querying, routes GUI-seekers to hosted
     expect(text).toContain('skill --apply')
     // The example question names this project's own graph (#2271); an empty one
     // falls back to the project as a whole.
-    expect(text).toContain('ask "what does this project depend on?"')
+    expect(text).toContain("ask 'what does this project depend on?'")
     expect(text).not.toContain('checkout')
   })
 

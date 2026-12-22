@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { NodeType, type GraphNode } from '@neat.is/types'
-import { changedInRepo, exampleQuestion, foundLine, type OrchestratorResult } from '../src/orchestrator.js'
+import { changedInRepo, exampleQuestion, foundLine, shellQuote, type OrchestratorResult } from '../src/orchestrator.js'
 
 // The first-run summary in words (#2271): what NEAT found, what it changed in the
 // repo, and an example question about this project rather than a "checkout" it may
@@ -72,5 +72,13 @@ describe('exampleQuestion', () => {
     expect(exampleQuestion([n('route:api:GET /api/tags', NodeType.RouteNode, { method: 'GET', pathTemplate: '/api/tags' })])).toBe('what does GET /api/tags depend on?')
     expect(exampleQuestion([n('service:billing', NodeType.ServiceNode)])).toBe('what does billing depend on?')
     expect(exampleQuestion([])).toBe('what does this project depend on?')
+  })
+})
+
+describe('shellQuote', () => {
+  it('keeps a template and backticks literal when the command is copied', () => {
+    expect(shellQuote('what does GET /users/$id depend on?')).toBe("'what does GET /users/$id depend on?'")
+    expect(shellQuote('what does `x` depend on?')).toBe("'what does `x` depend on?'")
+    expect(shellQuote("what's in it")).toBe("'what'\\''s in it'")
   })
 })

@@ -1385,6 +1385,14 @@ export function changedInRepo(result: OrchestratorResult): string[] {
 }
 
 /**
+ * A string as one shell word in single quotes, so a route template's `$id` or a backtick
+ * is copied as written, never expanded: `it's` → `'it'\''s'`.
+ */
+export function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`
+}
+
+/**
  * A first question about this project: a route that changes something (POST, PUT,
  * PATCH, DELETE) when there is one, else any route, else a service. Deterministic,
  * so the same project always shows the same example.
@@ -1435,7 +1443,7 @@ export function printSummary(
   console.log('or ask it straight from this terminal:')
   // The example names something in this project, so the first question a user
   // copies answers about their code (#2271).
-  console.log(`      ${neat} ask "${exampleQuestion(nodes)}"`)
+  console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.
