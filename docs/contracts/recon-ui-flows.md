@@ -47,7 +47,7 @@ A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`
 
 A passing flow is recorded in the repo at `.neat/recon/ui-flows/<name>.json` and reviewed like any code. `UiFlowRecordingSchema` (`@neat.is/types`, `recon-ui-flows.ts`) holds:
 - `version: 1`, `name` (lowercase, digits and hyphens, at most 64), `platform` (a `recon-ui.md` §1 name, or `android`/`ios`), and `start` (a route template to open, or `app` for a native app's launch screen);
-- `inputs`: name → literal value. Never a secret: a value that looks like a credential (`recon-findings.md` §4) is refused. Accounts come from the run (neat#2269 piece 4);
+- `inputs`: name → literal value. Never a secret: a value that `redactSecretValues` (`credential-scrub.ts`) would change is refused. Accounts come from the run (neat#2269 piece 4);
 - `allow`: destructive classes the flow may press (§1a);
 - `steps`: in order, each one of:
   - `{ op: 'press', role, label }`;
