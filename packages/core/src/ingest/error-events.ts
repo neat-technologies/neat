@@ -135,6 +135,8 @@ export interface ConnectorIncidentInput {
   errorType: string
   // The human-readable failure line the incident surface shows.
   errorMessage: string
+  // What the failing system itself said, when errorMessage is the provider's generic line.
+  errorDetail?: string
   // Provider context passed through verbatim (phase, commit, capped logs, docs
   // URL). Same JSON-safe shape ErrorEvent.attributes carries.
   attributes?: ErrorEvent['attributes']
@@ -169,6 +171,7 @@ export async function appendConnectorIncident(
     spanId: input.id,
     errorType: input.errorType,
     errorMessage: input.errorMessage,
+    ...(input.errorDetail ? { errorDetail: input.errorDetail } : {}),
     ...(input.attributes && Object.keys(input.attributes).length > 0
       ? { attributes: input.attributes }
       : {}),

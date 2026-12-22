@@ -2189,6 +2189,21 @@ describe('deploy context from the workload node (ADR-243)', () => {
     expect(text).toContain('NEO4J_PRODUCT_DATABASE_ENDPOINT=master-neo4j-productdb:7979')
   })
 
+  it('get_incident_history and get_incident_card quote what the failing system said, on one line', async () => {
+    const errorDetail = 'HTTP 500: no quantity\nin order'
+    const { client } = clientFor({
+      [`/incidents/${svc}?limit=20`]: { count: 1, total: 1, events: [{ ...crash, errorDetail }] },
+      [`/graph/node/${svc}`]: { node: { id: svc, type: 'ServiceNode', name: 'recommendation' } },
+      [`/graph/incident-card/${svc}`]: {
+        kind: 'incident', id: crash.id, at: crash.timestamp, incidentKind: 'connector', service: 'recommendation',
+        affectedNode: svc, message: crash.errorMessage, detail: errorDetail, locus: null, rootCause: null, headline: 'h',
+      },
+    })
+    const line = 'the failing system said: "HTTP 500: no quantity in order"'
+    expect((await getIncidentHistory(client, { nodeId: svc })).content[0].text).toContain(line)
+    expect((await getIncidentCard(client, { nodeId: svc })).content[0].text).toContain(line)
+  })
+
   it('get_incident_card renders the card deployContext it used to drop', async () => {
     const { client } = clientFor({
       [`/graph/incident-card/${svc}`]: {

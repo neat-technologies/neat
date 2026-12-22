@@ -25,6 +25,7 @@ import {
   deployContextsFor,
   changedSinceHealthyLines,
   deployHintLines,
+  incidentDetailLines,
 } from '@neat.is/core/incidents-render'
 import {
   emptyWithReadiness,
@@ -129,6 +130,7 @@ export async function getIncidentHistory(
       const blockLines: string[] = []
       for (const ev of ordered) {
         blockLines.push(`  ${ev.timestamp} — ${ev.service}: ${ev.errorMessage}`)
+        for (const l of incidentDetailLines(ev.errorDetail)) blockLines.push(`    ${l}`)
         if (ev.exceptionType) blockLines.push(`    exception: ${ev.exceptionType}`)
         // The deploy/process/config context, read off the workload node (ADR-243)
         // and rendered by the one shared renderer the CLI `neat incidents` uses.
@@ -197,6 +199,7 @@ async function composeCardResponse(
   } else {
     lines.push(`  incident ${card.id} [${card.incidentKind}] at ${card.at}`)
     lines.push(`  ${card.message}`)
+    for (const l of incidentDetailLines(card.detail)) lines.push(`  ${l}`)
   }
   // What changed since healthy leads the card's body (ADR-270).
   for (const l of changedSinceHealthyLines(card.changedSinceHealthy)) lines.push(`  ${l}`)

@@ -465,6 +465,7 @@ function composeCard(
     service,
     affectedNode: affected,
     message: errorEvent ? errorEvent.errorMessage : null,
+    ...(errorEvent?.errorDetail ? { detail: errorEvent.errorDetail } : {}),
     ...(errorEvent ? {} : { noIncident: { reason: NO_INCIDENT_REASON } }),
     ...(errorEvent?.exceptionType ? { exceptionType: errorEvent.exceptionType } : {}),
     ...(errorEvent?.httpStatusCode !== undefined
