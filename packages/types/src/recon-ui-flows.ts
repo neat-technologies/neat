@@ -1,0 +1,89 @@
+import { z } from 'zod'
+
+// Recorded UI flows (ADR-320, recon-ui-flows.md). A UI step's result is a closed
+// candidate list; a passing flow is recorded as its choices plus anchors; `ui-replay`
+// replays recordings on base and head with no model.
+
+/** One accessibility node as a driver reads it: role and label, and whether a tap could land. */
+export const UiA11yNodeSchema = z.object({
+  role: z.string(),
+  label: z.string(),
+  hidden: z.boolean().optional(),
+  covered: z.boolean().optional(),
+})
+export type UiA11yNode = z.infer<typeof UiA11yNodeSchema>
+
+/** The destructive classes a flow may allow (recon-ui-flows.md §1a). */
+export const UiDestructiveClassSchema = z.enum(['delete', 'cancel', 'pay', 'send', 'logout'])
+export type UiDestructiveClass = z.infer<typeof UiDestructiveClassSchema>
+
+export const UiOperationSchema = z.enum(['back', 'scroll-down', 'scroll-up', 'wait', 'enter', 'hide-keyboard'])
+export type UiOperation = z.infer<typeof UiOperationSchema>
+
+/** One thing the explorer may choose (recon-ui-flows.md §1). */
+export const UiCandidateSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('press'), id: z.string(), role: z.string(), label: z.string() }),
+  z.object({ kind: z.literal('fill'), id: z.string(), role: z.string(), label: z.string(), input: z.string() }),
+  z.object({ kind: z.literal('type'), id: z.string(), input: z.string() }),
+  z.object({ kind: z.literal('operation'), id: z.string(), op: UiOperationSchema }),
+])
+export type UiCandidate = z.infer<typeof UiCandidateSchema>
+
+export const UiCandidateListSchema = z.object({
+  /** First 12 hex of the sha256 of the screen's sorted `role|label` lines. */
+  screen: z.string().regex(/^[0-9a-f]{12}$/),
+  candidates: z.array(UiCandidateSchema),
+})
+export type UiCandidateList = z.infer<typeof UiCandidateListSchema>
+
+const ROLE = z.string().min(1).max(64)
+const LABEL = z.string().min(1).max(200)
+const INPUT = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/)
+const ELEMENT = z.object({ role: ROLE, label: LABEL }).strict()
+
+export const UiFlowStepSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('press'), role: ROLE, label: LABEL }).strict(),
+  z.object({ op: z.literal('fill'), role: ROLE, label: LABEL, input: INPUT }).strict(),
+  z.object({ op: z.literal('type'), input: INPUT }).strict(),
+  z.object({ op: UiOperationSchema }).strict(),
+])
+export type UiFlowStep = z.infer<typeof UiFlowStepSchema>
+
+/** Recon's client platforms (recon-ui.md §1) plus the native ones a recording may name. */
+export const UiFlowPlatformSchema = z.enum(['web', 'mobile-web', 'electron', 'android', 'ios'])
+export type UiFlowPlatform = z.infer<typeof UiFlowPlatformSchema>
+
+export const UiFlowRecordingSchema = z
+  .object({
+    version: z.literal(1),
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+    platform: UiFlowPlatformSchema,
+    /** A route template to open, or `app` for a native app's launch screen. */
+    start: z.union([z.literal('app'), z.string().regex(/^\/\S{0,199}$/)]),
+    inputs: z.record(INPUT, z.string().max(200)).default({}),
+    allow: z.array(UiDestructiveClassSchema).default([]),
+    steps: z.array(UiFlowStepSchema).max(60),
+    anchors: z
+      .object({ present: z.array(ELEMENT).default([]), absent: z.array(ELEMENT).default([]) })
+      .strict()
+      .refine((a) => a.present.length + a.absent.length >= 1 && a.present.length + a.absent.length <= 20, {
+        message: 'a recording has between 1 and 20 anchors',
+      }),
+  })
+  .strict()
+  .refine((r) => r.steps.every((s) => !('input' in s) || s.input in r.inputs), {
+    message: 'every step input is declared in inputs',
+  })
+export type UiFlowRecording = z.infer<typeof UiFlowRecordingSchema>
+
+/** One side's replay of one flow (recon-ui-flows.md §3). */
+export const UiFlowSideResultSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('passed') }),
+  z.object({ status: z.literal('step-missing'), step: z.number().int().positive() }),
+  z.object({
+    status: z.literal('anchor-failed'),
+    anchors: z.array(z.object({ index: z.number().int().nonnegative(), kind: z.enum(['present', 'absent']) })).min(1),
+  }),
+  z.object({ status: z.literal('not-run'), reason: z.string() }),
+])
+export type UiFlowSideResult = z.infer<typeof UiFlowSideResultSchema>
