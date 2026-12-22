@@ -4,7 +4,7 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
-adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-320]
+adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
 
@@ -18,16 +18,16 @@ On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/in
 
 **Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
 
-## Start path (ADR-320)
+## Start path (ADR-322)
 
-NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-320, amending ADR-232 §1). These rules hold for every language:
+NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
 
 - **The app process only.** The preload goes on the runtime invocation that runs the app: a `node` or `python` command, a task runner's own option for the process it launches, or an image's `CMD`, `ENTRYPOINT` or `ENV`. Never in an environment that package managers or task runners inherit.
 - **A fallback for what can't be rewritten.** For a start NEAT can't rewrite, `.env.neat` keeps `NODE_OPTIONS` (or its language's equivalent). The preload then skips the processes a data list names as tooling, kept as data beside the other per-library facts, never in code.
 - **Deterministic.**
   - The same repo gives the same patch.
   - Every start-path edit appears in the plan with its file and what changed, before and after.
-  - A second run changes nothing, and `neat init --rollback` restores each file.
+  - A second run changes nothing, and each file can be restored. The restore is built with the writer; `neat init` has no rollback verb on main yet.
   - A start NEAT can't place the preload in is listed as unplaced, with the reason, never guessed.
 - **Reviewed.** `neat init` writes the patch; `--apply` and the bare `neat` run apply it and print each start-path edit. On a hosted project the change arrives as a pull request the gate checks.
 - **No endpoint or token** is written into a start-path edit. Locally the preload discovers the daemon; a deployed service reads its endpoint and token from its environment.
