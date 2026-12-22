@@ -209,6 +209,11 @@ export async function addDatabasesAndCompat(
 
   for (const service of services) {
     const merged = new Map<string, DbConfig>()
+    // Every file that declared each (engine, host), first one first. The first
+    // config's attributes win the node; each declaring file gets its own
+    // CONNECTS_TO, so a Prisma schema that names the same database as `.env`
+    // still owns an edge to it (ingest finds the Prisma datasource that way, #2271).
+    const declaring = new Map<string, DbConfig[]>()
     for (const parser of DB_PARSERS) {
       let configs: DbConfig[]
       try {
@@ -223,11 +228,14 @@ export async function addDatabasesAndCompat(
         if (!config.host) continue
         const key = `${canonicalEngine(config.engine)}\0${config.host}`
         if (!merged.has(key)) merged.set(key, config)
+        const sources = declaring.get(key) ?? []
+        if (!sources.some((c) => c.sourceFile === config.sourceFile)) sources.push(config)
+        declaring.set(key, sources)
       }
     }
 
     const allConfigs = [...merged.values()]
-    for (const config of allConfigs) {
+    for (const [key, config] of merged) {
       const dbNode = toDatabaseNode(config)
       declared(graph, 'node', dbNode.id)
       if (!graph.hasNode(dbNode.id)) {
@@ -246,37 +254,39 @@ export async function addDatabasesAndCompat(
           discoveredVia: mergedDiscoveredVia,
         })
       }
-      // file-awareness §1 — the connection is declared in a config file; that
-      // file is the relationship origin. ensureFileNode creates the FileNode +
-      // CONTAINS edge so the CONNECTS_TO lands file-grained, not service-level.
-      const relConfigFile = toPosix(path.relative(service.dir, config.sourceFile))
-      const { fileNodeId, nodesAdded: fn, edgesAdded: fe } = ensureFileNode(
-        graph,
-        service.pkg.name,
-        service.node.id,
-        relConfigFile,
-      )
-      nodesAdded += fn
-      edgesAdded += fe
-      const evidenceFile = toPosix(path.relative(scanPath, config.sourceFile))
-      const edge: GraphEdge = {
-        id: makeEdgeId(fileNodeId, dbNode.id, EdgeType.CONNECTS_TO),
-        source: fileNodeId,
-        target: dbNode.id,
-        type: EdgeType.CONNECTS_TO,
-        provenance: Provenance.EXTRACTED,
-        confidence: confidenceForExtracted('structural'),
-        // Carry how the host was recovered (ADR-213) so the divergence ranker
-        // can tell a real declared store from a hardcoded fault-injection /
-        // flag-gated probe. Only set when the parser distinguished the two.
-        evidence: config.hostSource
-          ? { file: evidenceFile, hostSource: config.hostSource }
-          : { file: evidenceFile },
-      }
-      declared(graph, 'edge', edge.id)
-      if (!graph.hasEdge(edge.id)) {
-        graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
-        edgesAdded++
+      for (const source of declaring.get(key) ?? [config]) {
+        // file-awareness §1 — the connection is declared in a config file; that
+        // file is the relationship origin. ensureFileNode creates the FileNode +
+        // CONTAINS edge so the CONNECTS_TO lands file-grained, not service-level.
+        const relConfigFile = toPosix(path.relative(service.dir, source.sourceFile))
+        const { fileNodeId, nodesAdded: fn, edgesAdded: fe } = ensureFileNode(
+          graph,
+          service.pkg.name,
+          service.node.id,
+          relConfigFile,
+        )
+        nodesAdded += fn
+        edgesAdded += fe
+        const evidenceFile = toPosix(path.relative(scanPath, source.sourceFile))
+        const edge: GraphEdge = {
+          id: makeEdgeId(fileNodeId, dbNode.id, EdgeType.CONNECTS_TO),
+          source: fileNodeId,
+          target: dbNode.id,
+          type: EdgeType.CONNECTS_TO,
+          provenance: Provenance.EXTRACTED,
+          confidence: confidenceForExtracted('structural'),
+          // Carry how the host was recovered (ADR-213) so the divergence ranker
+          // can tell a real declared store from a hardcoded fault-injection /
+          // flag-gated probe. Only set when the parser distinguished the two.
+          evidence: source.hostSource
+            ? { file: evidenceFile, hostSource: source.hostSource }
+            : { file: evidenceFile },
+        }
+        declared(graph, 'edge', edge.id)
+        if (!graph.hasEdge(edge.id)) {
+          graph.addEdgeWithKey(edge.id, edge.source, edge.target, edge)
+          edgesAdded++
+        }
       }
     }
 
