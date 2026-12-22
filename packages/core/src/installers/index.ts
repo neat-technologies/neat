@@ -9,7 +9,7 @@ import { pythonInstaller } from './python.js'
 import { goInstaller } from './go.js'
 import { rubyInstaller } from './ruby.js'
 import { phpInstaller } from './php.js'
-export { isEmptyPlan, planWarnings } from './shared.js'
+export { isEmptyPlan, planWarnings, startPathReport } from './shared.js'
 export { javascriptInstaller } from './javascript.js'
 export { pythonInstaller } from './python.js'
 export { goInstaller } from './go.js'
@@ -152,12 +152,35 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('')
     }
 
-    if (plan.entrypointEdits.length > 0) {
+    const injections = plan.entrypointEdits.filter((e) => !e.startPath)
+    if (injections.length > 0) {
       lines.push('### entry-point injection')
-      for (const e of plan.entrypointEdits) {
+      for (const e of injections) {
         lines.push(`--- ${e.file}`)
         lines.push(`+ ${e.after}`)
         lines.push(`  ${e.before}`)
+      }
+      lines.push('')
+    }
+
+    // ADR-322: each start-path edit with its file, line, before and after, and
+    // each start left alone with the reason.
+    const starts = plan.entrypointEdits.filter((e) => e.startPath)
+    if (starts.length > 0) {
+      lines.push('### start path')
+      for (const e of starts) {
+        lines.push(`--- ${e.file}${e.line ? `:${e.line}` : ''}`)
+        lines.push(`- ${e.before}`)
+        lines.push(`+ ${e.after}`)
+      }
+      lines.push('')
+    }
+    if (plan.unplaced && plan.unplaced.length > 0) {
+      lines.push('### start path: unplaced')
+      for (const u of plan.unplaced) {
+        lines.push(`--- ${u.file}${u.line ? `:${u.line}` : ''}`)
+        lines.push(`  ${u.start}`)
+        lines.push(`  reason: ${u.reason}`)
       }
       lines.push('')
     }

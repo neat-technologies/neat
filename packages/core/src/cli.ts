@@ -62,6 +62,7 @@ import {
   isEmptyPlan,
   pickInstaller,
   planWarnings,
+  startPathReport,
   renderPatch,
   type InstallPlan,
   type PatchSection,
@@ -857,6 +858,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
         const outcome = await installer.apply(section.plan)
+        // ADR-322: each start-path edit, and each start left alone with why.
+        for (const line of startPathReport(section.plan)) console.log(line)
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)

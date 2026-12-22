@@ -45,6 +45,7 @@ import * as style from './style.js'
 import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
+  startPathReport,
   planWarnings,
   pickInstaller,
   type InstallPlan,
@@ -270,6 +271,8 @@ export async function applyInstallersOver(
       continue
     }
     const outcome = await installer.apply(plan)
+    // ADR-322: each start-path edit, and each start left alone with why.
+    for (const line of startPathReport(plan)) console.log(line)
     if (outcome.outcome === 'instrumented') {
       instrumented++
       // Schedule an install whenever apply() actually added deps. The

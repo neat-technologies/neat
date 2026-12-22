@@ -13,6 +13,12 @@
  *  - Procfile lines starting with `python` get prefixed with
  *    `opentelemetry-instrument`.
  *
+ * Attachment (the default) writes the start path instead (ADR-322,
+ * python-start-path.ts): the Procfile, the final Dockerfile stage's
+ * CMD/ENTRYPOINT and a trivial Makefile `run:` target get the
+ * `opentelemetry-instrument` prefix, and a project with no requirements.txt
+ * gets its pyproject.toml dependency list edited (python-pyproject.ts).
+ *
  * Lockfiles (poetry.lock, Pipfile.lock) are never touched. After `--apply`,
  * init's summary tells the user to run `pip install -r requirements.txt`
  * (or `poetry lock && poetry install`) so they own the lockfile commit.
@@ -29,7 +35,16 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  UnplacedStart,
 } from './shared.js'
+import {
+  applyLineEdits,
+  planDockerfileStartPath,
+  planMakefileStartPath,
+  planProcfileStartPath,
+} from './python-start-path.js'
+import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
+import { pythonLockCommand } from './package-manager.js'
 
 const SDK_PACKAGES = [
   { name: 'opentelemetry-distro', version: '>=0.49b0' },
@@ -242,18 +257,16 @@ async function planRequirementsTxtEdits(
   return { manifest: file, missing: [...missing] }
 }
 
-// Launchers that `opentelemetry-instrument` wraps. Under source-edit the import
-// carries non-`python` launchers, so only `python` is prefixed; under
-// attachment the prefix IS the turn-on, so it covers the common Python web
-// servers too (uvicorn/gunicorn/… for FastAPI/Flask/Django/Celery).
+// Under source-edit the import carries non-`python` launchers, so only
+// `python` lines are prefixed. Attachment writes the start path instead
+// (python-start-path.ts).
 const PY_LAUNCHER_PYTHON = /^python3?\b/
-const PY_LAUNCHERS_BROAD = /^(python3?|uvicorn|gunicorn|hypercorn|daphne|granian|celery|flask|fastapi)\b/
 
-async function planProcfileEdits(serviceDir: string, broad = false): Promise<EntrypointEdit[]> {
+async function planProcfileEdits(serviceDir: string): Promise<EntrypointEdit[]> {
   const procfile = path.join(serviceDir, 'Procfile')
   if (!(await exists(procfile))) return []
   const raw = await fs.readFile(procfile, 'utf8')
-  const launcher = broad ? PY_LAUNCHERS_BROAD : PY_LAUNCHER_PYTHON
+  const launcher = PY_LAUNCHER_PYTHON
   const edits: EntrypointEdit[] = []
   for (const line of raw.split(/\r?\n/)) {
     if (line.length === 0) continue
@@ -270,6 +283,90 @@ async function planProcfileEdits(serviceDir: string, broad = false): Promise<Ent
   return edits
 }
 
+const ATTACHMENT_PACKAGES = [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES] as const
+
+const NO_MANIFEST_REASON =
+  'no requirements.txt or pyproject.toml dependency list NEAT can add opentelemetry-distro to, so `opentelemetry-instrument` would not be installed'
+
+// The manifest attachment adds neat-otel and the OTel packages to:
+// requirements.txt when there is one (as before), else pyproject.toml.
+// `ready` means the manifest will carry them after the apply.
+async function planAttachmentDependencies(
+  serviceDir: string,
+): Promise<{ edits: DependencyEdit[]; unplaced: UnplacedStart[]; ready: boolean }> {
+  const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
+    missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
+  const reqs = await planRequirementsTxtEdits(serviceDir, ATTACHMENT_PACKAGES)
+  if (reqs) return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true }
+  const pyproject = path.join(serviceDir, 'pyproject.toml')
+  if (await exists(pyproject)) {
+    const raw = await fs.readFile(pyproject, 'utf8')
+    const target = pyprojectTarget(raw)
+    if ('reason' in target) {
+      return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: target.reason }], ready: false }
+    }
+    const present = pyprojectNames(raw)
+    const missing = ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name)))
+    const trial = addPyprojectDeps(raw, missing)
+    if ('reason' in trial) {
+      return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: trial.reason }], ready: false }
+    }
+    return { edits: toEdits(pyproject, missing), unplaced: [], ready: true }
+  }
+  const setupPy = path.join(serviceDir, 'setup.py')
+  if (await exists(setupPy)) {
+    return {
+      edits: [],
+      unplaced: [
+        {
+          file: setupPy,
+          start: 'install_requires',
+          reason:
+            'setup.py is Python code, which NEAT does not rewrite; add neat-otel, opentelemetry-distro and opentelemetry-exporter-otlp to install_requires by hand',
+        },
+      ],
+      ready: false,
+    }
+  }
+  return { edits: [], unplaced: [], ready: false }
+}
+
+// Dockerfiles in the service directory: `Dockerfile`, `Dockerfile.<x>`, `<x>.Dockerfile`.
+async function dockerfilesIn(serviceDir: string): Promise<string[]> {
+  const names = await fs.readdir(serviceDir).catch(() => [] as string[])
+  return names
+    .filter((n) => /^Dockerfile(\..+)?$/.test(n) || /\.Dockerfile$/.test(n))
+    .sort()
+    .map((n) => path.join(serviceDir, n))
+}
+
+// ADR-322: every start command the service declares, in a fixed order
+// (Procfile, Dockerfiles by name, Makefile), so the same repo gives the same patch.
+async function planStartPaths(serviceDir: string): Promise<{ edits: EntrypointEdit[]; unplaced: UnplacedStart[] }> {
+  const edits: EntrypointEdit[] = []
+  const unplaced: UnplacedStart[] = []
+  const take = (r: { edits: EntrypointEdit[]; unplaced: UnplacedStart[] }) => {
+    edits.push(...r.edits)
+    unplaced.push(...r.unplaced)
+  }
+  const procfile = path.join(serviceDir, 'Procfile')
+  if (await exists(procfile)) take(planProcfileStartPath(procfile, await fs.readFile(procfile, 'utf8')))
+  for (const file of await dockerfilesIn(serviceDir)) {
+    take(planDockerfileStartPath(file, await fs.readFile(file, 'utf8')))
+  }
+  const makefile = path.join(serviceDir, 'Makefile')
+  if (await exists(makefile)) take(planMakefileStartPath(makefile, await fs.readFile(makefile, 'utf8')))
+  return { edits, unplaced }
+}
+
+// The command that resolves the staged manifest edit; NEAT does not run it (ADR-186).
+async function followUpInstallFor(installPlan: InstallPlan): Promise<string | undefined> {
+  const manifest = installPlan.dependencyEdits[0]?.file
+  if (!manifest) return undefined
+  if (path.basename(manifest) === 'requirements.txt') return 'pip install -r requirements.txt'
+  return (await pythonLockCommand(path.dirname(manifest))) ?? 'pip install -e .'
+}
+
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
   const empty: InstallPlan = {
     language: 'python',
@@ -282,28 +379,32 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // ADR-232 — attachment is the default: add the published neat-otel package
   // (its post_instrument hook loads under opentelemetry-instrument), edit no
   // source, generate no neat_otel.py. Source-edit (--source-edit) inlines the
-  // processor and injects the import instead. The Procfile prefix is the
-  // attachment turn-on, so it matches the broad launcher set (uvicorn/gunicorn/…);
-  // the source-edit path keeps the narrow python-only match (the import carries
-  // the rest).
+  // processor and injects the import instead. The `opentelemetry-instrument`
+  // prefix on the start path is the attachment turn-on (ADR-322); the
+  // source-edit path keeps the narrow python-only Procfile match (the import
+  // carries the rest).
   if (!opts?.sourceEdit) {
-    const entrypointEdits = await planProcfileEdits(serviceDir, true)
-    const reqs = await planRequirementsTxtEdits(serviceDir, [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES])
-    const dependencyEdits: DependencyEdit[] = reqs
-      ? reqs.missing.map((sdk) => ({
-          file: reqs.manifest,
-          kind: 'add' as const,
-          name: sdk.name,
-          version: sdk.version,
-        }))
-      : []
-    if (dependencyEdits.length === 0 && entrypointEdits.length === 0) return empty
+    const deps = await planAttachmentDependencies(serviceDir)
+    const starts = await planStartPaths(serviceDir)
+    const unplaced: UnplacedStart[] = [...deps.unplaced, ...starts.unplaced]
+    // ADR-322: a start path is rewritten only when the manifest will carry
+    // opentelemetry-distro (which installs `opentelemetry-instrument`); a
+    // prefixed command the image can't find would stop the app from starting.
+    let entrypointEdits: EntrypointEdit[] = starts.edits
+    if (!deps.ready) {
+      for (const e of entrypointEdits) {
+        unplaced.push({ file: e.file, line: e.line, start: e.before.trim(), reason: NO_MANIFEST_REASON })
+      }
+      entrypointEdits = []
+    }
+    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0) return empty
     return {
       language: 'python',
       serviceDir,
-      dependencyEdits,
+      dependencyEdits: deps.edits,
       entrypointEdits,
       envEdits: [OTEL_ENV],
+      ...(unplaced.length > 0 ? { unplaced } : {}),
     }
   }
 
@@ -364,21 +465,6 @@ async function applyRequirementsTxt(
   await fs.rename(tmp, manifest)
 }
 
-async function applyProcfile(
-  procfile: string,
-  edits: EntrypointEdit[],
-  original: string,
-): Promise<void> {
-  let next = original
-  for (const e of edits) {
-    if (!next.includes(e.before)) continue
-    next = next.replace(e.before, e.after)
-  }
-  const tmp = `${procfile}.${process.pid}.${Date.now()}.tmp`
-  await fs.writeFile(tmp, next, 'utf8')
-  await fs.rename(tmp, procfile)
-}
-
 async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   const { serviceDir, entryFile } = installPlan
   const generatedFiles = installPlan.generatedFiles ?? []
@@ -427,13 +513,24 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
           await applyRequirementsTxt(file, edits, raw)
           writtenFiles.push(file)
         }
-      } else if (base === 'Procfile') {
-        const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
-        if (edits.length > 0) {
-          await applyProcfile(file, edits, raw)
+      } else if (base === 'pyproject.toml' && installPlan.dependencyEdits.some((e) => e.file === file)) {
+        const added = addPyprojectDeps(
+          raw,
+          installPlan.dependencyEdits.filter((e) => e.file === file && e.kind === 'add'),
+        )
+        if ('reason' in added) throw new Error(`python installer: ${file}: ${added.reason}`)
+        if (added.text !== raw) {
+          await writeFileAtomic(file, added.text)
           writtenFiles.push(file)
         }
-      } else if (file === entryFile) {
+      } else if (file !== entryFile) {
+        // Procfile, Dockerfile, Makefile: each edit names its line (ADR-322).
+        const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
+        if (edits.length > 0) {
+          await writeFileAtomic(file, applyLineEdits(raw, edits))
+          writtenFiles.push(file)
+        }
+      } else {
         // Inject `import neat_otel` so the call-site processor registers at
         // startup. Idempotent — a re-run leaves an already-injected entry alone.
         const injected = injectNeatImport(raw)
@@ -450,7 +547,8 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   }
 
   const outcome = writtenFiles.length > 0 ? 'instrumented' : 'already-instrumented'
-  return { serviceDir, outcome, writtenFiles }
+  const followUpInstall = outcome === 'instrumented' ? await followUpInstallFor(installPlan) : undefined
+  return { serviceDir, outcome, writtenFiles, ...(followUpInstall ? { followUpInstall } : {}) }
 }
 
 async function rollback(

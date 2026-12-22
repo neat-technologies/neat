@@ -26,6 +26,23 @@ export interface EntrypointEdit {
   file: string
   before: string
   after: string
+  // ADR-322: the 1-based line this edit rewrites. A Dockerfile can carry the
+  // same CMD line in two stages, so a start-path edit names its line; without
+  // one the apply replaces the first line equal to `before`.
+  line?: number
+  // ADR-322: the edit puts the preload on the app's own start command (a
+  // Procfile line, a Dockerfile CMD/ENTRYPOINT, a Makefile recipe), as opposed
+  // to a source-edit injection. Start-path edits are printed when applied.
+  startPath?: boolean
+}
+
+// ADR-322: a start command NEAT found but will not rewrite, with the reason.
+// Listed in the patch and printed on apply; never guessed at.
+export interface UnplacedStart {
+  file: string
+  line?: number
+  start: string
+  reason: string
 }
 
 export interface EnvEdit {
@@ -90,6 +107,8 @@ export interface InstallPlan {
   // e.g. an existing `.env.neat` from before attachment, which the apply phase
   // never overwrites (#1964). Printed loudly by `neat init` and `neat <path>`.
   warnings?: string[]
+  // ADR-322: start commands the installer found and left alone, each with why.
+  unplaced?: UnplacedStart[]
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -179,12 +198,29 @@ export function planWarnings(plans: readonly InstallPlan[]): string[] {
   return out.length > 0 ? [...out, ''] : out
 }
 
+// ADR-322: one line per start-path edit and per unplaced start, for the apply
+// output. Empty when the plan touches no start path.
+export function startPathReport(plan: InstallPlan): string[] {
+  const out: string[] = []
+  for (const e of plan.entrypointEdits) {
+    if (!e.startPath) continue
+    out.push(`start path: ${e.file}${e.line ? `:${e.line}` : ''}`)
+    out.push(`  - ${e.before.trim()}`)
+    out.push(`  + ${e.after.trim()}`)
+  }
+  for (const u of plan.unplaced ?? []) {
+    out.push(`start path unplaced: ${u.file}${u.line ? `:${u.line}` : ''}: ${u.start} (${u.reason})`)
+  }
+  return out
+}
+
 export function isEmptyPlan(plan: InstallPlan): boolean {
   return (
     plan.dependencyEdits.length === 0 &&
     plan.entrypointEdits.length === 0 &&
     plan.envEdits.length === 0 &&
     (plan.generatedFiles?.length ?? 0) === 0 &&
+    (plan.unplaced?.length ?? 0) === 0 &&
     plan.nextConfigEdit === undefined
   )
 }

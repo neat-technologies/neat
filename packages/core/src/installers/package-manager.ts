@@ -157,3 +157,24 @@ export async function runPackageManagerInstall(
     })
   })
 }
+
+// Python: the lockfile next to a pyproject.toml → the command that re-locks
+// and installs after the manifest edit. Detection only: NEAT names the command
+// and never runs it or writes the lockfile (ADR-186, ADR-322).
+const PYTHON_LOCK_COMMANDS: ReadonlyArray<readonly [string, string]> = [
+  ['uv.lock', 'uv lock && uv sync'],
+  ['poetry.lock', 'poetry lock && poetry install'],
+  ['pdm.lock', 'pdm lock && pdm install'],
+]
+
+export async function pythonLockCommand(dir: string): Promise<string | undefined> {
+  for (const [lock, command] of PYTHON_LOCK_COMMANDS) {
+    try {
+      await fs.stat(path.join(dir, lock))
+      return command
+    } catch {
+      // not this one
+    }
+  }
+  return undefined
+}
