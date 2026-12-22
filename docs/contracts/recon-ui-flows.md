@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/sandbox/ui-flows.ts"
   - "packages/core/src/sandbox/ui-replay-run.ts"
   - "packages/core/test/sandbox-ui-flows*.test.ts"
-adr: [ADR-320, ADR-315, ADR-286]
+adr: [ADR-321, ADR-320, ADR-315, ADR-286]
 enforcement: [lint, review]
 ---
 
@@ -108,6 +108,19 @@ The detail lists flows by name, with the step number or anchor index. Never a va
 - **Not booted at all.** A flow whose platform isn't built, or whose expectation changed, never boots.
 
 The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. A start page that doesn't load on a booted app is `not-run` with `repo-timeout`, the repo's side. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
+
+## 4b. Which flows a change runs, and drafts for new routes (ADR-321)
+
+- **`reach`.** A recording may list the routes it reaches beyond its start, as `{ method, path }` with a route template, at most 40. It's written when the flow is recorded or repaired, and reviewed like the rest of the recording.
+- **Selection is D4's** (`recon-selection.md` §2), with UI flows as more flows:
+  - `uiSelectionFlows` gives each recording the ref `ui:<name>`;
+  - its steps are its start route (as a `GET`) plus its `reach`;
+  - `selectFlows` picks it exactly as it picks an HTTP flow: a route handler or service in the change radius, an orphan file's service, or the full suite for a non-source change.
+  - **A flow with no footprint always runs:** a native flow starting at `app` with no `reach`, or one whose routes aren't in the graph.
+  - Merge, publish and deploy run every flow.
+- **The run** takes the picked names (`selected`). A flow the selection didn't pick isn't replayed, and is named in the detail as not selected for this change, never counted as passing. With no picked flow and nothing else to judge, `ui-replay` passes with "no recorded flow is in the change radius".
+- **Drafts.** `draftUiFlows(baseGraph, headGraph, headRecordings)` lists each `GET` route head has and base doesn't, which no recording starts at or reaches, as `{ method, path, service, reason: 'new-route-without-flow' }`, sorted. They appear in the detail, at most five named, by route template.
+  - A draft is a prompt for the customer's side to record a flow. It never changes the verdict, and NEAT never writes a recording itself.
 
 ## 5. What may appear in a verdict
 

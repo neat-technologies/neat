@@ -8227,3 +8227,28 @@ A UI flow that a model found once becomes a free, repeatable check on every PR. 
 - with no model call.
 
 This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
+
+## ADR-321: Blast radius picks recorded UI flows the way it picks HTTP flows, and a new route with no flow is a draft, never a verdict
+
+### Status
+
+Accepted. This is piece 3 of neat#2269, which the orchestrator set on 2026-12-22 relaying Deniz: blast radius picks the tests to run or repair, and graph diffs draft tests for new screens.
+
+### Contracts
+
+`recon-ui-flows.md` §4b, `recon-selection.md` §2 (by reference).
+
+### Context
+
+`selectFlows` already picks HTTP flows by the change radius, walked inbound to a fixed point. It runs the full suite for any change it can't map, and always runs a flow with no footprint. A recorded UI flow names its start route, but nothing about the routes its page then calls. A second selector for UI flows would be a second definition of "affected".
+
+### Decision
+
+1. **UI flows are more flows for `selectFlows`.** Each recording becomes `ui:<name>`, with its start route and an optional `reach` (route templates) as its steps. There's no second selector, and the soundness rules hold unchanged: full on what can't be mapped, and always run with no footprint.
+2. **`reach` lives in the recording,** written when the flow is recorded or repaired, so the footprint is reviewed like the flow.
+3. **A flow not picked is named as not selected, never counted as passing.**
+4. **Drafts from the graph diff:** a `GET` route head adds that no recording reaches is listed for the customer's side to record. It never changes a verdict, and NEAT writes no recording.
+
+### Consequences
+
+A PR replays only the UI flows its change can reach, and the run says which it skipped and why. A new page without a flow shows up as a draft in the run, not as a silent gap. Selection reaches UI flows when it reaches the gate (D4).

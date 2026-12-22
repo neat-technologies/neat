@@ -7,7 +7,7 @@ import type { GateConditionProvider, GateContext, GateProviderResult } from '../
 import { bootFailureReason, withSandboxedApp } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { buildUiDriverImage, dockerUiDriver, enginesFor, type UiDriver, type UiReplayDriverPlan } from './ui-run.js'
-import { parseUiFlowRecording, planUiReplays, uiReplayVerdict, UI_REPLAY_BUILT_PLATFORMS, type UiReplayOutcome, type UiReplayPlan } from './ui-flows.js'
+import { draftUiFlows, parseUiFlowRecording, planUiReplays, uiReplayVerdict, UI_REPLAY_BUILT_PLATFORMS, type UiReplayOutcome, type UiReplayPlan } from './ui-flows.js'
 
 // Running `ui-replay` (ADR-320, recon-ui-flows.md §3 and §4): read each side's recordings,
 // boot each side once, replay its flows in the UI driver with no model, and judge base
@@ -57,6 +57,11 @@ export interface UiReplayOptions {
   boot?: Boot
   installScripts?: boolean
   stepTimeoutMs?: number
+  /**
+   * The recording names a PR's selection picked (recon-ui-flows.md §4b, from `selectFlows` over
+   * `uiSelectionFlows`). Absent: every flow runs, as on a merge, publish or deploy.
+   */
+  selected?: ReadonlySet<string>
 }
 
 const notRun = (reason: string): UiFlowSideResult => ({ status: 'not-run', reason })
@@ -103,14 +108,26 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
 }
 
 /** `ui-replay` over base and head (recon-ui-flows.md §4), or null when neither side holds a recording. */
-export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'>, options: UiReplayOptions = {}): Promise<GateProviderResult | null> {
+export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> & Partial<Pick<GateContext, 'baseGraph' | 'headGraph'>>, options: UiReplayOptions = {}): Promise<GateProviderResult | null> {
   const [base, head] = await Promise.all([readUiFlowRecordings(ctx.baseDir), readUiFlowRecordings(ctx.headDir)])
   const malformed = [...base.malformed.map((m) => `base ${m}`), ...head.malformed.map((m) => `head ${m}`)]
   if (malformed.length > 0) {
     return { name: 'ui-replay', status: 'unknown', reason: 'recording-stale', detail: `a recording doesn't parse: ${malformed.slice(0, 3).join('; ')}` }
   }
-  const plans = planUiReplays(base.recordings, head.recordings)
-  if (plans.length === 0) return null
+  const all = planUiReplays(base.recordings, head.recordings)
+  if (all.length === 0) return null
+  // A PR runs the flows its selection picked; the rest are named, never counted as passing.
+  const selected = options.selected
+  const plans = selected ? all.filter((p) => selected.has(p.name)) : all
+  const skipped = selected ? all.filter((p) => !selected.has(p.name)).map((p) => p.name) : []
+  // New routes no recording reaches: drafts for the customer's side to record, never a verdict.
+  const drafts = ctx.baseGraph && ctx.headGraph ? draftUiFlows(ctx.baseGraph, ctx.headGraph, head.recordings) : []
+  const notes = [
+    ...(skipped.length > 0 ? [`not selected for this change: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', ...' : ''}`] : []),
+    ...(drafts.length > 0 ? [`${drafts.length} new route${drafts.length === 1 ? '' : 's'} with no recorded flow: ${drafts.slice(0, 5).map((d) => `${d.method} ${d.path} (${d.service})`).join(', ')}${drafts.length > 5 ? ', ...' : ''}`] : []),
+  ]
+  const withNotes = (r: GateProviderResult): GateProviderResult => (notes.length > 0 ? { ...r, detail: `${r.detail}; ${notes.join('; ')}` } : r)
+  if (plans.length === 0) return withNotes({ name: 'ui-replay', status: 'pass', detail: 'no recorded flow is in the change radius' })
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)
@@ -139,7 +156,7 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'>,
       if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
     }
   }
-  return uiReplayVerdict(outcomes)
+  return withNotes(uiReplayVerdict(outcomes))
 }
 
 /** The `ui-replay` provider: required unless the suite says warn, in the run only when a side holds a recording. */
