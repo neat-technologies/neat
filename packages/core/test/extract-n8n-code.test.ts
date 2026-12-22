@@ -9,6 +9,7 @@ import {
   extractedEdgeId,
   fileId,
   isDependencyNodeId,
+  serviceId,
   symbolId,
   workflowId,
   type GraphEdge,
@@ -17,6 +18,8 @@ import {
 } from '@neat.is/types'
 import { getGraph, resetGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
+import { addDependencyImports } from '../src/extract/dependencies/imports-to-deps.js'
+import { discoverServices } from '../src/extract/services.js'
 import { retireEdgesByFile } from '../src/extract/retire.js'
 import { codeBody, codeImports, codeSymbols } from '../src/extract/n8n/code.js'
 import { isImportedDependency } from '../src/security/reachability.js'
@@ -287,6 +290,16 @@ describe('code steps in the graph', () => {
       expect(getGraph().hasNode(lodash)).toBe(true)
       expect(depImports()).toEqual([])
       expect(inCode()).toEqual(ALL)
+    })
+
+    it('draws none when n8n came from somewhere other than the lockfile that has the package', async () => {
+      const graph = getGraph()
+      await extractFromDirectory(graph, dir)
+      expect(depImports()).toHaveLength(1)
+      const n8nEdge = extractedEdgeId(serviceId('shop'), dependencyId('npm', 'n8n', '3.4.4'), EdgeType.DEPENDS_ON)
+      graph.mergeEdgeAttributes(n8nEdge, { evidence: { file: 'Dockerfile' } })
+      await addDependencyImports(graph, await discoverServices(dir), dir)
+      expect(depImports()).toEqual([])
     })
 
     it('draws an enabled step\'s import, and drops it once the code stops importing', async () => {

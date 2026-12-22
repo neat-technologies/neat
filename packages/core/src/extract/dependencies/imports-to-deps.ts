@@ -85,6 +85,12 @@ function depsOf(graph: NeatGraph, serviceId: string): Map<string, Map<string, st
   return out
 }
 
+// The file that resolved a service's dependency, from its DEPENDS_ON edge.
+function manifestOf(graph: NeatGraph, serviceId: string, depId: string): string | undefined {
+  const id = extractedEdgeId(serviceId, depId, EdgeType.DEPENDS_ON)
+  return graph.hasEdge(id) ? (graph.getEdgeAttributes(id) as GraphEdge).evidence?.file : undefined
+}
+
 // `lodash/template` → `lodash`, `@scope/pkg/sub` → `@scope/pkg`. Null for a
 // relative, absolute or `node:` specifier, none of which is a package.
 function npmPackageName(specifier: string): string | null {
@@ -268,16 +274,18 @@ export async function addDependencyImports(
       found.push({ importer, relFile, hits })
     }
 
-    // The code steps of the service's n8n exports. They run in the n8n install, so this
-    // lockfile speaks for them only when it resolves n8n too (static-extraction.md, "Code
-    // nodes").
-    if (npm.has('n8n')) {
+    // The code steps of the service's n8n exports. They run in the n8n install, so a
+    // version speaks for them only when the lockfile that resolved it resolved n8n too
+    // (static-extraction.md, "Code nodes").
+    const n8nId = npm.get('n8n')
+    const n8nLock = n8nId ? manifestOf(graph, service.node.id, n8nId) : undefined
+    if (n8nLock) {
       for (const { relPath, imports } of await n8nCodeImports(service)) {
         const hits: Hit[] = []
         for (const { specifier, line, bindings } of imports) {
           const name = isBuiltin(specifier) ? null : npmPackageName(specifier)
           const depId = name ? npm.get(name) : undefined
-          if (depId) hits.push({ depId, line, specifier, bindings: bindings ?? [] })
+          if (depId && manifestOf(graph, service.node.id, depId) === n8nLock) hits.push({ depId, line, specifier, bindings: bindings ?? [] })
         }
         if (hits.length === 0) continue
         // A security pass skips the n8n phase, so the export may have no file node yet.
