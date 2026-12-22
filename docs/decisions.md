@@ -8181,3 +8181,49 @@ ADR-317 decides an episode's state from evidence and serves it on `GET /incident
 ### Consequences
 
 The control plane hears of a mitigation within a minute while a tenant is up, or at its next wake when it scaled down meanwhile. A push carries only what changed, so a quiet tenant sends almost nothing after its first push of a boot.
+
+## ADR-320: Recon replays recorded UI flows with no model, judged by anchors on base and head, and a changed anchor needs a person
+
+### Status
+
+Accepted. Deniz asked on 2026-12-22, through the orchestrator, to integrate Sinan's mobile QA work into Recon under its rules ("integrate sinans recon stuff"; "no more blocker for Recon"). The orchestrator set the pieces and the bar: closed candidate lists (#2244), record and replay as the deterministic path, and a changed `expect` approved by a person (neat#2269).
+
+### Contracts
+
+`recon-ui-flows.md` (new), `no-regression-gate.md` §5 (three reasons), `recon-suite.md` §5 (by reference).
+
+### Context
+
+An external experiment ran a small decision model that picks one action from a closed menu of what's on screen, with a separate model judging the final screen. As reported by its author, and not reproduced here:
+- on a design partner's staging app, 50 of 53 tests passed once the tests used the app's real labels;
+- on an app it hadn't seen, 8 of 12 passed on two runs in a row;
+- most failures were taps the driver refused, not the model's choices.
+
+It saves a passing run's actions and can replay them without a model. Reading the replay code shows it re-finds each element by its label and acts, and **checks nothing at the end**. A replay that reaches the wrong screen passes, so on its own it can't be a verdict. Recon's rules don't change:
+- only a deterministic pass unblocks;
+- NEAT calls no model and holds no key;
+- a model's judgement is an agent check (`recon-findings.md` §2), advisory;
+- every unknown carries a reason and a side (ADR-315).
+
+### Decision
+
+1. **A closed candidate list** is the result of a UI step: on-screen elements by role and label, plus fixed operations. Covered and hidden elements, keyboard keys, and destructive labels are left out unless the flow allows that class. The explorer answers with an id. Any model that picks is the customer's.
+2. **A recording is the flow's choices plus anchors,** the final-screen elements that must be present or absent. The anchors turn a replay into a check of the expectation. Recordings live in the repo at `.neat/recon/ui-flows/`, reviewed like code. Elements are keyed by role and label, so a recording survives a run.
+3. **`ui-replay` judges base against head,** the `recon-repro` rule:
+   - a flow fails the condition only when it passed on base and not on head;
+   - base's recordings always run, so deleting one can't drop it;
+   - a flow head adds runs on both sides.
+4. **A changed anchor is a changed expectation.** It's unknown, `expectation-changed`, the repo's side, until a person's Recon override clears it. Steps may change without one, since a moved label is a repair.
+5. **Three reasons** join the closed list: `expectation-changed` (repo), `recording-stale` (repo), `platform-unavailable` (NEAT). A replay failing at its anchors on base reuses `failing-on-base`.
+6. **Platforms.** `web` and `mobile-web` replay in the existing Playwright driver image (`recon-ui.md` §2). `android` and `ios` recordings parse, and are `platform-unavailable` until their runners exist (neat-infra#665).
+
+### Consequences
+
+A UI flow that a model found once becomes a free, repeatable check on every PR. The model only matters again when a recording needs repair, and the expectation itself can't drift without a person. The experiment's judge model never decides a verdict.
+
+**The gate,** before contracting the replay in the driver: a recorded flow on a real app on staging GCP must replay
+- green on an unchanged head, three times the same;
+- red on a head with a seeded UI regression;
+- with no model call.
+
+This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
