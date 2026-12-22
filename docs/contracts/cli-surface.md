@@ -322,6 +322,8 @@ The agent-hook leg of `neat gate` (Deniz, 2026-11-29: the gate runs as a local c
       - **a dirty or unpushed tree** says hosted Recon judges only a commit you have pushed, so push first;
       - **hosted unreachable, unavailable or refusing the credentials, or no credentials at all**, says hosted's verdict couldn't be read and why, and points to `neat login` when the credentials are the cause.
     - **Never a permanent deny on NEAT's side.** The helper never starts a hosted run, and the hook never falls back to the local gate. An error reading hosted allows.
+
+    On main, the helper's hosted answer is `hostedDecision` (packages/core/src/recon-hook-cli.ts:140), which reads through `readHostedSubjectRun` (packages/core/src/recon-run.ts:412) and checks the run with `isThisSubject` (packages/core/src/recon-hook-cli.ts:113). Every hosted answer carries `where: 'hosted'`, and the hook lets all but `not-passed` through (packages/claude-skill/hooks/neat-ship-gate.mjs:147). The credentials are `NEAT_API_KEY` and `NEAT_CP_PROJECT_ID`, as `recon_status` reads them: `neat login` writes a hosted daemon profile, not that key.
 - Silent on every other command and tool. The hook only reads: the gate it runs writes nothing. With Recon on, it may start a local Recon run, which writes the gate-runs ledger and nothing else. It never starts a hosted one.
 
 ### The search hook (`neat hooks`, the plugin)

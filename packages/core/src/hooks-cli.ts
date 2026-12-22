@@ -343,6 +343,7 @@ export async function runHooks(opts: HooksOptions): Promise<{ exitCode: number }
     if (opts.recon === true) {
       console.log('neat hooks: Recon mode is on for the ship-gate hook. Before a git push or gh pr merge, it checks')
       console.log("  this change's Recon verdict and starts a run when there's none; it never runs Docker itself.")
+      console.log('  On a hosted project it asks hosted for this commit and starts nothing there.')
       console.log('  Turn it off with `neat hooks --apply --no-recon`, or NEAT_SHIP_RECON=0.')
       console.log('')
     } else if (opts.recon === false) {
