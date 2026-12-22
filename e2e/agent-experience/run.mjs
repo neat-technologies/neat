@@ -392,7 +392,7 @@ async function toolSuite(mcp, agent, entry) {
   check(`${agent}: the server hands over instructions`, typeof init.result.instructions === 'string' && init.result.instructions.includes('NEAT'))
   const list = await mcp.request('tools/list')
   const names = new Set((list.result?.tools ?? []).map((t) => t.name))
-  const expected = ['ask', 'investigate', 'get_root_cause', 'get_incident_history', 'get_incident_card', 'get_dependencies', 'get_observed_dependencies', 'get_blast_radius', 'semantic_search', 'get_divergences', 'expand', 'relate', 'policy_read', 'check_policies', 'get_reachable_cves', 'is_reachable', 'security_fix_plan', 'gate_verdict', 'check_conditions']
+  const expected = ['ask', 'investigate', 'get_root_cause', 'get_incident_history', 'get_incident_card', 'get_dependencies', 'get_observed_dependencies', 'get_blast_radius', 'semantic_search', 'get_divergences', 'expand', 'relate', 'check_policies', 'get_reachable_cves', 'is_reachable', 'security_fix_plan', 'gate_verdict', 'check_conditions']
   const missing = expected.filter((n) => !names.has(n))
   check(`${agent}: tools/list carries every default family (${names.size} tools; investigation, navigation, policy, security, gate)`, missing.length === 0, `missing: ${missing.join(', ')}`)
   check(`${agent}: the opt-in ops family stays hidden by default`, !names.has('get_logs') && !names.has('graph_trust'))
@@ -477,7 +477,7 @@ async function toolSuite(mcp, agent, entry) {
   ])
 
   // policy
-  await probe('policy', 'policy_read', {}, [['returns the authored policy', has('services-have-owner')]])
+  await probe('policy', 'check_policies', { authored: true }, [['returns the authored policy', has('services-have-owner')]])
   await probe('policy', 'check_policies', { applicableTo: 'service:service-b' }, [['names the ownership policy as governing service-b', has('Every service names an owner')]])
   // The current-violations read comes from policy-violations.ndjson, which only
   // `neat watch` writes; the daemon `neat .` starts never evaluates policies

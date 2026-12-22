@@ -10,7 +10,7 @@ import {
   routeId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { isTestPath, type DiscoveredService } from './shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { loadSourceFiles, snippet, toPosix } from './calls/shared.js'
 import { canonicalizeTemplate, type ExtractedRoute } from './routes.js'
@@ -304,7 +304,7 @@ export async function addCsharpRoutes(
     if (service.node.language !== 'csharp') continue
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     for (const file of files) {
-      if (path.extname(file.path) !== '.cs' || isTestPath(file.path)) continue
+      if (path.extname(file.path) !== '.cs' || isTestOrFixturePath(path.relative(service.dir, file.path))) continue
       if (!ASPNET_MARKER.test(file.content)) continue
       let routes: ExtractedRoute[]
       try {

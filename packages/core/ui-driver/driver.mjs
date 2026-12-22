@@ -17,6 +17,9 @@
 //     electron?: { args: string[] } }
 // Plan, compare mode:
 //   { mode: 'compare', baseDir, headDir, threshold, entries: [{ platform, engine, page, baseFile, headFile }] }
+// Plan, replay mode (recon-ui-flows.md section 3):
+//   { mode: 'replay', baseUrl, engine, device?, stepTimeoutMs, flows: [{ name, path, inputs, steps, anchors }] }
+//   Output: { replays: [{ name, result }] }, each result passed / step-missing / anchor-failed / not-run.
 
 import { fileURLToPath } from 'node:url'
 
@@ -255,6 +258,89 @@ export async function loadComparator(load = (s) => import(s)) {
   return utils.getComparator
 }
 
+/**
+ * Replay one recorded flow on an open page (recon-ui-flows.md section 3), with no model. Elements are
+ * found by exact role and name; a step whose element doesn't show within the bound is step-missing at
+ * its 1-based number. At the end every present anchor must show and every absent one must not.
+ * `page` is Playwright's Page, or a fake with getByRole, goto, goBack, keyboard, mouse,
+ * waitForLoadState and waitForTimeout.
+ */
+export async function replayFlow(page, flow, opts) {
+  const timeout = opts.stepTimeoutMs
+  const settle = async () => {
+    await page.waitForLoadState('networkidle', { timeout: 2_000 }).catch(() => {})
+  }
+  const find = async (role, label) => {
+    const loc = page.getByRole(role, { name: label, exact: true }).first()
+    try {
+      await loc.waitFor({ state: 'visible', timeout })
+      return loc
+    } catch {
+      return null
+    }
+  }
+  try {
+    await page.goto(opts.baseUrl + flow.path, { waitUntil: 'load', timeout: opts.loadTimeoutMs ?? 30_000 })
+  } catch {
+    // The app booted but its start page didn't load: the app's, not the driver's (neat-c7's review of #2279).
+    return { status: 'not-run', reason: 'repo-timeout' }
+  }
+  await settle()
+  for (let i = 0; i < flow.steps.length; i++) {
+    const step = flow.steps[i]
+    if (step.op === 'press' || step.op === 'fill') {
+      const loc = await find(step.role, step.label)
+      if (!loc) return { status: 'step-missing', step: i + 1 }
+      try {
+        if (step.op === 'press') await loc.click({ timeout })
+        else await loc.fill(String(flow.inputs[step.input] ?? ''), { timeout })
+      } catch {
+        // Found but couldn't be acted on (covered, disabled, not editable): that step doesn't work.
+        return { status: 'step-missing', step: i + 1 }
+      }
+    } else if (step.op === 'type') await page.keyboard.type(String(flow.inputs[step.input] ?? ''))
+    else if (step.op === 'enter') await page.keyboard.press('Enter')
+    else if (step.op === 'back') await page.goBack({ timeout }).catch(() => {})
+    else if (step.op === 'scroll-down') await page.mouse.wheel(0, 600)
+    else if (step.op === 'scroll-up') await page.mouse.wheel(0, -600)
+    else if (step.op === 'wait') await page.waitForTimeout(500)
+    // hide-keyboard has nothing to do in a browser.
+    await settle()
+  }
+  const failed = []
+  for (let i = 0; i < flow.anchors.present.length; i++) {
+    const a = flow.anchors.present[i]
+    if (!(await find(a.role, a.label))) failed.push({ index: i, kind: 'present' })
+  }
+  for (let i = 0; i < flow.anchors.absent.length; i++) {
+    const a = flow.anchors.absent[i]
+    const count = await page.getByRole(a.role, { name: a.label, exact: true }).count()
+    if (count > 0) failed.push({ index: i, kind: 'absent' })
+  }
+  return failed.length > 0 ? { status: 'anchor-failed', anchors: failed } : { status: 'passed' }
+}
+
+/** Replay every flow of a plan, each in a fresh context, so one flow's state never leaks into the next. */
+export async function replayAll(browser, plan, deviceDescriptor) {
+  const replays = []
+  for (const flow of plan.flows) {
+    const context = await browser.newContext(contextOptions(deviceDescriptor))
+    try {
+      const page = await context.newPage()
+      let result
+      try {
+        result = await replayFlow(page, flow, plan)
+      } catch (err) {
+        result = { status: 'not-run', reason: `driver: ${String(err?.name ?? 'error').slice(0, 40)}` }
+      }
+      replays.push({ name: flow.name, result })
+    } finally {
+      await context.close()
+    }
+  }
+  return { replays }
+}
+
 async function main() {
   const [planPath, outDir] = process.argv.slice(2)
   const fs = await import('node:fs/promises')
@@ -262,7 +348,15 @@ async function main() {
   const plan = JSON.parse(await fs.readFile(planPath, 'utf8'))
   if (outDir) await fs.mkdir(outDir, { recursive: true })
   let out
-  if (plan.mode === 'compare') {
+  if (plan.mode === 'replay') {
+    const pw = await import('playwright')
+    const browser = await pw[plan.engine ?? 'chromium'].launch()
+    try {
+      out = await replayAll(browser, plan, plan.device ? pw.devices[plan.device] : undefined)
+    } finally {
+      await browser.close()
+    }
+  } else if (plan.mode === 'compare') {
     out = await compareAll(plan, (f) => fs.readFile(f), ratioFromComparator((await loadComparator())('image/png')))
   } else if (plan.platform === 'electron') {
     const { _electron } = await import('playwright')

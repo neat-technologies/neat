@@ -32,6 +32,7 @@ interface PollRecord {
   lastPollAt: string | null
   lastOutcome: 'ok' | 'error'
   lastError: string | null
+  lastWarning: string | null
   signalsLastPoll: number
   lastOkAt: string | null
 }
@@ -61,6 +62,8 @@ export interface PollTick {
   signalsLastPoll?: number
   // Short, secret-free message on a failing tick; ignored on a successful one.
   error?: string | null
+  // What a successful tick couldn't read, when it read the rest; ignored on a failing one.
+  warning?: string | null
 }
 
 /**
@@ -74,6 +77,7 @@ export function recordConnectorPoll(id: string, tick: PollTick): void {
     lastPollAt: tick.at,
     lastOutcome: tick.outcome,
     lastError: tick.outcome === 'error' ? (tick.error ?? null) : null,
+    lastWarning: tick.outcome === 'ok' && tick.warning ? sanitizePollError(tick.warning) : null,
     signalsLastPoll: tick.signalsLastPoll ?? 0,
     lastOkAt: tick.outcome === 'ok' ? tick.at : (prev?.lastOkAt ?? null),
   })
@@ -90,6 +94,7 @@ export function recordConnectorSkip(id: string, reason: string): void {
     lastPollAt: null,
     lastOutcome: 'error',
     lastError: sanitizePollError(`not polling — ${reason}`),
+    lastWarning: null,
     signalsLastPoll: 0,
     lastOkAt: null,
   })
@@ -132,8 +137,19 @@ export function getConnectorStatus(
     lastPollAt: rec.lastPollAt,
     lastOutcome: rec.lastOutcome,
     lastError: rec.lastError,
+    ...(rec.lastWarning ? { lastWarning: rec.lastWarning } : {}),
     signalsLastPoll: rec.signalsLastPoll,
   }
+}
+
+/**
+ * Drop connector `id`'s record, so it reads `idle` again. `connectors/hosted.ts`
+ * calls this when a brokered connection stops (disconnected, or restarted on a
+ * newly picked project), so a restart doesn't show the old run's state and a
+ * disconnected provider leaves nothing behind (connectors.md §8.2).
+ */
+export function forgetConnectorStatus(id: string): void {
+  records.delete(id)
 }
 
 /** Drop every recorded status. Test-only — the daemon never clears mid-run. */

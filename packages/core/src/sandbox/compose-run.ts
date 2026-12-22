@@ -64,9 +64,10 @@ export async function withComposeTopology<T>(
   fn: (topology: ComposeTopology) => Promise<T>,
 ): Promise<ComposeRun<T>> {
   const raw = await readComposeServices(composeFile).catch(() => null)
-  if (!raw) return { ok: false, detail: 'the compose file could not be read', notes: [] }
+  if (!raw) return { ok: false, reason: 'no-runtime-plan', detail: 'the compose file could not be read', notes: [] }
   const plan = planComposeBoot({ services: raw })
-  if (!plan.ok) return { ok: false, ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), detail: plan.detail, notes: [] }
+  // The repo's compose file: too big for one run, or not one NEAT can boot as written (neat-c7).
+  if (!plan.ok) return { ok: false, reason: plan.reason === 'capacity' ? 'capacity' : 'no-runtime-plan', detail: plan.detail, notes: [] }
   const id = randomBytes(6).toString('hex')
   const network = `neat-qa-net-${id}`
   if (!(await createInternalNetwork(exec, network))) {
@@ -87,12 +88,16 @@ export async function withComposeTopology<T>(
       const b = booted.get(name)
       if (!planned) {
         const profiles = raw[name]?.profiles
+        // Both are the repo's to change (ruled by the orchestrator, 2026-12-18): a Re-run can't start a profile
+        // NEAT doesn't run, or a service the compose file doesn't have.
         t = profiles && profiles.length > 0
-          ? { ok: false, service: name, detail: `${name} runs only under the compose profile ${profiles.join(', ')}, which steps don't boot` }
-          : { ok: false, service: name, detail: `${name} is not a service in the compose topology` }
+          ? { ok: false, service: name, reason: 'no-runtime-plan', detail: `${name} only runs under a compose profile NEAT doesn't start (${profiles.join(', ')})` }
+          : { ok: false, service: name, reason: 'no-runtime-plan', detail: `${name} is not a service in the compose topology` }
       } else if (!b || b.state !== 'ready' || b.port === undefined) {
         const state = b && b.state !== 'ready' ? b.state : undefined
-        t = { ok: false, service: name, ...(state ? { reason: SERVICE_STATE_REASON[state] } : {}), detail: `${name} is not ready${state ? ` (${state})` : ''}` }
+        // A state says whose; with none, a service the boot never started is NEAT's, one with no port the repo's.
+        const reason = state ? SERVICE_STATE_REASON[state] : !b ? 'sandbox-unavailable' : 'no-runtime-plan'
+        t = { ok: false, service: name, reason, detail: `${name} is not ready${state ? ` (${state})` : ''}` }
       } else {
         t = { ok: true, service: name, send: driverSend(exec, network, `http://${planned.aliases[0]}:${b.port}`, id) }
       }

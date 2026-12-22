@@ -1,6 +1,8 @@
 import { hasObservedIn } from '../runtime-env.js'
 import type {
+  EdgeSignal,
   GraphEdge,
+  ObservedVia,
 } from '@neat.is/types'
 import {
   ENV_UNKNOWN,
@@ -134,6 +136,67 @@ export function edgeErrorDetailFromSpan(
   }
 }
 
+/**
+ * The union of two plane lists, sorted and de-duplicated, capped at the schema's 16
+ * (#1979). Over the cap, `otel` always stays, since losing it would misreport the
+ * plane, and the connectors fill the rest in order.
+ */
+export function mergeObservedVia(
+  a: readonly ObservedVia[] | undefined,
+  b: readonly ObservedVia[] | undefined,
+): ObservedVia[] {
+  const all = [...new Set([...(a ?? []), ...(b ?? [])])].filter((v) => v.length > 0).sort()
+  if (all.length <= 16) return all
+  if (!all.includes('otel')) return all.slice(0, 16)
+  return [...all.filter((v) => v !== 'otel').slice(0, 15), 'otel' as const].sort()
+}
+
+/**
+ * What an observation carries beyond its endpoints (#1979 moved these out of
+ * positional arguments). Every field is optional; an OTel span passes what it
+ * has, a connector signal usually only `via`.
+ */
+export interface ObservedEdgeOptions {
+  // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).
+  evidence?: { file: string; line?: number }
+  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
+  // connector edge with no provider latency, which then carries no latency.
+  durationMs?: number
+  // The failing observation's exception detail (ADR-236). When `isError` and
+  // this is present, it is written/overwritten onto `signal.lastError` as a
+  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
+  // failed. A non-error call, or an error without detail, leaves any prior
+  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
+  // rule above. The caller trims `message` before passing it.
+  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number }
+  // The environment the observation came from (ADR-280 decision 2). The edge id
+  // includes it, so each environment's evidence is its own edge. Omitted (a
+  // connector signal, which names no environment) means `unknown`.
+  env?: string
+  // Which plane is observing (#1979): `otel` for span ingest, the default so the
+  // OTel callers pass nothing, or `connector:<provider>` from a connector poll.
+  via?: ObservedVia
+}
+
+// Incident mitigation (ADR-317, otel-ingest.md): when the edge last failed, on the
+// span clock, and how many healthy observations came after it. A failure older
+// than the one held changes nothing, and a healthy observation older than the
+// last failure doesn't count toward recovery. O(1).
+function recoveryAfter(
+  prev: EdgeSignal | undefined,
+  ts: string,
+  isError: boolean,
+): { lastErrorAt?: string; okSinceError?: number } {
+  const at = prev?.lastErrorAt
+  if (isError) {
+    if (at === undefined || Date.parse(ts) >= Date.parse(at)) return { lastErrorAt: ts, okSinceError: 0 }
+    return { lastErrorAt: at, okSinceError: prev?.okSinceError ?? 0 }
+  }
+  if (at === undefined) return {}
+  const ok = prev?.okSinceError ?? 0
+  return { lastErrorAt: at, okSinceError: Date.parse(ts) > Date.parse(at) ? ok + 1 : ok }
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,
@@ -141,21 +204,7 @@ export function upsertObservedEdge(
   target: string,
   ts: string,
   isError = false,
-  evidence?: { file: string; line?: number },
-  // Span duration in ms (ADR-190). Present on span-derived edges; absent on a
-  // connector edge with no provider latency, which then carries no latency.
-  durationMs?: number,
-  // The failing observation's exception detail (ADR-236). When `isError` and
-  // this is present, it is written/overwritten onto `signal.lastError` as a
-  // bounded exemplar (last-write-wins, no history) so the edge carries WHAT
-  // failed. A non-error call, or an error without detail, leaves any prior
-  // exemplar untouched — mirrors the latency "absent leaves prior untouched"
-  // rule above. The caller trims `message` before passing it.
-  errorDetail?: { exceptionType?: string; message?: string; httpStatusCode?: number },
-  // The environment the observation came from (ADR-280 decision 2). The edge id
-  // includes it, so each environment's evidence is its own edge. Omitted (a
-  // connector signal, which names no environment) means `unknown`.
-  env?: string,
+  { evidence, durationMs, errorDetail, env, via = 'otel' }: ObservedEdgeOptions = {},
 ): UpsertResult | null {
   if (!graph.hasNode(source) || !graph.hasNode(target)) return null
 
@@ -190,6 +239,7 @@ export function upsertObservedEdge(
       isError && errorDetail
         ? buildEdgeErrorExemplar(errorDetail, ts)
         : existing.signal?.lastError
+    const recovery = recoveryAfter(existing.signal, ts, isError)
     const newSignal = {
       spanCount: newSpanCount,
       errorCount: newErrorCount,
@@ -200,6 +250,7 @@ export function upsertObservedEdge(
         ? { anomalous: existing.signal.anomalous }
         : {}),
       ...(lastError ? { lastError } : {}),
+      ...recovery,
     }
     // ADR-066 §2 — confidence grades from the signal block. PROV_RANK stays;
     // the grade reflects volume + recency + error ratio within the OBSERVED
@@ -212,6 +263,7 @@ export function upsertObservedEdge(
       signal: newSignal,
       confidence: confidenceForObservedSignal(newSignal),
       grain, // backfills legacy edges that predate ADR-142
+      observedVia: mergeObservedVia(existing.observedVia, [via]),
     }
     graph.replaceEdgeAttributes(id, updated)
     return { edge: updated, created: false }
@@ -227,6 +279,7 @@ export function upsertObservedEdge(
     ...(latencyHist ? { latencyHist } : {}),
     ...(latencyMs ? { latencyMs } : {}),
     ...(lastError ? { lastError } : {}),
+    ...recoveryAfter(undefined, ts, isError),
   }
   const edge: GraphEdge = {
     id,
@@ -238,6 +291,7 @@ export function upsertObservedEdge(
     lastObserved: ts,
     callCount: 1,
     signal,
+    observedVia: [via],
     grain,
     ...envField(env),
     // Call-site evidence from span code.* semconv (file-awareness.md §4 + §6).

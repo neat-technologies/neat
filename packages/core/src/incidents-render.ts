@@ -6,6 +6,9 @@ import {
   type ErrorEvent,
   type ConfigMismatchDivergence,
   type FlagMismatchDivergence,
+  type SpecUndeclaredDivergence,
+  type SpecUnimplementedDivergence,
+  type SpecViolatedDivergence,
 } from '@neat.is/types'
 
 // The OBSERVED deploy/process/config context of a faulted workload (ADR-237/240),
@@ -88,6 +91,24 @@ export function flagMismatchPhrase(d: FlagMismatchDivergence): string {
     : `${d.changed.join(', ')} changed from the committed definition`
   const at = d.readers && d.readers.length > 0 ? ` (read at ${d.readers.join(', ')})` : ''
   return `flag ${d.flagKey}: ${what}${at}`
+}
+
+// An OpenAPI divergence (ADR-297) in one phrase, the same on every surface that
+// names one: the operation, where the spec declares it, and the provenance of
+// each side (the spec is declared; the route EXTRACTED or OBSERVED).
+export function specDivergencePhrase(
+  d: SpecUnimplementedDivergence | SpecUndeclaredDivergence | SpecViolatedDivergence,
+): string {
+  const op = `${d.operation.method} ${d.operation.template}${d.operation.operationId ? ` (${d.operation.operationId})` : ''}`
+  const at = `${d.specFile}:${d.specLine}`
+  switch (d.type) {
+    case 'spec-unimplemented':
+      return `${op} declared at ${at}, no route serves it`
+    case 'spec-undeclared':
+      return `route ${op} (${d.routeProvenance}) is not declared in ${d.specFile} (paths at line ${d.specLine})`
+    case 'spec-violated':
+      return `${op} answered ${d.statusCode} ${d.count}x (${d.routeProvenance}), not declared at ${at}`
+  }
 }
 
 // One change since healthy in a phrase (ADR-270): the object and its first field

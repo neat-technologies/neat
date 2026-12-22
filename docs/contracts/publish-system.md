@@ -49,7 +49,7 @@ A contract test parses each wrapper file, extracts the require target via regex,
 
 ## Version lockstep
 
-All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dep ranges in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) must match the same `X.Y.Z` exactly.
+All six publishable packages carry the same `version` string (the five of the CLI train plus `@neat.is/otel-node`, the Node attachment package ADR-232 ships into the user's running app) in their `package.json` on `main`. Cross-package dep ranges in the packages that depend on others (`core` → `types`, `mcp` → `types`, `umbrella` → `core`/`mcp`/`claude-skill`) must match the same `X.Y.Z` exactly. `mcp` builds against `core` as a devDependency and bundles the few core helpers it uses into its `dist`, so installing it installs no engine (mcp-tools.md, #2110); that range is in lockstep too.
 
 Half-bumped state on `main` is a contract violation. The CI workflow's "Verify versions are in lockstep" step blocks publish; a contract test on `main` blocks merge.
 

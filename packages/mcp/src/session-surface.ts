@@ -43,18 +43,20 @@ export const TOOL_FAMILIES = {
     'expand',
     'relate',
     'semantic_search',
+    'list_nodes',
     'get_graph_diff',
     'get_recent_stale_edges',
     'get_divergences',
   ],
-  policy: ['check_policies', 'policy_read'],
+  // One policy tool (ADR-297 decision 8): check_policies also reads the authored set.
+  policy: ['check_policies'],
   security: ['get_reachable_cves', 'is_reachable', 'scan_diff', 'security_fix_plan'],
   // The stored neat gate run (ADR-282): whether the last gate passed, and why not; and
   // the conditions an agent states its change keeps true (ADR-281 target 4).
   gate: ['gate_verdict', 'check_conditions'],
   // Recon (neat#1991): run Recon hosted or local, read a run and its directives, read the
   // suite, and propose mined flows. On by default and in `core`, like `gate`.
-  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_evidence', 'recon_cases_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
+  recon: ['recon_run', 'recon_status', 'recon_suite_get', 'recon_suite_propose', 'recon_suite_configure', 'recon_evidence', 'recon_cases_propose', 'recon_explore_start', 'recon_explore_http', 'recon_explore_end'],
   // Opt-in operational reads (#1694): left out of DEFAULT_FAMILIES, so an agent
   // opts in with NEAT_MCP_TOOLS=...,ops (or =all) and the default surface stays flat.
   ops: ['get_logs', 'get_changes', 'graph_trust', 'get_incident_lead', 'get_edges', 'connector_health'],

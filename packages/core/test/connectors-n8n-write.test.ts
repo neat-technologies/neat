@@ -163,6 +163,28 @@ describe('n8n workflow updates go through the gate (ADR-299, ADR-295)', () => {
     expect((graph.getNodeAttributes(workflowId('n8n', WORKFLOW_ID)) as WorkflowNode).neatWrite).toBeUndefined()
   })
 
+  it("a connection with writes off is refused before the gate or n8n, and recorded", async () => {
+    const request = await staged()
+    const rec = recorder()
+    let gated = 0
+    const result = await runN8nWorkflowUpdate({
+      request,
+      gate: async () => {
+        gated++
+        return verdict(true)
+      },
+      baseUrl,
+      apiKey: API_KEY,
+      recorder: rec.fn,
+      writes: false,
+    })
+    expect(result.outcome).toBe('refused')
+    expect(result.reason).toContain('writes are off')
+    expect(gated).toBe(0)
+    expect(received).toHaveLength(0)
+    expect(rec.records.map((r) => r.outcome)).toEqual(['refused'])
+  })
+
   it('a gate that throws refuses the write, with zero requests', async () => {
     const request = await staged()
     const rec = recorder()

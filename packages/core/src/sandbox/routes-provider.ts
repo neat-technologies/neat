@@ -1,7 +1,8 @@
+import type { GateUnknownReason } from '@neat.is/types'
 import { NodeType, type RouteNode } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
 import type { NeatGraph } from '../graph.js'
-import { withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
+import { bootFailureReason, withSandboxedApp, type AppRequest, type BootFailure } from './app.js'
 import { isDestructiveGet } from './destructive-get.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { servesPage } from './page-answer.js'
@@ -53,6 +54,14 @@ export interface ErroredRoute {
   standIn: boolean
 }
 
+/** A route that answered 401 or 403 on head to a call with no credentials (sandbox-qa.md section 5). */
+export interface LockedRoute {
+  method: string
+  pathTemplate: string
+  status: 401 | 403
+  standIn: boolean
+}
+
 export interface SandboxRoutesEvidence {
   outcome: 'passed' | 'failed' | 'no-routes' | 'calls-failed' | 'base-not-bootable' | 'base-calls-failed' | BootFailure
   called: number
@@ -75,6 +84,10 @@ export interface SandboxRoutesEvidence {
   // the full count. Absent when head's calls weren't made.
   pageTemplates?: string[]
   pageTemplateCount?: number
+  // Routes that answered 401 or 403 on head, sorted by template then method and capped like
+  // `errored`. `lockedCount` is the full count. Absent when head's calls weren't made.
+  locked?: LockedRoute[]
+  lockedCount?: number
 }
 
 const ERRORED_CAP = 50
@@ -144,7 +157,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxRoutesEvidence,
-  ): GateProviderResult => ({ name: 'routes', status, detail, evidence })
+    reason?: GateUnknownReason,
+  ): GateProviderResult => ({ name: 'routes', status, detail, evidence, ...(status === 'unknown' && reason ? { reason } : {}) })
 
   return {
     name: 'routes',
@@ -173,15 +187,16 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
         }))
         for (const n of ran.notes) notes.add(n)
         if (!ran.ok) {
-          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure })
+          return result('unknown', `the app could not be booted in the sandbox: ${ran.detail}`, { ...none, outcome: ran.failure }, bootFailureReason(ran.failure))
         }
         const { responses, bootMs } = ran.value
         if (responses === null) {
+          // The driver is NEAT's: calls that couldn't be made are its side (neat#2238).
           return result('unknown', 'the app booted, but the route calls could not be made', {
             ...none,
             bootMs,
             outcome: 'calls-failed',
-          })
+          }, 'sandbox-unavailable')
         }
         const statuses = responses.map((r) => r.status)
         const pages = [
@@ -192,6 +207,15 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
               .map(({ call }) => call.pathTemplate),
           ),
         ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        const locked = calls
+          .map((call, i): LockedRoute | null => {
+            const status = statuses[i]
+            return status === 401 || status === 403
+              ? { method: call.method, pathTemplate: call.pathTemplate, status, standIn: call.standIn }
+              : null
+          })
+          .filter((r): r is LockedRoute => r !== null)
+          .sort((a, b) => (a.pathTemplate < b.pathTemplate ? -1 : a.pathTemplate > b.pathTemplate ? 1 : a.method.localeCompare(b.method)))
         const counts = {
           called: calls.length,
           calledWithStandIns: calls.filter((c) => c.standIn).length,
@@ -199,6 +223,8 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
           ...skips,
           pageTemplates: pages.slice(0, PAGE_TEMPLATE_CAP),
           pageTemplateCount: pages.length,
+          locked: locked.slice(0, ERRORED_CAP),
+          lockedCount: locked.length,
         }
         const noun = calls.length === 1 ? 'route' : 'routes'
         const onHead = calls.map((call, i) => ({ call, status: statuses[i] ?? null })).filter((r) => isError(r.status))
@@ -221,7 +247,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             alreadyErroring: 0,
             outcome: 'base-not-bootable',
             baseFailure: base.failure,
-          })
+          }, bootFailureReason(base.failure))
         }
         const baseStatuses = base.value
         if (baseStatuses === null) {
@@ -230,7 +256,7 @@ export function sandboxRoutesProvider(options: SandboxRoutesOptions = {}): GateC
             errored: [],
             alreadyErroring: 0,
             outcome: 'base-calls-failed',
-          })
+          }, 'sandbox-unavailable')
         }
         const compared = onHead.map(({ call, status }, i) => ({
           method: call.method,

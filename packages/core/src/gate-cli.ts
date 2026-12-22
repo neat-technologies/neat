@@ -11,13 +11,19 @@ import { sandboxReplayProvider } from './sandbox/replay-provider.js'
 import { reconAgentProvider, reconReproProvider } from './sandbox/recon-repro.js'
 import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
+import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
+import { loadPolicyFile } from './policy.js'
 import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
+import { gateScopeFromEnv } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
+import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
+import { stopSandbox } from './sandbox/cleanup.js'
+import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
 import { readSubject } from './recon-subject.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
@@ -104,6 +110,9 @@ export interface GateCommandDeps {
   readSubject?: (dir: string) => Promise<ReconSubject>
   // Where NEAT_RECON_RUN_ID is read from. Defaults to process.env.
   env?: NodeJS.ProcessEnv
+  // How the process ends after a check was stopped at NEAT_GATE_DEADLINE (neat#2208): its sandbox
+  // is torn down, the verdict is already printed, and nothing still running may hold the exit.
+  exit?: (code: number) => void
 }
 
 function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean; sandbox: boolean } | null {
@@ -141,10 +150,12 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * tests condition. The methods the route calls may use come from the base checkout's QA file,
  * so a change cannot opt itself into more. The steps check is only there when steps were
  * declared, in either checkout's QA file or by the caller. The replay check is only there when
- * a checkout has recorded traffic.
+ * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
+ * has an `openapi` rule covering `violated`.
  */
 async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
-  const providers = [sandboxTestsProvider()]
+  // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
+  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
@@ -153,6 +164,12 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   const headSuite = await readReconSuite(headDir)
   const denyWords = suiteDenyWords(baseSuite)
   providers.push(sandboxRoutesProvider({ methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  // OpenAPI bodies (sandbox-qa.md section 5, ADR-297 decision 4), for the specs head's rules opt
+  // in. A policy.json that doesn't parse adds nothing here: proven-policies already fails on it.
+  const headPolicies = await loadPolicyFile(path.join(headDir, 'policy.json')).catch(() => [])
+  if (openApiCheckRules(headPolicies).length > 0) {
+    providers.push(sandboxOpenApiProvider({ policies: headPolicies, methods: base.ok ? base.config.routes?.methods : undefined, denyWords }))
+  }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
   const flows = { accepted: suiteFlowRefs(baseSuite, headSuite) }
@@ -188,6 +205,8 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
       ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
       methods: base.ok ? base.config.routes?.methods : undefined,
     }),
+    // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
+    sandboxUiReplayProvider({ checks: resolved.suite.checks }),
   )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
@@ -254,6 +273,22 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
  * form prints a human summary, or with --json one GateRun.
  */
 export async function runGateCommand(argv: string[], deps: GateCommandDeps = {}): Promise<number> {
+  // NEAT_GATE_PROGRESS=1: where the run is, as NEAT-PROGRESS lines on stderr, for the hosted Recon
+  // worker (recon-worker.md). NEAT_GATE_DEADLINE: the epoch ms by which the verdict is printed.
+  const env = deps.env ?? process.env
+  if (env.NEAT_GATE_PROGRESS === '1') setProgressSink(stderrProgressSink(deps.err))
+  const deadline = gateDeadlineFromEnv(env)
+  const code = await runGate(argv, deps, deadline)
+  if (deadlineOverrun()) {
+    // A check was stopped mid-run: its docker clients may still be going. Remove what the
+    // sandbox holds, then end here, so the printed verdict is what the caller reads.
+    await stopSandbox().catch(() => undefined)
+    ;(deps.exit ?? ((c: number) => process.exit(c)))(code)
+  }
+  return code
+}
+
+async function runGate(argv: string[], deps: GateCommandDeps, deadline: number | undefined): Promise<number> {
   const out = deps.out ?? ((s: string) => void process.stdout.write(s))
   const err = deps.err ?? ((s: string) => void process.stderr.write(s))
   const gate = deps.gate ?? gateFromCheckouts
@@ -312,15 +347,22 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
   // only when it applies; see formal/gate-providers.ts.
   // `headConditions` is where the head's .neat/conditions.json is: the ref form works it
   // out from the repository, and the checkout form leaves it to the git root above headDir.
-  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => [
-    ...(parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()),
-    ...(await formalGateProviders({
-      headDir,
-      ...(headConditions !== undefined ? { headConditions } : {}),
-      ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
-      ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
-    })),
-  ]
+  // With the sandbox `openapi` check in the run, `proven-policies` counts each `openapi` rule's
+  // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
+  // (formal-proofs.md section 7).
+  const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()
+    return [
+      ...checks,
+      ...(await formalGateProviders({
+        headDir,
+        sandbox: { openapiViolated: checks.some((p) => p.name === 'openapi') },
+        ...(headConditions !== undefined ? { headConditions } : {}),
+        ...(conditionsFile ? { conditionsFile: path.resolve(cwd, conditionsFile) } : {}),
+        ...(proofFile ? { agentProofsFile: path.resolve(cwd, proofFile) } : {}),
+      })),
+    ]
+  }
   const gateInput: GateInput = {
     blastRadius: { maxFiles: maxFiles ?? DEFAULT_CEILING.maxFiles, maxServices: maxServices ?? DEFAULT_CEILING.maxServices },
     ...(tests ? { tests: tests as 'pass' | 'fail' } : {}),
@@ -339,7 +381,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
       const baseDir = path.resolve(cwd, base!)
       const headDir = path.resolve(cwd, head!)
       const providers = await providersFor(baseDir, headDir)
-      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers }))
+      verdict = await silenced(() => gate({ baseDir, headDir, gate: gateInput, providers, ...(deadline !== undefined ? { deadline } : {}) }))
     } catch {
       // No provider, parser or filesystem exception may leak source. An unbuildable
       // graph is reported as unavailable (no verdict), which fails closed.
@@ -350,7 +392,7 @@ export async function runGateCommand(argv: string[], deps: GateCommandDeps = {})
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err })
+  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
 }
 
 async function runRefForm(a: {
@@ -365,6 +407,7 @@ async function runRefForm(a: {
   deps: GateCommandDeps
   out: (s: string) => void
   err: (s: string) => void
+  deadline?: number
 }): Promise<number> {
   const { cwd, err, out } = a
   let repoRoot: string
@@ -446,6 +489,7 @@ async function runRefForm(a: {
         providers,
         onEvaluated: (e) => void (evaluated = e),
         ...(a.deps.observed ? { observedInto: (ids: string[]) => a.deps.observed!(ids, cwd) } : {}),
+        ...(a.deadline !== undefined ? { deadline: a.deadline } : {}),
       }),
     )
   } catch {

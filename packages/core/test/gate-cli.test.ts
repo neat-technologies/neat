@@ -441,8 +441,60 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     expect(code).toBe(0)
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
-    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
+    // ui-replay (ADR-320) is registered too, and applies only when a side holds a recorded UI flow.
+    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'ui-replay', 'stated-conditions']])
   })
+
+  it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {
+    const policy = (onViolation: string, checks?: string[]) =>
+      fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'info', onViolation, rule: { type: 'openapi', spec: 'openapi.yaml', ...(checks ? { checks } : {}) } }] }))
+    const seen: Array<Array<{ name: string; required: boolean }>> = []
+    const gate = async (input: { providers?: Array<{ name: string; required: boolean }> }) => {
+      seen.push((input.providers ?? []).map((p) => ({ name: p.name, required: p.required })))
+      return verdict()
+    }
+    try {
+      await policy('block')
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('log', ['violated'])
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('block', ['unimplemented', 'undeclared'])
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate })
+      await policy('block')
+      await runGateCommand(checkout([]), { ...quiet, gate })
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+    const openapi = seen.map((list) => list.find((p) => p.name === 'openapi'))
+    expect(openapi).toEqual([{ name: 'openapi', required: true }, { name: 'openapi', required: false }, undefined, undefined])
+    const names = seen[0]!.map((p) => p.name)
+    expect(names.indexOf('openapi')).toBe(names.indexOf('routes') + 1)
+    expect(names.at(-1)).toBe('proven-policies')
+  })
+
+  // decision 5 end to end: proven-policies reads whether the run's providers include the check.
+  ;(process.env.NEAT_LEAN_ELAN_HOME ? it : it.skip)('holds a block violated rule with the openapi check in a --sandbox run, and fails it closed without --sandbox', async () => {
+    await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [{ id: 'spec', name: 'spec', severity: 'critical', rule: { type: 'openapi', spec: 'openapi.yaml', checks: ['violated'] } }] }))
+    const results: Array<{ status: string; failClosed: string[]; sandbox: string[] }> = []
+    const gate = async (input: { providers?: Array<{ name: string; run: (ctx: never) => Promise<{ status: string; evidence?: unknown }> }> }) => {
+      const proof = input.providers!.find((p) => p.name === 'proven-policies')!
+      const { makeGraph } = await import('../src/graph.js')
+      const r = await proof.run({ baseDir, headDir, baseGraph: makeGraph(), headGraph: makeGraph(), changedPaths: [] } as never)
+      const e = r.evidence as { failClosed: string[]; sandbox: string[] }
+      results.push({ status: r.status, failClosed: e.failClosed, sandbox: e.sandbox })
+      return verdict()
+    }
+    try {
+      await runGateCommand(checkout(['--sandbox']), { ...quiet, gate: gate as never })
+      await runGateCommand(checkout([]), { ...quiet, gate: gate as never })
+    } finally {
+      await fs.rm(path.join(headDir, 'policy.json'))
+    }
+    expect(results).toEqual([
+      { status: 'pass', failClosed: [], sandbox: ['spec (openapi: violated)'] },
+      { status: 'unknown', failClosed: ['spec (openapi: violated)'], sandbox: [] },
+    ])
+  }, 120_000)
 
   it('registers proven-policies when the head has a policy.json', async () => {
     await fs.writeFile(path.join(headDir, 'policy.json'), JSON.stringify({ version: 1, policies: [] }))

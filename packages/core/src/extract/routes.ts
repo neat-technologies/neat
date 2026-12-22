@@ -16,7 +16,7 @@ import {
   routeId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { isTestPath, type DiscoveredService } from './shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
@@ -2345,13 +2345,15 @@ function actixBuilderMethod(node: Parser.SyntaxNode): string | null {
 // that resolves to no file, leaves the leaf path un-prefixed rather than guessing.
 // A route at the wrong grain is an honest partial; a fabricated one is not.
 
-// One `<router>.use(<prefix>, <mounted>)` mount. `prefix` is '' when the router is
-// mounted at root (`app.use(router)`); `target` is the mounted binding's local
-// name, or null when the argument isn't a bare identifier (middleware, a computed
-// prefix followed by a router, a factory call — none of which we compose).
+// One `<router>.use(<prefix>, ...handlers)` mount. `prefix` is '' when the router
+// is mounted at root (`app.use(router)`). `targets` are the handlers that are bare
+// identifiers: Express mounts every handler after the path at that path, so each
+// one is a candidate, and the walk composes onto those that resolve to a router.
+// A middleware identifier (`requireAuth`) resolves to no router and takes nothing;
+// a factory call (`cors()`), member expression or `require()` is never a target.
 interface Mount {
   prefix: string
-  target: string | null
+  targets: string[]
 }
 
 interface RouterVarInfo {
@@ -2389,6 +2391,8 @@ function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.Synta
 
 // Parse a `.use(...)` call into a Mount, or null when it mounts no resolvable
 // router. `.use('/api', router)` → prefix '/api'; `.use(router)` → prefix '';
+// `.use('/api', requireAuth, router)` / `.use('/v2', cors(), limit, router)` /
+// `.use('/api', router, notFound)` → prefix over every identifier handler;
 // `.use(cors())` / `.use(PREFIX, router)` / `.use(mw, router)` → null. A computed
 // (non-literal) prefix is deliberately dropped — we compose only a literal one.
 function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
@@ -2399,14 +2403,15 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
     first.type === 'string' || first.type === 'template_string' ? staticStringText(first) : null
   if (firstStr !== null && firstStr.startsWith('/')) {
     const prefix = canonicalizeTemplate(firstStr)
-    const second = args[1]
-    const target = second && second.type === 'identifier' ? second.text : null
-    return { prefix: prefix === '/' ? '' : prefix, target }
+    // Not just the argument after the path: middleware can sit before the router
+    // or after it, and Express mounts all of them at the prefix.
+    const targets = args.slice(1).filter((a) => a.type === 'identifier').map((a) => a.text)
+    return { prefix: prefix === '/' ? '' : prefix, targets }
   }
   // A single bare identifier is a router mounted at root (`app.use(router)`).
   // Two args led by an identifier is a computed prefix or a middleware — not
   // something we can compose, so we leave it alone.
-  if (args.length === 1 && first.type === 'identifier') return { prefix: '', target: first.text }
+  if (args.length === 1 && first.type === 'identifier') return { prefix: '', targets: [first.text] }
   return null
 }
 
@@ -2687,7 +2692,8 @@ export async function expressMountPrefixes(
 
   for (const f of files) {
     if (!JS_ROUTE_EXTENSIONS.has(path.extname(f.path))) continue
-    if (isTestPath(f.path)) continue
+    // Test material, read relative to the service (static-extraction.md, neat#2220): a fixture's routes aren't the service's.
+    if (isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const rel = toPosix(path.relative(serviceDir, f.path))
     try {
       const tree = parseSource(jsParser, f.content)
@@ -2752,9 +2758,10 @@ export async function expressMountPrefixes(
     // app root; don't push a mount prefix onto them.
     if (rv.declares && info.appVars.size === 0) apply(file, accPrefix)
     for (const m of rv.mounts) {
-      if (!m.target) continue
-      const t = resolveTarget(m.target, file)
-      if (t) collect(t.file, t.name, accPrefix + m.prefix)
+      for (const target of m.targets) {
+        const t = resolveTarget(target, file)
+        if (t) collect(t.file, t.name, accPrefix + m.prefix)
+      }
     }
     if (rv.aliasOf) {
       const t = resolveTarget(rv.aliasOf, file)
@@ -2880,7 +2887,8 @@ export async function addRoutes(
     for (const file of files) {
       // ADR-065 #1 — test-scope exclusion. A test that spins up a router isn't
       // the service's declared route surface.
-      if (isTestPath(file.path)) continue
+      // Fixtures under a test or fixture directory too, read relative to the service (neat#2220).
+      if (isTestOrFixturePath(path.relative(service.dir, file.path))) continue
       const ext = path.extname(file.path)
       const isPy = ext === '.py'
       const isGo = ext === '.go'

@@ -10,6 +10,7 @@ import { goAttachMessage } from './installers/go.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
+import { ensureReconSuiteStarter } from './sandbox/recon-suite.js'
 import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
@@ -18,7 +19,9 @@ import {
   readPackageVersion,
   commandPrefix,
   isNpxInvocation,
+  neatCommand,
 } from './banner.js'
+import { unknownCommandLines } from './cli-suggest.js'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import {
@@ -58,6 +61,7 @@ import {
   INSTALLERS,
   isEmptyPlan,
   pickInstaller,
+  planWarnings,
   renderPatch,
   type InstallPlan,
   type PatchSection,
@@ -192,7 +196,7 @@ export function usage(): void {
   console.log('  ps             Alias of list.')
   console.log('  pause <name>   Stop a project\'s daemon until it is started again.')
   console.log('  resume <name>  Bring a paused project back; for a stopped daemon, re-run')
-  console.log('                 `neat <path>` to start it.')
+  console.log(`                 \`${neat} <path>\` to start it.`)
   console.log('  uninstall <name>')
   console.log('                 Stop a project\'s daemon and retire it. Does not touch')
   console.log('                 neat-out/, policy.json, or any user file.')
@@ -728,6 +732,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
 
   // ── Step 3: plan SDK install (pure data, no fs writes) ───────────────
   const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit)
+  // What a plan can't fix itself (an older .env.neat it won't overwrite,
+  // #1964), printed before anything is written so it isn't lost under the summary.
+  for (const w of planWarnings(sections.map((s) => s.plan))) console.warn(style.warn(w))
   const patch = renderPatch(sections)
   const patchPath = path.join(opts.scanPath, 'neat.patch')
 
@@ -748,8 +755,27 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         ? `dry-run: would keep project identity ${existing.name} (${existing.projectId})`
         : `dry-run: would create ${path.join(opts.scanPath, '.neat', 'project.json')} and .neat/binding.json (local)`,
     )
+    const reconFile = path.join(opts.scanPath, '.neat', 'recon.yml')
+    if (!(await fs.stat(reconFile).then(() => true).catch(() => false))) {
+      console.log(`dry-run: would create ${reconFile} (Recon's defaults, every key commented) at a repository root`)
+    }
     console.log('rerun without --dry-run to register and snapshot.')
     return { exitCode: 0, writtenFiles: written }
+  }
+
+  // ── Step 5a: the Recon suite file (recon-suite.md section 10) ────────
+  // .neat/recon.yml, committed, pre-configured: the default preset written out with every key
+  // commented, so Recon runs exactly as without it and the file is there to edit. Never
+  // overwritten. Written before extraction, so a second init reads the same tree (ADR-046 #6).
+  // A write failure never fails init: Recon runs the preset without the file.
+  try {
+    const starter = await ensureReconSuiteStarter(opts.scanPath)
+    if (starter) {
+      written.push(starter)
+      console.log(`recon: wrote ${path.relative(opts.scanPath, starter)} (Recon's defaults, ready to edit; commit it)`)
+    }
+  } catch (err) {
+    console.error(`neat init: could not write .neat/recon.yml (${(err as Error).message}); Recon runs its defaults without it.`)
   }
 
   // ── Step 5: extraction + snapshot ────────────────────────────────────
@@ -781,9 +807,11 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   // ── Step 5b: the project's identity (ADR-273) ───────────────────────
   // .neat/project.json (committed, minted once) and a local .neat/binding.json.
   // A malformed identity file is reported, never overwritten.
+  let binding: { binding: 'local' | 'hosted'; org?: string } | undefined
   try {
     const id = await ensureProjectIdentity(opts.scanPath, { name: opts.project, rename: opts.projectExplicit })
     for (const f of id.writtenFiles) written.push(f)
+    binding = { binding: id.binding.binding, ...(id.binding.org ? { org: id.binding.org } : {}) }
     console.log(identityReportLine(id))
   } catch (err) {
     if (!(err instanceof ProjectIdentityError)) throw err
@@ -889,6 +917,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       graph,
       divergences: divergenceResult.divergences,
       verbose: opts.verbose,
+      ...(binding ? { binding } : {}),
     }),
   )
   // ADR-065 — loud failure mode banner. Unconditional; 0 is a positive
@@ -1607,7 +1636,7 @@ export async function main(): Promise<void> {
       if (daemon.live) {
         console.log(`resume: ${name} (${daemon.record.projectPath}) — daemon already running`)
       } else {
-        console.log(`resume: ${name} (${daemon.record.projectPath}) — run \`neat ${daemon.record.projectPath}\` to start its daemon again`)
+        console.log(`resume: ${name} (${daemon.record.projectPath}) — run \`${neatCommand(daemon.record.projectPath)}\` to start its daemon again`)
       }
       return
     }
@@ -1768,8 +1797,8 @@ export async function main(): Promise<void> {
     return
   }
 
-  console.error(`neat: unknown command "${cmd}"`)
-  usage()
+  // The closest command and one line to the rest, not the whole help screen (#2271).
+  for (const line of unknownCommandLines(cmd)) console.error(line)
   process.exit(1)
 }
 
@@ -2463,7 +2492,7 @@ export async function runQueryVerb(cmd: string, parsed: ParsedArgs): Promise<num
       if (isLoopbackEndpoint(target.endpoint)) {
         // A project named on the command line may not be the one in this directory,
         // so the recovery command carries the same name.
-        const upCommand = requestedProject ? `neat up --project ${requestedProject}` : 'neat up'
+        const upCommand = neatCommand(requestedProject ? `up --project ${requestedProject}` : 'up')
         console.error(`neat ${cmd}: run \`${upCommand}\` to start it.`)
       }
     } else {

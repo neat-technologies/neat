@@ -36,6 +36,10 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM neat_observer;
 ALTER ROLE neat_observer SET default_transaction_read_only = on;
 ```
 
+The connector reads only statements run in the database its connection string names, so that string has
+to name the app's database, not `postgres`. Neon's own monitoring runs in `postgres`, and the connector
+leaves it out along with its own polling and Neon's managed roles.
+
 Store its Neon connection string in an environment variable. The connector also issues
 `SET default_transaction_read_only = on` on every session as defense in depth. The hosted
 profile brokers this scoped value; an owner or `neon_superuser` connection string is not

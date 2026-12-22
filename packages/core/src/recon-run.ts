@@ -9,6 +9,7 @@
 // it is never folded into a verdict. `unknown` is kept for runs the control plane answered for.
 
 import {
+  RECON_YML_STARTER,
   ReconRunViewSchema,
   isReconRunFinished,
   type GateRunRecord,
@@ -22,6 +23,8 @@ import {
 } from '@neat.is/types'
 import { HttpError, TransportError } from './cli-client.js'
 import { resolveCpCreds, type CpCreds } from './cp-creds.js'
+import { editReconSuiteText, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+import { parseReconSuite } from './sandbox/recon-suite.js'
 
 export { readSubject, digestOf, NotAGitCheckoutError } from './recon-subject.js'
 export { HttpError, TransportError }
@@ -255,6 +258,8 @@ async function hostedProject(target: Extract<ReconTarget, { kind: 'hosted' }>, f
   }
   if (creds.projectId) return { creds, projectId: creds.projectId }
   const r = await call(fetchImpl, `${creds.cpUrl}/me`, { headers: authHeaders(creds.apiKey) })
+  // A project key reaches its own project's Recon routes and never GET /me (recon-runs rule 12).
+  if (r.status === 403) throw new ReconSetupError('this key can\'t list projects (a project key): set NEAT_CP_PROJECT_ID to its project')
   if (r.status !== 200) fail(r)
   const projects = ((r.body as { projects?: Array<{ id?: unknown }> } | null)?.projects ?? []).map((p) => str(p.id)).filter((id): id is string => !!id)
   if (projects.length !== 1) {
@@ -317,12 +322,25 @@ function blockersOf(body: unknown): string[] {
   return Array.isArray(b) ? b.filter((x): x is string => typeof x === 'string') : []
 }
 
+/** Which run a hosted read without a run id means, for a key that can't list runs: the subject's newest. */
+export interface ReadReconRunOptions {
+  subject?: Pick<ReconSubject, 'owner' | 'name' | 'commit'>
+  scope?: ReconScope
+}
+
 /**
  * Read a run: the given id, else the newest. Null when there's no run at all. Local reads the run
  * in flight or the newest stored run; an id that is no longer the newest reads as null, and the
- * subject's verdict read (GET /recon/verdict) answers for it.
+ * subject's verdict read (GET /recon/verdict) answers for it. Hosted, a project key can't list the
+ * project's runs (recon-runs rule 12), so without an id it reads `opts.subject`'s run through the
+ * verdict route; with no subject either, that is a set-up error naming what to pass.
  */
-export async function readReconRun(target: ReconTarget, runId?: string, deps: ReconRunDeps = {}): Promise<ReconRunView | null> {
+export async function readReconRun(
+  target: ReconTarget,
+  runId?: string,
+  deps: ReconRunDeps = {},
+  opts: ReadReconRunOptions = {},
+): Promise<ReconRunView | null> {
   const fetchImpl = deps.fetchImpl ?? fetch
   if (target.kind === 'local') {
     const daemon = localDaemon(target)
@@ -342,6 +360,7 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   }
   const r = await call(fetchImpl, root, { headers: authHeaders(creds.apiKey) })
   if (r.status === 503 || missingRoute(r)) return hostedUnavailable('blast-radius', blockersOf(r.body))
+  if (r.status === 403) return readBySubject(fetchImpl, creds, root, opts)
   if (r.status !== 200) return fail(r)
   const b = r.body as { capabilities?: { available?: unknown }; runs?: unknown } | null
   const runs = Array.isArray(b?.runs) ? (b!.runs as HostedRun[]) : []
@@ -351,9 +370,34 @@ export async function readReconRun(target: ReconTarget, runId?: string, deps: Re
   return viewOfHostedRun(runs[0]!)
 }
 
+/** The subject's run through GET /recon/verdict, then the run itself: the read a project key may make. */
+async function readBySubject(fetchImpl: typeof fetch, creds: CpCreds, root: string, opts: ReadReconRunOptions): Promise<ReconRunView | null> {
+  const s = opts.subject
+  if (!s?.owner || !s.name || !s.commit) {
+    throw new ReconSetupError("this key can't list the project's runs (a project key): pass the run id recon_run answered with, or the commit the run was for")
+  }
+  const q = new URLSearchParams({ owner: s.owner, name: s.name, commit: s.commit, scope: opts.scope ?? 'blast-radius' })
+  const v = await call(fetchImpl, `${root}/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
+  if (v.status === 503 || missingRoute(v)) return hostedUnavailable(opts.scope ?? 'blast-radius', blockersOf(v.body))
+  if (v.status !== 200) return fail(v)
+  const id = str((v.body as { runId?: unknown } | null)?.runId)
+  if (!id) return null
+  const r = await call(fetchImpl, `${root}/runs/${encodeURIComponent(id)}`, { headers: authHeaders(creds.apiKey) })
+  if (r.status === 200) return viewOfHostedRun((r.body ?? {}) as HostedRun)
+  return fail(r)
+}
+
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that
 // owns recon.yml's format, so the MCP server takes no YAML dependency of its own.
-export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError } from './sandbox/recon-suite-patch.js'
+export { patchSuiteFiles, selectPatch, suiteBasisOf, SuitePatchError, type ReconSuiteEdit } from './sandbox/recon-suite-patch.js'
+
+/**
+ * A person's own edit to recon.yml (recon_suite_configure, recon-suite.md section 10): `null` (no
+ * file) starts from the starter file, and a result that wouldn't parse as a suite is refused.
+ */
+export function editReconSuite(reconYml: string | null, edits: readonly ReconSuiteEdit[]): string {
+  return editReconSuiteText(reconYml, edits, RECON_YML_STARTER, parseReconSuite)
+}
 export {
   buildSuiteChange,
   checkSuiteTightening,

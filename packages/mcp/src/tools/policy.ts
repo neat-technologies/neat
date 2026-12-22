@@ -1,13 +1,16 @@
-// Policy family: check_policies covers the state-read, dry-run and soft-guardrail
-// (applicable-to) modes (ADR-045 / ADR-108); policy_read returns the authored
-// policy set (#1694).
+// Policy family: one tool, check_policies (ADR-297 decision 8). It covers the state
+// read, the dry-run, the soft guardrail (applicableTo, ADR-108) and, with authored,
+// the authored policy set and its sources (ADR-045, policy-tools.md).
 
 import type {
   ApplicablePoliciesResponse,
   HypotheticalAction,
+  PoliciesResponse,
+  PolicyStatusResponse,
+  PolicyStatusRow,
   PolicyViolation,
 } from '@neat.is/types'
-import type { HttpClient } from '../client.js'
+import { HttpError, type HttpClient } from '../client.js'
 import {
   formatEmptyResponse,
   formatErrorResponse,
@@ -32,6 +35,10 @@ export interface CheckPoliciesInput {
   // surfaced as context. Informs only; never blocks. Takes precedence over the
   // violation-read and dry-run modes.
   applicableTo?: string
+  // The authored policy set and its sources (GET /policies, ADR-297 decision 8): each
+  // policy as policy.json declares it, and the OpenAPI specs the openapi rules name.
+  // Takes precedence over the violation-read and dry-run modes; applicableTo wins over it.
+  authored?: boolean
   project?: string
 }
 
@@ -62,9 +69,27 @@ export async function checkPolicies(
       return formatApplicablePolicies(body)
     }
 
+    if (input.authored) {
+      const onePolicy = typeof input.scope === 'object' && 'policyId' in input.scope ? input.scope.policyId : undefined
+      let body: PoliciesResponse
+      try {
+        body = await client.get<PoliciesResponse>(projectPath(input.project, '/policies'))
+      } catch (err) {
+        // A policy file that can't be read is that error, never an empty set.
+        if (err instanceof HttpError && err.status === 400) {
+          return formatErrorResponse(`No policy was read, because the policy file can't be read: ${err.message}`)
+        }
+        throw err
+      }
+      return formatAuthoredPolicies(body, onePolicy)
+    }
+
     let violations: PolicyViolation[]
     let allowed = true
     let hypothetical: HypotheticalAction | undefined
+    // One line per policy on the state read (ADR-297). Undefined when the daemon has no
+    // status route yet, so an older daemon still answers with its violations.
+    let statusRows: PolicyStatusRow[] | undefined
 
     if (input.hypotheticalAction) {
       // Dry-run via POST /policies/check.
@@ -77,26 +102,51 @@ export async function checkPolicies(
       allowed = body.allowed
       hypothetical = body.hypotheticalAction
     } else {
-      // State read via GET /policies/violations. Optional scope filters via
-      // ?policyId=, severity isn't surfaced in the tool input today.
-      const qsParams = new URLSearchParams()
-      if (typeof input.scope === 'object' && 'policyId' in input.scope) {
-        qsParams.set('policyId', input.scope.policyId)
+      // State read: the violations the live graph has now (GET /policies/violations,
+      // ADR-297), never the ledger. Optional scope filters via ?policyId=; severity
+      // isn't surfaced in the tool input today.
+      const onePolicy = typeof input.scope === 'object' && 'policyId' in input.scope ? input.scope.policyId : undefined
+      const qs = onePolicy ? `?${new URLSearchParams({ policyId: onePolicy }).toString()}` : ''
+      let body: { violations: PolicyViolation[] }
+      try {
+        body = await client.get<{ violations: PolicyViolation[] }>(
+          projectPath(input.project, `/policies/violations${qs}`),
+        )
+      } catch (err) {
+        // A policy file that can't be read is that error, never "no violations".
+        if (err instanceof HttpError && err.status === 400) {
+          return formatErrorResponse(`No policy was checked, because the policy file can't be read: ${err.message}`)
+        }
+        throw err
       }
-      const qs = qsParams.size > 0 ? `?${qsParams.toString()}` : ''
-      const body = await client.get<{ violations: PolicyViolation[] }>(
-        projectPath(input.project, `/policies/violations${qs}`),
-      )
       violations = body.violations
       allowed = violations.every((v) => v.onViolation !== 'block')
+      try {
+        const status = await client.get<PolicyStatusResponse>(projectPath(input.project, '/policies/status'))
+        statusRows = status.policies.filter((r) => onePolicy === undefined || r.policyId === onePolicy)
+      } catch {
+        statusRows = undefined
+      }
     }
 
+    const statusBlock = statusRows && statusRows.length > 0 ? `Policies:\n${statusRows.map(formatStatusLine).join('\n')}` : undefined
+
     if (violations.length === 0) {
-      return formatEmptyResponse(
-        hypothetical
-          ? `No violations would result from the hypothetical action (${hypothetical.kind}).`
-          : 'No policy violations recorded.',
-      )
+      if (hypothetical) {
+        return formatEmptyResponse(`No violations would result from the hypothetical action (${hypothetical.kind}).`)
+      }
+      if (statusRows && statusRows.length === 0) {
+        return formatEmptyResponse('No policies are configured for this project, so there is nothing to violate.')
+      }
+      const n = statusRows?.length
+      return formatToolResponse({
+        summary: n === undefined
+          ? 'No current policy violations.'
+          : `No current policy violations across ${n} polic${n === 1 ? 'y' : 'ies'}.`,
+        ...(statusBlock ? { block: statusBlock } : {}),
+        confidence: 1,
+        provenance: 'evaluated',
+      })
     }
 
     const blockCount = violations.filter((v) => v.onViolation === 'block').length
@@ -107,7 +157,7 @@ export async function checkPolicies(
       )
     } else {
       summaryParts.push(
-        `${violations.length} policy violation${violations.length === 1 ? '' : 's'} currently recorded`,
+        `${violations.length} policy violation${violations.length === 1 ? '' : 's'} on the graph now`,
       )
     }
     if (blockCount > 0) {
@@ -125,7 +175,7 @@ export async function checkPolicies(
     const severities = [...new Set(violations.map((v) => v.severity))]
     return formatToolResponse({
       summary,
-      block: blockLines.join('\n'),
+      block: statusBlock ? `${blockLines.join('\n')}\n\n${statusBlock}` : blockLines.join('\n'),
       // Confidence: hypothetical results inherit a 0.7 cap (the engine
       // can't fully simulate every action shape in MVP); confirmed
       // violations report 1.00 since the engine ran against current state.
@@ -166,63 +216,13 @@ function formatApplicablePolicies(body: ApplicablePoliciesResponse): ToolRespons
   })
 }
 
-export interface PolicyReadInput {
-  project?: string
-}
-
-interface AuthoredPolicy {
-  id: string
-  name: string
-  severity: string
-  onViolation?: string
-  rule: { type: string }
-}
-interface PolicyFileResponse {
-  version: number
-  policies: AuthoredPolicy[]
-}
-
-// policy_read (#1694): the authored policy set (GET /policies, the declared
-// policy.json). The current violations and the rules governing a node are
-// check_policies (state-read and applicableTo); this is the one piece
-// check_policies does not surface.
-export async function policyRead(client: HttpClient, input: PolicyReadInput): Promise<ToolResponse> {
-  try {
-    const r = await client.get<PolicyFileResponse>(projectPath(input.project, '/policies'))
-    if (r.policies.length === 0) {
-      return formatEmptyResponse(
-        'No policies are authored for this project (policy.json is absent or empty). check_policies reports current violations; check_policies with applicableTo lists the rules for a node.',
-      )
-    }
-    const lines = r.policies.map(
-      (p) =>
-        `  • [${p.severity}${p.onViolation ? `/${p.onViolation}` : ''}] ${p.id} (${p.rule.type}): ${p.name}`,
-    )
-    return formatToolResponse({
-      summary: `${r.policies.length} authored polic${r.policies.length === 1 ? 'y' : 'ies'} (policy.json). For current violations call check_policies; for the rules governing a node, check_policies with applicableTo.`,
-      block: lines.join('\n'),
-      confidence: 1,
-      provenance: 'EXTRACTED (policy.json)',
-    })
-  } catch (err) {
-    return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
-  }
-}
-
 export const policyTools = [
-  defineTool({
-    name: 'policy_read',
-    description:
-      'Read the authored architectural policies for this project (the declared policy.json): each policy with its id, severity, on-violation action, and rule type. Distinct from check_policies, which reports current violations and the rules that govern a given node. Use it to see what rules exist before an edit.',
-    schema: { project: projectField },
-    build: (ctx) => async (input) => policyRead(ctx.client, { project: ctx.projectFor(input) }),
-  }),
   defineTool({
     name: 'check_policies',
     description:
-      'Before an edit, ask which architectural policies apply to its node; before a proposed action, dry-run its policy effect. Returns advisory rules or violations across structure, compatibility, provenance, ownership, and blast radius. Policies inform the agent; this tool does not block changes.',
+      'The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes.',
     schema: {
-      scope: CheckPoliciesScopeSchema.optional().describe('Narrow to a subset. Default "all".'),
+      scope: CheckPoliciesScopeSchema.optional().describe('Narrow to a subset. Default "all". { policyId } narrows the violations, or the authored set, to one policy.'),
       hypotheticalAction: HypotheticalActionSchema.optional().describe(
         'Dry-run mode: simulate the action and return resulting violations. Omit for current state.',
       ),
@@ -231,6 +231,12 @@ export const policyTools = [
         .optional()
         .describe(
           'Soft guardrail (ADR-108): pass the node id you are about to edit and check_policies returns the policies that govern it, as a context block — so you stay inside the lines. Advisory only; never blocks.',
+        ),
+      authored: z
+        .boolean()
+        .optional()
+        .describe(
+          'Pass true to read the authored policy set instead of violations: each policy in policy.json with its id, severity, action and rule type, and the OpenAPI specs its rules name (owner, whether it loaded, operation count, load errors). Combine with scope { policyId } for one policy.',
         ),
       project: projectField,
     },
@@ -241,3 +247,60 @@ export const policyTools = [
       } as Parameters<typeof checkPolicies>[1]),
   }),
 ]
+
+// One policy's standing (GET /policies/status): evaluated on the live graph now, and the
+// latest gate run's proof when it held the policy. The daemon evaluates; only the gate proves.
+function formatStatusLine(r: PolicyStatusRow): string {
+  const count = r.violations > 0 ? ` (${r.violations})` : ''
+  const proof = r.proof ? `, last gate: ${r.proof}` : ''
+  return `  • ${r.policyId} [${r.ruleType}/${r.onViolation}]: ${r.status}${count}${proof}`
+}
+
+// The authored policy set (GET /policies, ADR-297 decision 8): each policy as policy.json
+// declares it, then its sources. A spec that failed to load is named as an error, never
+// left out, so an openapi rule that can't be checked reads as such.
+function formatAuthoredPolicies(body: PoliciesResponse, onePolicy?: string): ToolResponse {
+  // An older daemon serves the parsed file without its sources.
+  const sources = body.sources ?? { specs: [], errors: [], skipped: [] }
+  const policies = onePolicy === undefined ? body.policies : body.policies.filter((p) => p.id === onePolicy)
+  const specs = onePolicy === undefined ? sources.specs : sources.specs.filter((s) => s.policies.includes(onePolicy))
+  const files = new Set(specs.map((s) => s.file))
+  const errors = sources.errors.filter((e) => onePolicy === undefined || files.has(e.file))
+  const skipped = sources.skipped.filter((e) => onePolicy === undefined || files.has(e.file))
+  if (policies.length === 0) {
+    return formatEmptyResponse(
+      onePolicy === undefined
+        ? 'No policies are authored for this project (policy.json is absent or empty). check_policies with no argument reports current violations; with applicableTo it lists the rules for a node.'
+        : `No authored policy has the id ${onePolicy}. check_policies with authored: true and no scope lists every authored policy.`,
+    )
+  }
+  const lines = policies.map((p) => {
+    const spec = p.rule.type === 'openapi' ? ` spec ${p.rule.spec}` : ''
+    return `  • [${p.severity}${p.onViolation ? `/${p.onViolation}` : ''}] ${p.id} (${p.rule.type}${spec}): ${p.name}`
+  })
+  const blocks = [lines.join('\n')]
+  if (specs.length > 0) {
+    blocks.push(
+      `Sources:\n${specs
+        .map((s) => {
+          const owner = s.service ? `, owned by ${s.service}` : ''
+          const state = s.loaded ? `loaded, ${s.operations ?? 0} operation${s.operations === 1 ? '' : 's'}` : 'FAILED TO LOAD'
+          return `  • ${s.file}${owner}: ${state}; named by ${s.policies.join(', ')}`
+        })
+        .join('\n')}`,
+    )
+  }
+  if (errors.length > 0) blocks.push(`Load errors:\n${errors.map((e) => `  • ${e.file}: ${e.message}`).join('\n')}`)
+  if (skipped.length > 0) blocks.push(`Skipped parts:\n${skipped.map((e) => `  • ${e.file}: ${e.message}`).join('\n')}`)
+  const n = policies.length
+  const failed = specs.filter((s) => !s.loaded).length
+  const failedNote = failed > 0
+    ? ` ${failed} OpenAPI spec${failed === 1 ? '' : 's'} a policy names failed to load, so ${failed === 1 ? 'its rules' : 'their rules'} can't be checked until fixed.`
+    : ''
+  return formatToolResponse({
+    summary: `${n} authored polic${n === 1 ? 'y' : 'ies'} (policy.json).${failedNote} For current violations call check_policies with no argument; for the rules governing a node, check_policies with applicableTo.`,
+    block: blocks.join('\n\n'),
+    confidence: 1,
+    provenance: 'EXTRACTED (policy.json)',
+  })
+}

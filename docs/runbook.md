@@ -60,7 +60,7 @@ npm run build --workspace @neat.is/mcp
   | node packages/mcp/dist/index.cjs
 ```
 
-You should see two JSON-RPC responses: `serverInfo` from `initialize`, then a tool list with all thirty-one default tools (twenty-one read + six `/neat extend` + four connector).
+You should see two JSON-RPC responses: `serverInfo` from `initialize`, then a tool list with the default tools: the graph reads, the Recon tools, the six `/neat extend` tools and the four connector tools (forty-two in all).
 
 ## Enable OTLP/gRPC ingest
 

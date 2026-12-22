@@ -19,6 +19,8 @@ import {
   type SandboxLimits,
 } from './docker.js'
 import { holdResources, type SandboxResources } from './cleanup.js'
+import { reportStep } from '../gate-progress.js'
+import { monorepoGlobs } from './test-scope.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
 import { planImage, type PlanOptions } from './runtime.js'
@@ -36,7 +38,17 @@ export interface AppRequest {
   // When set, the response body is read inside the sandbox and checked for this text. The
   // body itself never leaves the sandbox.
   contains?: string
+  // When set, a JSON answer's body is read back, parsed, for the `openapi` check to validate in
+  // the gate's process (sandbox-qa.md section 5). Capped at BODY_CAP; it is dropped once judged
+  // and never stored, logged or put in a verdict.
+  json?: boolean
 }
+
+// The most of a body the request container reads back for a `json` request.
+export const BODY_CAP = 1024 * 1024
+
+/** A JSON answer's body as read back for a `json` request, or why it couldn't be. */
+export type AppJsonBody = { value: unknown } | { error: 'empty' | 'not-json' | 'too-large' }
 
 // The HTTP status the app answered with, or null when it did not answer at all.
 export type AppStatus = number | null
@@ -51,6 +63,9 @@ export interface AppResponse {
   // A redirect's Location header, for a 3xx only (recon-ui.md section 3 follows it within the
   // app's origin). Stays in the run: it can carry a concrete path.
   location?: string | null
+  // For a `json` request whose answer has a JSON media type: its body. Stays in the gate's
+  // process, for validation only.
+  body?: AppJsonBody
 }
 
 export interface BootedApp {
@@ -74,26 +89,45 @@ export type BootFailure =
   | 'build-failed'
   | 'build-timed-out'
   | 'start-failed'
+  // The app's container started and exited before it answered: the repo's app (neat#2214).
+  | 'app-exited'
+  // The sandbox's own network, or a container beside the app, couldn't be started: NEAT's.
+  | 'sandbox-failed'
   | 'not-ready'
+  // It never answered on DEFAULT_PORT, NEAT's guess: neither .neat/qa.json nor the Dockerfile named a port.
+  | 'port-guessed'
 
 /**
  * The gate's reason for a boot that failed, where one fits (no-regression-gate.md section 5):
- * no Docker is NEAT's `sandbox-unavailable`; a failed or timed-out build and a missing plan are
- * the repo's. Other failures carry no reason.
+ * no Docker, a sandbox network or sidecar that couldn't start, a container Docker couldn't start
+ * and a build context NEAT couldn't copy are NEAT's `sandbox-unavailable`. The rest are the repo's:
+ * a failed or timed-out build, an app that never answered on its declared port (`repo-timeout`), a
+ * missing plan or start command, a malformed .neat/qa.json, or no port when NEAT's guess got no
+ * answer (`no-runtime-plan`), and an app that exits before it answers (`service-exited`,
+ * neat#2214). Every failure has one.
  */
-export function bootFailureReason(failure: BootFailure): GateUnknownReason | undefined {
+export function bootFailureReason(failure: BootFailure): GateUnknownReason {
+  // Total over BootFailure: every boot that fails says why and whose it is (neat#2238).
   switch (failure) {
     case 'no-docker':
+    case 'sandbox-failed':
+    case 'start-failed':
       return 'sandbox-unavailable'
     case 'build-failed':
       return 'build-failed'
+    // Only NEAT's own git listing of its checkout throws here (context.ts): NEAT's side (neat-c7's review).
+    case 'context-failed':
+      return 'sandbox-unavailable'
     case 'build-timed-out':
+    case 'not-ready':
       return 'repo-timeout'
     case 'no-plan':
     case 'no-start-command':
+    case 'bad-qa-config':
+    case 'port-guessed':
       return 'no-runtime-plan'
-    default:
-      return undefined
+    case 'app-exited':
+      return 'service-exited'
   }
 }
 
@@ -151,10 +185,25 @@ export const DRIVER_IMAGE = 'node:20-slim@sha256:2cf067cfed83d5ea958367df9f96619
 
 // Calls each request in turn and prints one result per request: the status, the media type
 // (lowercased, parameters dropped), and the answer to a `contains` question when one was asked.
+// For a `json` request with a JSON answer, the parsed body, read up to the cap and no further.
 // Redirects are reported, not followed, so a redirect to an outside host is never chased.
 export const DRIVER_SCRIPT = `
 const [base, json] = process.argv.slice(1)
 const out = []
+const capped = async (res) => {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > ${BODY_CAP}) { await reader.cancel().catch(() => {}); return null }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
 const main = async () => {
   for (const r of JSON.parse(json)) {
     try {
@@ -163,6 +212,12 @@ const main = async () => {
       const answer = { status: res.status, type }
       if (res.status >= 300 && res.status < 400) answer.location = res.headers.get('location')
       if (r.contains !== undefined) answer.contains = (await res.text()).includes(r.contains)
+      else if (r.json && type && (type === 'application/json' || type.endsWith('+json'))) {
+        const text = await capped(res)
+        if (text === null) answer.body = { error: 'too-large' }
+        else if (text.trim() === '') answer.body = { error: 'empty' }
+        else { try { answer.body = { value: JSON.parse(text) } } catch { answer.body = { error: 'not-json' } } }
+      }
       out.push(answer)
     } catch { out.push(null) }
   }
@@ -187,19 +242,31 @@ export function parseDriverAnswers(stdout: string, count: number): AppResponse[]
   return answers.map((answer: unknown): AppResponse => {
     if (typeof answer === 'number') return { status: answer, contains: null, contentType: null }
     if (answer && typeof answer === 'object') {
-      const { status, contains, type, location } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown }
+      const { status, contains, type, location, body } = answer as { status?: unknown; contains?: unknown; type?: unknown; location?: unknown; body?: unknown }
       if (typeof status === 'number') {
+        const read = jsonBodyOf(body)
         return {
           status,
           contains: typeof contains === 'boolean' ? contains : null,
           contentType: typeof type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type) ? type : null,
           ...(typeof location === 'string' && location.length > 0 && location.length <= 2048 ? { location } : {}),
+          ...(read ? { body: read } : {}),
         }
       }
     }
     return { status: null, contains: null, contentType: null }
   })
 }
+
+function jsonBodyOf(body: unknown): AppJsonBody | undefined {
+  if (typeof body !== 'object' || body === null) return undefined
+  if ('value' in body) return { value: (body as { value: unknown }).value }
+  const error = (body as { error?: unknown }).error
+  return error === 'empty' || error === 'not-json' || error === 'too-large' ? { error } : undefined
+}
+
+// Room on the driver's stdout for a batch of `json` answers (sendAll's ten, each up to BODY_CAP).
+const JSON_OUTPUT_CAP = 32 * 1024 * 1024
 
 const DEFAULT_PORT = 3000
 const DEFAULT_READY_SECONDS = 60
@@ -247,14 +314,19 @@ export async function withSandboxedApp<T>(
     command = ['sh', '-c', appConfig.start]
   } else if (planned.ok && planned.plan.startCommand) {
     command = planned.plan.startCommand
-  } else if (hasRepoDockerfile) {
+  } else if (hasRepoDockerfile && (await monorepoGlobs(dir)) === null) {
     command = null
     useRepoDockerfile = true
+  } else if (hasRepoDockerfile) {
+    // A workspace monorepo's root is a container, not an app: its Dockerfile builds something
+    // else (on neat itself, NEAT's own daemon image), so it is never booted (neat#2217).
+    return fail('no-start-command', 'no start command for this monorepo root: set app.start in .neat/qa.json')
   } else {
     return fail('no-start-command', 'no start command was found (.neat/qa.json, a start script, or a Dockerfile)')
   }
 
-  const port = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null) ?? DEFAULT_PORT
+  const declaredPort = appConfig.port ?? (useRepoDockerfile ? await exposedPort(repoDockerfile) : null)
+  const port = declaredPort ?? DEFAULT_PORT
   const readyPath = appConfig.ready?.path ?? '/'
   const readyMs = (appConfig.ready?.timeoutSeconds ?? DEFAULT_READY_SECONDS) * 1000
 
@@ -301,7 +373,7 @@ export async function withSandboxedApp<T>(
           `http://${appName}:${port}`,
           JSON.stringify(requests),
         ],
-        { timeoutMs },
+        { timeoutMs, ...(requests.some((r) => r.json) ? { outputCap: JSON_OUTPUT_CAP } : {}) },
       )
       if (result.code !== 0 || result.timedOut) return null
       return parseDriverAnswers(result.stdout, requests.length)
@@ -333,30 +405,47 @@ export async function withSandboxedApp<T>(
     if (build.timedOut) return fail('build-timed-out', 'the sandbox image did not build in time')
     if (build.code !== 0) return fail('build-failed', 'the sandbox image did not build')
 
-    if (!(await createInternalNetwork(exec, network))) return fail('start-failed', 'the sandbox network could not be created')
+    if (!(await createInternalNetwork(exec, network))) return fail('sandbox-failed', 'the sandbox network could not be created')
     let runImage = image
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
       const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
-      if (!before) return fail('start-failed', 'the containers beside the app could not be started')
+      if (!before) return fail('sandbox-failed', 'the containers beside the app could not be started')
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
       extraEnv = before.env ?? {}
     }
     const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }
+    reportStep('boot')
     const started = Date.now()
     // A repo's own Dockerfile may leave the image running as root. The sandbox does not.
     const user = useRepoDockerfile && (await imageRunsAsRoot(exec, image)) ? UNPRIVILEGED_USER : undefined
     const start = await exec('docker', appArgs({ image: runImage, name: appName, network, command, env, limits, user }), {
       timeoutMs: 60_000,
     })
-    if (start.code !== 0) return fail('start-failed', 'the app container did not start')
+    // What started the app, for a reason that says exactly what ran (neat#2214): never the
+    // command's text, which is the repo's, only where it came from and as whom.
+    const startedBy = appConfig.start
+      ? 'the start command in .neat/qa.json'
+      : useRepoDockerfile
+        ? `the repo's Dockerfile's own command${user ? ', run as an unprivileged user since the image runs as root' : ''} (no start script or .neat/qa.json start was found)`
+        : 'the start script'
+    // 126 and 127 are Docker saying the image's command can't be run or isn't there: the repo's
+    // image, so the repo's side (service-exited). Any other refusal is the sandbox's.
+    if (start.code === 126 || start.code === 127) {
+      return fail('app-exited', `the app's command could not be run in its image (docker exit ${start.code}; ${startedBy})`)
+    }
+    if (start.code !== 0) return fail('start-failed', `the app container did not start (${startedBy})`)
 
     let ready = false
     while (Date.now() - started < readyMs) {
-      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}}', appName], { timeoutMs: 10_000 })
-      if (running.stdout.trim() !== 'true') return fail('start-failed', 'the app exited before it answered')
+      const running = await exec('docker', ['inspect', '--format', '{{.State.Running}} {{.State.ExitCode}}', appName], { timeoutMs: 10_000 })
+      const [state, exitCode] = running.stdout.trim().split(/\s+/)
+      if (state !== 'true') {
+        const exited = exitCode !== undefined && /^\d+$/.test(exitCode) ? `exited with code ${exitCode}` : 'exited'
+        return fail('app-exited', `the app ${exited} before it answered (${startedBy})`)
+      }
       const probe = await drive([{ method: 'GET', path: readyPath }], 20_000)
       if (probe && probe[0] && probe[0].status !== null) {
         ready = true
@@ -365,6 +454,10 @@ export async function withSandboxedApp<T>(
       await sleep(READY_POLL_MS)
     }
     if (!ready) {
+      // On NEAT's own guess at the port, the repo has a port to say, not an app that's too slow (neat-c7's review).
+      if (declaredPort === null) {
+        return fail('port-guessed', `the app did not answer on port ${port}, NEAT's default, within ${Math.round(readyMs / 1000)}s: set app.port in .neat/qa.json`)
+      }
       return fail('not-ready', `the app did not answer on port ${port} within ${Math.round(readyMs / 1000)}s`)
     }
 

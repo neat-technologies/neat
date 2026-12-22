@@ -14,26 +14,25 @@ The fast path:
 claude mcp add neat -- neat-mcp
 ```
 
-Or edit `~/.claude/settings.json` by hand:
+Or add it to `~/.claude.json` (Claude Code's user-level MCP config) by hand:
 
 ```json
 {
   "mcpServers": {
     "neat": {
-      "command": "neat-mcp",
-      "env": { "NEAT_CORE_URL": "http://localhost:8080" }
+      "command": "neat-mcp"
     }
   }
 }
 ```
 
-`NEAT_CORE_URL` points the MCP server at your running daemon, the same daemon `npx neat.is` started. The MCP server is a thin bridge: it doesn't hold the graph, it forwards the agent's tool calls to the daemon's REST API. So the daemon has to be up (see [Querying the graph](./querying.md#before-you-start-the-daemon-has-to-be-up)), and the agent sees whatever your live graph currently knows.
+With no `env`, the MCP server finds the project from the directory it starts in and talks to that project's daemon, the one `npx neat.is` started. `NEAT_CORE_URL` in the entry's `env` is an explicit override that sends every session to one daemon; use it only for a remote or non-default daemon. The MCP server is a thin bridge: it doesn't hold the graph, it forwards the agent's tool calls to the daemon's REST API. So the daemon has to be up (see [Querying the graph](./querying.md#before-you-start-the-daemon-has-to-be-up)), and the agent sees whatever your live graph currently knows.
 
 Restart Claude Code after editing the config so it picks up the new server.
 
-## The thirty-six tools
+## The tools
 
-NEAT exposes thirty-six tools by default, in four groups. Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
+NEAT exposes forty-two tools by default, in four groups below (the read tools, `neat extend`, connectors and Recon). Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
 
 ### Twenty-two read tools, query the graph
 
@@ -50,13 +49,13 @@ These are the same questions the [CLI query verbs](./querying.md) answer, handed
 | `get_incident_history` | Recent error events recorded against a node, newest first. On a database it also lists the failing calls that were reaching it, still recorded on the calling file. |
 | `get_incident_card` | One self-sufficient work order for an incident, the incident fused with its root-cause chain, blast radius, governing policies and node divergence, each claim provenance-stamped. |
 | `semantic_search` | Find a node by natural-language description. |
+| `list_nodes` | What's in this system? The graph's services (or the nodes of another kind), each with how it was found, from source, at runtime or both, and how many nodes of every kind the graph holds. |
 | `get_graph_diff` | What changed in the architecture between a saved snapshot and now? |
 | `get_recent_stale_edges` | Which integrations have gone quiet? |
-| `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? |
+| `check_policies` | What architectural assertions are currently violated, or would be, for a hypothetical change? With `authored: true`, the policies this project declares (`policy.json`) and their sources: each OpenAPI spec a rule names, and any that failed to load. |
 | `expand` | Take one navigation step from a node and classify each neighbour primary-failure / symptom-only / unrelated. Walk a failure a hop at a time instead of trusting one verdict. On a service it steps through the files the service owns. |
 | `relate` | Are these two nodes connected, which way, and does the connecting path actually carry the failure? It prefers a path whose runtime hops carry it. |
 | `investigate` | A failing, slow, or crashing system, start here. One call composes the whole incident work order (the failure, likely cause, blast radius, governing policies, divergences) from a service name, a node id, or a symptom sentence as written ("why is /data returning 500s"). |
-| `policy_read` | The architectural policies this project declares (`policy.json`): each with its id, severity, on-violation action, and rule type. Distinct from `check_policies`, which reports current violations. |
 | `get_reachable_cves` | Which known vulnerabilities in your dependencies does your own code actually reach, ranked by exposure, with the bump that clears each? |
 | `is_reachable` | Is a known-vulnerable version of a package reached by your code, at dependency grain or, given a symbol, by an extracted call path? |
 | `scan_diff` | Did a change fix a vulnerability and add none? Compares the known vulnerabilities of two revisions. |
@@ -115,7 +114,11 @@ Recon runs a change in a sandbox and judges it against the base. Runs are local,
 | `recon_suite_get` | Reads `.neat/recon.yml`, the suite's committed policy. |
 | `recon_suite_propose` | Proposes user flows mined from real sessions, and can write them into `qa.json` and `recon.yml`. It never commits. |
 | `recon_evidence` | A local run's n8n and cases evidence: each workflow and node (regressed, held, not judged, not run) with base and head item counts, each case with where it went, and each coverage note. A node or host the stub can't serve isn't tested. |
+| `recon_suite_configure` | Configures Recon as you ask: sets or removes keys in `.neat/recon.yml` (budgets, platforms, which checks block or warn, test data, auto-merge), keeping comments. Every repo starts with a pre-configured file from `neat init`. It never commits. |
 | `recon_cases_propose` | Checks cases you wrote (request, n8n webhook or workflow cases), names each for its content, and can write them into `qa.json`. It never commits. |
+| `recon_explore_start` | Starts a bounded explore session: boots this checkout's app in the local sandbox, with no route out and external hosts stubbed, so you can test what you built as a user would. For a substantial feature or redesign, not every change. |
+| `recon_explore_http` | Sends one HTTP request to the app in an explore session and answers its status, headers and body (capped at 32 KiB). A destructive GET is refused, and NEAT keeps nothing the app returns. |
+| `recon_explore_end` | Ends the session, tearing down what it booted, and takes what you found as findings with their QA steps. |
 
 In CI, `neat recon --wait` runs the same check and exits non-zero on anything but a pass. `neat hooks --apply --recon` makes the push hook judge a push by its Recon verdict.
 
