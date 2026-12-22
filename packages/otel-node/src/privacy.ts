@@ -11,11 +11,13 @@
 // inside its own onEnd, ahead of any processor added after it, so onEnd is a
 // backstop for a URL attribute set after start, not the main path.
 import type { Context } from '@opentelemetry/api'
+import { honestServerRoute, MountTemplates } from './route.js'
 
 type Attrs = Record<string, unknown>
 interface MutableSpan {
   kind?: number
   attributes?: Attrs
+  spanContext?: () => { traceId?: string }
 }
 
 // Attributes that carry a whole URL or a path-plus-query. `url.query` is the
@@ -231,15 +233,26 @@ export function stripRedisArguments(attrs: Attrs | undefined): boolean {
 
 const SPAN_KIND_CLIENT = 2
 
+function traceIdOf(span: MutableSpan): string | undefined {
+  try {
+    return typeof span.spanContext === 'function' ? span.spanContext().traceId : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Strips query strings from every span; on SERVER spans the end user's address
 // and user agent, and the concrete path once the route is templated; on CLIENT
 // spans the path of a push-service call; and the arguments of Redis commands.
-// Each part can be turned off on its own.
+// Each part can be turned off on its own. Before any of that, a SERVER span's
+// route is checked against its own path (route.ts, #2271); that check is not a
+// strip and always runs.
 export class NeatQueryStripSpanProcessor {
   private readonly query: boolean
   private readonly client: boolean
   private readonly path: boolean
   private readonly redis: boolean
+  private readonly mounts = new MountTemplates()
   constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
@@ -254,9 +267,13 @@ export class NeatQueryStripSpanProcessor {
     if (this.redis) stripRedisArguments(span.attributes)
   }
   onStart(span: MutableSpan, _ctx?: Context): void {
+    // A framework span (an Express router or middleware) names its mount
+    // template in http.route when it starts; the server span reads them at its end.
+    if (span.kind !== SPAN_KIND_SERVER) this.mounts.record(traceIdOf(span), span.attributes?.['http.route'])
     this.strip(span)
   }
   onEnd(span: MutableSpan): void {
+    if (span.kind === SPAN_KIND_SERVER) honestServerRoute(span.attributes, this.mounts.take(traceIdOf(span)))
     this.strip(span)
   }
   forceFlush(): Promise<void> {
