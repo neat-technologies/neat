@@ -258,6 +258,47 @@ describe('scan_diff', () => {
   })
 })
 
+// An n8n advisory reached by a workflow step (security-card.md §2f): nothing imports n8n, so
+// no tool may say it is imported.
+describe('a finding a workflow step carries', () => {
+  const stepCard = (more = 0): SecurityCard => {
+    const c = card({
+      level: 'reachable-static',
+      importers: [],
+      workflowSteps: {
+        steps: [{ workflow: 'Deploy', step: 'Clone\nrepo', symbol: 's', file: 'flows/deploy.json', line: 13, type: 'n8n-nodes-base.git', typeVersion: 1, provenance: 'EXTRACTED' }],
+        more,
+        disabled: 0,
+      },
+    })
+    return { ...c, dependency: { ...c.dependency, name: 'n8n', version: '1.50.0' }, headline: 'n8n 1.50.0 headline.' }
+  }
+
+  it('names the steps on the full card, and how many more there are', async () => {
+    const { client } = clientFor({ '/graph/security/reachable-cves': scan([stepCard(4)]) })
+    const text = (await getReachableCves(client, { package: 'n8n' })).content[0]!.text
+    expect(text).toContain('workflow steps using the affected node: "Clone\\nrepo" in workflow "Deploy" (n8n-nodes-base.git, flows/deploy.json:13); and 4 more')
+    expect(text).not.toContain('imported at:')
+  })
+
+  it('says a step uses it, in the list, the reachability answer and the diff', async () => {
+    const list = clientFor({ '/graph/security/reachable-cves': scan([stepCard()]) })
+    expect((await getReachableCves(list.client, {})).content[0]!.text).toContain('across 1 dependency imported by first-party code or used by an n8n workflow step (1 high)')
+    const one = clientFor({ '/graph/security/is-reachable?package=n8n': { ...scan([stepCard()]), package: 'n8n', grain: 'dependency', reachable: true, level: 'reachable-static' } })
+    const answer = (await isReachableTool(one.client, { package: 'n8n' })).content[0]!.text
+    expect(answer).toMatch(/^reachable: true \(dependency grain\)\. A workflow step uses a node that a known advisory/)
+    expect(answer).not.toContain('is imported by first-party code')
+    const d = clientFor({
+      '/graph/security/scan-diff?base=main': {
+        advisories: 'osv', asOf: '2026-11-09T00:00:00Z', stale: 0, errors: [], base: { ref: 'main', inventory: 1 }, head: { ref: 'pr', inventory: 1 },
+        introduced: [{ advisoryId: 'GHSA-35jh-r3h4-6jhm', ecosystem: 'npm', package: 'n8n', service: 'shop', before: null, after: stepCard() }],
+        removed: [], stillPresent: [], context: { introduced: [], removed: [] },
+      },
+    })
+    expect((await scanDiff(d.client, { base: 'main' })).content[0]!.text).toMatch(/^pr introduces 1 known vulnerability in imported dependencies or n8n nodes a workflow step uses/)
+  })
+})
+
 describe('security_fix_plan', () => {
   const dep = (name: string, version = '1.0.0') => ({ ecosystem: 'npm', name, version })
   const plan = (over: Record<string, unknown> = {}) => ({

@@ -302,3 +302,28 @@ test('the same package direct in one service and transitive in another gets both
   const lines = packageFixes([direct, trans])
   assert.equal(lines.length, 2)
 })
+
+const step = (over = {}) => ({ workflow: 'Deploy', step: 'Clone repo', symbol: 's', file: 'flows/deploy.json', line: 13, type: 'n8n-nodes-base.git', typeVersion: 1, provenance: 'EXTRACTED', ...over })
+const stepCard = (steps, more = 0) =>
+  card({ dependency: { name: 'n8n', version: '1.50.0' }, reachability: { level: 'reachable-static', importers: [], workflowSteps: { steps, more, disabled: 0 } } })
+
+test('an n8n advisory reached by a workflow step names the step, and does not say n8n is imported', () => {
+  const r = renderSecurity(diff({ introduced: [entry(null, stepCard([step()]))] }))
+  assert.match(r.body, /this PR introduces 1 known vulnerability in imported dependencies or n8n nodes a workflow uses/)
+  assert.match(r.body, /affected node used by a workflow step/)
+  assert.match(r.body, /used by step `Clone repo` in workflow `Deploy` \(`flows\/deploy\.json:13`\)\. Its mode and options are not checked\./)
+  assert.equal(r.introduced, 1)
+  assert.equal(securityGateFails(r, 'fail'), true)
+})
+
+test('a step name cannot leave its code span, and the list is bounded', () => {
+  const line = cardLine(stepCard([step({ step: 'x` @someone\n# hi' }), step(), step(), step()], 6))
+  assert.ok(line.includes('`x @someone # hi`'))
+  assert.ok(!line.includes('\n'))
+  assert.match(line, / and 7 more\./)
+})
+
+test('a card with no workflow step reads as it did', () => {
+  assert.ok(!cardLine(card()).includes('workflow'))
+  assert.ok(!cardLine(card({ reachability: { workflowSteps: { steps: [], more: 0, disabled: 2 } } })).includes('workflow'))
+})
