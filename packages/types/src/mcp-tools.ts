@@ -17,6 +17,8 @@ export const MCP_TOOL_NAMES = [
   // pull side), so the entry point does not require a node id in hand.
   'investigate',
   'semantic_search',
+  // What the graph holds, by kind: its services by default (neat#2218).
+  'list_nodes',
   'get_graph_diff',
   'get_recent_stale_edges',
   'check_policies',
@@ -48,6 +50,8 @@ export const MCP_TOOL_NAMES = [
   'recon_status',
   'recon_suite_get',
   'recon_suite_propose',
+  // A person configuring recon.yml through their own agent (recon-suite.md section 10).
+  'recon_suite_configure',
   // The n8n and cases evidence of a run (sandbox-qa.md section 5), and cases an agent proposes
   // through the suite proposal path (recon-suite.md section 9, qa.cases).
   'recon_evidence',
@@ -73,14 +77,13 @@ export const MCP_TOOL_NAMES = [
   'neat_disconnect',
   // Read-only operational tools (#1694). The six below form the opt-in `ops`
   // family (session-surface.ts), hidden by default so the per-turn surface stays
-  // flat; policy_read joins the default-on policy family.
+  // flat. The authored policy set is check_policies with authored (ADR-297).
   'get_logs',
   'get_changes',
   'graph_trust',
   'get_incident_lead',
   'get_edges',
   'connector_health',
-  'policy_read',
   // Agent sessions as a graph source (ADR-287, agent-sessions.md §8). The opt-in
   // `sessions` family: a read-only tool for which recorded sessions touched a file,
   // and a submit tool through which an agent hands the daemon its own session (the

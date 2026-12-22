@@ -152,6 +152,45 @@ describe('startReconRun and readReconRun, hosted', () => {
     await expect(readReconRun({ kind: 'hosted', via: 'binding', creds: null })).rejects.toBeInstanceOf(ReconSetupError)
   })
 
+  it('a personal key with no NEAT_CP_PROJECT_ID, on a hosted binding, still finds its project through GET /me', async () => {
+    // The binding's own id (.neat/project.json) is NEAT's ULID, not the control plane's prj_ id, so it is never sent.
+    const target = reconTarget({ NEAT_API_KEY: 'neat_pat_x', NEAT_CP_URL: CP }, { binding: 'hosted' })
+    expect(target).toEqual({ kind: 'hosted', via: 'credentials', creds: { cpUrl: CP, apiKey: 'neat_pat_x' } })
+    const { calls, fetchImpl } = fakeFetch((url) => (url.endsWith('/me') ? { status: 200, body: { projects: [{ id: 'prj_0123456789abcdef0123' }] } } : { status: 200, body: { id: 'rcn_1', status: 'queued' } }))
+    await readReconRun(target, 'rcn_1', { fetchImpl })
+    expect(calls.map((c) => c.url)).toEqual([`${CP}/me`, `${CP}/me/projects/prj_0123456789abcdef0123/recon/runs/rcn_1`])
+  })
+
+  it('says to set NEAT_CP_PROJECT_ID when the key cannot list projects (a project key)', async () => {
+    const { fetchImpl } = fakeFetch(() => ({ status: 403, body: { error: 'a project key reaches only ...' } }))
+    const err = await readReconRun(hosted(), 'run_1', { fetchImpl }).catch((e) => e)
+    expect(err).toBeInstanceOf(ReconSetupError)
+    expect(err.message).toContain('NEAT_CP_PROJECT_ID')
+  })
+
+  it("reads the subject's run through the verdict route when a project key can't list runs (recon-runs rule 12)", async () => {
+    const { calls, fetchImpl } = fakeFetch((url) => {
+      if (url === `${CP}/me/projects/p1/recon`) return { status: 403, body: { error: 'refused' } }
+      if (url.startsWith(`${CP}/me/projects/p1/recon/verdict?`)) return { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }
+      if (url === `${CP}/me/projects/p1/recon/runs/rcn_1`) return { status: 200, body: { id: 'rcn_1', status: 'completed', verdict: 'failed', conditions: [] } }
+      return { status: 500 }
+    })
+    const v = await readReconRun(hosted('p1'), undefined, { fetchImpl }, { subject })
+    expect(v).toMatchObject({ runId: 'rcn_1', verdict: 'failed', blocks: true })
+    const q = new URL(calls[1]!.url).searchParams
+    expect(Object.fromEntries(q)).toEqual({ owner: 'acme', name: 'shop', commit: SHA, scope: 'blast-radius' })
+
+    // No run for the subject yet: none, never a pass.
+    const none = fakeFetch((url) => (url.endsWith('/recon') ? { status: 403 } : { status: 200, body: { verdict: 'none', blocks: true } }))
+    expect(await readReconRun(hosted('p1'), undefined, { fetchImpl: none.fetchImpl }, { subject })).toBeNull()
+
+    // No subject either: a set-up error that says what to pass.
+    const bare = fakeFetch(() => ({ status: 403 }))
+    const err = await readReconRun(hosted('p1'), undefined, { fetchImpl: bare.fetchImpl }).catch((e) => e)
+    expect(err).toBeInstanceOf(ReconSetupError)
+    expect(err.message).toContain('run id')
+  })
+
   it('needs a GitHub repository and a full commit to start', async () => {
     const { fetchImpl } = fakeFetch(() => ({ status: 201, body: {} }))
     await expect(startReconRun(hosted('p1'), { scope: 'full', subject: { owner: null, name: null, commit: SHA } }, { fetchImpl })).rejects.toBeInstanceOf(ReconSetupError)

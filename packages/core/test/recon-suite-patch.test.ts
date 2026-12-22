@@ -57,3 +57,46 @@ describe('selectPatch', () => {
     expect(() => selectPatch(proposal, [`flow:${'c'.repeat(12)}`])).toThrow(/not in this proposal/)
   })
 })
+
+describe('the starter file and a person\'s own edit (recon-suite.md section 10)', () => {
+  it('the starter resolves to the preset exactly, with the same hash as no file', async () => {
+    const { RECON_YML_STARTER } = await import('@neat.is/types')
+    const { parseReconSuite, resolveReconSuite } = await import('../src/sandbox/recon-suite.js')
+    const preset = { budgets: { minutes: 30, fixAttempts: 1 }, personas: ['expert'], platforms: ['web'] }
+    const starter = parseReconSuite(RECON_YML_STARTER)
+    expect(starter.ok).toBe(true)
+    const none = { ok: true as const, suite: {}, present: false }
+    expect(resolveReconSuite({ preset, base: starter, head: starter }).hash).toBe(resolveReconSuite({ preset, base: none, head: none }).hash)
+  })
+
+  it('edits keep comments and refuse a malformed result', async () => {
+    const { editReconSuite } = await import('../src/recon-run.js')
+    const out = editReconSuite('# mine\nversion: 1\n', [{ path: 'testData.database', value: 'seeded' }, { path: 'testData.seed', value: 'db/seed.sql' }])
+    expect(out).toContain('# mine')
+    expect(out).toContain('seed: db/seed.sql')
+    expect(() => editReconSuite(null, [{ path: 'testData.seed', value: 'db/seed.sql' }])).toThrow(SuitePatchError)
+    expect(() => editReconSuite(null, [{ path: 'checks.tests', value: 'warn' }])).toThrow(/malformed/)
+    expect(editReconSuite(null, [{ path: 'checks.replay', value: 'warn' }])).toContain('# NEAT Recon suite')
+  })
+
+  it('neat init\'s writer creates the starter once at a repository root, never overwriting, and not in a subdirectory', async () => {
+    const os = await import('node:os')
+    const { promises: fs } = await import('node:fs')
+    const path = await import('node:path')
+    const { execFileSync } = await import('node:child_process')
+    const { ensureReconSuiteStarter } = await import('../src/sandbox/recon-suite.js')
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-starter-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: root })
+      const first = await ensureReconSuiteStarter(root)
+      expect(first).toBe(path.join(root, '.neat', 'recon.yml'))
+      await fs.writeFile(first!, '# edited\n')
+      expect(await ensureReconSuiteStarter(root)).toBeNull()
+      expect(await fs.readFile(first!, 'utf8')).toBe('# edited\n')
+      await fs.mkdir(path.join(root, 'svc'))
+      expect(await ensureReconSuiteStarter(path.join(root, 'svc'))).toBeNull()
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+})

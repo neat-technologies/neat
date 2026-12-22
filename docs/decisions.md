@@ -4420,7 +4420,7 @@ Nothing was found that depends on the automatic pause. Ports are separated by al
 
 ## ADR-232 — NEAT instruments by runtime attachment, not by editing the user's source
 
-**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`.
+**Status:** Accepted. Ruled by Deniz, 2026-09-30. Amends ADR-046 §5 and ADR-047 §3. Refs #1197, #1201, #1202, #1198, #1233. §1-2 amended for Go by ADR-290: Go's default is eBPF attach, and the generated `neat_otel.go` moved behind `--source-edit`. §1 amended by ADR-322: NEAT writes the start path, so only the app process loads the SDK.
 **Contract:** `docs/contracts/sdk-install.md`, `docs/contracts/one-command-cli.md`
 
 ### Context
@@ -7967,3 +7967,306 @@ Many repos ship QA automations rather than pages: n8n workflows, webhooks and AP
 - The work goes in order: n8n outbound-host and trigger edges in extraction (the ADR-293 rules already written), then `n8n-workflows`, then n8n as a case target with both triggers, then the packs, then Postgres. Each is contract first, then code, with a reviewer.
 - Electron and the other UI work stay live and resume after this.
 - A pack can be wrong about a vendor's shape. Then the node errors on base and head alike, which reads as no coverage, never as a regression or a pass.
+
+## ADR-314: A hosted PlanetScale connection reads Insights with the customer's OAuth grant, scoped to organization `read_databases`
+
+### Status
+
+Accepted. Deniz ruled on 2026-12-08, through the orchestrator, on neat#1403's review: allow org-wide OAuth for hosted PlanetScale. It amends ADR-175 for the hosted profile only. The self-hosted credential ADR-175 chose is unchanged.
+
+### Contracts
+
+`connectors.md` (the PlanetScale paragraph, and §3b for the hosted target ref), and `docs/connectors/planetscale.md`.
+
+### Context
+
+ADR-175 chose a per-database `read_database` service token sent as `id:token`. That suits self-hosted NEAT, where the user creates the token for the one database they want watched. Hosted NEAT connects providers through the control plane's OAuth broker (INFRA-ADR-011), and its picker has to list the customer's databases before any one is chosen. A grant scoped to a single database can't do that.
+
+PlanetScale's API reference, read on 2026-12-14 (`planetscale.com/docs/api/reference/`: `list_branch_queries`, `list_databases`, `list_branches`, `oauth`, `service-tokens`), says:
+
+- **Insights:** the branch endpoint, `GET /v1/organizations/{organization}/databases/{database}/branches/{branch}/insights`, takes any of four OAuth scopes:
+  - `database:read_database`;
+  - `database:read_insights`;
+  - `organization:read_databases`;
+  - `organization:read_insights`.
+
+  For service tokens it takes `read_database` or `read_databases`.
+- **Listing databases:** `GET /v1/organizations/{organization}/databases` takes `database:read_database` or `organization:read_databases`. Each database it returns carries a `default_branch`.
+- **Listing branches:** that endpoint takes `database:read_branches` or `organization:read_branches`. Neither of the `read_databases` scopes is enough.
+- **OAuth tokens:** "Use this in the `Authorization: Bearer <access_token>` header". The token type is Bearer unless the client asks for a DPoP-bound token by sending a proof. The documented example expires in 2,592,000 seconds and comes with a refresh token.
+- **Service tokens:** the documented form is now Bearer, and the API "also accepts the service token ID and the token together, with no scheme". Older tokens work only in that `id:token` form. So ADR-175's header is still valid.
+
+This is what the documentation says, not a live call. NEAT has no PlanetScale account, and ADR-175's caveat about confirming the payload against a real branch still applies.
+
+### Decision
+
+1. **Credential:** hosted uses the customer's OAuth grant. The control plane delivers its access token, the daemon's credential record is `{ accessToken }`, and the connector sends it as `Authorization: Bearer <token>`.
+2. **Scope:** hosted requests exactly one scope, organization `read_databases`, and nothing that writes. This is org-wide, which is wider than ADR-175's one database; that's the ruling, because the picker needs it. One read-only scope does both jobs: it lists the databases and reads their Insights.
+3. **Branch:** hosted binds the database's `default_branch`, taken from the database listing. Choosing any other branch would need organization `read_branches` as well. That would be a new decision, so hosted doesn't request it.
+4. **Self-hosted is unchanged:** a per-database `read_database` service token in the `id:token` form, as ADR-175 says. Where a delivered credential has an access token, it wins, so the two paths never mix inside one connection.
+5. **Target ref:** the connection's `projectRef` is the base64url of `JSON.stringify({ organization, database, branch })`. The daemon decodes it into the connector's options (`planetscale/target-ref.ts`). A ref that isn't base64url, isn't JSON, or lacks any of the three non-empty names decodes to null, and the connection is skipped (connectors §4). The control plane encodes it the same way, and connectors §3b records the shape both sides hold.
+6. **Live check first:** hosted PlanetScale isn't offered to customers until one live poll against a real branch has confirmed that the Bearer header is accepted and that the payload matches what `map.ts` reads (ADR-150, ADR-152, ADR-175).
+
+### Consequences
+
+- **Control plane:** neat-infra's PlanetScale connect driver, not built yet, requests only `read_databases`, lists databases, binds each one's `default_branch`, and encodes the ref per §3b.
+- **Token refresh:** an OAuth token expires. The broker refreshes it like any other `RefreshableDriver` grant, and the daemon fetches the current token on each poll through the existing `refreshCredentials` path.
+- **Rejected tokens:** if a customer revokes the grant, or the token lacks the scope, the poll fails and the connection reads as failing. It never falls back to a service token.
+- **Branches:** a customer who wants a non-default branch watched can't pick it on hosted until a later decision adds `read_branches`.
+
+## ADR-315: Every unknown condition carries a reason and a side, the built-in conditions included
+
+### Status
+
+Accepted. Deniz's standing rule is that an unknown always carries a reason and a side. The orchestrator ruled on 2026-12-18, relaying Deniz, on the four reasons below and their sides, after neat#2238.
+
+### Contracts
+
+`no-regression-gate.md` section 5 (the reason list and its sides), `sandbox-qa.md` section 5 (the tests check), and neat-infra's mirror of the list (`GATE_UNKNOWN_REASONS` and the console's wording and sides).
+
+### Context
+
+The first Recon run on prod with 0.13.3 reached the console with five unknown checks and no reason for any. neat#2238 made the worker send each unknown condition's reason, and closed the sandbox checks' gaps. The built-in conditions were still unknown with no reason in four cases, and no reason in the closed list fit any of them:
+
+- `blast-radius`, when changed source files aren't in NEAT's graph, so their reach can't be counted;
+- `security`, when the advisory lookup fails;
+- `security`, when advisories are disabled for the repo;
+- the built-in `tests`, when no test outcome is given to the gate. This is the one the hosted pull-request check fails on when it runs without the sandbox.
+
+Without a reason, a host can't say whose the unknown is, so it can't offer a re-run or say what the repo should change. The rule that a reason never changes `passed` stays: each condition is still unknown.
+
+### Decision
+
+1. Four reasons join the closed list, with these sides: `graph-uncovered` (NEAT), `advisories-unavailable` (NEAT), `advisories-off` (the repo), `tests-not-run` (NEAT).
+2. `buildGateVerdict` sets them: `blast-radius` unknown carries `graph-uncovered`, `security` unknown carries `advisories-off` when advisories are disabled and `advisories-unavailable` otherwise, and `tests` with no outcome carries `tests-not-run`.
+3. A build context NEAT couldn't copy (its own git listing of the checkout failed) is NEAT's `sandbox-unavailable`, not the repo's `build-failed` (neat-c7's review of neat#2239).
+4. neat-infra mirrors the list as for every reason before it, with the console's plain-words text and side for each.
+5. Amended 2026-12-20 (neat#2229, ruled by the orchestrator): `spec-unreadable` (the repo) joins the list for the `openapi` sandbox check, when a spec an `openapi` rule names can't be read on head, or on base when base has it. neat-infra mirrors it (neat-infra#650), deployed before a core release that sets it.
+
+### Consequences
+
+Every unknown the gate makes now carries a reason and a side. The sandbox checks that #2238 didn't cover (`steps`, `cases`, `replay`) are the next gap; a test extended to them holds the rule there too.
+
+## ADR-316: The daemon counts the OBSERVED spans it ingests per project and UTC day, and a reader sums its boots
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Spans a day" stat and as the basis for hosted metering (neat#2260). Billing from it is a separate decision.
+
+### Contracts
+
+`otel-ingest.md` §Span meter, `rest-api.md` (`GET /usage/spans`), `persistence.md` (the meter file).
+
+### Context
+
+Nothing counts ingested spans today. `EdgeSignal.spanCount` is per edge and cumulative, so it can't give a day and it can't be summed without double counting spans that land on more than one edge. The hosted control plane has a usage store and a route for a span count, and its metering design reads the count from the daemon, but no daemon produces one.
+
+The count has to be cheap: it sits on the ingest hot path. It has to be bounded and keep no span content, since it leaves the tenant. And it has to survive a restart, because a hosted instance's disk doesn't persist.
+
+Experiment on the real otel-node shop capture (`test/fixtures/otel-node-shop`, 55 spans a replay, 200 replays):
+
+- `handleSpan` took 7.0 to 7.6 µs a span, and the meter's increment 31.8 to 32.7 ns a span. That is 0.43% to 0.47% of ingest, over three runs at load 18 to 26.
+- A restart in the middle of a day: 700 spans were counted and read, 300 more counted and flushed, 40 counted after the last flush, then the daemon "crashed". A new boot counted 520 more, 20 of them after midnight. A reader that kept the highest count it saw per (day, boot) and summed the boots got 1,520 of the true 1,560. The 40 it missed are exactly the ones counted after the last flush, and nothing was counted twice.
+
+### Decision
+
+1. The daemon counts a span once it has been accepted for a project, at the two places it hands spans to ingest (the one routed by `service.name` and the project-scoped one), after the namespace check. A span dropped for no project or a foreign namespace isn't counted.
+2. The meter keys on the UTC day of ingest, not span time, so a backdated or skewed span counts on the day it arrived. It holds counts only: no span content, attribute, service name or id.
+3. Counts belong to a boot. Each daemon start gets a new `bootId`. The meter file `<neat-out>/span-meter[.<project>].json` holds the current boot's days and the earlier boots' days. It is written every 60 seconds and at shutdown, through a temp file and a rename, and read back at slot start.
+4. Bounded: 35 days per boot and 16 boots per project. Older days and empty boots drop out.
+5. `GET /usage/spans` returns `{ days, boots }`: `days` is the sum over boots per day, oldest first, and `boots` is each boot's own days, current first. A reader that stores counts keeps the highest it has seen per (project, day, bootId), so a restart never lowers a day and an earlier boot's flushed counts can still be collected.
+6. A crash loses at most what the current boot counted since its last flush. That only ever undercounts.
+
+### Consequences
+
+The hosted control plane can read the meter through its tenant relay and store a per-day series for the console and for metering (neat-infra#648). The meter adds under half a percent to ingest. A day's count is exact for a daemon that shuts down cleanly. After a crash it can be short by up to a minute of spans, and never over.
+
+## ADR-317: An incident is mitigated when its failing edges carry healthy traffic again, never because a fix merged
+
+### Status
+
+Accepted. Deniz gave the go on 2026-12-20 through the orchestrator, for the hosted console's "Incidents mitigated" count and an incident's lifecycle from detected to mitigated (neat#2261). Mitigation is defined from evidence, not from a PR merging. The orchestrator ruled on grouping by episode, and on giving an unconfirmed mitigation a reason and a side.
+
+### Contracts
+
+`incident-mitigation.md` (new), `otel-ingest.md` (two `EdgeSignal` fields), `rest-api.md` (`GET /incidents/episodes`).
+
+### Context
+
+Nothing decides that an incident is over. `recoveryNote` says a cause "has since recovered" after one call observed past its last failure, with no hold and no minimum traffic. `isRecoveredK8sIncident` reads a Ready workload as a deploy fault cleared at read time. The durable "resolved" state the connectors contract points at was never written. A count of mitigated incidents needs a definition that holds up.
+
+The ledger isn't one row per incident. Replaying the real otel-node shop capture (`test/fixtures/otel-node-shop`) with Postgres stopped for three one-minute rounds wrote 84 rows under four failure keys on three nodes. Every row of one request's cascade shares its trace.
+
+To pin K (healthy spans each errored edge needs since its last failure) and H (time with no new failure), the experiment replayed that capture a minute at a time through five scenarios, each under five settings:
+- **Steady recovery:** three failing minutes, then healthy traffic. Every setting calls it mitigated. H sets how soon: 1, 2, 5 or 10 minutes after the last failure.
+- **One request, then silence:** one healthy request burst (5 requests, so 5 to 10 spans per edge), then no traffic. K=5 calls it mitigated on that one burst. K=10 holds it as quiet, so this is the case that sets K.
+- **Flapping:** failing, healthy and failing again a minute apart. Each failure reopens the episode, and K=10 with H=10m calls it only after ten quiet minutes.
+- **A failure every 6 minutes, healthy between:** H=5m calls it mitigated and is wrong every time. H=10m never calls it.
+- **A failure every 12 minutes:** H=10m calls it after 10 minutes, and the next failure proves it wrong. No H short enough to be useful avoids that, so a recurrence has to reopen the same episode rather than start a new one.
+
+### Decision
+
+1. **An episode is the unit.** Ledger rows join one episode when they share a trace, or when they share a failure key (`affectedNode` and `dependencyNode`) and the second comes within 60 minutes of the first. The episode's id is its earliest row's id. A failure that comes back within the hour reopens its episode.
+2. **Two edge fields.** `EdgeSignal` gains `lastErrorAt` (the span time of the edge's latest failure) and `okSinceError` (healthy observations with a later span time). A failure resets `okSinceError` to 0. Both are O(1), additive, and absent on an edge that has never failed since they shipped.
+3. **The evidence edges.** An episode's evidence edges are the OBSERVED edges whose `lastErrorAt` falls within the episode and that touch its nodes: each row's `affectedNode`, its `dependencyNode`, and its service's node.
+4. **States, with defaults K = 10, H = 10 minutes and a 60-minute reopen window:**
+   - `open`: the episode's last failure is under H old, or a connector fault is still standing.
+   - `mitigated` (spans): no failure for H, and every evidence edge has at least K healthy spans since its last failure.
+   - `mitigated` (connector): a k8s deploy fault whose workload the poll observes Ready, the condition #1488 reads.
+   - `unconfirmed`, with a reason and a side. `quiet` (the repo's side): no failure for H, but an evidence edge has had fewer than K healthy spans, so nothing shows the path works again. `no-runtime-evidence` (NEAT's side): no edge carries the failure. `connector-cannot-confirm` (NEAT's side): a connector fault other than a k8s deploy fault, whose clearing the connector can't observe.
+5. **Connector rows** are the ones the connector path writes with `traceId` equal to `spanId` equal to `id`.
+6. **`GET /incidents/episodes`** serves the newest episodes first, with state, reason, side and evidence (the quiet time, and each evidence edge's `okSinceError`, `lastErrorAt` and `lastObserved`). It carries no time of mitigation: core can't know when the K-th healthy span arrived, so a reader that keeps one records when it first saw `mitigated`. The read is pure, computed from the ledger and the graph.
+7. **No other module decides.** A merge, a deploy or a closed issue never sets `mitigated`. A reader that joins fix PRs and deploys to an episode states them beside the evidence.
+
+### Consequences
+
+The hosted control plane can count mitigated episodes, and show an incident's lifecycle with each stage evidenced (neat-infra#649). An intermittent fault that comes back less often than every 10 minutes reads as mitigated between occurrences, then reopens. A count that drops a reopened episode stays honest. The evidence lasts as long as the edge does: a later failure on the same edge resets it, so a reader that wants a durable record stores the state it saw.
+
+## ADR-318: A hosted daemon pushes its span meter to the control plane
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that the hosted control plane receives the span meter by push, not by pull (neat#2260). The control plane's side is its own decision record.
+
+### Contracts
+
+`otel-ingest.md` §Span meter.
+
+### Context
+
+ADR-316 serves the span meter on `GET /usage/spans`, for a reader that keeps the highest count per (day, bootId). On the hosted platform that reader is the control plane, and pulling doesn't fit how tenants run:
+- A tenant scales to zero. A pull every few minutes would wake every tenant and keep it warm.
+- The meter's file is on the instance's local disk, which goes with the instance. Everything counted since the last pull would be lost at every scale-down.
+
+A hosted daemon already holds the control plane's URL, its project id and its daemon token. The hosted connectors and repo sync use them to reach the control plane's `/internal` routes.
+
+### Decision
+
+1. **When it pushes.** A daemon with `NEAT_CP_URL`, `NEAT_CP_PROJECT_ID` and `NEAT_AUTH_TOKEN` set, serving one project, pushes that project's meter after each 60-second flush and once more at shutdown. A local daemon never pushes.
+2. **What it sends.** `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/usage/spans`, with the daemon token as bearer and body `{ boots: [{ bootId, days: [{ day, spans }] }] }`: every boot the meter holds, current first. The push is idempotent on the receiving side, so sending the same counts again is harmless.
+3. **Failure.**
+   - A failed push is skipped for a while, then retried, with the wait doubling from one minute up to 15.
+   - A 404 means the control plane doesn't serve the route yet. It is logged once and backed off the same way.
+   - A 401 is logged and backed off. Nothing else fails loudly.
+   - Counting never stops.
+4. **Shutdown.** The shutdown push ignores the backoff and gives up after 3 seconds, so it never holds shutdown past the platform's grace.
+
+### Consequences
+
+The control plane's count is behind by at most a minute while a tenant is up. A clean scale-down loses nothing. A hard kill loses at most the last minute, so the count can only be under. A tenant that pushes before its control plane serves the route keeps its counts in the meter, and the first push after the route ships carries every boot the meter still holds.
+
+## ADR-319: A hosted daemon pushes the incident episodes whose state changed, on the span meter's tick
+
+### Status
+
+Accepted. The orchestrator ruled on 2026-12-20 that episode changes ride the same push as the span meter (ADR-318), bounded, and that the control plane keeps the first time it saw an episode mitigated (neat#2261).
+
+### Contracts
+
+`incident-mitigation.md` §4 and §6.
+
+### Context
+
+ADR-317 decides an episode's state from evidence and serves it on `GET /incidents/episodes`. That read is computed from the live graph, and the evidence lasts only as long as the edges do. The control plane can't pull it, for the reasons ADR-318 gives. Its record of when an episode was first seen mitigated is only as good as how soon it hears.
+
+### Decision
+
+1. **Same tick, its own route.** After each 60-second meter flush, and once at shutdown, a hosted daemon serving one project computes that project's episodes (ADR-317, the newest 200). It posts the ones that changed since they were last accepted to `POST <NEAT_CP_URL>/internal/projects/<NEAT_CP_PROJECT_ID>/incidents/episodes` under the daemon token.
+2. **Changed** means new, or a different `state`, `reason`, `side`, `lastAt` or `rows`. The first push of a boot sends all 200, so a restart never leaves the control plane behind.
+3. **Batches.** The changed episodes go in batches whose encoded body stays under 200 KB, under the control plane's 256 KiB limit. 200 full episodes, 20 row ids each, encode to about 290 KB, so one body would be refused on every tick (neat-c7's review). Each batch counts as accepted when it lands. The first batch that doesn't land stops the push, and what's left goes on a later tick.
+4. **What goes.** Per episode: `id`, `firstAt`, `lastAt`, `rows`, `source`, `state`, and `reason` and `side` when unconfirmed. Also `services` (at most 20), `nodes` (at most 50) and `rowIds` (at most 20), so a fix named by a ledger row id, as a Sniper run's is, can be found in its episode. No evidence edges, messages or attributes.
+5. **Failure.** The same backoff as the meter (ADR-318 decision 3), kept separately, so one route failing doesn't hold the other back. The shutdown push ignores the backoff and keeps all its batches within one 3-second deadline.
+6. **`rowIds`.** `IncidentEpisode` carries the episode's first 20 ledger row ids, oldest first, on `GET /incidents/episodes` too.
+
+### Consequences
+
+The control plane hears of a mitigation within a minute while a tenant is up, or at its next wake when it scaled down meanwhile. A push carries only what changed, so a quiet tenant sends almost nothing after its first push of a boot.
+
+## ADR-320: Recon replays recorded UI flows with no model, judged by anchors on base and head, and a changed anchor needs a person
+
+### Status
+
+Accepted. Deniz asked on 2026-12-22, through the orchestrator, to integrate Sinan's mobile QA work into Recon under its rules ("integrate sinans recon stuff"; "no more blocker for Recon"). The orchestrator set the pieces and the bar: closed candidate lists (#2244), record and replay as the deterministic path, and a changed `expect` approved by a person (neat#2269).
+
+### Contracts
+
+`recon-ui-flows.md` (new), `no-regression-gate.md` §5 (three reasons), `recon-suite.md` §5 (by reference).
+
+### Context
+
+An external experiment ran a small decision model that picks one action from a closed menu of what's on screen, with a separate model judging the final screen. As reported by its author, and not reproduced here:
+- on a design partner's staging app, 50 of 53 tests passed once the tests used the app's real labels;
+- on an app it hadn't seen, 8 of 12 passed on two runs in a row;
+- most failures were taps the driver refused, not the model's choices.
+
+It saves a passing run's actions and can replay them without a model. Reading the replay code shows it re-finds each element by its label and acts, and **checks nothing at the end**. A replay that reaches the wrong screen passes, so on its own it can't be a verdict. Recon's rules don't change:
+- only a deterministic pass unblocks;
+- NEAT calls no model and holds no key;
+- a model's judgement is an agent check (`recon-findings.md` §2), advisory;
+- every unknown carries a reason and a side (ADR-315).
+
+### Decision
+
+1. **A closed candidate list** is the result of a UI step: on-screen elements by role and label, plus fixed operations. Covered and hidden elements, keyboard keys, and destructive labels are left out unless the flow allows that class. The explorer answers with an id. Any model that picks is the customer's.
+2. **A recording is the flow's choices plus anchors,** the final-screen elements that must be present or absent. The anchors turn a replay into a check of the expectation. Recordings live in the repo at `.neat/recon/ui-flows/`, reviewed like code. Elements are keyed by role and label, so a recording survives a run.
+3. **`ui-replay` judges base against head,** the `recon-repro` rule:
+   - a flow fails the condition only when it passed on base and not on head;
+   - base's recordings always run, so deleting one can't drop it;
+   - a flow head adds runs on both sides.
+4. **A changed anchor is a changed expectation.** It's unknown, `expectation-changed`, the repo's side, until a person's Recon override clears it. Steps may change without one, since a moved label is a repair.
+5. **Three reasons** join the closed list: `expectation-changed` (repo), `recording-stale` (repo), `platform-unavailable` (NEAT). A replay failing at its anchors on base reuses `failing-on-base`.
+6. **Platforms.** `web` and `mobile-web` replay in the existing Playwright driver image (`recon-ui.md` §2). `android` and `ios` recordings parse, and are `platform-unavailable` until their runners exist (neat-infra#665).
+
+### Consequences
+
+A UI flow that a model found once becomes a free, repeatable check on every PR. The model only matters again when a recording needs repair, and the expectation itself can't drift without a person. The experiment's judge model never decides a verdict.
+
+**The gate,** before contracting the replay in the driver: a recorded flow on a real app on staging GCP must replay
+- green on an unchanged head, three times the same;
+- red on a head with a seeded UI regression;
+- with no model call.
+
+This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
+
+## ADR-322: NEAT writes the start path, so only the app process loads the SDK
+
+**Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271.
+**Contract:** `docs/contracts/sdk-install.md` (Start path, ADR-322)
+
+### Context
+
+ADR-232 made attachment the default and kept the repo diff to dependencies and `.env.neat`. The preload reached the app through `NODE_OPTIONS` in `.env.neat`, which the user had to load before the start command. Two things go wrong with that.
+
+- **Nothing loads `.env.neat`.** An app started the usual way (`npm start`, a Dockerfile `CMD`, a platform's start command) runs uninstrumented. A deployed service needs the same variables copied into each platform's environment by hand. Most of the friction in #2270 comes from here.
+- **When it is loaded, it reaches every process, not only the app.** `NODE_OPTIONS` is inherited by npm, by task runners and by their helper processes. On an Express + Prisma + Nx app (#2271), `set -a; . ./.env.neat; set +a; npm start` preloaded the SDK into npm and Nx's daemon client. Each process took the app's `OTEL_SERVICE_NAME`, and Nx's failed connects to its own unix socket became 80 errors on the app's service in one run, which `investigate` then blamed.
+
+### Experiment (2026-12-22, a temporary VM in neat-is-stg)
+
+App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Postgres 15, `npx neat.is@0.13.6`, then 60 requests across three routes.
+
+| Start | Processes carrying the preload | Errors on the app's service | Routes observed during the run |
+|---|---|---|---|
+| `set -a; . ./.env.neat; set +a; npm start` (today) | npm, nx, the app | 80, all `connection to /tmp/<id>/d.sock failed` | 5 |
+| `npm start` with no `NODE_OPTIONS`, and `--require @neat.is/otel-node/register` in the Nx serve target's `runtimeArgs` | the app only | 0 | 5, each refreshed during the run |
+
+### Decision
+
+1. **NEAT writes the start path.** The command that launches the app process carries the preload itself. Depending on the stack that's a `package.json` script, a task runner's target (such as Nx's `runtimeArgs`), a Dockerfile `CMD`, `ENTRYPOINT` or `ENV`, a Procfile line, or a Python launch command. Attachment stays the delivery: no application source file is edited, and the SDK still arrives as a preload. ADR-232's source-edit fallback is unchanged.
+2. **Only the app process.** The flag goes on the runtime invocation that runs the app. It never goes into an environment that package managers and task runners inherit. `NODE_OPTIONS` in `.env.neat` stays only as the fallback for a start NEAT can't rewrite. Then the preload skips the processes a data list names as tooling (package managers, task runners), read from data, not hard-coded.
+3. **Deterministic.**
+   - The same repo gives the same patch every time, and no prompt changes what it contains.
+   - Every start-path edit is listed with its file and what changed.
+   - A second run changes nothing, and each start-path edit can be reversed (the restore is built with the writer; `neat init` has no rollback verb on main yet).
+4. **Reviewed, never silent.**
+   - `neat init` writes the patch, and `--apply` (and the bare `neat` run) applies it and prints each start-path edit.
+   - On a hosted project the change arrives as a pull request the gate checks.
+   - NEAT doesn't write a deployed environment's start command directly; deploy-target settings go through a connector's gated write (ADR-295) or a pull request (#2270 step 3).
+5. **The endpoint is never committed.** Locally the preload finds the daemon from `neat-out/daemon.json`. A deployed service gets its endpoint and token from the platform's environment.
+6. **What the rules can't settle** (an unusual entrypoint, a custom framework) goes to one final agent pass on the customer's own model, which produces a pull request the gate checks. That pass is specified in its own ADR when #2270 step 5 is built. It is never a guess written by the deterministic installer.
+
+### Consequences
+
+- An app started the way its owner already starts it is instrumented, locally and once deployed.
+- Tooling processes no longer report as the app, so the #2271 class of false incidents goes away at the source.
+- The repo diff grows from dependencies and `.env.neat` to include the start path. That is the trade #2270 asked for, and it arrives as a reviewed change.
+- The rules for each stack (which scripts, runners and image forms NEAT rewrites) live in `sdk-install.md`, one subsection per language, each filled by the PR that builds it.

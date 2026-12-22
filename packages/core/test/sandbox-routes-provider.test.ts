@@ -27,6 +27,8 @@ function fakeDocker(
     // When set, the driver answers in its current form, with the media type.
     typeFor?: (path: string) => string | null
     running?: boolean
+    // The exit code `docker inspect` reports after `running`.
+    exitCode?: number
     fail?: string[]
     failBaseBuild?: boolean
   } = {},
@@ -41,7 +43,7 @@ function fakeDocker(
       if (side === 'base' && opts.failBaseBuild) return ok({ code: 1 })
     }
     if (opts.fail?.includes(args[0]!)) return ok({ code: 1 })
-    if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}\n` })
+    if (args[0] === 'inspect') return ok({ stdout: `${opts.running ?? true}${opts.exitCode !== undefined ? ` ${opts.exitCode}` : ''}\n` })
     // The driver is the `run` that is not detached: its last argument is the request list.
     if (args[0] === 'run' && !args.includes('--detach')) {
       const requests = JSON.parse(args[args.length - 1]!) as Array<{ path: string }>
@@ -199,6 +201,17 @@ describe('the sandboxed routes provider', () => {
     expect(docker.calls).toEqual([])
   })
 
+  it("never boots a monorepo root's Dockerfile: it says to set app.start (neat#2217)", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['packages/*'] }))
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nCMD ["neatd", "start"]\n')
+    const docker = fakeDocker()
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
+    expect(r.status).toBe('unknown')
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('no-start-command')
+    expect(r.detail).toMatch(/no start command for this monorepo root: set app.start in .neat\/qa.json/)
+    expect(docker.calls.some((c) => c[1] === 'build')).toBe(false)
+  })
+
   it('is unknown when there is no way to start the app', async () => {
     await fs.writeFile(path.join(dir, 'package.json'), '{}')
     const r = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx([['GET', '/']]))
@@ -211,9 +224,36 @@ describe('the sandboxed routes provider', () => {
     const docker = fakeDocker({ running: false })
     const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([['GET', '/']]))
     expect(r.status).toBe('unknown')
-    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('start-failed')
+    // The repo's app exited: the repo's side (neat#2214).
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('app-exited')
+    expect(r.reason).toBe('service-exited')
     expect(docker.calls.some((c) => c[1] === 'network' && c[2] === 'rm')).toBe(true)
     expect(docker.calls.some((c) => c[1] === 'rmi')).toBe(true)
+  })
+
+  it("says what started the app and its exit code when it exits early: a repo Dockerfile's own command", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), '{}')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nEXPOSE 8080\nCMD ["node", "server.js"]\n')
+    const r = await sandboxRoutesProvider({ exec: fakeDocker({ running: false, exitCode: 1 }).exec }).run(ctx([['GET', '/']]))
+    expect(r.status).toBe('unknown')
+    expect(r.detail).toMatch(/the app exited with code 1 before it answered \(the repo's Dockerfile's own command.*no start script or \.neat\/qa\.json start was found\)/)
+  })
+
+  it("is the repo's side when Docker can't run the image's command (exit 126 or 127)", async () => {
+    await fs.writeFile(path.join(dir, 'package.json'), '{}')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM node:20\nCMD ["./missing"]\n')
+    const base = fakeDocker()
+    const exec: Exec = async (cmd, args, o) => (args[0] === 'run' && args.includes('--detach') ? ok({ code: 127 }) : base.exec(cmd, args, o))
+    const r = await sandboxRoutesProvider({ exec }).run(ctx([['GET', '/']]))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'service-exited' })
+    expect(r.detail).toMatch(/the app's command could not be run in its image \(docker exit 127/)
+  })
+
+  it("is NEAT's side when the sandbox network can't be made", async () => {
+    await startable()
+    const r = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['network'] }).exec }).run(ctx([['GET', '/']]))
+    expect(r).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+    expect((r.evidence as SandboxRoutesEvidence).outcome).toBe('sandbox-failed')
   })
 
   it('is unknown when Docker is missing or the image does not build', async () => {
@@ -267,6 +307,52 @@ describe('turning extracted routes into calls', () => {
     expect(routesApplicable(graphOf([]))).toBe(false)
     expect(routesApplicable(graphOf([['POST', '/a']]))).toBe(false)
     expect(routesApplicable(graphOf([['GET', '/a']]))).toBe(true)
+  })
+})
+
+describe('locked routes (neat#2173)', () => {
+  it('lists the routes that answered 401 or 403 with no credentials, sorted, without changing the verdict', async () => {
+    await startable()
+    const docker = fakeDocker({
+      statusFor: (p) => (p === '/admin' ? 403 : p === '/account' || p.startsWith('/orders/') ? 401 : p === '/gone' ? 404 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec, methods: ['GET', 'HEAD'] }).run(
+      ctx([['GET', '/'], ['GET', '/admin'], ['HEAD', '/account'], ['GET', '/account'], ['GET', '/orders/:id'], ['GET', '/gone']]),
+    )
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({
+      locked: [
+        { method: 'GET', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'HEAD', pathTemplate: '/account', status: 401, standIn: false },
+        { method: 'GET', pathTemplate: '/admin', status: 403, standIn: false },
+        { method: 'GET', pathTemplate: '/orders/:id', status: 401, standIn: true },
+      ],
+      lockedCount: 4,
+    })
+  })
+
+  it('keeps the list beside a failing route, and counts past the cap', async () => {
+    await startable()
+    const many = Array.from({ length: 60 }, (_, i): [string, string] => ['GET', `/locked/${String(i).padStart(2, '0')}`])
+    const docker = fakeDocker({
+      statusFor: (p, side) => (p === '/boom' ? (side === 'head' ? 500 : 200) : p.startsWith('/locked/') ? 401 : 200),
+    })
+    const r = await sandboxRoutesProvider({ exec: docker.exec }).run(ctx([...many, ['GET', '/boom']]))
+    expect(r.status).toBe('fail')
+    const evidence = r.evidence as SandboxRoutesEvidence
+    expect(evidence.lockedCount).toBe(60)
+    expect(evidence.locked).toHaveLength(50)
+    expect(evidence.locked?.[0]).toEqual({ method: 'GET', pathTemplate: '/locked/00', status: 401, standIn: false })
+  })
+
+  it('records none when nothing answered locked, and has no list when head could not be called', async () => {
+    await startable()
+    const open = await sandboxRoutesProvider({ exec: fakeDocker().exec }).run(ctx([['GET', '/']]))
+    expect(open.evidence).toMatchObject({ locked: [], lockedCount: 0 })
+    const down = await sandboxRoutesProvider({ exec: fakeDocker({ fail: ['build'] }).exec }).run(ctx([['GET', '/']]))
+    expect(down.status).toBe('unknown')
+    expect(down.evidence).not.toHaveProperty('locked')
+    expect(down.evidence).not.toHaveProperty('lockedCount')
   })
 })
 

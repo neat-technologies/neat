@@ -11,7 +11,7 @@ import {
   routeId,
 } from '@neat.is/types'
 import type { NeatGraph } from '../graph.js'
-import { isTestPath, type DiscoveredService } from './shared.js'
+import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { recordExtractionError } from './errors.js'
 import { loadSourceFiles, snippet, toPosix } from './calls/shared.js'
 import { canonicalizeTemplate, type ExtractedRoute } from './routes.js'
@@ -256,7 +256,7 @@ export async function addJavaRoutes(
     if (service.node.language !== 'java') continue
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
     for (const file of files) {
-      if (path.extname(file.path) !== '.java' || isTestPath(file.path)) continue
+      if (path.extname(file.path) !== '.java' || isTestOrFixturePath(path.relative(service.dir, file.path))) continue
       // Cheap pre-check before parsing: a file with no Spring web reference
       // can't declare a route.
       if (!file.content.includes(SPRING_WEB)) continue

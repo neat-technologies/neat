@@ -87,13 +87,16 @@ describe('MCP server stdio smoke', () => {
     const { tools } = await client.listTools()
     const names = tools.map((t) => t.name).sort()
     expect(names).toEqual([...MCP_TOOL_NAMES].sort())
-    // 49 with every family exposed: the 28 original tools, the #1694 reads (six ops
-    // tools + policy_read), security_fix_plan (#1716), gate_verdict (ADR-282),
+    // 50 with every family exposed: the 28 original tools, the six #1694 ops reads
+    // (policy_read folded into check_policies, ADR-297), security_fix_plan (#1716), gate_verdict (ADR-282),
     // check_conditions (ADR-281 target 4), the two opt-in session tools
     // (ADR-287), the four Recon tools (neat#1991), the three explore tools
-    // (neat-infra#502), and recon_evidence and recon_cases_propose. The default surface is smaller because ops and sessions are
+    // (neat-infra#502), recon_evidence, recon_cases_propose, recon_suite_configure and list_nodes (neat#2218). The default surface is smaller because ops and sessions are
     // opt-in; this server runs with NEAT_MCP_TOOLS=all to assert the full manifest.
-    expect(names).toHaveLength(49)
+    expect(names).toHaveLength(50)
+    // check_policies reads the authored set when asked (ADR-297 decision 8).
+    const policy = tools.find((t) => t.name === 'check_policies')
+    expect(Object.keys(policy?.inputSchema.properties ?? {})).toContain('authored')
   })
 
   it('drives a read wrapper to the core and surfaces the unreachable core as isError', async () => {

@@ -35,7 +35,9 @@ export type GateStatus = z.infer<typeof GateStatusSchema>
 // `fault-unproven`, `capacity` and `service-exited` for Recon's run checks, decided by the
 // orchestrator on 2026-12-13; `stub-missed-host` for Recon D9 and `stub-unread-body` for D6's
 // side effects, decided the same day; `visual-unproven` for Recon J4's UI drivers, decided the
-// same day). This is the one list: the
+// same day; `prover-unavailable` for the hosted PR verdict's proofs, neat#2193, ruled by the
+// orchestrator on 2026-12-16; `spec-unreadable` for the sandbox `openapi` check, neat#2229, ruled by
+// the orchestrator on 2026-12-20). This is the one list: the
 // control plane's run reasons are these strings. The side says whose cause it is, which
 // decides the check run's conclusion: `failure` for the repo's, `action_required` with a
 // re-run for NEAT's. Every reason still leaves the condition unknown, so it never passes.
@@ -49,6 +51,10 @@ export const GateUnknownReasonSchema = z.enum([
   'capacity',
   'service-exited',
   'finding-refused',
+  'nothing-judged',
+  'failing-on-base',
+  'advisories-off',
+  'spec-unreadable',
   // NEAT's side.
   'sandbox-unavailable',
   'budget',
@@ -63,6 +69,14 @@ export const GateUnknownReasonSchema = z.enum([
   'stub-unread-body',
   'visual-unproven',
   'test-data-unavailable',
+  'prover-unavailable',
+  'graph-uncovered',
+  'advisories-unavailable',
+  'tests-not-run',
+  // ui-replay's (ADR-320): two on the repo's side, one on NEAT's.
+  'expectation-changed',
+  'recording-stale',
+  'platform-unavailable',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -75,6 +89,10 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   capacity: 'repo',
   'service-exited': 'repo',
   'finding-refused': 'repo',
+  'nothing-judged': 'repo',
+  'failing-on-base': 'repo',
+  'advisories-off': 'repo',
+  'spec-unreadable': 'repo',
   'sandbox-unavailable': 'neat',
   budget: 'neat',
   allowance: 'neat',
@@ -88,6 +106,14 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'stub-unread-body': 'neat',
   'visual-unproven': 'neat',
   'test-data-unavailable': 'neat',
+  'prover-unavailable': 'neat',
+  'graph-uncovered': 'neat',
+  'advisories-unavailable': 'neat',
+  'tests-not-run': 'neat',
+  // ui-replay's (ADR-320, recon-ui-flows.md §4).
+  'expectation-changed': 'repo',
+  'recording-stale': 'repo',
+  'platform-unavailable': 'neat',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the

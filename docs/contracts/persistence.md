@@ -87,6 +87,10 @@ The agent-session layer never enters `graph.json` ([`agent-sessions.md`](./agent
 
 Every sidecar is written append-only: a writer adds rows and never edits one in place. Most are never trimmed: `errors.ndjson`, `stale-events.ndjson` and `policy-violations.ndjson` have no rewrite, deletion or rotation. Four are bounded, and drop their oldest rows when past the bound, always through a temp file and a rename so a crash leaves the previous ledger whole: `findings.ndjson`, `gate-runs.ndjson`, `extractions.ndjson` and `sessions.ndjson`, each as its entry above describes. External archival is fine.
 
+## The span meter file (ADR-316)
+
+`span-meter.json` (`span-meter.<project>.json` for a named project) in `neat-out/` holds the span meter's counts: `{ boots: [{ bootId, days: [{ day, spans }] }] }`, the current boot first. Counts only. The daemon writes it whole every 60 seconds and at shutdown, through a temp file and a rename, and reads it back when the project's slot starts. A file it can't parse reads as no earlier boots. A file it can't read for any reason but its absence is logged and left alone: no flush writes it until a later read succeeds. Flushes run one at a time, each through its own temp file, so an earlier flush never lands after a later one. Bounded: 35 days per boot and 16 boots. It isn't an append-only sidecar, and nothing syncs it: a hosted reader collects the counts over `GET /usage/spans`.
+
 ## Healthy baselines (ADR-270)
 
 What the system's declared objects looked like the last time it was healthy, so a card can say what changed since. Written by `healthy-baseline.ts` after each Kubernetes poll, beside the incident ledger:

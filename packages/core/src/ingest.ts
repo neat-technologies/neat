@@ -66,7 +66,7 @@ import {
   ensureObservedFileNode,
   reconcileObservedRelPath,
 } from './ingest/call-site.js'
-import { edgeErrorDetailFromSpan, stitchTrace } from './ingest/edges.js'
+import { edgeErrorDetailFromSpan, mergeObservedVia, stitchTrace } from './ingest/edges.js'
 import {
   cacheSpanService,
   ensureServiceNode,
@@ -597,6 +597,8 @@ function rebuildEdge(
       ...existing,
       callCount: (existing.callCount ?? 0) + (edge.callCount ?? 0),
       lastObserved: pickLater(existing.lastObserved, edge.lastObserved),
+      // Both edges' planes carry over (#1979); neither list alone says who observed the merged edge.
+      ...(existing.observedVia || edge.observedVia ? { observedVia: mergeObservedVia(existing.observedVia, edge.observedVia) } : {}),
     }
     graph.replaceEdgeAttributes(newId, merged)
     return

@@ -31,7 +31,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
-import type { GraphEdge, GraphNode } from '@neat.is/types'
+import { NodeType, type GraphNode } from '@neat.is/types'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import { discoverServices } from './extract/services.js'
@@ -41,9 +41,11 @@ import { pathsForProject } from './projects.js'
 import { addProject, ProjectNameCollisionError } from './registry.js'
 import { readDaemonRecord, resolveHost, type DaemonPorts } from './daemon.js'
 import { printBanner, commandPrefix } from './banner.js'
+import * as style from './style.js'
 import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
+  planWarnings,
   pickInstaller,
   type InstallPlan,
 } from './installers/index.js'
@@ -261,6 +263,8 @@ export async function applyInstallersOver(
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
     const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
+    // An older .env.neat the plan won't overwrite (#1964): say so loudly.
+    for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
       continue
@@ -1347,6 +1351,68 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   return result
 }
 
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** What the run found, in words: "found 1 service, 20 routes, 40 source files and 731 packages; no database yet". */
+export function foundLine(byNode: ReadonlyMap<string, number>): string {
+  const count = (t: string): number => byNode.get(t) ?? 0
+  const parts = [
+    plural(count(NodeType.ServiceNode), 'service', 'services'),
+    ...(count(NodeType.RouteNode) > 0 ? [plural(count(NodeType.RouteNode), 'route', 'routes')] : []),
+    plural(count(NodeType.FileNode), 'source file', 'source files'),
+    ...(count(NodeType.DependencyNode) > 0 ? [plural(count(NodeType.DependencyNode), 'package', 'packages')] : []),
+  ]
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]!
+  const dbs = count(NodeType.DatabaseNode)
+  return `found ${list}; ${dbs > 0 ? plural(dbs, 'database', 'databases') : 'no database yet'}`
+}
+
+/** The files this run changed in the project, by name, so nothing it wrote is a surprise later (#2271). */
+export function changedInRepo(result: OrchestratorResult): string[] {
+  const out: string[] = []
+  const apply = result.steps.apply
+  if (!apply.skipped && apply.instrumented > 0) out.push('package.json')
+  for (const i of apply.packageManagerInstalls ?? []) {
+    if (i.exitCode === 0) {
+      out.push(`the lockfile (${i.pm} install)`)
+      break
+    }
+  }
+  if (apply.attached === true) out.push('.env.neat')
+  if (result.steps.gitignore !== 'unchanged') out.push('.gitignore (neat-out/)')
+  if (result.steps.identity?.created) out.push('.neat/project.json')
+  return out
+}
+
+/**
+ * A string as one shell word in single quotes, so a route template's `$id` or a backtick
+ * is copied as written, never expanded: `it's` → `'it'\''s'`.
+ */
+export function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * A first question about this project: a route that changes something (POST, PUT,
+ * PATCH, DELETE) when there is one, else any route, else a service. Deterministic,
+ * so the same project always shows the same example.
+ */
+export function exampleQuestion(nodes: readonly GraphNode[]): string {
+  const routes = nodes
+    .filter((n) => n.type === NodeType.RouteNode)
+    .map((n) => n as GraphNode & { method?: string; pathTemplate?: string })
+    .filter((n) => typeof n.method === 'string' && typeof n.pathTemplate === 'string' && n.pathTemplate !== '/')
+    .sort((a, b) => a.id.localeCompare(b.id))
+  // POST first: a first question about creating something reads better than one about deleting it.
+  const rank = ['POST', 'PUT', 'PATCH', 'DELETE']
+  const writes = routes.filter((r) => rank.includes(r.method!)).sort((a, b) => rank.indexOf(a.method!) - rank.indexOf(b.method!))
+  const route = writes[0] ?? routes[0]
+  if (route) return `what does ${route.method} ${route.pathTemplate} depend on?`
+  const service = nodes.filter((n) => n.type === NodeType.ServiceNode).sort((a, b) => a.id.localeCompare(b.id))[0]
+  if (service) return `what does ${(service as GraphNode & { name?: string }).name ?? service.id} depend on?`
+  return 'what does this project depend on?'
+}
+
 export function printSummary(
   result: OrchestratorResult,
   graph: ReturnType<typeof getGraph>,
@@ -1354,19 +1420,17 @@ export function printSummary(
 ): void {
   const nodes: GraphNode[] = []
   graph.forEachNode((_id, attrs) => nodes.push(attrs))
-  const edges: GraphEdge[] = []
-  graph.forEachEdge((_id, attrs) => edges.push(attrs))
-
   const byNode = new Map<string, number>()
   for (const n of nodes) byNode.set(n.type, (byNode.get(n.type) ?? 0) + 1)
-  const byEdge = new Map<string, number>()
-  for (const e of edges) byEdge.set(e.type, (byEdge.get(e.type) ?? 0) + 1)
 
   console.log('')
   console.log('=== summary ===')
+  // What NEAT found, in words, then the graph's size; the per-type node and edge
+  // counts were jargon on a first run (#2271).
+  console.log(foundLine(byNode))
   console.log(`graph: ${graph.order} nodes, ${graph.size} edges`)
-  for (const [t, c] of [...byNode.entries()].sort()) console.log(`  ${t}: ${c}`)
-  for (const [t, c] of [...byEdge.entries()].sort()) console.log(`  ${t}: ${c}`)
+  const changed = changedInRepo(result)
+  if (changed.length > 0) console.log(`changed in your repo: ${changed.join(', ')}`)
   console.log('')
   // The graph is the product, and the way to read it is from your coding agent
   // over MCP — or from this CLI. That is the primary next step, so it leads the
@@ -1377,7 +1441,9 @@ export function printSummary(
   console.log(`      ${neat} skill --apply    put NEAT in front of Claude Code`)
   console.log(`      (\`${neat} --help\` lists Cursor, Codex, Gemini, and the other clients)`)
   console.log('or ask it straight from this terminal:')
-  console.log(`      ${neat} ask "how does checkout work?"`)
+  // The example names something in this project, so the first question a user
+  // copies answers about their code (#2271).
+  console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.

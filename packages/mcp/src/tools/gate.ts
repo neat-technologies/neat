@@ -280,7 +280,7 @@ export const gateTools = [
   defineTool({
     name: 'check_conditions',
     description:
-      "State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it.",
+      "State the conditions your change keeps true, check them now, and save them for `neat gate`. Kinds: no-path (no CALLS path, or the edgeTypes given, from one node to another), no-path-avoiding (every such path visits one of the through nodes), keeps-edge (an edge stays), no-new-edge (no new edge matching a pattern), no-new-node-of-type. Name nodes by id or exact name; a name must match exactly one node. Returns a preview over the daemon's graph: no-path, no-path-avoiding and keeps-edge say holds or fails, with the path or the missing edge. With dir (an absolute path in your git working tree) it writes .neat/conditions.json at the tree's root, only when every condition resolves. Commit that file with the change; `neat gate` and the GitHub check hold the change to it.",
     schema: {
       conditions: z.array(StatedConditionSchema).min(1).max(MAX_STATED_CONDITIONS).describe('1 to 50 conditions in the --conditions shape.'),
       dir: z
@@ -290,7 +290,7 @@ export const gateTools = [
       project: projectField,
     },
     build: (ctx) => async (input) =>
-      checkConditions(ctx.client, {
+      checkConditions(ctx.clientFor?.(input) ?? ctx.client, {
         conditions: input.conditions,
         ...(input.dir !== undefined ? { dir: input.dir } : {}),
         project: ctx.projectFor(input),

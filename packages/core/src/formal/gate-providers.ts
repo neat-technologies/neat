@@ -1,10 +1,13 @@
 import fsSync, { promises as fs } from 'node:fs'
 import path from 'node:path'
 import git from 'isomorphic-git'
-import type { GateStatus } from '@neat.is/types'
+import type { GateStatus, Policy, PolicyViolation } from '@neat.is/types'
 import type { GateConditionProvider, GateProviderResult } from '../gate-providers.js'
-import { loadPolicyFile } from '../policy.js'
-import { parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
+import type { NeatGraph } from '../graph.js'
+import { normalizeSpecPath } from '../openapi.js'
+import { evaluateAllPolicies, loadPolicySources, loadPolicySpecs, type PolicySources } from '../policy.js'
+import type { GateSpecs, SandboxHolds } from './openapi-encode.js'
+import { holdingOf, parseConditions, proveNoNewPolicyViolation, proveStatedConditions, type ProofResult, type ProveOptions, type StatedCondition } from './proofs.js'
 
 // The gate's proof conditions (ADR-281), plugged in through the provider seam (#1776).
 // Each maps a proof result onto a gate status: proven is `pass`, refuted is `fail`,
@@ -18,8 +21,11 @@ function statusOf(r: ProofResult): GateStatus {
 function toCondition(r: ProofResult): Omit<GateProviderResult, 'name'> {
   // The detail is posted on public pull requests: node ids and counts, never source.
   // A missing toolchain says so, so it reads apart from a claim Lean rejected.
-  const detail = r.leanUnavailable !== undefined ? `Lean toolchain unavailable: ${r.leanUnavailable}` : r.claim
-  return { status: statusOf(r), detail, evidence: r }
+  // The prover never ran: unknown with a NEAT-side reason (no-regression-gate.md section 5).
+  if (r.leanUnavailable !== undefined) {
+    return { status: 'unknown', reason: 'prover-unavailable', detail: `Lean toolchain unavailable: ${r.leanUnavailable}`, evidence: r }
+  }
+  return { status: statusOf(r), detail: r.claim, evidence: r }
 }
 
 /**
@@ -47,18 +53,90 @@ export interface FormalProviderOptions {
   agentProofsFile?: string
   /** How the proofs run (the Lean runner, timeouts). Tests pass a runner here. */
   prove?: ProveOptions
+  /** What the run's sandbox holds for `proven-policies`: with --sandbox, the `openapi` check when it is in the run. */
+  sandbox?: SandboxHolds
 }
 
-/** `proven-policies`: the change creates no new violation of the head's policy.json, proven over NEAT's graph. */
-export function policyProofProvider(prove: ProveOptions = {}): GateConditionProvider {
+/**
+ * What the TypeScript evaluator found for the policies the gate holds heuristically
+ * (formal-proofs.md section 7, the grace period): the violations head has that base
+ * didn't, by id. Not a proof.
+ */
+export interface HeuristicHold {
+  policies: string[]
+  newViolations: Array<Pick<PolicyViolation, 'id' | 'policyId' | 'message' | 'subject'>>
+}
+
+export function holdHeuristically(base: NeatGraph, head: NeatGraph, policies: Policy[], now: () => number = Date.now): HeuristicHold {
+  const held = holdingOf(policies).heuristic
+  const ctx = { now }
+  const before = new Set(evaluateAllPolicies(base, held, ctx).map((v) => v.id))
+  const newViolations = evaluateAllPolicies(head, held, ctx)
+    .filter((v) => !before.has(v.id))
+    .map((v) => ({ id: v.id, policyId: v.policyId, message: v.message, subject: v.subject }))
+  return { policies: held.map((p) => p.id), newViolations }
+}
+
+/**
+ * The specs head's `openapi` rules name, read from each checkout (formal-proofs.md section 7):
+ * head's from `headDir`, which `sources` already read, and base's from `baseDir`, at the same
+ * paths. A named file base doesn't have at all is listed in `baseAbsent`, so base is held to
+ * head's copy; one base has and can't read stays unread, so the rule fails closed at `block`.
+ */
+export async function readGateSpecs(baseDir: string, sources: PolicySources): Promise<GateSpecs> {
+  const base = await loadPolicySpecs(sources.policies, baseDir)
+  const named = new Set(sources.policies.flatMap((p) => (p.rule.type === 'openapi' ? [normalizeSpecPath(p.rule.spec)] : [])))
+  const baseAbsent: string[] = []
+  for (const file of named) {
+    if (base.specs.has(file)) continue
+    if (await isAbsent(path.resolve(baseDir, file))) baseAbsent.push(file)
+  }
+  return { head: sources, base, baseAbsent: baseAbsent.sort() }
+}
+
+async function isAbsent(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
+
+/**
+ * `proven-policies`: the change creates no new violation of the head's policy.json. Every
+ * policy counts, whatever its action (formal-proofs.md section 7). The encoded ones are
+ * proven over NEAT's graph; a `block` policy of a grace-period type is held by the
+ * TypeScript evaluator and fails the condition on a new violation, marked as heuristic;
+ * an `openapi` rule's `violated` the run's sandbox holds (`sandbox`) is left to that sandbox
+ * condition; a `block` policy nothing holds leaves it unknown.
+ */
+export function policyProofProvider(prove: ProveOptions = {}, sandbox: SandboxHolds = {}): GateConditionProvider {
   return {
     name: 'proven-policies',
     required: true,
     section: 'proofs',
     async run(ctx) {
-      const policies = await loadPolicyFile(path.join(ctx.headDir, 'policy.json'))
-      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies }, prove)
-      return { name: 'proven-policies', ...toCondition(r) }
+      const sources = await loadPolicySources(path.join(ctx.headDir, 'policy.json'))
+      const policies = sources.policies
+      const specs = policies.some((p) => p.rule.type === 'openapi') ? await readGateSpecs(ctx.baseDir, sources) : undefined
+      const r = await proveNoNewPolicyViolation({ base: ctx.baseGraph, head: ctx.headGraph, policies, sandbox, ...(specs ? { specs } : {}) }, prove)
+      const condition = toCondition(r)
+      if (r.heuristic.length === 0) return { name: 'proven-policies', ...condition }
+      const hold = holdHeuristically(ctx.baseGraph, ctx.headGraph, policies)
+      const evidence = { ...r, heuristicHold: hold }
+      if (hold.newViolations.length === 0) {
+        return { name: 'proven-policies', ...condition, detail: `${condition.detail}; held heuristically, not proven: ${hold.policies.join(', ')}`, evidence }
+      }
+      // A new violation fails the condition whatever the proof said; it is the evaluator's
+      // finding, not Lean's, and the detail says so.
+      const byPolicy = [...new Set(hold.newViolations.map((v) => v.policyId))]
+      return {
+        name: 'proven-policies',
+        status: 'fail',
+        detail: `held heuristically, not proven: ${hold.newViolations.length} new violation(s) of ${byPolicy.join(', ')}`,
+        evidence,
+      }
     },
   }
 }
@@ -134,6 +212,8 @@ export function conditionKey(c: StatedCondition): string {
       return JSON.stringify([c.kind, c.from, c.to, c.edgeType])
     case 'no-new-node-of-type':
       return JSON.stringify([c.kind, c.nodeType])
+    case 'no-path-avoiding':
+      return JSON.stringify([c.kind, c.from, c.to, c.through, [...(c.edgeTypes ?? ['CALLS'])].sort()])
   }
 }
 
@@ -208,7 +288,7 @@ export function statedConditionsProvider(
  */
 export async function formalGateProviders(opts: FormalProviderOptions): Promise<GateConditionProvider[]> {
   const providers: GateConditionProvider[] = []
-  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove))
+  if (await isFile(path.join(opts.headDir, 'policy.json'))) providers.push(policyProofProvider(opts.prove, opts.sandbox))
   const head = opts.headConditions === undefined ? await defaultHeadConditions(opts.headDir) : opts.headConditions
   if (head || opts.conditionsFile) {
     providers.push(

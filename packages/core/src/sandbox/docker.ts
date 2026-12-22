@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { killGroup, sandboxStopping, watchChild } from './cleanup.js'
+import { reportStep } from '../gate-progress.js'
 
 // The Docker calls the gate's sandbox makes (#1777). Everything goes through one `Exec`
 // so a test can stand in for the docker binary; the runtime path always spawns the real
@@ -18,12 +19,14 @@ export interface ExecResult {
 
 // `input`, when given, is written to the process's stdin and then closed: how a value that must never
 // sit on a command line (a case's expected recipients) reaches a container. Otherwise stdin is closed.
-export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string }) => Promise<ExecResult>
+// `outputCap` raises how much of stdout and stderr is kept, for a caller that reads data back (the
+// request container's `json` answers, app.ts).
+export type Exec = (cmd: string, args: string[], opts: { timeoutMs: number; input?: string; outputCap?: number }) => Promise<ExecResult>
 
 // Enough to read an exit summary, small enough that a chatty test run cannot fill memory.
 const OUTPUT_CAP = 64 * 1024
 
-export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
+export const spawnExec: Exec = (cmd, args, { timeoutMs, input, outputCap = OUTPUT_CAP }) =>
   new Promise((resolve) => {
     // Once a stop signal has arrived nothing new is started and no call returns (cleanup.ts):
     // the run stays where it is while everything it made is removed, and the process then
@@ -57,10 +60,10 @@ export const spawnExec: Exec = (cmd, args, { timeoutMs, input }) =>
     }, timeoutMs)
     // Both are pipes (stdio: [..., 'pipe', 'pipe']), so they're never null here.
     child.stdout!.on('data', (chunk: Buffer) => {
-      if (stdout.length < OUTPUT_CAP) stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
+      if (stdout.length < outputCap) stdout += chunk.toString('utf8').slice(0, outputCap - stdout.length)
     })
     child.stderr!.on('data', (chunk: Buffer) => {
-      if (stderr.length < OUTPUT_CAP) stderr += chunk.toString('utf8').slice(0, OUTPUT_CAP - stderr.length)
+      if (stderr.length < outputCap) stderr += chunk.toString('utf8').slice(0, outputCap - stderr.length)
     })
     child.on('error', () => finish(null))
     child.on('close', (code) => finish(code))
@@ -179,6 +182,7 @@ export function buildImage(
   exec: Exec,
   opts: { contextDir: string; dockerfile: string; tag: string; id: string; timeoutMs: number },
 ): Promise<ExecResult> {
+  reportStep('build')
   return exec(
     'docker',
     ['build', '--quiet', '--label', `${SANDBOX_LABEL}=${opts.id}`, '--file', opts.dockerfile, '--tag', opts.tag, opts.contextDir],
@@ -228,6 +232,7 @@ export async function runInSandbox(
   exec: Exec,
   opts: { image: string; name: string; command: string[]; limits: SandboxLimits },
 ): Promise<SandboxRunResult> {
+  reportStep('run')
   try {
     const result = await exec('docker', runArgs(opts), { timeoutMs: opts.limits.runTimeoutMs })
     let outOfMemory = false

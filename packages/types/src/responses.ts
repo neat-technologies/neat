@@ -39,6 +39,9 @@ export type LogsResponse = z.infer<typeof LogsResponseSchema>
 
 export const PoliciesViolationsResponseSchema = z.object({
   violations: z.array(PolicyViolationSchema),
+  // When the current violations were evaluated (ADR-297). Absent on the ledger read
+  // (`?history=1`), which is history rather than an evaluation.
+  evaluatedAt: z.string().datetime().optional(),
 })
 export type PoliciesViolationsResponse = z.infer<typeof PoliciesViolationsResponseSchema>
 
@@ -160,6 +163,9 @@ export const ConnectorStatusSchema = z.object({
   lastOutcome: z.enum(['ok', 'error']).nullable(),
   lastError: z.string().nullable(),
   signalsLastPoll: z.number().int().nonnegative(),
+  // A successful tick that could read only part of what it reads (Google Play's releases when its vitals still
+  // came back, connectors.md §8): short and secret-free like `lastError`. Optional growth; absent otherwise.
+  lastWarning: z.string().nullable().optional(),
 })
 export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>
 
@@ -175,8 +181,28 @@ export const ConnectorStatusEntrySchema = z.object({
 })
 export type ConnectorStatusEntry = z.infer<typeof ConnectorStatusEntrySchema>
 
+// A connector a hosted daemon runs for one of the connections the control plane
+// brokers (connectors.md §8.2, #2105). `provider` is the control plane's
+// connection (`gcp`), `connector` the connector it drives (`cloud-run`), or the
+// provider itself when it drives one. A push drain never goes `stale`. No
+// credential, project ref or account label rides here.
+export const HostedConnectorStatusEntrySchema = z.object({
+  provider: z.string(),
+  connector: z.string(),
+  kind: z.enum(['pull', 'push']),
+  // Which of the provider's connections drives it, and that connection's environment (connectors.md §3c). Absent
+  // from a control plane that lists neither. Optional growth.
+  connectionId: z.string().optional(),
+  environment: z.string().optional(),
+  status: ConnectorStatusSchema,
+})
+export type HostedConnectorStatusEntry = z.infer<typeof HostedConnectorStatusEntrySchema>
+
 export const ConnectorsStatusResponseSchema = z.object({
   connectors: z.array(ConnectorStatusEntrySchema),
+  // Always sent, empty on a local daemon; optional so an answer from a daemon
+  // older than #2105 still parses.
+  hosted: z.array(HostedConnectorStatusEntrySchema).optional(),
 })
 export type ConnectorsStatusResponse = z.infer<typeof ConnectorsStatusResponseSchema>
 
