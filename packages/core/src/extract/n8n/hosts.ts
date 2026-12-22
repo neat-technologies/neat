@@ -42,7 +42,8 @@ export const N8N_VENDOR_HOSTS: Readonly<Record<string, readonly string[]>> = {
   'n8n-nodes-base.whatsApp': ['graph.facebook.com'],
   'n8n-nodes-base.twilio': ['api.twilio.com'],
   'n8n-nodes-base.stripe': ['api.stripe.com'],
-  'n8n-nodes-base.hubspot': ['api.hubapi.com'],
+  // Its form submission (in V1 and V2) posts to api.hsforms.com.
+  'n8n-nodes-base.hubspot': ['api.hubapi.com', 'api.hsforms.com'],
   'n8n-nodes-base.clickUp': ['api.clickup.com'],
   'n8n-nodes-base.spotify': ['api.spotify.com', 'accounts.spotify.com'],
   // Version 1 calls api.twitter.com and upload.twitter.com, version 2 api.x.com.

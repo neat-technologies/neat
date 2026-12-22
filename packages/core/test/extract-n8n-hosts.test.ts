@@ -160,7 +160,7 @@ describe('the vendor-host table', () => {
     'n8n-nodes-base.whatsApp': ['graph.facebook.com'],
     'n8n-nodes-base.twilio': ['api.twilio.com'],
     'n8n-nodes-base.stripe': ['api.stripe.com'],
-    'n8n-nodes-base.hubspot': ['api.hubapi.com'],
+    'n8n-nodes-base.hubspot': ['api.hubapi.com', 'api.hsforms.com'],
     'n8n-nodes-base.clickUp': ['api.clickup.com'],
     'n8n-nodes-base.spotify': ['api.spotify.com', 'accounts.spotify.com'],
     'n8n-nodes-base.twitter': ['api.twitter.com', 'upload.twitter.com', 'api.x.com'],
