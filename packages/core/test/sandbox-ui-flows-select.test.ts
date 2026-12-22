@@ -8,7 +8,7 @@ import { draftUiFlows, selectedUiFlowNames, uiSelectionFlows } from '../src/sand
 import { runUiReplay, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
 import type { UiDriver } from '../src/sandbox/ui-run.js'
 
-// ADR-321, recon-ui-flows.md §4b: blast radius picks recorded UI flows through selectFlows, and a
+// ADR-323, recon-ui-flows.md §4b: blast radius picks recorded UI flows through selectFlows, and a
 // new route no recording reaches is a draft, never a verdict.
 
 const recording = (over: Partial<UiFlowRecording> = {}): UiFlowRecording =>
@@ -24,7 +24,7 @@ function route(g: NeatGraph, service: string, method: string, pathTemplate: stri
   g.addNode(id, { id, type: NodeType.RouteNode, name: `${method} ${pathTemplate}`, service, method, pathTemplate, declaredBy: 'code' } as never)
 }
 
-describe('uiSelectionFlows (ADR-321)', () => {
+describe('uiSelectionFlows (ADR-323)', () => {
   it('gives each recording a ui: ref, its start route as a GET and its reach as steps', () => {
     const flows = uiSelectionFlows([
       recording({ reach: [{ method: 'POST', path: '/api/todos' }] }),
@@ -43,7 +43,7 @@ describe('uiSelectionFlows (ADR-321)', () => {
   })
 })
 
-describe('draftUiFlows (ADR-321)', () => {
+describe('draftUiFlows (ADR-323)', () => {
   it('lists each new GET route no recording starts at or reaches, sorted, and nothing else', () => {
     const base = makeGraph()
     const head = makeGraph()

@@ -8228,7 +8228,7 @@ A UI flow that a model found once becomes a free, repeatable check on every PR. 
 
 This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
 
-## ADR-321: Blast radius picks recorded UI flows the way it picks HTTP flows, and a new route with no flow is a draft, never a verdict
+## ADR-323: Blast radius picks recorded UI flows the way it picks HTTP flows, and a new route with no flow is a draft, never a verdict
 
 ### Status
 

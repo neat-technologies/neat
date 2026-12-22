@@ -6,7 +6,7 @@ governs:
   - "packages/core/src/sandbox/ui-flows.ts"
   - "packages/core/src/sandbox/ui-replay-run.ts"
   - "packages/core/test/sandbox-ui-flows*.test.ts"
-adr: [ADR-321, ADR-320, ADR-315, ADR-286]
+adr: [ADR-323, ADR-320, ADR-315, ADR-286]
 enforcement: [lint, review]
 ---
 
@@ -109,7 +109,7 @@ The detail lists flows by name, with the step number or anchor index. Never a va
 
 The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. A start page that doesn't load on a booted app is `not-run` with `repo-timeout`, the repo's side. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
 
-## 4b. Which flows a change runs, and drafts for new routes (ADR-321)
+## 4b. Which flows a change runs, and drafts for new routes (ADR-323)
 
 - **`reach`.** A recording may list the routes it reaches beyond its start, as `{ method, path }` with a route template, at most 40. It's written when the flow is recorded or repaired, and reviewed like the rest of the recording.
 - **Selection is D4's** (`recon-selection.md` §2), with UI flows as more flows:
