@@ -91,7 +91,7 @@ describe('project-scoped resolution (ADR-273)', () => {
   it('a hosted binding with no login is an error naming neat login', async () => {
     const p = await project('shop')
     await fs.writeFile(path.join(p.root, '.neat/binding.json'), JSON.stringify({ schemaVersion: 1, binding: 'hosted', org: 'org_acme' }))
-    await expect(resolveProjectTarget({ cwd: p.root })).rejects.toThrow(/hosted \(in org_acme\).*neat login/)
+    await expect(resolveProjectTarget({ cwd: p.root })).rejects.toThrow(/hosted \(in org_acme\).*(?:npx neat\.is|neat) login/)
   })
 
   it('--project resolves by id or by name; a shared name lists the ids; an unknown one errors', async () => {
@@ -112,7 +112,7 @@ describe('project-scoped resolution (ADR-273)', () => {
 
   it('a project whose daemon is not running is an error naming neat up, never loopback', async () => {
     const p = await project('quiet')
-    await expect(resolveProjectTarget({ cwd: p.root })).rejects.toThrow(/daemon isn't running — start it with `neat up`/)
+    await expect(resolveProjectTarget({ cwd: p.root })).rejects.toThrow(/daemon isn't running — start it with `(?:npx neat\.is|neat) up`/)
   })
 
   it('a daemon-down error still carries the §6 line naming the resolved project', async () => {
@@ -150,7 +150,7 @@ describe('project-scoped resolution (ADR-273)', () => {
     daemon({ root }, 'legacy', 18082)
     const t = await resolveProjectTarget({ cwd: root })
     expect(t).toMatchObject({ endpoint: 'http://localhost:18082', source: 'legacy' })
-    expect(t.notices[0]).toMatch(/legacy has no \.neat\/project\.json yet — run `neat init`/)
+    expect(t.notices[0]).toMatch(/legacy has no \.neat\/project\.json yet — run `(?:npx neat\.is|neat) init`/)
     expect(t.line).toBe('project=legacy (no id yet) · binding=local · daemon=http://localhost:18082')
     await expect(fs.access(path.join(root, '.neat'))).rejects.toThrow()
   })
@@ -161,7 +161,7 @@ describe('project-scoped resolution (ADR-273)', () => {
     await addProject({ name: 'legacy-down', path: root, languages: [], status: 'active' })
     const err = await resolveProjectTarget({ cwd: root }).catch((e) => e)
     expect(err).toBeInstanceOf(TargetResolutionError)
-    expect(err.message).toMatch(/daemon isn't running — start it with `neat up`[\s\S]*\nlegacy-down has no \.neat\/project\.json yet — run `neat init`/)
+    expect(err.message).toMatch(/daemon isn't running — start it with `(?:npx neat\.is|neat) up`[\s\S]*\nlegacy-down has no \.neat\/project\.json yet — run `(?:npx neat\.is|neat) init`/)
   })
 
   it('outside any project it errors and names the running daemons, never picking one', async () => {
