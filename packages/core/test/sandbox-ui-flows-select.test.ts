@@ -96,6 +96,13 @@ describe('runUiReplay with a selection and drafts (recon-ui-flows.md §4b)', () 
     expect([...new Set(f.replayed)]).toEqual(['add-todo'])
   })
 
+  it('flags a changed expectation even when the selection did not pick the flow', async () => {
+    const changed = recording({ anchors: { present: [{ role: 'link', label: 'Something else' }], absent: [] } })
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [changed]) }
+    const v = await runUiReplay(ctx, { ...fakes(), selected: new Set() })
+    expect(v).toMatchObject({ status: 'unknown', reason: 'expectation-changed' })
+  })
+
   it('passes with nothing picked, and says so, without booting', async () => {
     const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [recording()]) }
     const f = fakes()

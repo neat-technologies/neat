@@ -118,8 +118,10 @@ export async function runUiReplay(ctx: Pick<GateContext, 'baseDir' | 'headDir'> 
   if (all.length === 0) return null
   // A PR runs the flows its selection picked; the rest are named, never counted as passing.
   const selected = options.selected
-  const plans = selected ? all.filter((p) => selected.has(p.name)) : all
-  const skipped = selected ? all.filter((p) => !selected.has(p.name)).map((p) => p.name) : []
+  // A changed expectation is judged whatever the selection picked: it needs a person either way (neat-c7's review of #2283).
+  const runs = (p: UiReplayPlan) => !selected || selected.has(p.name) || p.expectationChanged
+  const plans = all.filter(runs)
+  const skipped = all.filter((p) => !runs(p)).map((p) => p.name)
   // New routes no recording reaches: drafts for the customer's side to record, never a verdict.
   const drafts = ctx.baseGraph && ctx.headGraph ? draftUiFlows(ctx.baseGraph, ctx.headGraph, head.recordings) : []
   const notes = [

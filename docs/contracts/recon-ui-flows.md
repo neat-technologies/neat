@@ -118,7 +118,7 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
   - `selectFlows` picks it exactly as it picks an HTTP flow: a route handler or service in the change radius, an orphan file's service, or the full suite for a non-source change.
   - **A flow with no footprint always runs:** a native flow starting at `app` with no `reach`, or one whose routes aren't in the graph.
   - Merge, publish and deploy run every flow.
-- **The run** takes the picked names (`selected`). A flow the selection didn't pick isn't replayed, and is named in the detail as not selected for this change, never counted as passing. With no picked flow and nothing else to judge, `ui-replay` passes with "no recorded flow is in the change radius".
+- **The run** takes the picked names (`selected`). A flow the selection didn't pick isn't replayed, and is named in the detail as not selected for this change, never counted as passing. A flow whose expectation changed is judged whatever the selection picked, so a changed anchor always needs a person. With no picked flow and nothing else to judge, `ui-replay` passes with "no recorded flow is in the change radius".
 - **Drafts.** `draftUiFlows(baseGraph, headGraph, headRecordings)` lists each `GET` route head has and base doesn't, which no recording starts at or reaches, as `{ method, path, service, reason: 'new-route-without-flow' }`, sorted. They appear in the detail, at most five named, by route template.
   - A draft is a prompt for the customer's side to record a flow. It never changes the verdict, and NEAT never writes a recording itself.
 
