@@ -597,6 +597,9 @@ export const SymbolNodeSchema = z.object({
     .optional(),
   // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
+  // On a symbol defined in a workflow step's code (ADR-293): the id of the step that
+  // holds it. `span` then counts lines within that code, not within the file.
+  step: z.string().optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 

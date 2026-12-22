@@ -329,6 +329,11 @@ export async function runExtractPhases(
     const r = await addN8nWorkflows(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
+    // The edited export's package imports were retired with its other edges. The
+    // dependencies phase below re-matches them itself.
+    if (r.workflows > 0 && !phases.has('dependencies')) {
+      edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    }
   }
   if (phases.has('calls')) {
     const r = await addCallEdges(graph, services)

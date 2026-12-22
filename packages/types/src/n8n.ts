@@ -19,9 +19,12 @@ const N8nOutputsSchema = z.array(z.array(N8nEndpointSchema).nullable())
 // The only parameters read (static-extraction.md, n8n allowlist): an HTTP Request
 // step's `url` and method (`method`, `requestMethod` before v3), a webhook trigger's
 // `path` and `httpMethod`, and (ADR-304) a HubSpot step's `resource` and `operation`
-// and a HubSpot trigger's event names. Each is kept only when it is a string and is
+// and a HubSpot trigger's event names, and a code step's `language` and body
+// (`jsCode`, `pythonCode`, or `functionCode` on the legacy types), which is parsed for
+// what it defines and imports and never stored. Each is kept only when it is a string and is
 // dropped otherwise, so another node's parameter of the same name, whatever its
-// shape, never fails the parse. The producer reads them for HubSpot steps alone.
+// shape, never fails the parse. The producer reads each only on
+// the step types it names.
 const literal = z.string().optional().catch(undefined)
 const N8nStepParametersSchema = z
   .object({
@@ -32,6 +35,10 @@ const N8nStepParametersSchema = z
     httpMethod: literal,
     resource: literal,
     operation: literal,
+    language: literal,
+    jsCode: literal,
+    pythonCode: literal,
+    functionCode: literal,
     eventsUi: z
       .object({
         eventValues: z

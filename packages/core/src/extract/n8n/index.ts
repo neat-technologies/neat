@@ -22,6 +22,8 @@ import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from '.
 import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 import { stepHosts, webhookRoute } from './hosts.js'
+import { codeBody, codeSymbols } from './code.js'
+import { disambiguate } from '../symbols.js'
 import { upsertRouteNode } from '../route-node.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
@@ -33,9 +35,11 @@ import { upsertRouteNode } from '../route-node.js'
 //                          step ──CALLS──▶ step         (main, with outputIndex)
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
+//                          step ──CONTAINS──▶ symbol    (defined in its code, code.ts)
 //
-// Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
-// version sources are later pieces. pinData and every parameter outside the
+// Triggers, sub-workflow calls, credentials and version sources are later pieces.
+// What a code step's body imports is drawn with the service's other package imports
+// (dependencies/imports-to-deps.ts). pinData and every parameter outside the
 // allowlist are never read: the parse schema drops them before they reach this
 // module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
 
@@ -164,7 +168,7 @@ export async function addN8nWorkflows(
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound', 'step'])
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
@@ -205,6 +209,40 @@ export async function addN8nWorkflows(
           edgesAdded += addEdge(written, graph, owner.nodeId, rid, EdgeType.CONTAINS, relPath, line)
           edgesAdded += addEdge(written, graph, rid, sid, EdgeType.CALLS, relPath, line, mark)
         }
+      }
+
+      // What each code step's body defines, under the step. After the steps, so a symbol
+      // never takes an id one of them holds.
+      const taken = new Set(stepIds.values())
+      const coded = new Set<string>()
+      for (const step of workflow.nodes) {
+        const sid = stepIds.get(step.name)
+        if (!sid || coded.has(sid)) continue
+        coded.add(sid)
+        const line = lines.get(step.name) ?? 1
+        const mark = step.disabled === true ? { disabled: true } : {}
+        const kept = new Set<string>()
+        const body = codeBody(step)
+        for (const { def, disambiguator } of body ? disambiguate(codeSymbols(body)) : []) {
+          const id = symbolId(owner.name, relPath, `${stepQualname(step.name)}/${stepQualname(def.qualname)}`, disambiguator)
+          if (taken.has(id)) continue
+          kept.add(id)
+          declared(graph, 'node', id)
+          const symbol: SymbolNode = {
+            id,
+            type: NodeType.SymbolNode,
+            kind: def.kind,
+            qualname: `${step.name}/${def.qualname}`,
+            span: { startLine: def.startLine, endLine: def.endLine },
+            service: owner.name,
+            relPath,
+            step: sid,
+            discoveredVia: 'static',
+          }
+          nodesAdded += putNode(graph, id, symbol, [])
+          edgesAdded += addEdge(written, graph, sid, id, EdgeType.CONTAINS, relPath, line, mark)
+        }
+        dropStaleCodeSymbols(graph, sid, kept, extractionSource())
       }
 
       // Connections. A target that names no step in this workflow gets no edge.
@@ -266,12 +304,7 @@ function reconcileWorkflowKeys(
   source: string | undefined,
 ): void {
   const current = new Set(minted.map((m) => m.wid))
-  const ours = (edgeId: string): boolean => {
-    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (e.provenance !== Provenance.EXTRACTED) return false
-    const by = e.declaredBy ?? []
-    return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
-  }
+  const ours = (edgeId: string): boolean => soleDeclarer(graph, edgeId, source)
   const stale = new Set<string>()
   for (const m of minted) {
     if (!graph.hasNode(m.fileNodeId)) continue
@@ -297,6 +330,26 @@ function reconcileWorkflowKeys(
   }
 }
 
+// Whether an EXTRACTED edge is this source's claim alone, so this pass may withdraw it.
+function soleDeclarer(graph: NeatGraph, edgeId: string, source: string | undefined): boolean {
+  const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+  if (e.provenance !== Provenance.EXTRACTED) return false
+  const by = e.declaredBy ?? []
+  return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
+}
+
+// A symbol the step's code no longer defines: the step lets go of it, and it goes once
+// nothing else holds it.
+function dropStaleCodeSymbols(graph: NeatGraph, stepId: string, kept: ReadonlySet<string>, source: string | undefined): void {
+  for (const edgeId of graph.outboundEdges(stepId)) {
+    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+    if (e.type !== EdgeType.CONTAINS || kept.has(e.target) || !soleDeclarer(graph, edgeId, source)) continue
+    if ((graph.getNodeAttributes(e.target) as Partial<SymbolNode>).step !== stepId) continue
+    graph.dropEdge(edgeId)
+    if (graph.inboundEdges(e.target).length === 0 && graph.outboundEdges(e.target).length === 0) graph.dropNode(e.target)
+  }
+}
+
 function platformId(workflow: N8nWorkflow): string | null {
   if (workflow.id === undefined) return null
   const id = String(workflow.id)
@@ -312,7 +365,7 @@ export function stepQualname(name: string): string {
 
 // The line each step's `"name"` sits on, searched after the `"nodes"` key so the
 // workflow's own name can't match. A step whose line can't be found gets line 1.
-function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
+export function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
   const out = new Map<string, number>()
   const nodesAt = text.indexOf('"nodes"')
   const from = nodesAt === -1 ? 0 : nodesAt

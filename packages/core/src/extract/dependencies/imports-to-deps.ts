@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import type Parser from 'tree-sitter'
 import type { DependencyNode, GraphEdge } from '@neat.is/types'
@@ -14,7 +15,7 @@ import {
 import type { NeatGraph } from '../../graph.js'
 import { isTestPath, type DiscoveredService } from '../shared.js'
 import { recordExtractionError } from '../errors.js'
-import { loadSourceFiles, toPosix } from '../calls/shared.js'
+import { ensureFileNode, loadSourceFiles, toPosix } from '../calls/shared.js'
 import {
   collectGoImports,
   collectJsImports,
@@ -31,6 +32,7 @@ import {
 } from '../imports.js'
 import { normalizePypiName } from './resolved.js'
 import { GO_STDLIB } from './go-mod.js'
+import { n8nCodeImports } from '../n8n/code-imports.js'
 import { findPythonDistribution, pythonTopLevelModules } from '../dependency-symbols/locate.js'
 
 // First-party imports of a package become EXTRACTED `file ──IMPORTS──▶ dep:`
@@ -46,7 +48,8 @@ import { findPythonDistribution, pythonTopLevelModules } from '../dependency-sym
 interface Hit {
   depId: string
   line: number
-  snippet: string
+  // Absent for an n8n code step, whose code is never stored.
+  snippet?: string
   specifier: string
   bindings: string[]
 }
@@ -229,6 +232,7 @@ export async function addDependencyImports(
       : null
     const tsPaths = npm.size ? await loadTsPathConfig(service.dir) : null
     const files = await loadSourceFiles(service.dir, service.excludeDirs)
+    const found: { importer: string; relFile: string; hits: Hit[] }[] = []
 
     for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
       // Test files don't make a package reachable from what runs (ADR-065 §1).
@@ -261,7 +265,29 @@ export async function addDependencyImports(
         recordExtractionError('dependency imports', file.path, err)
         continue
       }
+      found.push({ importer, relFile, hits })
+    }
 
+    // The code steps of the service's n8n exports. They run in the n8n install, so this
+    // lockfile speaks for them only when it resolves n8n too (static-extraction.md, "Code
+    // nodes").
+    if (npm.has('n8n')) {
+      for (const { relPath, imports } of await n8nCodeImports(service)) {
+        const hits: Hit[] = []
+        for (const { specifier, line, bindings } of imports) {
+          const name = isBuiltin(specifier) ? null : npmPackageName(specifier)
+          const depId = name ? npm.get(name) : undefined
+          if (depId) hits.push({ depId, line, specifier, bindings: bindings ?? [] })
+        }
+        if (hits.length === 0) continue
+        // A security pass skips the n8n phase, so the export may have no file node yet.
+        const file = ensureFileNode(graph, svcName, service.node.id, relPath)
+        edgesAdded += file.edgesAdded
+        found.push({ importer: file.fileNodeId, relFile: relPath, hits })
+      }
+    }
+
+    for (const { importer, relFile, hits } of found) {
       // One edge per (file, dependency): the earliest line, every binding, and each
       // import's own specifier, line and bindings.
       const perDep = new Map<string, Hit>()
@@ -301,7 +327,7 @@ export async function addDependencyImports(
           evidence: {
             file: relFile,
             line: h.line,
-            snippet: h.snippet,
+            ...(h.snippet !== undefined ? { snippet: h.snippet } : {}),
             specifier: h.specifier,
             ...(importSites.length > 1 ? { importSites } : {}),
             bindings: [...new Set(h.bindings)].sort(),
