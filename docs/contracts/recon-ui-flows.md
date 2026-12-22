@@ -42,7 +42,7 @@ These words in a label, matched case-insensitively at a word boundary, leave the
 - `send`, `submit payment`;
 - `sign out`, `log out`.
 
-Not destructive though they name one of those words: a label starting with `undo`, or naming a filter, a history, a verification, a code, link or OTP, or pay-as-you-go ("Remove filter", "Purchase history", "Send verification code"; neat-c7's review of #2275). A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`, `send`, `logout`. The list is core's and fixed, like the destructive-GET words (`recon-flows.md` §5).
+Not destructive though they name one of those words, matched as the **whole** label so a real action that merely mentions one stays out: `undo …`, "Remove filter" / "Clear all filters", "Purchase history" (or order, payment, search, view history), "Send verification code" / "Resend link" / "Send OTP", and "Pay as you go" (neat-c7's reviews of #2275 and #2279). A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`, `send`, `logout`. The list is core's and fixed, like the destructive-GET words (`recon-flows.md` §5).
 
 ## 2. A recording
 
@@ -107,7 +107,7 @@ The detail lists flows by name, with the step number or anchor index. Never a va
 - **Driving.** One driver run per platform, against the booted app on its internal network: Chromium for `web`, and the phone device for `mobile-web`. Each flow gets its own browser context.
 - **Not booted at all.** A flow whose platform isn't built, or whose expectation changed, never boots.
 
-The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
+The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. A start page that doesn't load on a booted app is `not-run` with `repo-timeout`, the repo's side. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
 
 ## 5. What may appear in a verdict
 

@@ -27,13 +27,21 @@ const DESTRUCTIVE: Readonly<Record<UiDestructiveClass, RegExp>> = {
   logout: /\b(sign ?out|log ?out)\b/i,
 }
 
-// Labels that name a destructive word without doing the destructive thing: undoing it, a filter or
-// a history to look at, a code to verify with, a pay-as-you-go plan (neat-c7's review of #2275).
-const NOT_DESTRUCTIVE = /^undo\b|\bfilters?\b|\bhistory\b|\bverification\b|\b(code|link|otp)\b|\bpay[- ]as[- ]you[- ]go\b/i
+// Labels that name a destructive word without doing the destructive thing, matched as the whole
+// label so a real action that merely mentions one ("Delete history", "Send payment link",
+// "Checkout with promo code") is never let through (neat-c7's review of #2279).
+const NOT_DESTRUCTIVE: readonly RegExp[] = [
+  /^undo\b/i,
+  /^(remove|clear)( all)? filters?$/i,
+  /^(purchase|order|payment|search|view) history$/i,
+  /^(re)?send( (a|the))?( verification)? (code|link|otp)$/i,
+  /^pay[- ]as[- ]you[- ]go$/i,
+]
 
 /** The destructive class a label falls in, if any. */
 export function destructiveClass(label: string): UiDestructiveClass | undefined {
-  if (NOT_DESTRUCTIVE.test(label)) return undefined
+  const whole = label.trim()
+  if (NOT_DESTRUCTIVE.some((re) => re.test(whole))) return undefined
   for (const [cls, re] of Object.entries(DESTRUCTIVE) as [UiDestructiveClass, RegExp][]) if (re.test(label)) return cls
   return undefined
 }

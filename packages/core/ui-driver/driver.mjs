@@ -279,7 +279,12 @@ export async function replayFlow(page, flow, opts) {
       return null
     }
   }
-  await page.goto(opts.baseUrl + flow.path, { waitUntil: 'load', timeout: opts.loadTimeoutMs ?? 30_000 })
+  try {
+    await page.goto(opts.baseUrl + flow.path, { waitUntil: 'load', timeout: opts.loadTimeoutMs ?? 30_000 })
+  } catch {
+    // The app booted but its start page didn't load: the app's, not the driver's (neat-c7's review of #2279).
+    return { status: 'not-run', reason: 'repo-timeout' }
+  }
   await settle()
   for (let i = 0; i < flow.steps.length; i++) {
     const step = flow.steps[i]

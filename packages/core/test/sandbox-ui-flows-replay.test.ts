@@ -75,6 +75,14 @@ describe("the driver's replay (recon-ui-flows.md §3)", () => {
     expect(await replayFlow(fakePage(refused).page, flow, opts)).toEqual({ status: 'step-missing', step: 2 })
   })
 
+  it("is not-run with the repo's repo-timeout when the start page doesn't load", async () => {
+    const f = fakePage(screens)
+    f.page.goto = async () => {
+      throw new Error('TimeoutError')
+    }
+    expect(await replayFlow(f.page, flow, opts)).toEqual({ status: 'not-run', reason: 'repo-timeout' })
+  })
+
   it('is anchor-failed naming each anchor that did not hold', async () => {
     const wrong = { home: screens.home.map((e) => (e.name === 'See prices' ? { ...e, to: 'err' } : e)), err: [{ role: 'alert', name: 'Area not covered' }] }
     expect(await replayFlow(fakePage(wrong).page, flow, opts)).toEqual({
