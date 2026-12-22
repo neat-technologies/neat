@@ -6711,6 +6711,72 @@
             "stepType": {
               "_optional": "_string"
             },
+            "trigger": {
+              "_optional": {
+                "_object": {
+                  "kind": {
+                    "_enum": [
+                      "app",
+                      "chat",
+                      "error",
+                      "form",
+                      "manual",
+                      "schedule",
+                      "sub-workflow",
+                      "webhook"
+                    ]
+                  },
+                  "rules": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "expression": {
+                            "_optional": "_string"
+                          },
+                          "field": {
+                            "_enum": [
+                              "cronExpression",
+                              "days",
+                              "hours",
+                              "minutes",
+                              "months",
+                              "seconds",
+                              "weeks"
+                            ]
+                          },
+                          "interval": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtDay": {
+                            "_optional": {
+                              "_array": "_number"
+                            }
+                          },
+                          "triggerAtDayOfMonth": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtHour": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtMinute": {
+                            "_optional": "_number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unknown": {
+                    "_optional": {
+                      "_enum": [
+                        "expression",
+                        "shape",
+                        "version"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
             "type": {
               "_literal": "SymbolNode"
             },

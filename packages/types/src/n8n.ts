@@ -23,8 +23,18 @@ const N8nOutputsSchema = z.array(z.array(N8nEndpointSchema).nullable())
 // dropped otherwise, so another node's parameter of the same name, whatever its
 // shape, never fails the parse. The producer reads them for HubSpot steps alone.
 const literal = z.string().optional().catch(undefined)
+// A schedule trigger's rule (static-extraction.md, n8n "Schedule rules"): a
+// `scheduleTrigger`'s `rule`, a legacy `cron`'s `triggerTimes`, a legacy
+// `interval`'s `interval` and `unit`. Kept as they are, whatever their shape, so the
+// producer can tell a rule the export leaves out (n8n's default) from one it can't
+// read. The producer reads them for those three types alone and never copies one whole.
+const scheduleRule = z.unknown().optional()
 const N8nStepParametersSchema = z
   .object({
+    rule: scheduleRule,
+    triggerTimes: scheduleRule,
+    interval: scheduleRule,
+    unit: scheduleRule,
     url: literal,
     method: literal,
     requestMethod: literal,

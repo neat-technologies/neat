@@ -547,6 +547,40 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
+// What starts a workflow at a trigger step (ADR-293 decision 12, static-extraction.md
+// "n8n workflow extraction"). `kind` comes from the step's type through a closed
+// table. A schedule also carries its rules, each the literal schedule n8n runs,
+// or no rules and an `unknown` reason when the export doesn't say literally.
+export const StepTriggerKindSchema = z.enum([
+  'webhook',
+  'schedule',
+  'manual',
+  'chat',
+  'form',
+  'app',
+  'error',
+  'sub-workflow',
+])
+export type StepTriggerKind = z.infer<typeof StepTriggerKindSchema>
+
+export const ScheduleRuleSchema = z.object({
+  field: z.enum(['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'cronExpression']),
+  interval: z.number().optional(),
+  expression: z.string().optional(),
+  triggerAtDay: z.array(z.number()).optional(),
+  triggerAtDayOfMonth: z.number().optional(),
+  triggerAtHour: z.number().optional(),
+  triggerAtMinute: z.number().optional(),
+})
+export type ScheduleRule = z.infer<typeof ScheduleRuleSchema>
+
+export const StepTriggerSchema = z.object({
+  kind: StepTriggerKindSchema,
+  rules: z.array(ScheduleRuleSchema).optional(),
+  unknown: z.enum(['expression', 'shape', 'version']).optional(),
+})
+export type StepTrigger = z.infer<typeof StepTriggerSchema>
+
 // NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
 // ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
 // it. No payload and no credential.
@@ -585,6 +619,9 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // What starts the workflow at a trigger `workflow-step` (ADR-293 decision 12):
+  // its kind, and a schedule's rules. Absent on every other step and symbol.
+  trigger: StepTriggerSchema.optional(),
   // What a `workflow-step` reads or writes in a CRM (ADR-304): set on an n8n HubSpot
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.

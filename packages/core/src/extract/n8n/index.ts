@@ -22,6 +22,7 @@ import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from '.
 import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 import { stepHosts, webhookRoute } from './hosts.js'
+import { triggerOf } from './triggers.js'
 import { upsertRouteNode } from '../route-node.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
@@ -34,7 +35,8 @@ import { upsertRouteNode } from '../route-node.js'
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
 //
-// Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
+// A trigger step also records what starts it (`trigger`, triggers.ts), and adds no edge.
+// Outbound hosts, sub-workflow calls, credentials, code-node bodies and
 // version sources are later pieces. pinData and every parameter outside the
 // allowlist are never read: the parse schema drops them before they reach this
 // module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
@@ -145,6 +147,7 @@ export async function addN8nWorkflows(
         stepIds.set(step.name, sid)
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
+        const trigger = triggerOf(step)
         const crmAccess = crmAccessOf(step)
         const calls = stepHosts(step)
         const outbound = calls && 'unknown' in calls ? { target: 'unknown' as const, reason: calls.unknown } : undefined
@@ -160,11 +163,12 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          ...(trigger ? { trigger } : {}),
           ...(crmAccess ? { crmAccess } : {}),
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'trigger', 'crmAccess', 'outbound'])
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
