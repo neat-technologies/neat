@@ -255,7 +255,7 @@ export async function addDatabasesAndCompat(
         })
       }
       for (const source of declaring.get(key) ?? [config]) {
-        // file-awareness §1 — the connection is declared in a config file; that
+        // file-awareness §1: the connection is declared in a config file; that
         // file is the relationship origin. ensureFileNode creates the FileNode +
         // CONTAINS edge so the CONNECTS_TO lands file-grained, not service-level.
         const relConfigFile = toPosix(path.relative(service.dir, source.sourceFile))
