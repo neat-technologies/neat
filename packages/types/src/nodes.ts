@@ -709,6 +709,8 @@ export const WorkflowNodeSchema = z.object({
   service: z.string().optional(),
   file: z.string().optional(),
   active: z.boolean().optional(),
+  // The npm packages outside n8n's own that its steps come from (ADR-293 decision 10).
+  communityPackages: z.array(z.string()).optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
   observedSpec: z.record(z.unknown()).optional(),
   // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).

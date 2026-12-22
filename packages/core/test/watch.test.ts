@@ -102,14 +102,16 @@ describe('classifyChange', () => {
     expect([...classifyChange(`ormconfig.json`)].sort()).toEqual(['configs', 'databases'])
   })
 
-  it('routes Dockerfile / compose / Terraform to infra + aliases', () => {
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+  it('routes Dockerfile / compose / Terraform to infra + aliases, a container file to dependencies too', () => {
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
     expect([...classifyChange('docker-compose.yml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange('docker-compose.prod.yaml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange(`infra${sep}main.tf`)].sort()).toEqual(['aliases', 'infra'])
@@ -130,8 +132,8 @@ describe('classifyChange', () => {
   })
 
   it('case-insensitive for Dockerfile and friends', () => {
-    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'infra'])
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
   })
 
   it('re-enumerates files so a source edit rebuilds its FileNode', () => {

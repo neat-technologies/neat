@@ -19,7 +19,7 @@ import { recordExtractionError } from '../errors.js'
 import { ensureFileNode, extractionSource } from '../calls/shared.js'
 import { declared } from '../declare.js'
 import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from './detect.js'
-import { parseN8nWorkflow, type N8nWorkflow } from './parse.js'
+import { communityPackageOf, parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 import { stepHosts, webhookRoute } from './hosts.js'
 import { upsertRouteNode } from '../route-node.js'
@@ -34,8 +34,9 @@ import { upsertRouteNode } from '../route-node.js'
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
 //
-// Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
-// version sources are later pieces. pinData and every parameter outside the
+// Triggers, sub-workflow calls, credentials and code-node bodies are later pieces. The
+// versions n8n and its community packages run at are read in the dependency phase
+// (versions.ts). pinData and every parameter outside the
 // allowlist are never read: the parse schema drops them before they reach this
 // module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
 
@@ -117,6 +118,7 @@ export async function addN8nWorkflows(
       const wid = workflowId(PLATFORM, key)
       minted.push({ fileNodeId: file.fileNodeId, wid, service: owner.name, relPath })
       declared(graph, 'node', wid)
+      const community = [...new Set(workflow.nodes.flatMap((s) => communityPackageOf(s.type) ?? []))].sort()
       const node: WorkflowNode = {
         id: wid,
         type: NodeType.WorkflowNode,
@@ -130,9 +132,10 @@ export async function addN8nWorkflows(
         service: owner.name,
         file: relPath,
         ...(workflow.active !== undefined ? { active: workflow.active } : {}),
+        ...(community.length > 0 ? { communityPackages: community } : {}),
         discoveredVia: 'static',
       }
-      nodesAdded += putNode(graph, wid, node, ['active'])
+      nodesAdded += putNode(graph, wid, node, ['active', 'communityPackages'])
       edgesAdded += addEdge(written, graph, file.fileNodeId, wid, EdgeType.CONTAINS, relPath, 1)
 
       // Steps: one SymbolNode per n8n node, qualified by its name.
@@ -342,7 +345,7 @@ interface Owner {
 
 // The nearest discovered service owns the file; with none, the scan root does,
 // as a ServiceNode named by its directory basename (ADR-293 decision 3).
-function ownerFor(graph: NeatGraph, candidate: WorkflowCandidate, scanPath: string): Owner {
+export function ownerFor(graph: NeatGraph, candidate: Pick<WorkflowCandidate, 'service'>, scanPath: string): Owner {
   if (candidate.service) {
     return { name: candidate.service.pkg.name, nodeId: candidate.service.node.id, nodesAdded: 0 }
   }
