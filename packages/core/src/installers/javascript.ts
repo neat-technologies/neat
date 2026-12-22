@@ -26,6 +26,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { readPackageVersion } from '../package-version.js'
+import { prismaTracingWarning } from './prisma-tracing.js'
 import type {
   ApplyResult,
   DependencyEdit,
@@ -1460,7 +1461,21 @@ export function staleEnvNeatWarning(file: string, contents: string, nodeOptions:
   ].join('\n')
 }
 
+// The plan, plus what it can't fix itself about the service's runtime spans:
+// a Prisma schema missing the tracing preview flag on a version that needs it.
+// The schema is never edited (sdk-install.md); the warning names the fix.
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
+  const result = await planInstall(serviceDir, opts)
+  if (result.libOnly || result.runtimeKind !== undefined) return result
+  const pkg = await readPackageJson(serviceDir)
+  const prismaRange = pkg ? allDeps(pkg)['@prisma/client'] : undefined
+  if (prismaRange === undefined) return result
+  const warning = await prismaTracingWarning(serviceDir, prismaRange)
+  if (!warning) return result
+  return { ...result, warnings: [...(result.warnings ?? []), warning] }
+}
+
+async function planInstall(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
   const pkg = await readPackageJson(serviceDir)
   const manifestPath = path.join(serviceDir, 'package.json')
   const project = opts?.project

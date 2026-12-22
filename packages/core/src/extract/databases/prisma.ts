@@ -1,11 +1,10 @@
-import path from 'node:path'
 import {
-  readIfExists,
   parseConnectionString,
   resolveEnvVar,
   schemeToEngine,
   type DbConfig,
 } from './shared.js'
+import { resolvePrismaSchema } from './prisma-schema.js'
 
 // Prisma's schema file declares datasources of the form:
 //
@@ -20,12 +19,23 @@ import {
 // mints, so the two fuse to one declared node instead of a placeholder twin
 // (ADR-141). Only when the url is a literal, or the env var is absent, do we
 // fall back (literal parse, then a deterministic per-service placeholder).
+//
+// The schema is wherever Prisma itself would look (`resolvePrismaSchema`): a
+// `prisma.config.ts`, `package.json`'s `prisma.schema`, then the defaults. In a
+// multi-file schema the datasource is in one of the files; that file is cited.
 export async function parse(serviceDir: string): Promise<DbConfig[]> {
-  const schemaPath = path.join(serviceDir, 'prisma', 'schema.prisma')
-  const content = await readIfExists(schemaPath)
-  if (!content) return []
+  const schema = await resolvePrismaSchema(serviceDir)
+  if (!schema) return []
 
-  const block = content.match(/datasource\s+\w+\s*\{([^}]*)\}/s)
+  let schemaPath = ''
+  let block: RegExpMatchArray | null = null
+  for (const file of schema.files) {
+    block = file.content.match(/datasource\s+\w+\s*\{([^}]*)\}/s)
+    if (block) {
+      schemaPath = file.path
+      break
+    }
+  }
   if (!block) return []
   const body = block[1] ?? ''
 
