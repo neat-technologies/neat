@@ -19,7 +19,9 @@ import {
   readPackageVersion,
   commandPrefix,
   isNpxInvocation,
+  neatCommand,
 } from './banner.js'
+import { unknownCommandLines } from './cli-suggest.js'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import {
@@ -194,7 +196,7 @@ export function usage(): void {
   console.log('  ps             Alias of list.')
   console.log('  pause <name>   Stop a project\'s daemon until it is started again.')
   console.log('  resume <name>  Bring a paused project back; for a stopped daemon, re-run')
-  console.log('                 `neat <path>` to start it.')
+  console.log(`                 \`${neat} <path>\` to start it.`)
   console.log('  uninstall <name>')
   console.log('                 Stop a project\'s daemon and retire it. Does not touch')
   console.log('                 neat-out/, policy.json, or any user file.')
@@ -1634,7 +1636,7 @@ export async function main(): Promise<void> {
       if (daemon.live) {
         console.log(`resume: ${name} (${daemon.record.projectPath}) — daemon already running`)
       } else {
-        console.log(`resume: ${name} (${daemon.record.projectPath}) — run \`neat ${daemon.record.projectPath}\` to start its daemon again`)
+        console.log(`resume: ${name} (${daemon.record.projectPath}) — run \`${neatCommand(daemon.record.projectPath)}\` to start its daemon again`)
       }
       return
     }
@@ -1795,8 +1797,8 @@ export async function main(): Promise<void> {
     return
   }
 
-  console.error(`neat: unknown command "${cmd}"`)
-  usage()
+  // The closest command and one line to the rest, not the whole help screen (#2271).
+  for (const line of unknownCommandLines(cmd)) console.error(line)
   process.exit(1)
 }
 
@@ -2490,7 +2492,7 @@ export async function runQueryVerb(cmd: string, parsed: ParsedArgs): Promise<num
       if (isLoopbackEndpoint(target.endpoint)) {
         // A project named on the command line may not be the one in this directory,
         // so the recovery command carries the same name.
-        const upCommand = requestedProject ? `neat up --project ${requestedProject}` : 'neat up'
+        const upCommand = neatCommand(requestedProject ? `up --project ${requestedProject}` : 'up')
         console.error(`neat ${cmd}: run \`${upCommand}\` to start it.`)
       }
     } else {

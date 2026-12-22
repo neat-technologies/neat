@@ -156,7 +156,9 @@ describe('project resolution', () => {
     const { code, err } = await run(['list'], { cwd: dir, home: dir, env: {} })
     expect(code).toBe(2)
     expect(err.join('\n')).toMatch(/no NEAT project here/)
-    expect(err.join('\n')).toMatch(/neat init/)
+    // It still names the command to run: the bare one, which sets a project up,
+    // with the prefix that works for how NEAT was invoked (#2271).
+    expect(err.join('\n')).toMatch(/run `(?:npx neat\.is|neat)` in this directory to set one up/)
   })
 })
 
