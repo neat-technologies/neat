@@ -199,7 +199,8 @@ describe('ask — entity resolution and provenance-tagged context', () => {
     const g = new MultiDirectedGraph<GraphNode, GraphEdge>({ allowSelfLoops: false }) as NeatGraph
     const result = await askGraph(g, 'what does the database depend on?')
     expect(result.primaryNode).toBeUndefined()
-    expect(result.answer).toContain('resolved to a node')
+    // Names the absent kind rather than a generic "nothing resolved" (#2271).
+    expect(result.answer).toContain("NEAT found no database in this project's graph")
   })
 
   it('resolves a verbatim node id to that node and never to a service (#1051)', async () => {
