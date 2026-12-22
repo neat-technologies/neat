@@ -14,6 +14,7 @@ import {
 } from './project-identity.js'
 import { discoverDaemonsSync, findProjectByPathSync, readRegistrySync, type DiscoveredDaemon } from './registry.js'
 import { getActiveProfileSync, resolveProfileSync, type Profile } from './profiles.js'
+import { neatCommand } from './invocation.js'
 
 // The default daemon ports, for clients that word a daemon off them (#1975).
 export { NEAT_PORTS } from './ports.js'
@@ -83,7 +84,7 @@ export class TargetResolutionError extends Error {
 // another endpoint (client-profiles.md §3 level 1).
 export class UnknownProfileError extends TargetResolutionError {
   constructor(name: string) {
-    super(`no profile named "${name}" in ~/.neat/profiles.json — run \`neat login\` first, or drop --profile / NEAT_PROFILE`)
+    super(`no profile named "${name}" in ~/.neat/profiles.json — run \`${neatCommand('login')}\` first, or drop --profile / NEAT_PROFILE`)
     this.name = 'UnknownProfileError'
   }
 }
@@ -181,7 +182,7 @@ export function resolveProjectSync(opts: ResolveOptions = {}): ResolvedProject {
       const list = matches.map((m) => `  ${m.projectId ?? '(no id yet)'}  ${m.root}`).join('\n')
       throw new TargetResolutionError(`"${wanted}" names ${matches.length} projects on this machine; pass the projectId instead:\n${list}`)
     }
-    throw new TargetResolutionError(`no project "${wanted}" is registered on this machine — run \`neat init\` in it, or check \`neat list\``)
+    throw new TargetResolutionError(`no project "${wanted}" is registered on this machine — run \`${neatCommand()}\` in its directory to set it up, or see the projects here with \`${neatCommand('list')}\``)
   }
 
   // Level 3 — the nearest .neat/project.json.
@@ -200,7 +201,7 @@ export function resolveProjectSync(opts: ResolveOptions = {}): ResolvedProject {
   // Level 5 — nothing here.
   const live = liveDaemons()
   const running = live.length > 0 ? `\nRunning NEAT daemons:\n${runningList(live)}` : ''
-  throw new TargetResolutionError(`no NEAT project here — run \`neat init\`, or pass --project <name>.${running}`)
+  throw new TargetResolutionError(`no NEAT project here — run \`${neatCommand()}\` in this directory to set one up, or pass --project <name>.${running}`)
 }
 
 function liveDaemons(): DiscoveredDaemon[] {
@@ -257,7 +258,7 @@ export function resolveProjectTargetSync(opts: ResolveOptions = {}): ProjectTarg
   const project = resolveProjectSync(opts)
   const notices: string[] = []
   if (project.legacy) {
-    notices.push(`${project.name} has no .neat/project.json yet — run \`neat init\` in ${project.root ?? 'it'} to give it a project identity`)
+    notices.push(`${project.name} has no .neat/project.json yet — run \`${neatCommand('init')}\` in ${project.root ?? 'it'} to give it a project identity`)
   } else if (project.bindingAbsent) {
     notices.push(`no .neat/binding.json — treating ${project.name} as local`)
   }
@@ -282,7 +283,7 @@ export function resolveProjectTargetSync(opts: ResolveOptions = {}): ProjectTarg
   if (project.binding === 'hosted') {
     const profile = hostedProfileFor(project)
     if (!profile) {
-      throw failure(`${project.name} is hosted (in ${project.org}); log in with \`neat login\` to reach it, or \`neat project set-local\` to make it local here`, '(your hosted login)')
+      throw failure(`${project.name} is hosted (in ${project.org}); log in with \`${neatCommand('login')}\` to reach it, or \`${neatCommand('project set-local')}\` to make it local here`, '(your hosted login)')
     }
     const id: ResolvedIdentity = { name: project.name, ...(project.projectId ? { projectId: project.projectId } : {}), binding: 'hosted', ...(project.org ? { org: project.org } : {}), daemon: profile.endpoint }
     return {
@@ -297,7 +298,7 @@ export function resolveProjectTargetSync(opts: ResolveOptions = {}): ProjectTarg
 
   const daemon = localDaemonFor(project)
   if (!daemon) {
-    throw failure(`${project.name}'s daemon isn't running — start it with \`neat up\` in ${project.root ?? 'the project'}`, '(not running)')
+    throw failure(`${project.name}'s daemon isn't running — start it with \`${neatCommand('up')}\` in ${project.root ?? 'the project'}`, '(not running)')
   }
   const endpoint = `http://localhost:${daemon.record.ports.rest}`
   const id: ResolvedIdentity = { name: project.name, ...(project.projectId ? { projectId: project.projectId } : {}), binding: 'local', daemon: endpoint }
