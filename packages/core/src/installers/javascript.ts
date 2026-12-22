@@ -71,6 +71,7 @@ import {
   renderNodeOtelInit,
 } from './templates.js'
 import { resolve as resolveRegistry } from '@neat.is/instrumentation-registry'
+import { applyStartPathEdit, planNodeStartPath, type PackageShape } from './node-start-path.js'
 
 // ADR-069 §5 — three OTel packages land in `dependencies`. `dotenv` was a
 // fourth from v0.3.6 through v0.4.3; the generated `otel-init` templates
@@ -1412,15 +1413,42 @@ async function planAttachment(
   }
   const extraInstrumentations = nonBundled.map((i) => `${i.pkg}#${i.exportName}`)
 
+  // ADR-322: put the preload on the command that starts the app. When the
+  // package script start carries it, .env.neat leaves NODE_OPTIONS out, so
+  // loading it no longer preloads the SDK into npm or a task runner.
+  const { scriptCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape)
+  const carriedBy = [
+    ...startPath.edits.map((e) => `${path.relative(serviceDir, e.file) || e.file} ${e.where}`),
+    ...startPath.carried.map((c) => `${path.relative(serviceDir, c.file) || c.file} ${c.where}`),
+  ]
+
   const generatedFiles: GeneratedFile[] = []
   const warnings: string[] = []
   const existingEnv = await readFileMaybe(envNeatFile)
   if (existingEnv === null) {
     generatedFiles.push({
       file: envNeatFile,
-      contents: renderEnvNeat(svcName, projectName, nodeOptions, extraInstrumentations),
+      contents: renderEnvNeat(
+        svcName,
+        projectName,
+        nodeOptions,
+        extraInstrumentations,
+        scriptCarries ? carriedBy : undefined,
+      ),
       skipIfExists: true,
     })
+  } else if (scriptCarries) {
+    // The file is never overwritten. If it still sets NODE_OPTIONS, loading it
+    // preloads the SDK into npm and task runners again; say so.
+    if (inspectEnvNeat(existingEnv).hasNodeOptions) {
+      warnings.push(
+        [
+          `warning: ${envNeatFile} still sets NODE_OPTIONS and was left as it is.`,
+          '  The start command now carries the preload, so loading that file would also',
+          '  preload NEAT into npm and task runners. Remove its NODE_OPTIONS line.',
+        ].join('\n'),
+      )
+    }
   } else {
     // An existing .env.neat is never overwritten (sdk-install.md). One with no
     // NODE_OPTIONS is from before attachment and attaches nothing, so say so
@@ -1436,6 +1464,7 @@ async function planAttachment(
     entrypointEdits: [],
     envEdits: [OTEL_ENV],
     generatedFiles,
+    startPath,
     ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
@@ -1448,7 +1477,7 @@ async function planAttachment(
  */
 export function staleEnvNeatWarning(file: string, contents: string, nodeOptions: string): string | null {
   const seen = inspectEnvNeat(contents)
-  if (seen.hasNodeOptions) return null
+  if (seen.hasNodeOptions || seen.startPath) return null
   return [
     `warning: ${file} is from an older NEAT and was left as it is; it will not attach NEAT.`,
     '  It has no NODE_OPTIONS, so loading it starts no instrumentation.',
@@ -1663,6 +1692,15 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
   return false
 }
 
+// ADR-322: the files a start-path edit may write: a package.json script, an
+// Nx project.json target, a Dockerfile, each inside the service directory.
+function isAllowedStartPathFile(serviceDir: string, target: string): boolean {
+  const rel = path.relative(serviceDir, target)
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false
+  const base = path.basename(target)
+  return base === 'package.json' || base === 'project.json' || base === 'Dockerfile'
+}
+
 async function writeAtomic(file: string, contents: string): Promise<void> {
   // Meta-framework branches write to convention-driven subdirs that the user
   // may not have scaffolded yet (`server/plugins/`, `src/`, `app/`). Ensure
@@ -1732,6 +1770,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     installPlan.dependencyEdits.length === 0 &&
     installPlan.entrypointEdits.length === 0 &&
     (installPlan.generatedFiles?.length ?? 0) === 0 &&
+    (installPlan.startPath?.edits.length ?? 0) === 0 &&
     installPlan.nextConfigEdit === undefined
   ) {
     return {
@@ -1748,11 +1787,15 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   for (const e of installPlan.entrypointEdits) allTargets.add(e.file)
   for (const g of installPlan.generatedFiles ?? []) allTargets.add(g.file)
   if (installPlan.nextConfigEdit) allTargets.add(installPlan.nextConfigEdit.file)
+  const startPathEdits = installPlan.startPath?.edits ?? []
+  for (const e of startPathEdits) allTargets.add(e.file)
   for (const target of allTargets) {
     // Entry-point edits land in user source files, not the allowed set —
     // they're explicitly carved out below.
     const isEntryEdit = installPlan.entrypointEdits.some((e) => e.file === target)
     if (isEntryEdit) continue
+    // ADR-322: start-path edits touch the files a start command lives in.
+    if (startPathEdits.some((e) => e.file === target) && isAllowedStartPathFile(serviceDir, target)) continue
     if (!isAllowedWritePath(serviceDir, target)) {
       throw new Error(
         `javascript installer: refusing to write outside the allowed path set (ADR-069 §7): ${target}`,
@@ -1825,6 +1868,20 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       const newRaw = lines.join('\n')
       await writeAtomic(ep.file, newRaw)
       writtenFiles.push(ep.file)
+    }
+
+    // ── 3b. Start-path edits (ADR-322), after the manifest edits so a
+    // package.json script edit splices into the file step 1 wrote. Each edit
+    // is checked against the file as it is now; one already in place is a no-op.
+    const startPathFiles = [...new Set(startPathEdits.map((e) => e.file))]
+    for (const file of startPathFiles) {
+      const raw = await fs.readFile(file, 'utf8')
+      let next = raw
+      for (const edit of startPathEdits.filter((e) => e.file === file)) next = applyStartPathEdit(next, edit)
+      if (next !== raw) {
+        await writeAtomic(file, next)
+        if (!writtenFiles.includes(file)) writtenFiles.push(file)
+      }
     }
 
     // ── 4. Next.js config flag (ADR-073 §1) — only present on the Next

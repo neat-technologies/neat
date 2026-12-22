@@ -7,6 +7,7 @@ import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
+import { startPathEditLine, startPathNextSteps } from './installers/node-start-path.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -860,6 +861,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)
+          for (const e of section.plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
         } else if (outcome.outcome === 'already-instrumented') {
           alreadyInstrumented++
         } else if (outcome.outcome === 'lib-only') {
@@ -892,6 +894,14 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
         console.log(`apply: ${parts.join(', ')}`)
         console.log('Run `npm install` (or your language equivalent) to refresh lockfiles.')
+        // ADR-322: which starts now carry the preload, and which are unplaced.
+        const startPaths = sections.flatMap((sec) =>
+          sec.plan.startPath ? [{ serviceDir: sec.plan.serviceDir, ...sec.plan.startPath }] : [],
+        )
+        if (startPaths.length > 0) {
+          console.log('next: start your app with NEAT attached.')
+          for (const line of startPathNextSteps(startPaths)) console.log(line)
+        }
       }
     } else {
       await fs.writeFile(patchPath, patch, 'utf8')

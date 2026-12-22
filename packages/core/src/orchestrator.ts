@@ -51,6 +51,7 @@ import {
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
+import { startPathEditLine, startPathNextSteps, type ServiceStartPath } from './installers/node-start-path.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -102,6 +103,9 @@ export interface OrchestratorResult {
       // ADR-232 — true when services were instrumented by attachment, which
       // only takes effect when the app starts with the preload loaded.
       attached?: boolean
+      // ADR-322: per Node service, the start-path edits, the starts already
+      // carrying the preload, and the starts left unplaced.
+      startPaths?: ServiceStartPath[]
     }
     daemon: 'spawned' | 'already-running' | 'timed-out' | 'skipped'
     // ADR-273 — the project's identity: the id in .neat/project.json, and whether
@@ -220,6 +224,9 @@ export interface ApplyInstallersTally {
   // surfaces the native command here instead of spawning npm. Empty on a
   // JS-only run.
   dependencyInstructions: Array<{ dir: string; command: string }>
+  // ADR-322: per Node service, what the start path placed, found already
+  // carried, and left unplaced. Empty when no plan carried a start path.
+  startPaths: ServiceStartPath[]
 }
 
 // Knobs the test surface uses to swap the real spawn for a no-op. Default
@@ -259,12 +266,14 @@ export async function applyInstallersOver(
   // ADR-186 — native install commands to surface for non-JS services, keyed by
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
+  const startPaths: ServiceStartPath[] = []
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
     const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
+    if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
       continue
@@ -272,6 +281,7 @@ export async function applyInstallersOver(
     const outcome = await installer.apply(plan)
     if (outcome.outcome === 'instrumented') {
       instrumented++
+      for (const e of plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
       // Schedule an install whenever apply() actually added deps. The
       // generated otel-init file lives under the service dir but the
       // packages the user must resolve at runtime (`@opentelemetry/sdk-node`,
@@ -452,6 +462,7 @@ export async function applyInstallersOver(
     goAttach,
     packageManagerInstalls,
     dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
+    startPaths,
   }
 }
 
@@ -1441,8 +1452,7 @@ export function printSummary(
     // uninstrumented. The next step has to name how to start with it.
     console.log('next: start your app with NEAT attached — OBSERVED edges fill in as it runs,')
     console.log('      and divergences surface where code and runtime disagree.')
-    console.log('      Node: in the service directory, `set -a; . ./.env.neat; set +a`, then your')
-    console.log('            usual start command (or put its NODE_OPTIONS in your process manager).')
+    for (const line of startPathNextSteps(result.steps.apply.startPaths ?? [])) console.log(line)
     console.log('      Python: run your start command under `opentelemetry-instrument`.')
   } else if (daemonLog !== null) {
     console.log(

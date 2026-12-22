@@ -28,6 +28,40 @@ export interface EntrypointEdit {
   after: string
 }
 
+// ADR-322: an edit that puts the preload on the command that launches the app
+// process. `before` and `after` are what the patch shows; `jsonPath` and `line`
+// say where apply splices, so the file keeps its own layout.
+export interface StartPathEdit {
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line'
+  file: string
+  // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
+  where: string
+  before: string
+  after: string
+  // package-script: the key path to the script; nx-runtime-args: to the target.
+  jsonPath?: string[]
+  // dockerfile-line: 1-based line number.
+  line?: number
+}
+
+export interface StartPathRef {
+  file: string
+  where: string
+}
+
+// A start NEAT could not put the preload on, with the reason (ADR-322).
+export interface UnplacedStart extends StartPathRef {
+  command: string
+  reason: string
+}
+
+export interface StartPathPlan {
+  edits: StartPathEdit[]
+  // Starts that already carry the preload: no edit.
+  carried: StartPathRef[]
+  unplaced: UnplacedStart[]
+}
+
 export interface EnvEdit {
   // `null` denotes a recommendation only — the user will set the env var in
   // their orchestration layer, NEAT does not write a `.env` file.
@@ -86,6 +120,9 @@ export interface InstallPlan {
   attach?: 'go-ebpf'
   // The directories `neat attach go --service` takes, one per binary the module runs as.
   attachDirs?: string[]
+  // ADR-322: the start-path edits, starts already carrying the preload, and
+  // starts left unplaced. Absent for installers that don't write a start path.
+  startPath?: StartPathPlan
   // Things the operator must hear about that the plan will not fix itself —
   // e.g. an existing `.env.neat` from before attachment, which the apply phase
   // never overwrites (#1964). Printed loudly by `neat init` and `neat <path>`.
@@ -185,6 +222,7 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     plan.entrypointEdits.length === 0 &&
     plan.envEdits.length === 0 &&
     (plan.generatedFiles?.length ?? 0) === 0 &&
+    (plan.startPath?.edits.length ?? 0) === 0 &&
     plan.nextConfigEdit === undefined
   )
 }
