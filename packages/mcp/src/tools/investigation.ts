@@ -347,6 +347,81 @@ function sameFailingNode(matchId: string, failingId: string): boolean {
   return m !== null && matchId === serviceId(m[1]!)
 }
 
+// A symptom that names an HTTP route ("POST /api/users/login returns 500") names it
+// exactly, and the route it names is where to start (#2271). Text search scores the
+// whole sentence and can rank a shorter sibling first (`POST /api/users`), so the
+// named route is matched by method and path before search order counts.
+const ROUTE_IN_TEXT = /(?:^|[\s"'`(])(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s?#"'`,)]*)/i
+const ROUTE_ID = /^route:.*?:([A-Z]+) (\/\S*)$/
+
+/** The `METHOD /path` a symptom names, if it names one. */
+export function routeNamedIn(text: string): { method: string; path: string } | undefined {
+  const m = ROUTE_IN_TEXT.exec(text)
+  return m ? { method: m[1]!.toUpperCase(), path: m[2]! } : undefined
+}
+
+const segments = (p: string): string[] => p.replace(/\/+$/, '').split('/').filter((x) => x.length > 0)
+const isParam = (seg: string): boolean => seg.startsWith(':') || seg.startsWith('{') || seg === '*'
+
+/**
+ * How well a route node id answers a named route: 2 when method and path match
+ * literally, 1 when the path fits its template (`/api/articles/:slug` for
+ * `/api/articles/how-to`), 0 when it is another route.
+ */
+export function namedRouteScore(id: string, named: { method: string; path: string }): number {
+  const m = ROUTE_ID.exec(id)
+  if (!m) return 0
+  const [, method, template] = m
+  if (method !== named.method && method !== 'ALL') return 0
+  const want = segments(named.path)
+  const have = segments(template!)
+  if (want.length !== have.length) return 0
+  let literal = true
+  for (let i = 0; i < have.length; i++) {
+    if (have[i] === want[i]) continue
+    if (!isParam(have[i]!)) return 0
+    literal = false
+  }
+  return literal && method === named.method ? 2 : 1
+}
+
+/** The route node a named route resolves to: the best-scoring match, searching for the route itself when the sentence's matches hold none. */
+async function resolveNamedRoute(
+  client: HttpClient,
+  project: string | undefined,
+  named: { method: string; path: string },
+  matches: { id: string }[],
+): Promise<string | undefined> {
+  const best = (ids: { id: string }[]): string | undefined => {
+    let top: { id: string; score: number } | undefined
+    for (const { id } of ids) {
+      const score = namedRouteScore(id, named)
+      if (score > 0 && (!top || score > top.score)) top = { id, score }
+    }
+    return top?.id
+  }
+  let found = best(matches)
+  if (found && namedRouteScore(found, named) === 2) return found
+  // Search for the route itself, then for its shorter prefixes: a concrete path
+  // (`/api/articles/how-to-train`) shares no text with its template's parameter
+  // (`/api/articles/:slug`), but its prefix finds the template.
+  const parts = segments(named.path)
+  const pool = [...matches]
+  for (let drop = 0; drop <= Math.min(2, parts.length - 1); drop++) {
+    const q = `${named.method} /${parts.slice(0, parts.length - drop).join('/')}`
+    try {
+      const result = await client.get<SearchResponse>(projectPath(project, `/search?q=${encodeURIComponent(q)}`))
+      pool.push(...result.matches)
+    } catch {
+      break
+    }
+    found = best(pool)
+    if (found && namedRouteScore(found, named) === 2) return found
+    if (found) return found
+  }
+  return found
+}
+
 export interface InvestigateInput {
   target: string
   errorId?: string
@@ -405,6 +480,24 @@ export async function investigate(
   } catch (err) {
     if (err instanceof ProjectNotFoundError) return formatErrorResponse(err.message)
     return formatErrorResponse(`Error talking to neat-core: ${(err as Error).message}`)
+  }
+
+  // A symptom that names a route starts from that route, whatever the text search
+  // ranked first (#2271). Failing nodes elsewhere are named, not jumped to: the
+  // agent asked about this route.
+  const named = routeNamedIn(target)
+  const namedRoute = named ? await resolveNamedRoute(client, input.project, named, matches) : undefined
+  if (namedRoute) {
+    const failingNow = await leadNodes(client, input.project)
+    const elsewhere = failingNow.filter((f) => !sameFailingNode(namedRoute, f)).slice(0, 3)
+    const prefix = [`  resolved "${target}" → ${namedRoute} (the route it names)`]
+    if (elsewhere.length > 0) prefix.push(`  failing elsewhere: ${elsewhere.join(', ')} — investigate one of those ids to start from its failure`)
+    return withMissingNodeFallback(
+      client,
+      input.project,
+      () => composeCardResponse(client, input.project, namedRoute, input.errorId, prefix),
+      `No incident card available for ${namedRoute}.`,
+    )
   }
 
   // A description resolves by text, and a text match can be any node: a generated

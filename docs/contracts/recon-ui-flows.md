@@ -1,0 +1,122 @@
+---
+name: recon-ui-flows
+description: Recorded UI flows. A UI step's result carries a closed candidate list of what the running app shows plus fixed operations, so a model on the customer's side can only pick from it. A passing flow is recorded in the repo as its choices and its anchors (final-screen elements that must be present or absent). The `ui-replay` condition replays each recording on base and head with no model and fails only when a flow passes on base and fails on head. A changed anchor is a changed expectation, unknown until a person overrides it. Every unknown carries a reason and a side.
+governs:
+  - "packages/types/src/recon-ui-flows.ts"
+  - "packages/core/src/sandbox/ui-flows.ts"
+  - "packages/core/src/sandbox/ui-replay-run.ts"
+  - "packages/core/test/sandbox-ui-flows*.test.ts"
+adr: [ADR-320, ADR-315, ADR-286]
+enforcement: [lint, review]
+---
+
+# Recon UI flows contract
+
+ADR-320, neat#2269. It brings in an external mobile QA experiment (a small model picks from a closed menu, a separate model judges) and #2244's explorer proposal under Recon's rules:
+- only a deterministic pass unblocks;
+- NEAT calls no model and holds no key (`llm-policy.md`, neat-infra `recon-agents.md` rules 2 and 3);
+- every unknown carries a reason and a side (ADR-315).
+
+## 1. The candidate list
+
+A UI step's result carries the closed list of what the explorer may do next. It is built by `uiCandidates(nodes, options)` in `packages/core/src/sandbox/ui-flows.ts`, which is pure: accessibility nodes in, candidates out.
+
+- **Elements.** Each node with a role and a non-empty label, in the order the tree lists them. Left out of the list:
+  - nodes marked hidden or covered (a tap there would be refused);
+  - keyboard keys while a keyboard is up;
+  - a label on the destructive list, unless the flow allows that class (§1a).
+  - A node whose role is a text field gets one `fill` candidate per declared input, never free text. Every other node gets one `press`.
+- **Fixed operations,** always present: `back`, `scroll-down`, `scroll-up`, `wait`. Also:
+  - `enter`, right after a `fill`;
+  - with a keyboard up, `hide-keyboard` and one `type` into the focused field per declared input.
+- **Ids are stable within a screen.** An element's id is `el:<n>`, `n` counting the elements kept. A field's `fill` ids are `el:<n>:<input>`, one per declared input. An operation's id is `op:<name>`, or `op:type:<input>`. The list also carries `screen`, the first 12 hex digits of the sha256 of its sorted `role|label` lines, so two reads of one screen give the same key.
+- **Only what the running app shows.** Roles, labels, the input names a flow declares, and ids. Never an input's value, a screenshot or a URL beyond the route template.
+- **Who picks.** The explorer answers with one id. A model that picks is the customer's, run on the customer's side. NEAT builds the list and acts on the id, and calls no model.
+
+### 1a. The destructive list
+
+These words in a label, matched case-insensitively at a word boundary, leave the element out, unless the label is one of the not-destructive shapes below:
+- `delete`, `remove`;
+- `cancel`, `withdraw`;
+- `pay`, `buy`, `purchase`, `checkout`, `place order`, `confirm booking`, `refund`, and undoing, reversing or cancelling a payment;
+- `send`, `submit payment`;
+- `sign out`, `log out`.
+
+Not destructive though they name one of those words, matched as the **whole** label so a real action that merely mentions one stays out: "Undo" alone or "Undo delete" (or deletion, remove, removal, archive), "Remove filter" / "Clear all filters", "Purchase history" (or order, payment, search, view history), "Send verification code" / "Resend link" / "Send OTP", and "Pay as you go" (neat-c7's reviews of #2275 and #2279). A flow's `allow` (§2) names the classes it may press: `delete`, `cancel`, `pay`, `send`, `logout`. The list is core's and fixed, like the destructive-GET words (`recon-flows.md` §5).
+
+## 2. A recording
+
+A passing flow is recorded in the repo at `.neat/recon/ui-flows/<name>.json` and reviewed like any code. `UiFlowRecordingSchema` (`@neat.is/types`, `recon-ui-flows.ts`) holds:
+- `version: 1`, `name` (lowercase, digits and hyphens, at most 64), `platform` (a `recon-ui.md` §1 name, or `android`/`ios`), and `start` (a route template to open, or `app` for a native app's launch screen);
+- `inputs`: name → literal value. Never a secret: a value that `redactSecretValues` (`credential-scrub.ts`) would change is refused. Accounts come from the run (neat#2269 piece 4);
+- `allow`: destructive classes the flow may press (§1a);
+- `steps`: in order, each one of:
+  - `{ op: 'press', role, label }`;
+  - `{ op: 'fill', role, label, input }`;
+  - `{ op: 'type', input }`;
+  - `{ op: 'back' | 'scroll-down' | 'scroll-up' | 'wait' | 'enter' | 'hide-keyboard' }`.
+
+  Elements are keyed by role and label, never a run-local ref. At most 60 steps.
+- `anchors`: `present` and `absent`, each a list of `{ role, label }`, at least one anchor in all, at most 20. They are the flow's expectation, as elements of its final screen.
+
+`parseUiFlowRecording(text)` answers the recording or the schema's issues, never a partial recording.
+
+## 3. The replay
+
+A side replays a recording with no model. It opens `start`, then for each step:
+- `press`/`fill` finds the first element with exactly that role and label;
+- `fill`/`type` enters the input's value;
+- an operation does what it names.
+
+At the end, every `present` anchor must be found and every `absent` one must not be. A side's result per flow is one of:
+- `passed`;
+- `step-missing` at step n, when the element wasn't on screen within the wait bound;
+- `anchor-failed`, naming which anchors and whether each was missing or present;
+- `not-run`, when the side couldn't boot, or the platform isn't built.
+
+## 4. The condition `ui-replay`
+
+In the `sandbox` section, required like every Recon condition, and `recon.yml` can set it to `warn` (`recon-suite.md` §3). It's in the run only when base or head holds a recording. `uiReplayVerdict(input)` in `ui-flows.ts` is pure.
+
+**Which recordings run:**
+- every recording base holds, read from base, so a change can't drop a flow by deleting its file (`recon-suite.md` §5);
+- every recording head adds;
+- a flow both hold runs base's recording on base and head's on head when only the steps differ. A label that moved is a repair, not a change of expectation.
+
+**Per flow, comparing sides:**
+- **regressed:** `passed` on base and not on head. Fails the condition.
+- **expectation changed:** head's `anchors` differ from base's for the same flow. Unknown, reason `expectation-changed`, the repo's side. Only a person clears it: an owner's or admin's Recon override, signed in (neat-infra recon-triggers rule 9). An agent can't, so a test can't quietly be made to agree with a bug.
+- **stale:** `step-missing` on base and not `passed` on head. Unknown, reason `recording-stale`, the repo's side: the recording needs a repair. When head's recording passes on head, the flow is fixed.
+- **failing on base:** `anchor-failed` on base and not `passed` on head. Unknown, reason `failing-on-base`, the repo's side, as for tests.
+- **not run:** `not-run` on either side because the platform isn't built (`android` until its runner image exists, `ios` until macOS runners or a customer-side runner exist). Unknown, reason `platform-unavailable`, NEAT's side. A side that couldn't boot keeps the boot's own reason (`no-regression-gate.md` §5).
+- **fixed** (failed on base, passed on head) and **held** (passed on both) are fine.
+- A flow head adds runs head's recording on both sides.
+
+**The condition:**
+- **fails** when any flow regressed;
+- otherwise **unknown** with the first reason in this order: `expectation-changed`, `platform-unavailable`, then a boot's reason, `recording-stale`, `failing-on-base`;
+- otherwise **passes**.
+
+The detail lists flows by name, with the step number or anchor index. Never a value.
+
+## 4a. Running it
+
+`runUiReplay` in `packages/core/src/sandbox/ui-replay-run.ts`:
+- **Reading.** Each side's recordings are read from `.neat/recon/ui-flows/*.json`. A file that doesn't parse, or whose `name` isn't its file name, makes the condition unknown with `recording-stale` (the repo's side), and is never skipped.
+- **Booting.** Each side boots once, as the other sandbox checks do. A failed boot gives every flow on that side `not-run` with the boot's own reason (`bootFailureReason`).
+- **Driving.** One driver run per platform, against the booted app on its internal network: Chromium for `web`, and the phone device for `mobile-web`. Each flow gets its own browser context.
+- **Not booted at all.** A flow whose platform isn't built, or whose expectation changed, never boots.
+
+The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. A start page that doesn't load on a booted app is `not-run` with `repo-timeout`, the repo's side. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
+
+## 5. What may appear in a verdict
+
+- Flow names, step numbers, anchor indexes, roles, labels and reason codes.
+- Never an input's value, a screenshot, a page's text beyond the labels a recording names, or a concrete URL.
+
+## 6. Not built, and not decided here
+
+- **The driver's replay is built (§4a).** Still not built:
+- **Piece 1 at an explore session's UI action.** The candidate list's place in `recon-explore.md` §3, as a UI action's result.
+- **Recording on the customer's side.** A customer-side runner that drives the app, asks its model for ids and writes a recording.
+- **Pieces 3 to 5 of #2269.** Selection from blast radius, graph-diff drafts, per-run accounts (`shared-account`), and the Android runner image and iOS path, which are neat-infra#665's.
