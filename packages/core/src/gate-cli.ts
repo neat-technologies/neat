@@ -24,7 +24,8 @@ import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
 import { stopSandbox } from './sandbox/cleanup.js'
 import { deadlineOverrun, gateDeadlineFromEnv, setProgressSink, stderrProgressSink } from './gate-progress.js'
-import { readSubject } from './recon-subject.js'
+import { readCoveredTree, readSubject, type CoveredTree } from './recon-subject.js'
+import { parseMaxAge, verdictFileOf, verdictFileWritable, writeVerdictFile } from './gate-verdict-file.js'
 import { CONDITIONS_FILE, formalGateProviders, type HeadConditions } from './formal/gate-providers.js'
 import { materializeRef, mergeBaseOf, resolveRevision } from './security-diff.js'
 import { bold, dim, green, red, amber } from './style.js'
@@ -42,11 +43,13 @@ import { bold, dim, green, red, amber } from './style.js'
 
 const DEFAULT_CEILING = { maxFiles: 50, maxServices: 10 }
 // --budget is read by the scan guard (scan-supervisor.ts) before the verb runs; it's accepted here.
-const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof']
+const FLAGS: readonly string[] = ['--base', '--head', '--max-files', '--max-services', '--tests', '--steps', '--findings', '--budget', '--conditions', '--proof', '--verdict-file', '--max-age']
 const USAGE = [
   'usage: neat gate [--base <ref>] [--head <ref>] [--tests pass|fail | --sandbox [--steps <file>] [--findings <file>]]',
+  '                 [--verdict-file <file> [--max-age <days>]]',
   '                 [--max-files <N>] [--max-services <N>]',
   '                 [--conditions <file> [--proof <file>]] [--json]',
+  '       neat gate check [<file>] [--max-age <days>] [--json]',
   '',
   '  One pass or fail verdict for a change: blast radius bounded (the changed files',
   '  plus the files that import or call them), tests green, no new divergence, and',
@@ -64,6 +67,10 @@ const USAGE = [
   '  --steps <file>      with --sandbox: more QA steps to run, from a JSON file',
   '  --findings <file>   with --sandbox: a Recon QA agent pass\'s findings, replayed on base',
   '                      and head with no model (recon-repro); the agent\'s own call is advisory',
+  '  --verdict-file <file>  with --sandbox, on the working tree: write the verdict here',
+  '                      with the hash of every file it covered. `neat gate check` says',
+  '                      later, without Docker, whether it still matches the checkout',
+  '  --max-age <days>    with --verdict-file: when that verdict expires (default 14, at most 90)',
   '  --max-files <N>     blast-radius ceiling on changed files plus their direct',
   '                      dependents (default 50)',
   '  --max-services <N>  blast-radius ceiling on services touched (default 10)',
@@ -300,6 +307,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   const tests = parsed?.flags.get('--tests')
   const maxFiles = positiveInt(parsed?.flags.get('--max-files'))
   const maxServices = positiveInt(parsed?.flags.get('--max-services'))
+  const verdictFile = parsed?.flags.get('--verdict-file')
   if (
     !parsed ||
     Number.isNaN(maxFiles) ||
@@ -308,12 +316,23 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     // The sandbox runs the tests itself, so a reported outcome cannot ride along with it.
     (parsed.sandbox && tests !== undefined) ||
     (!parsed.sandbox && (parsed.flags.has('--steps') || parsed.flags.has('--findings'))) ||
-    (parsed.flags.has('--proof') && !parsed.flags.has('--conditions'))
+    (parsed.flags.has('--proof') && !parsed.flags.has('--conditions')) ||
+    // The file names the working tree's hashes, so only a sandbox run on that tree may write one.
+    (verdictFile !== undefined && (!parsed.sandbox || parsed.flags.has('--head'))) ||
+    (parsed.flags.has('--max-age') && (verdictFile === undefined || parseMaxAge(parsed.flags.get('--max-age')) === null))
   ) {
     err(USAGE)
     return 2
   }
   const cwd = deps.cwd ?? process.cwd()
+  if (verdictFile !== undefined && gateScopeFromEnv(deps.env ?? process.env) !== 'full') {
+    err('neat gate: --verdict-file needs the full scope, and NEAT_GATE_SCOPE narrows this run\n')
+    return 2
+  }
+  if (verdictFile !== undefined && !(await verdictFileWritable(path.resolve(cwd, verdictFile)))) {
+    err('neat gate: --verdict-file names something that is not a NEAT verdict file, so it is left as it is\n')
+    return 2
+  }
   let callerSteps: unknown
   if (parsed.flags.has('--steps')) {
     try {
@@ -392,7 +411,9 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
     out(JSON.stringify(verdict) + '\n')
     return verdict.passed ? 0 : 1
   }
-  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline })
+  return runRefForm({ cwd, base, head, json: parsed.json, sandbox: parsed.sandbox, gateInput, gate, providersFor, deps, out, err, deadline,
+    ...(verdictFile !== undefined ? { verdictFile: { path: path.resolve(cwd, verdictFile), maxAgeDays: parseMaxAge(parsed.flags.get('--max-age')) ?? undefined } } : {}),
+  })
 }
 
 async function runRefForm(a: {
@@ -408,6 +429,7 @@ async function runRefForm(a: {
   out: (s: string) => void
   err: (s: string) => void
   deadline?: number
+  verdictFile?: { path: string; maxAgeDays?: number }
 }): Promise<number> {
   const { cwd, err, out } = a
   let repoRoot: string
@@ -461,6 +483,17 @@ async function runRefForm(a: {
   if (a.sandbox && !headSha) {
     const s = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
     if (s) subject = { owner: s.owner, name: s.name, commit: s.commit, subjectDigest: s.subjectDigest, scope: 'full' }
+  }
+  // What the verdict file will name (no-regression-gate.md section 7), hashed before the run reads
+  // the tree. A checkout that can't be hashed is said now, not after a half-hour run.
+  let covered: CoveredTree | undefined
+  if (a.verdictFile) {
+    try {
+      covered = await readCoveredTree(repoRoot, a.verdictFile.path)
+    } catch (e) {
+      err(`neat gate: no verdict file can be written: ${e instanceof Error ? e.message : 'the checkout could not be read'}\n`)
+      return 1
+    }
   }
   const envRunId = (a.deps.env ?? process.env).NEAT_RECON_RUN_ID
   const reconRunId = envRunId && /^[0-9a-f]{16}$/.test(envRunId) ? envRunId : undefined
@@ -530,6 +563,21 @@ async function runRefForm(a: {
     ...(advisory.length > 0 ? { advisory } : {}),
   }
   out(a.json ? JSON.stringify(run) + '\n' : renderHuman(run, baseLabel, a.head ?? 'working tree'))
+  let unwritten = false
+  if (a.verdictFile && covered) {
+    const after = await readCoveredTree(repoRoot, a.verdictFile.path).catch(() => null)
+    if (!after || after.digest !== covered.digest) {
+      err('neat gate: the files changed during the run, so no verdict file was written\n')
+      unwritten = true
+    } else {
+      try {
+        await writeVerdictFile(a.verdictFile.path, verdictFileOf(run, covered, new Date(run.computedAt!), a.verdictFile.maxAgeDays))
+      } catch {
+        err('neat gate: the verdict file could not be written\n')
+        unwritten = true
+      }
+    }
+  }
   if (a.deps.post) {
     try {
       const posted = await a.deps.post(run, cwd)
@@ -538,7 +586,7 @@ async function runRefForm(a: {
       err('neat gate: run not stored (the daemon could not be reached)\n')
     }
   }
-  return verdict.passed ? 0 : 1
+  return verdict.passed && !unwritten ? 0 : 1
 }
 
 async function firstResolving(repoRoot: string, refs: readonly string[]): Promise<string | null> {

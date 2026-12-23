@@ -2,6 +2,7 @@
 
 import { runAssessCommand } from './assess-cli.js'
 import { runGateCommand } from './gate-cli.js'
+import { runGateCheckCommand } from './gate-verdict-file.js'
 import { runReconCommand } from './recon-cli.js'
 import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
@@ -216,6 +217,8 @@ export function usage(): void {
   console.log('                 branch), --head <ref> (default: the working tree), --tests')
   console.log('                 pass|fail, --max-files <N>, --max-services <N>, --json.')
   console.log('                 Exit 0 passed, 1 did not pass, 2 usage error.')
+  console.log('  gate check [file]  Whether a verdict written by gate --sandbox --verdict-file')
+  console.log('                 still matches this checkout. No Docker, no network.')
   console.log('  recon          Run Recon for this commit and exit with its verdict (--wait in CI)')
   console.log('  attach go      Attach OpenTelemetry Go automatic instrumentation (eBPF) to a')
   console.log('                 running Go service, with no source edit. Linux, needs root.')
@@ -1208,6 +1211,11 @@ export async function main(): Promise<void> {
   // ADR-277). Not a query verb, so it parses its own argv (and its own --help) and runs
   // before the help check. neat-action shells to its checkout form in CI. Exit 1
   // carries a failing verdict.
+  if (cmd0 === 'gate' && argv[1] === 'check') {
+    // `neat gate check`: git and the files only, so no extraction and no scan guard.
+    process.exitCode = await runGateCheckCommand(argv.slice(2))
+    return
+  }
   if (cmd0 === 'gate') {
     // Under the scan guard (scan-supervisor.ts): a worker process that survives a
     // native parser crash by skipping the file, inside a time budget.

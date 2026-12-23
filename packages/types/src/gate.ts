@@ -271,3 +271,58 @@ export const GateRunRecordSchema = z.object({
   advisory: z.array(z.string().min(1)).optional(),
 })
 export type GateRunRecord = z.infer<typeof GateRunRecordSchema>
+
+// The verdict file `neat gate --sandbox --verdict-file` writes and `neat gate check` holds a
+// checkout against (no-regression-gate.md section 7, neat-infra#490): the run's outcome, the hash
+// of every file it covered, and when it stops counting. No condition detail and no evidence.
+export const VERDICT_MAX_AGE_DAYS = 90
+export const VERDICT_DEFAULT_AGE_DAYS = 14
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/)
+export const GateVerdictFileSchema = z
+  .object({
+    version: z.literal(1),
+    passed: z.boolean(),
+    conditions: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1),
+            status: GateStatusSchema,
+            reason: GateUnknownReasonSchema.optional(),
+            // False for a condition that never affects `passed` (section 5).
+            required: z.boolean(),
+          })
+          .strict(),
+      )
+      .min(1),
+    baseSha: z.string().regex(/^[0-9a-f]{40}$/),
+    // HEAD when the run started. What the verdict speaks for is `files`, not this commit.
+    commit: z.string().regex(/^[0-9a-f]{40}$/),
+    computedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+    // The digest of `files`, in neat-infra recon-runs.md rule 1's encoding.
+    digest: Sha256Hex,
+    // Sorted by path, bytewise.
+    files: z.array(z.object({ path: z.string().min(1), hash: Sha256Hex }).strict()),
+  })
+  .strict()
+export type GateVerdictFile = z.infer<typeof GateVerdictFileSchema>
+
+/** Why `neat gate check` refuses a verdict. */
+export const GateCheckReasonSchema = z.enum(['missing', 'unreadable', 'not-passed', 'expired', 'stale', 'checkout-unreadable'])
+export type GateCheckReason = z.infer<typeof GateCheckReasonSchema>
+
+/** What `neat gate check --json` prints. `reason` is there exactly when `ok` is false. */
+export const GateCheckResultSchema = z
+  .object({
+    ok: z.boolean(),
+    reason: GateCheckReasonSchema.optional(),
+    detail: z.string(),
+    computedAt: z.string().optional(),
+    expiresAt: z.string().optional(),
+    digest: Sha256Hex.optional(),
+    changed: z.array(z.object({ path: z.string(), change: z.enum(['changed', 'missing', 'added']) }).strict()).optional(),
+    changedCount: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+export type GateCheckResult = z.infer<typeof GateCheckResultSchema>
