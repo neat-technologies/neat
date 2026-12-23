@@ -5,6 +5,7 @@ governs:
   - "packages/types/src/recon-ui-flows.ts"
   - "packages/core/src/sandbox/ui-flows.ts"
   - "packages/core/src/sandbox/ui-replay-run.ts"
+  - "packages/core/src/sandbox/ui-replay-select.ts"
   - "packages/core/test/sandbox-ui-flows*.test.ts"
 adr: [ADR-323, ADR-320, ADR-315, ADR-286]
 enforcement: [lint, review]
@@ -76,7 +77,7 @@ At the end, every `present` anchor must be found and every `absent` one must not
 
 ## 4. The condition `ui-replay`
 
-In the `sandbox` section, required like every Recon condition, and `recon.yml` can set it to `warn` (`recon-suite.md` §3). It's in the run only when base or head holds a recording. `uiReplayVerdict(input)` in `ui-flows.ts` is pure.
+In the `sandbox` section, required like every Recon condition, and `recon.yml` can set it to `warn` (`recon-suite.md` §3). It's in every `neat gate --sandbox` run where base or head holds a recording, and which of the recordings it replays is §4b's. `uiReplayVerdict(input)` in `ui-flows.ts` is pure.
 
 **Which recordings run:**
 - every recording base holds, read from base, so a change can't drop a flow by deleting its file (`recon-suite.md` §5);
@@ -95,9 +96,9 @@ In the `sandbox` section, required like every Recon condition, and `recon.yml` c
 **The condition:**
 - **fails** when any flow regressed;
 - otherwise **unknown** with the first reason in this order: `expectation-changed`, `platform-unavailable`, then a boot's reason, `recording-stale`, `failing-on-base`;
-- otherwise **passes**.
+- otherwise **passes**. A run that had recordings and replayed none, because none reaches the change, passes too, and says so as its stated reason (§4b): never a bare pass.
 
-The detail lists flows by name, with the step number or anchor index. Never a value.
+The detail lists flows by name, with the step number or anchor index, and why each replayed flow was picked (§4b). Never a value.
 
 ## 4a. Running it
 
@@ -118,7 +119,14 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
   - `selectFlows` picks it exactly as it picks an HTTP flow: a route handler or service in the change radius, an orphan file's service, or the full suite for a non-source change.
   - **A flow with no footprint always runs:** a native flow starting at `app` with no `reach`, or one whose routes aren't in the graph.
   - Merge, publish and deploy run every flow.
-- **The run** takes the picked names (`selected`). A flow the selection didn't pick isn't replayed, and is named in the detail as not selected for this change, never counted as passing. A flow whose expectation changed is judged whatever the selection picked, so a changed anchor always needs a person. With no picked flow and nothing else to judge, `ui-replay` passes with "no recorded flow is in the change radius".
+- **The scope decides** (neat#2335). `NEAT_GATE_SCOPE` (sandbox-qa.md §5) is `blast-radius` for a pull request's run, and `full` otherwise. A `full` run (merge, publish, deploy, or a local gate that sets no scope) replays every flow and consults no selection. A `blast-radius` run replays the flows `selectFlows` picks, plus the flows the change itself edits.
+- **A flow the change edits always runs:** one whose recording head adds, removes or changes in any field (steps, inputs, `reach`, anchors). Removing the file runs base's recording (§4), and changed anchors are judged as a changed expectation, so either way a person sees it. A recording's own file, `.neat/recon/ui-flows/<name>.json`, is therefore left out of the changed paths `selectFlows` reads: it names the one flow it affects, and isn't a reason to run them all. Any other path under `.neat/` still runs every flow (recon-selection.md §2).
+- **When the pick can't be trusted, every flow runs:** selection's own fallbacks (recon-selection.md §2), a changed-file list cut at its cap, or a selection that errored. The verdict gives the reason.
+- **What the verdict shows.** Each picked flow with why: `route handler in the change radius`, `route service in the change radius`, `changed file has no inbound edge in the graph`, `no footprint in the graph`, `recording edited by this change`, `anchors edited by this change`, or `full suite` with the reason the whole suite ran. Each flow not selected is named, and never counted as passing.
+  - The detail lists at most 10 of each and counts the rest; the evidence (`UiReplayEvidenceSchema`, in the run's `sandbox` section) lists them all, with the radius size.
+  - The condition's `coverage` gives the count replayed on both sides out of the flows recorded, so a picked flow that never ran isn't covered, and names the picked flows and why as far as one 200-character line holds, since the hosted worker sends the coverage note and not the detail (recon-worker.md rule 6).
+- **When no recorded flow reaches the change**, nothing boots, and `ui-replay` is a `pass` whose detail and coverage note both say "no recorded flow reaches this change", with `covered: 0` of the flows recorded. It is a pass and not an unknown because there was nothing to judge and a re-run would find the same (no-regression-gate.md §5, coverage notes).
+- **Static evidence is said to be static.** `neat gate` has no live graph, so its radius is the extracted graph's (recon-selection.md §1): a service one reaches only at runtime, such as through a URL in an environment variable, isn't in it. A selection made that way says "from static code only" beside its result.
 - **Drafts.** `draftUiFlows(baseGraph, headGraph, headRecordings)` lists each `GET` route head has and base doesn't, which no recording starts at or reaches, as `{ method, path, service, reason: 'new-route-without-flow' }`, sorted. They appear in the detail, at most five named, by route template.
   - A draft is a prompt for the customer's side to record a flow. It never changes the verdict, and NEAT never writes a recording itself.
 
@@ -132,4 +140,5 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 - **The driver's replay is built (§4a).** Still not built:
 - **Piece 1 at an explore session's UI action.** The candidate list's place in `recon-explore.md` §3, as a UI action's result.
 - **Recording on the customer's side.** A customer-side runner that drives the app, asks its model for ids and writes a recording.
-- **Pieces 3 to 5 of #2269.** Selection from blast radius, graph-diff drafts, per-run accounts (`shared-account`), and the Android runner image and iOS path, which are neat-infra#665's.
+- **Selection from the live graph.** The gate's selection reads the extracted graph alone (§4b) until a run is handed the project's production edges.
+- **The rest of #2269.** Per-run accounts (`shared-account`), and the Android runner image and iOS path, which are neat-infra#665's.

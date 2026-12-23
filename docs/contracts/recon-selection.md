@@ -18,7 +18,7 @@ On a pull request a Recon run walks only the flows the change can affect. On a m
 - soundness is shown empirically first;
 - a flow with no footprint always runs.
 
-The code is `packages/core/src/recon-selection.ts`, in the queries layer, a pure function. It doesn't exist yet; this contract comes first.
+The code is `packages/core/src/recon-selection.ts`, in the queries layer, a pure function. Its one caller in the gate is `ui-replay`, which picks recorded UI flows with it on a pull request's run ([`recon-ui-flows.md`](./recon-ui-flows.md) §4b, neat#2335).
 
 ## What already exists
 
@@ -50,10 +50,12 @@ The **radius** of a PR is the changed nodes plus every node `getBlastRadius` rea
 
 **A changed file nothing points at selects its whole service.** Some changed files have no inbound edge other than their service's `CONTAINS`. That's the code NEAT doesn't link: modules loaded by convention or by config, such as framework file routing, DI registration, plugins named in config, or Django `INSTALLED_APPS`. Such code can run on every request, yet no handler file reaches it, so the rule above would select nothing for it. So for each such file, every flow with a step on a route of that service is selected, with the reason "changed file has no inbound edge in the graph". It is the same over-approximation a route with no handler gets. `uncoveredSourcePaths` doesn't catch these files, because they are mapped, just not linked.
 
+**A file the change deletes counts from base.** Head's graph has no node for it, so its dependents are walked over base's extracted graph and joined to the radius, and the rule above for a file nothing points at reads base's edges. Otherwise deleting a module a handler still imports would select nothing, and the flow it breaks would be skipped.
+
 **When the run falls back to the full suite**, with the reason recorded, on any of these:
 - **an uncovered path:** any `uncoveredSourcePaths` entry;
 - **an unlinked import:** any `unlinkedWorkspaceImports` entry;
-- **a changed path that isn't source NEAT maps:** configuration, a lockfile, a Dockerfile or compose file, a database migration, `policy.json`, anything under `.neat/` (`recon.yml` included), or a CI workflow file.
+- **a changed path that isn't source NEAT maps:** configuration, a lockfile, a Dockerfile or compose file, a database migration, `policy.json`, anything under `.neat/` (`recon.yml` included), or a CI workflow file. One exception: a recorded UI flow's own file, `.neat/recon/ui-flows/<name>.json`, selects that flow and no other ([`recon-ui-flows.md`](./recon-ui-flows.md) §4b).
 
 **A flow with no footprint always runs.** That's a flow none of whose steps hits a route in the graph. Not knowing what a flow touches is never a reason to skip it.
 
@@ -96,6 +98,6 @@ So one hop would have skipped the flow the change breaks, and the forward footpr
 
 ## 7. Not built
 
-- The selection function.
+- Selection for the `steps` and `ui` checks' accepted flows, and a live graph for `neat gate`'s own selection.
 - The replay.
 - The Lean property.
