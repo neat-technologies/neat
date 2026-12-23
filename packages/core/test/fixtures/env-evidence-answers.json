@@ -32,7 +32,10 @@
         "type": "ServiceNode",
         "name": "search",
         "language": "unknown",
-        "discoveredVia": "otel"
+        "discoveredVia": "otel",
+        "observedVia": [
+          "otel"
+        ]
       }
     },
     "edges": {
@@ -762,6 +765,9 @@
         "name": "search",
         "language": "unknown",
         "discoveredVia": "otel",
+        "observedVia": [
+          "otel"
+        ],
         "env": "production"
       }
     },

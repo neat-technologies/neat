@@ -4,7 +4,8 @@ description: The security card is the work order for one vulnerability in one se
 governs:
   - "packages/core/src/security-card.ts"
   - "packages/types/src/security-card.ts"
-adr: [ADR-274, ADR-221, ADR-158, ADR-029]
+  - "packages/core/src/extract/n8n/advisory-node-types.ts"
+adr: [ADR-274, ADR-221, ADR-158, ADR-029, ADR-293]
 enforcement: [lint, review]
 ---
 
@@ -16,7 +17,7 @@ The incident card says "this broke, here is where and why". The security card sa
 
 `buildSecurityCard(graph, match, snapshot)` in `security-card.ts` is a pure function over the graph, one advisory match (advisory-cache.md §3) and the advisory snapshot: no I/O, no mutation, no clock. It reads the DependencyNode, its `DEPENDS_ON` and `IMPORTS` edges, CALLS edges into and inside the dependency, and OBSERVED evidence. It computes reachability (§2) and nothing else. No LLM call takes part in composing, ranking or gating a card. A model may reason over a card; it never produces one.
 
-On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:40).
+On main, the signature is `buildSecurityCard(graph, match, snapshot, serviceId, context?)`, and the ladder, fix-diff targets, headline and ranking live in `packages/core/src/security/`, re-exported from security-card.ts (packages/core/src/security-card.ts:17, :46).
 
 ## 2. The reachability ladder
 
@@ -28,7 +29,7 @@ Each card has exactly one `level`, the highest step its evidence supports:
 | `imported` | At least one non-test first-party file imports the package (`IMPORTS` edge) | EXTRACTED |
 | `precondition-unmet` | A `reachable-static` path whose every reaching call site was read and fails the option guard the fix commit's changed code runs under (§2d) | EXTRACTED |
 | `reachable-release-change` | The same EXTRACTED CALLS path, ending on a symbol the fix release changed that no fix commit ties to this advisory and the advisory doesn't name (§2c) | EXTRACTED |
-| `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's own change: one its fix commit touches, or, with no fix commit, one the advisory names (§2c) | EXTRACTED |
+| `reachable-static` | An EXTRACTED CALLS path from a first-party symbol, into the package's exported symbol, through package-internal CALLS, to a symbol in the advisory's own change: one its fix commit touches, or, with no fix commit, one the advisory names (§2c); or an enabled n8n workflow step of a node type the advisory names (§2f) | EXTRACTED |
 | `reachable-observed` | Runtime evidence that the package's own code executed (§2a) | OBSERVED |
 
 **2a. What counts as observed.** Two sources, both deterministic:
@@ -56,6 +57,18 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 - **No Dockerfile, images that disagree, or an image NEAT can't read:** `target` is absent. An image is unreadable when it is a build arg (`FROM ${BASE}`) or a `--platform` flag whose value is an arg; a literal `--platform=windows/...` or `linux/...` names the OS. The card counts, and still says which operating systems the advisory is limited to.
 - A stdlib hop names its `callee`, and the headline names the function rather than the stdlib node: "`handle` calls `path/filepath.Dir`".
 
+**2f. An n8n advisory about a node (ADR-293 decision 10).** A workflow step is first-party, and its node type is what the advisory names, so an n8n advisory reaches the steps of that type in one hop, the way a Go standard-library advisory reaches a call to a function it names (§3).
+- **The map.** `extract/n8n/advisory-node-types.ts` takes an advisory id to the node types it affects. It is curated and closed. An advisory is in it only when its own summary or details puts the flaw in what a node it names does. Nothing is inferred from a CWE. A flaw in the platform (sign-in, the API, OAuth, the expression engine, the editor, the task runner) stays out, even when a node is how it is reached or a workaround names one. So does an advisory about "several" nodes it doesn't name; when it names only some, only those are listed. Each entry quotes the advisory's words. A node type is limited to the `typeVersion`s the advisory names, and covers every version when it names none. The `<type>Tool` variant n8n generates from a node marked `usableAsTool` runs the same code, so it is listed beside it.
+- **Matching.** The advisory's id and each of its `aliases` are looked up, so a record folded under another id (advisory-cache.md §1) still matches. A withdrawn duplicate is not in the map: it aliases nothing, so it is never folded, and its range has no fixed version, so it also matches releases that hold the fix.
+- **The steps** are the SymbolNodes of kind `workflow-step` in the card's service whose `stepType` (and `typeVersion`, where one is named) the map lists. They are read from the graph, and no edge is minted for them.
+- **An enabled step** grades `reachable-static`, `grain: 'symbol'`, `grainSource: 'curated'`, before any other path is considered. `path` is the one hop from the first step to the dependency, with the node type as its `callee`. `workflowSteps` names each step with its workflow, file and line, at most 20, and `more` counts the rest.
+- **A disabled step** reaches nothing, since n8n doesn't run it. `workflowSteps.disabled` counts them. When they are the only use, the level is what it was without them, and `limits` names them and says why they don't count.
+- **No step of the type** leaves the level and grain as they were, and `limits` says so, and that a workflow kept only in the n8n instance is not read.
+- **What it doesn't show.** The step's mode, operation and options are not checked, so a listed step may not use the part the advisory is about. `limits` says that, and names the part when the advisory does ("the Merge node's SQL Query mode"), beside the usual line that reaching code doesn't show the vulnerability can be triggered.
+- **An advisory not in the map** gives the same card as before.
+
+On main, the map is `N8N_ADVISORY_NODE_TYPES` (packages/core/src/extract/n8n/advisory-node-types.ts:60), the steps are found by `workflowStepUse` (packages/core/src/security/workflow-steps.ts:25), called once per card (packages/core/src/security-card.ts:95), and `workflowSteps` is at packages/types/src/security-card.ts:136. ADR-293 names the map as a `.json` file. It is a module, as the vendor host table is, so it ships in the bundle and its entries are typed.
+
 **"The importing file ran" never promotes a card to `reachable-observed`.** An OBSERVED edge from a first-party symbol that imports the package goes in `supporting` as `importer-observed`, and that is all it does. It shows the importer executed, not the package.
 
 **Limits stated on the card.** `method` is `'call-graph, no dataflow'`. NEAT does not claim that untrusted input reaches the symbol. Every `reachable-*` card also says, in `limits`, that the advisory's preconditions (the options it needs, the input that triggers it) are not checked, so reaching the code does not show the vulnerability can be triggered. The line changes only where a precondition check has actually run: on a card whose option guard was checked and met (§2d, ADR-292), the options half is checked, so the line says only that the triggering input is not checked. A card says it once, curated or not. A call that doesn't go through code (a template string invoking a filter, a dynamic `require`, reflection) isn't resolved. When an import exists but no path is found, the card stays at `imported`, and `limits` names the reason where one is known. When the caller that loaded dependency code looked for the installed copy and found none (dependency-inventory.md §5), the limit says the package was not found installed, so a reader can tell "not installed" from "not reachable".
@@ -64,7 +77,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 
 `grain` is the finest the evidence supports: `'symbol' | 'file' | 'package'`. `grainSource` records where it came from:
 - `'fix-diff'`: NEAT's diff of the fix release (advisory-cache.md §4)
-- `'curated'`: symbols published with the advisory (Go). For the Go standard library, whose source is not read, the path is one hop: a first-party symbol's `CALLS` edge to the `stdlib` node whose `callee` the advisory names (dependency-inventory.md §5)
+- `'curated'`: symbols published with the advisory (Go). For the Go standard library, whose source is not read, the path is one hop: a first-party symbol's `CALLS` edge to the `stdlib` node whose `callee` the advisory names (dependency-inventory.md §5). For an n8n advisory in the map, it is one hop from a workflow step to the dependency (§2f)
 - `'package'`: neither was available
 
 `changedInFix` lists the changed symbols with `namedInAdvisory`, and with `inFixCommit` when a fix commit scoped the set. `fixScope` says which scope the card used (§2c). Card copy never calls a reached symbol "the vulnerable function": with a fix commit it says "changed by the advisory's fix commit", without one "changed in the fix release", and a `reachable-release-change` card adds "fix commit unknown".
@@ -86,11 +99,12 @@ A path to a strong target always wins over one to a weak target. The by-name fal
     changedInFix: [{ symbol, file, namedInAdvisory, inFixCommit? }],
     fixScope?: 'fix-commit' | 'release',   // absent without a fix-diff
     importers:    [{ file, symbol?, line, provenance: 'EXTRACTED' }],
-    path:         [{ from, to, provenance, callee? }] | null,   // callee: the function a hop into the Go stdlib reaches
+    path:         [{ from, to, provenance, callee? }] | null,   // callee: the function a hop into the Go stdlib reaches, or a step's n8n node type
     observed:     [{ source: 'instrumentation-scope' | 'stack-frame', locus?, at, provenance: 'OBSERVED' }],
     supporting:   [{ kind: 'importer-observed', symbol, at }],
     precondition?: { status: 'met' | 'unmet' | 'unchecked', guards, sites: [{ file, line, verdict: 'met' | 'unmet' | 'unreadable', detail }] },  // §2d
     platform?:     { goos: string[], target?: { os, image }, applies?: boolean },  // §2e
+    workflowSteps?: { steps: [{ workflow, step, symbol, file, line, type, typeVersion, provenance: 'EXTRACTED' }], more, disabled },  // §2f
     method: 'call-graph, no dataflow',
     limits: string[],
   },
@@ -99,7 +113,7 @@ A path to a strong target always wins over one to a weak target. The by-name fal
 }
 ```
 
-On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :139).
+On main, `fix` also carries an optional `action` (`SecurityFixActionSchema`) and each importer an optional `bindings` (packages/types/src/security-card.ts:59, :181).
 
 Every claim on the card carries its provenance.
 - `coverage.instrumented` is per service. When it isn't `'yes'`, the absence of `reachable-observed` is never presented as "not running". The headline says the service isn't instrumented.

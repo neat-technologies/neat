@@ -5471,6 +5471,9 @@
       "env": {
         "_optional": "_string"
       },
+      "errorDetail": {
+        "_optional": "_string"
+      },
       "errorMessage": "_string",
       "errorType": {
         "_optional": "_string"
@@ -6163,6 +6166,22 @@
             "observedReadyReplicas": {
               "_optional": "_number"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "owner": {
               "_optional": "_string"
             },
@@ -6177,6 +6196,40 @@
             },
             "type": {
               "_literal": "ServiceNode"
+            },
+            "unknownVersions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "file": {
+                      "_optional": "_string"
+                    },
+                    "image": {
+                      "_optional": "_string"
+                    },
+                    "line": {
+                      "_optional": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    },
+                    "package": "_string",
+                    "reason": {
+                      "_enum": [
+                        "digest-only",
+                        "env-interpolated",
+                        "no-image-found",
+                        "unpinned-tag"
+                      ]
+                    },
+                    "side": {
+                      "_literal": "repo"
+                    }
+                  }
+                }
+              }
             },
             "version": {
               "_optional": "_string"
@@ -6218,6 +6271,22 @@
             },
             "id": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "port": {
               "_optional": "_number"
             },
@@ -6477,6 +6546,22 @@
             "language": {
               "_optional": "_string"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "originalPath": {
               "_optional": "_string"
             },
@@ -6545,6 +6630,22 @@
             },
             "method": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6595,6 +6696,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "operationName": "_string",
             "operationType": "_string",
             "path": {
@@ -6636,6 +6753,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6680,6 +6813,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6691,6 +6840,16 @@
         },
         "SymbolNode": {
           "_object": {
+            "credentials": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "id": "_string",
+                    "type": "_string"
+                  }
+                }
+              }
+            },
             "crmAccess": {
               "_optional": {
                 "_object": {
@@ -6756,6 +6915,22 @@
                 }
               }
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "outbound": {
               "_optional": {
                 "_object": {
@@ -6808,8 +6983,95 @@
                 }
               }
             },
+            "step": {
+              "_optional": "_string"
+            },
             "stepType": {
               "_optional": "_string"
+            },
+            "subWorkflow": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "ambiguous",
+                      "expression",
+                      "no-id",
+                      "not-in-scan",
+                      "source"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
+            "trigger": {
+              "_optional": {
+                "_object": {
+                  "kind": {
+                    "_enum": [
+                      "app",
+                      "chat",
+                      "error",
+                      "form",
+                      "manual",
+                      "schedule",
+                      "sub-workflow",
+                      "webhook"
+                    ]
+                  },
+                  "rules": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "expression": {
+                            "_optional": "_string"
+                          },
+                          "field": {
+                            "_enum": [
+                              "cronExpression",
+                              "days",
+                              "hours",
+                              "minutes",
+                              "months",
+                              "seconds",
+                              "weeks"
+                            ]
+                          },
+                          "interval": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtDay": {
+                            "_optional": {
+                              "_array": "_number"
+                            }
+                          },
+                          "triggerAtDayOfMonth": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtHour": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtMinute": {
+                            "_optional": "_number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unknown": {
+                    "_optional": {
+                      "_enum": [
+                        "expression",
+                        "shape",
+                        "version"
+                      ]
+                    }
+                  }
+                }
+              }
             },
             "type": {
               "_literal": "SymbolNode"
@@ -6947,6 +7209,11 @@
           "_object": {
             "active": {
               "_optional": "_boolean"
+            },
+            "communityPackages": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "declaredBy": {
               "_optional": {
@@ -7209,6 +7476,9 @@
           }
         }
       },
+      "detail": {
+        "_optional": "_string"
+      },
       "divergence": {
         "_optional": {
           "_array": {
@@ -7224,6 +7494,54 @@
       },
       "exceptionType": {
         "_optional": "_string"
+      },
+      "externalChecks": {
+        "_optional": {
+          "_object": {
+            "failing": {
+              "_array": {
+                "_object": {
+                  "build": {
+                    "_object": {
+                      "app": {
+                        "_optional": "_string"
+                      },
+                      "commit": {
+                        "_optional": "_string"
+                      },
+                      "id": "_string",
+                      "platform": {
+                        "_optional": "_string"
+                      }
+                    }
+                  },
+                  "check": "_string",
+                  "log": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "note": {
+                    "_optional": "_string"
+                  },
+                  "ranAt": "_string",
+                  "runId": "_string",
+                  "screenshot": {
+                    "_optional": "_string"
+                  },
+                  "source": "_string"
+                }
+              }
+            },
+            "more": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
       },
       "grade": {
         "_optional": {

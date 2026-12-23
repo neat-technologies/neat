@@ -116,6 +116,16 @@ export function suiteDenyWords(base: ReconSuiteRead): string[] {
 }
 
 /**
+ * The sandbox's and Recon's conditions under the resolved suite's `checks` (recon-suite.md section
+ * 3): one set to `warn` is non-required, so it is listed and never affects `passed`. The file can't
+ * warn a built-in or a proof (it is malformed if it tries), and one a provider already leaves
+ * non-required, such as `visual`, is its own to weigh.
+ */
+export function withSuiteChecks<P extends { name: string; required: boolean }>(providers: readonly P[], checks: ResolvedReconSuite['checks']): P[] {
+  return providers.map((p) => (p.required && checks[p.name] === 'warn' ? { ...p, required: false } : p))
+}
+
+/**
  * Resolve the suite (recon-suite.md section 5). The file overrides the preset key by key; budgets
  * never rise above the preset's maxima; head can lower budgets, add personas, platforms and flows,
  * turn `warn` into `block`, and remove auto-merge classes. Nothing else from head applies until it

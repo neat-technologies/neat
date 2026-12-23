@@ -44,6 +44,9 @@ export const ErrorEventSchema = z.object({
   spanId: z.string(),
   errorType: z.string().optional(),
   errorMessage: z.string(),
+  // What the failing system itself said, when errorMessage is a connector's generic
+  // one (connectors.md §10). Kept apart because failures are counted by errorMessage.
+  errorDetail: z.string().optional(),
   // OTLP span events with name="exception" carry richer error data than
   // status.message. When present, these fields capture the exception type
   // and stacktrace from the SDK that recorded the error. ADR-031 schema

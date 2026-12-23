@@ -727,9 +727,17 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
 export interface OtelReceiver {
   app: FastifyInstance
   // Resolves once every span enqueued so far has been handed to opts.onSpan.
-  // Test seam — production code never awaits this.
+  // The daemon's stop() awaits it after closing the listener; tests use it too.
   flushPending: () => Promise<void>
+  // Spans accepted but not yet applied: queued, plus any a handler is still on.
+  pendingCount: () => number
+  // Empty both queues and return pendingCount() as it was. A handler already
+  // running can't be cancelled; this only stops the spans behind it.
+  dropPending: () => number
 }
+
+/** The receiver plus its queue controls, as buildOtelReceiver returns it. */
+export type OtelReceiverApp = FastifyInstance & Omit<OtelReceiver, 'app'>
 
 // Lazy-loaded protobuf decoder for ExportTraceServiceRequest. The bundled
 // .proto tree at packages/core/proto/ is shared with the gRPC receiver
@@ -852,7 +860,7 @@ function decompressorForEncoding(encoding: string): Transform | null {
 
 export async function buildOtelReceiver(
   opts: BuildOtelReceiverOptions,
-): Promise<FastifyInstance & { flushPending: () => Promise<void> }> {
+): Promise<OtelReceiverApp> {
   const app = Fastify({
     logger: false,
     bodyLimit: opts.bodyLimit ?? 16 * 1024 * 1024,
@@ -940,6 +948,8 @@ export async function buildOtelReceiver(
   // observable effect.
   const queue: ParsedSpan[] = []
   let draining = false
+  // Spans a handler has taken off a queue and not yet finished with.
+  let inFlight = 0
   let drainPromise: Promise<void> = Promise.resolve()
 
   const drain = async (): Promise<void> => {
@@ -948,10 +958,13 @@ export async function buildOtelReceiver(
     try {
       while (queue.length > 0) {
         const span = queue.shift()!
+        inFlight++
         try {
           await opts.onSpan(span)
         } catch (err) {
           console.warn(`[neat] otel handler error: ${(err as Error).message}`)
+        } finally {
+          inFlight--
         }
       }
     } finally {
@@ -982,6 +995,7 @@ export async function buildOtelReceiver(
     try {
       while (projectQueue.length > 0) {
         const { project, span } = projectQueue.shift()!
+        inFlight++
         try {
           if (opts.onProjectSpan) {
             await opts.onProjectSpan(project, span)
@@ -990,6 +1004,8 @@ export async function buildOtelReceiver(
           }
         } catch (err) {
           console.warn(`[neat] otel handler error: ${(err as Error).message}`)
+        } finally {
+          inFlight--
         }
       }
     } finally {
@@ -1217,13 +1233,20 @@ export async function buildOtelReceiver(
   // separate handle. The cast goes through `unknown` because Fastify's typing
   // is parameterised over the raw server type and the simple intersection
   // confuses TS's structural narrowing.
-  const decorated = app as unknown as FastifyInstance & { flushPending: () => Promise<void> }
+  const decorated = app as unknown as OtelReceiverApp
   decorated.flushPending = async () => {
     // Settle both drain chains, then loop until both queues are fully empty
     // (a span enqueued mid-flush would otherwise be missed).
     while (queue.length > 0 || draining || projectQueue.length > 0 || projectDraining) {
       await Promise.all([drainPromise, projectDrainPromise])
     }
+  }
+  decorated.pendingCount = () => queue.length + projectQueue.length + inFlight
+  decorated.dropPending = () => {
+    const n = decorated.pendingCount()
+    queue.length = 0
+    projectQueue.length = 0
+    return n
   }
   return decorated
 }

@@ -41,7 +41,7 @@ The card's trust model is the graph's: every claim is stamped, nothing is invent
 
   On main, `composeCard` sets `node`, `grain` and `provenance` on each hop and never sets `carriesSignal` (`packages/core/src/goodybag.ts:376-382`).
 - **`rootCause` is `null` when no cause is reachable** (e.g. a STALE-only upstream); the incident still ships, the diagnosis is absent, not fabricated.
-- **A card composed without an incident invents no failure (ADR-244).** `id`, `at`, `incidentKind` and `message` are `null`, `noIncident.reason` says why, and the event-only optional fields (`exceptionType`, `httpStatusCode`, `count`, `window`, `traceId`, `spanId`, `deployContext` while it is read off the event) are absent. `service` is the node's owning service, or `null` when the graph records none. The locus is the root cause's promoted locus or `null`, never the node's own file posed as a failure site. The grade's `kind` and `recur` factors are `null` with a reason, so with no locus the card grades `out` rather than fix-ready.
+- **A card composed without an incident invents no failure (ADR-244).** `id`, `at`, `incidentKind` and `message` are `null`, `noIncident.reason` says why, and the event-only optional fields (`detail`, `exceptionType`, `httpStatusCode`, `count`, `window`, `traceId`, `spanId`, `deployContext` while it is read off the event) are absent. `service` is the node's owning service, or `null` when the graph records none. The locus is the root cause's promoted locus or `null`, never the node's own file posed as a failure site. The grade's `kind` and `recur` factors are `null` with a reason, so with no locus the card grades `out` rather than fix-ready.
 
   On main, a card composed without an incident carries `deployContext` whenever the node has an `observedDeployContext`, because `deployContextOf` skips the incident match when there is no incident id (`packages/core/src/goodybag.ts:53-66`, called at `:457`).
 - **A saturated downstream victim is classified `symptom-only`,** not dressed as a cause (ADR-189). The card degrades honestly: a recall bound, never a false claim.
@@ -101,6 +101,7 @@ IncidentCard = {
   service: string | null        // null only when composed without an incident and no service owns the node
   affectedNode: string
   message: string | null        // null as id
+  detail?: string               // what the failing system itself said, when `message` is a connector's generic one (ErrorEvent.errorDetail)
   noIncident?: { reason: string }     // present iff composed for a node with no recorded incident
   exceptionType?: string
   httpStatusCode?: number
@@ -138,6 +139,7 @@ IncidentCard = {
     containerArgs?: string[]
     processLog?: string          // the last-terminated (or current) stdout tail, redacted
   }
+  externalChecks?: { failing: IncidentExternalCheck[]; more?: number }  // §5, External checks: an outside runner's claims, never graph evidence
   headline: string              // the rendered sentence
 }
 
@@ -207,6 +209,8 @@ Every factor names the card fields it read. A factor the card can't support is `
 - **`blastRadius.backendCalls`** is what the screen calls, from `getScreenBackendCalls` ([`get-blast-radius.md`](./get-blast-radius.md)). It is present only for a placed screen that reaches at least one backend. `totalAffected` and `nearest` stay the dependents and don't count it, and the grade doesn't read it.
 
 **Unverified routes (#2286).** The card carries an optional `unverifiedRoutes` list: the route nodes among its subject and its root-cause chain whose service CONTAINS edge is marked `routeUnverified` ([`otel-ingest.md`](./otel-ingest.md)), meaning their traffic was joined by the request path because the span's own route template could not produce that path. The MCP card names each one in a plain line, so an agent knows the route is the one the path matched, not one the instrumentation named, before it fixes that route's handler. Like `staged`, it is read from the same graph and computes nothing. Absent when no such route is on the card.
+
+**External checks (#2336).** The card carries an optional `externalChecks`: `{ failing: [...], more? }`, the checks a QA runner outside NEAT posted that are failing now and placed on the card's subject, on its root-cause chain, or on a node the subject service owns ([`recon-external-runs.md`](./recon-external-runs.md) section 5). At most five, newest first, with `more` for the rest. Each names its `source`, `runId`, `check`, the `build` it tested, `ranAt`, the `node`, and its `note`, `log` and `screenshot` when it has them. It is a claim made outside NEAT, so it carries the runner's name where a graph claim carries a provenance, and nothing else on the card is derived from it: not the locus, the cause, the candidates, the headline or the grade. The ledger is read at the REST call site and handed in, like the incidents (§1). The MCP card quotes the note as the runner's words. Absent when nothing is failing.
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 

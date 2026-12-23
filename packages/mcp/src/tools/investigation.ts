@@ -26,6 +26,7 @@ import {
   deployContextsFor,
   changedSinceHealthyLines,
   deployHintLines,
+  incidentDetailLines,
 } from '@neat.is/core/incidents-render'
 import {
   emptyWithReadiness,
@@ -130,6 +131,7 @@ export async function getIncidentHistory(
       const blockLines: string[] = []
       for (const ev of ordered) {
         blockLines.push(`  ${ev.timestamp} — ${ev.service}: ${ev.errorMessage}`)
+        for (const l of incidentDetailLines(ev.errorDetail)) blockLines.push(`    ${l}`)
         if (ev.exceptionType) blockLines.push(`    exception: ${ev.exceptionType}`)
         // The deploy/process/config context, read off the workload node (ADR-243)
         // and rendered by the one shared renderer the CLI `neat incidents` uses.
@@ -210,6 +212,7 @@ async function composeCardResponse(
   } else {
     lines.push(`  incident ${card.id} [${card.incidentKind}] at ${card.at}`)
     lines.push(`  ${card.message}`)
+    for (const l of incidentDetailLines(card.detail)) lines.push(`  ${l}`)
   }
   // What changed since healthy leads the card's body (ADR-270).
   for (const l of changedSinceHealthyLines(card.changedSinceHealthy)) lines.push(`  ${l}`)
@@ -256,6 +259,17 @@ async function composeCardResponse(
   for (const route of card.unverifiedRoutes ?? []) {
     lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
   }
+  // Failing checks a QA runner outside NEAT posted (#2336). Its words are quoted and
+  // its name leads, so they never read as something NEAT saw.
+  for (const c of card.externalChecks?.failing ?? []) {
+    const links = [c.log ? `log ${c.log}` : '', c.screenshot ? `screenshot ${c.screenshot}` : ''].filter(Boolean).join(', ')
+    lines.push(
+      `  outside QA: ${JSON.stringify(c.source)} reports ${JSON.stringify(c.check)} failing on ${c.node}, build ${JSON.stringify(c.build.id)}, ran ${c.ranAt} (the runner's claim, not seen by NEAT)`,
+    )
+    if (c.note) lines.push(`    it says: ${JSON.stringify(c.note)}`)
+    if (links) lines.push(`    ${links}`)
+  }
+  if (card.externalChecks?.more) lines.push(`  outside QA: ${card.externalChecks.more} more failing check(s)`)
   if (card.blastRadius && card.blastRadius.nearest.length > 0) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,

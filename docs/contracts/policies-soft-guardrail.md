@@ -16,7 +16,7 @@ The launch reading of *"every agent stays inside the lines"* (ADR-108). The hard
 
 For the node or region an agent is working in, surface the **reachable** policies via the policy overlay's blast-radius injection (ADR-105 §5), including the far-away ones a similarity search would miss. Relevance is the policy's declared propagation scope × graph distance (ADR-105 §5); a downstream-breaking invariant surfaces, a local rule three hops away does not.
 
-On main, `selectApplicablePolicies` matches a policy by subject or one hop into its region; only `blast-radius` rules reach further, through `getBlastRadius`. The general scope × distance walk is not built (packages/core/src/policy.ts:564, docs/quirks/policies-soft-guardrail.md).
+On main, `selectApplicablePolicies` matches a policy by subject or one hop into its region; only `blast-radius` rules reach further, through `getBlastRadius`. The general scope × distance walk is not built (packages/core/src/policy.ts:669, docs/quirks/policies-soft-guardrail.md).
 
 `matchPolicyToNode` (the applicable-policy selection in `policy.ts`) has one case per rule type, and its `switch` is exhaustive: a new rule type forces a new case at compile time. The `field-guard` rule (ADR-169) matches as a **subject** on the one node it governs: a node whose `type` (and, when the rule narrows it, whose `kind`) is the rule's declared subject. Because the rule reads two attribute sets on that single node, it has no region hop to surface: subject-only.
 
@@ -24,7 +24,7 @@ On main, `selectApplicablePolicies` matches a policy by subject or one hop into 
 
 - **MCP read surface.** `check_policies` ([`policy-tools.md`](./policy-tools.md), ADR-045) returns the **applicable** policies for the agent's context: the soft guardrail's read path. Same tool, used to inform.
 
-  On main, `check_policies` returns applicable policies only when called with `applicableTo: <nodeId>`, through `GET /policies/applicable` (packages/mcp/src/tools/policy.ts:55, packages/core/src/api.ts:1618).
+  On main, `check_policies` returns applicable policies only when called with `applicableTo: <nodeId>`, through `GET /policies/applicable` (packages/mcp/src/tools/policy.ts:66, packages/core/src/api.ts:2316).
 
 - **Memory/context hook.** The applicable set is delivered as a hook at the top of the agent's working context ("a hook to the top of agent memory"), so the rules ride along as the agent works.
 
@@ -46,7 +46,7 @@ This is policy-blast-radius injection **minus the gate.** When the kernel lands 
 
 `packages/mcp/src/index.ts` (the `check_policies` read path returns applicable policies for context), `packages/core/src/policy.ts` (the applicable-policy selection over the overlay, ADR-105 §5). Injection delivery rides the existing MCP read surface and the agent context hook.
 
-On main, the `check_policies` handler lives in `packages/mcp/src/tools/policy.ts` (packages/mcp/src/tools/policy.ts:47), and `selectApplicablePolicies` is the selection in `policy.ts` (packages/core/src/policy.ts:564).
+On main, the `check_policies` handler lives in `packages/mcp/src/tools/policy.ts` (packages/mcp/src/tools/policy.ts:54), and `selectApplicablePolicies` is the selection in `policy.ts` (packages/core/src/policy.ts:669).
 
 ## Enforcement
 

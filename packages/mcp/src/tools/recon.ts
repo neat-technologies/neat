@@ -647,7 +647,8 @@ function casesBlock(c: GateCondition | undefined, raw: unknown): string[] {
   const order = { fail: 0, unknown: 1, pass: 2 } as const
   const cases = [...parsed.data.cases].sort((a, b) => order[a.status] - order[b.status])
   for (const k of cases.slice(0, CASES_SHOWN)) {
-    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' ? '' : `: ${k.detail}`}`)
+    lines.push(`  • ${k.status === 'unknown' ? 'not run' : k.status}  ${k.name}${targetText(k.target)}${sideOf(k.reason)}${k.status === 'pass' && !k.faults ? '' : `: ${k.detail}`}`)
+    if (k.faults) lines.push(`      faults: ${k.faults.map((f) => `${f.fault} on ${f.host} ${f.served ? 'served' : 'never served'}`).join(', ')}`)
   }
   if (cases.length > CASES_SHOWN) lines.push(`  + ${cases.length - CASES_SHOWN} more case(s).`)
   lines.push(`  Stub hosts: ${parsed.data.hosts.served} served, ${parsed.data.hosts.unservable} it couldn't serve.`)
@@ -1102,7 +1103,7 @@ export const reconTools = [
     description:
       "Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits.",
     schema: {
-      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects? }.'),
+      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects?, rows? }. rows counts what the case wrote to a table of the seeded database: { table, exactly | atMost }.'),
       apply: z.boolean().optional().describe('Write the accepted cases. Without dir, or over HTTP, they are returned instead.'),
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
       project: projectField,
