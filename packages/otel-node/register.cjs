@@ -4,15 +4,29 @@
 // module runs, then wires NEAT's call-site processor. Ambient-safe: a missing
 // dep or a wiring fault degrades to running without OBSERVED tracing, never a
 // crash of the host app.
-try {
-  const { NodeSDK } = require('@opentelemetry/sdk-node')
-  const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node')
-  const { trace } = require('@opentelemetry/api')
-  require('./dist/index.cjs').wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: { require } })
-} catch (err) {
+
+// A package manager or task runner that inherited NODE_OPTIONS starts nothing
+// here; the app it launches still does (sdk-install.md, Node tooling skip list).
+function isToolingProcess() {
   try {
-    require('./dist/index.cjs').warnInactive(err)
+    return require('./dist/tooling.cjs').skipToolingProcess()
   } catch (_e) {
-    console.warn('[neat] OpenTelemetry failed to start; running without OBSERVED tracing: ' + err)
+    // The check is best-effort: without it, the process starts as before.
+    return false
+  }
+}
+
+if (!isToolingProcess()) {
+  try {
+    const { NodeSDK } = require('@opentelemetry/sdk-node')
+    const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node')
+    const { trace } = require('@opentelemetry/api')
+    require('./dist/index.cjs').wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: { require } })
+  } catch (err) {
+    try {
+      require('./dist/index.cjs').warnInactive(err)
+    } catch (_e) {
+      console.warn('[neat] OpenTelemetry failed to start; running without OBSERVED tracing: ' + err)
+    }
   }
 }

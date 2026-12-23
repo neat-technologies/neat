@@ -4,6 +4,8 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
+  - "packages/otel-node/src/tooling.ts"
+  - "packages/otel-node/src/tooling-processes.json"
 adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
@@ -37,6 +39,17 @@ What each language rewrites lands with the PR that builds it:
 ### Node
 
 Not yet built (#2270 step 1).
+
+#### Tooling skip list (the fallback)
+
+When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.env.neat` fallback for a start NEAT can't rewrite), package managers and task runners inherit it too. The preload doesn't start the SDK in those (ADR-322 decision 2, #2271):
+
+- **The list is data.** `packages/otel-node/src/tooling-processes.json` names each tooling process by the path its entry script ends with (`process.argv[1]`, symlinks resolved, `/` separators), with the tool's name and a source link to the published file that proves the path. A `*` matches within one path segment (`.yarn/releases/yarn-*.cjs`). Code reads the list; no tool name is written in code.
+- **Entry scripts, never shims that host the app.** An entry is listed only when the process it names never runs the app's own code in-process. A runner that loads the app in the same process (`ts-node`, `tsx`, Nx's `node-with-require-overrides.js`, Nx's `run-executor.js`) is never listed, so the app under it still starts the SDK.
+- **The variable stays.** A skipped process leaves `NODE_OPTIONS` as it is, so the app it launches as a child still loads the preload and starts.
+- **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
+
+On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
 
 ### Python
 
