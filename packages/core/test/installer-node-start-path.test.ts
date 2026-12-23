@@ -140,9 +140,13 @@ describe('Node start path: package.json scripts', () => {
     ])
   })
 
-  it('lists a chained start as unplaced and keeps NODE_OPTIONS in .env.neat', async () => {
+  it('lists a chained start as unplaced and keeps NODE_OPTIONS in .env.neat when otel-node is declared', async () => {
     const dir = await service({
-      'package.json': JSON.stringify({ name: 'api', scripts: { start: 'npm run build && node dist/index.js' } }, null, 2),
+      'package.json': JSON.stringify(
+        { name: 'api', scripts: { start: 'npm run build && node dist/index.js' }, dependencies: { '@neat.is/otel-node': '^0.13.0' } },
+        null,
+        2,
+      ),
       'src/index.js': "require('http').createServer().listen(3000)\n",
     })
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
@@ -171,7 +175,7 @@ describe('Node start path: package.json scripts', () => {
     expect(classifyCommand('node server.js 2>&1', {}).kind).toBe('launcher')
   })
 
-  it('lists a backgrounded start as unplaced and keeps NODE_OPTIONS', async () => {
+  it('lists a backgrounded start as unplaced and, with otel-node undeclared, adds no dependency and no .env.neat (#2373)', async () => {
     const dir = await service({
       'package.json': JSON.stringify({ name: 'api', scripts: { start: 'node api.js & node worker.js' } }, null, 2),
       'api.js': "require('http').createServer().listen(3000)\n",
@@ -179,7 +183,9 @@ describe('Node start path: package.json scripts', () => {
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(plan.startPath?.edits).toEqual([])
     expect(plan.startPath?.unplaced[0]?.where).toBe('scripts.start')
-    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
+    expect(plan.dependencyEdits).toEqual([])
+    expect(plan.generatedFiles).toEqual([])
+    expect(plan.startUnplaced).toEqual({ packages: ['@neat.is/otel-node'] })
   })
 
   it('lists framework-owned server starts as unplaced, with the reason', () => {

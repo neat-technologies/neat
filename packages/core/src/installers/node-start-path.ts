@@ -1080,6 +1080,9 @@ export function startPathEditLine(edit: StartPathEdit): string {
 
 export interface ServiceStartPath extends StartPathPlan {
   serviceDir: string
+  // #2373: no start carries the preload, so nothing was added; the packages the
+  // NODE_OPTIONS fallback would need declared first.
+  notAttached?: string[]
 }
 
 /**
@@ -1090,7 +1093,8 @@ export interface ServiceStartPath extends StartPathPlan {
 export function startPathNextSteps(services: readonly ServiceStartPath[]): string[] {
   const out: string[] = []
   const placed = services.flatMap((s) => [...s.edits, ...s.carried].map((r) => `${r.file} ${r.where}`))
-  const unplaced = services.flatMap((s) => s.unplaced)
+  const unplaced = services.filter((s) => !s.notAttached).flatMap((s) => s.unplaced)
+  const notAttached = services.filter((s) => s.notAttached)
   if (placed.length > 0) {
     out.push('      Node: start your app the usual way; these start commands carry the preload:')
     for (const p of placed) out.push(`            ${p}`)
@@ -1102,7 +1106,19 @@ export function startPathNextSteps(services: readonly ServiceStartPath[]): strin
     out.push('            starts is unplaced: `set -a; . ./.env.neat; set +a`, then that start command. In a')
     out.push(`            platform, set NODE_OPTIONS="--require ${NODE_PRELOAD}" (\`--import\` for ESM) on that process.`)
   }
-  if (placed.length === 0 && unplaced.length === 0) {
+  if (notAttached.length > 0) {
+    out.push('      Node, not attached (no start carries the preload, so NEAT added no dependency and no .env.neat):')
+    for (const s of notAttached) {
+      out.push(`            ${s.serviceDir}`)
+      for (const u of s.unplaced) out.push(`              ${u.file} ${u.where}: ${u.reason}`)
+    }
+    const pkgs = [...new Set(notAttached.flatMap((s) => s.notAttached ?? []))].sort()
+    if (pkgs.length > 0) {
+      out.push(`            To attach one by NODE_OPTIONS, add ${pkgs.join(', ')} to its package.json, install,`)
+      out.push('            then re-run `neat init --apply` to write its .env.neat.')
+    }
+  }
+  if (placed.length === 0 && unplaced.length === 0 && notAttached.length === 0) {
     out.push('      Node: in the service directory, `set -a; . ./.env.neat; set +a`, then your')
     out.push('            usual start command (or put its NODE_OPTIONS in your process manager).')
   }

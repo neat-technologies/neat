@@ -34,7 +34,7 @@ function envNeat(plan: { generatedFiles?: { file: string; contents: string }[] }
 describe('JS installer — attachment by default (ADR-232)', () => {
   it('adds otel-node at the lockstep version and a --require preload for a CJS service, with no source edit', async () => {
     const dir = await service(
-      { name: 'orders', version: '1.0.0', main: 'index.js', dependencies: { express: '^4.19.0' } },
+      { name: 'orders', version: '1.0.0', main: 'index.js', scripts: { start: 'node index.js' }, dependencies: { express: '^4.19.0' } },
       { 'index.js': "require('express')().listen(3000)\n" },
     )
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
@@ -44,7 +44,7 @@ describe('JS installer — attachment by default (ADR-232)', () => {
       expect.objectContaining({ kind: 'add', name: '@neat.is/otel-node', version: attachPackageRange() }),
     ])
     expect(plan.generatedFiles?.some((f) => /otel-init/.test(f.file))).toBe(false)
-    expect(envNeat(plan)).toContain('NODE_OPTIONS="--require @neat.is/otel-node/register"')
+    expect(plan.startPath?.edits[0]?.after).toBe('node --require @neat.is/otel-node/register index.js')
     // The preload resolves the project daemon's port itself; an exported fixed
     // endpoint would override it and misroute a second project's spans (#879).
     expect(envNeat(plan)).not.toMatch(/^OTEL_EXPORTER_OTLP_(TRACES_)?ENDPOINT=/m)
@@ -53,11 +53,11 @@ describe('JS installer — attachment by default (ADR-232)', () => {
 
   it('uses --import for an ESM service', async () => {
     const dir = await service(
-      { name: 'web', version: '1.0.0', type: 'module', main: 'server.js', dependencies: { express: '^4.19.0' } },
+      { name: 'web', version: '1.0.0', type: 'module', main: 'server.js', scripts: { start: 'node server.js' }, dependencies: { express: '^4.19.0' } },
       { 'server.js': "import express from 'express'\nexpress().listen(3000)\n" },
     )
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
-    expect(envNeat(plan)).toContain('NODE_OPTIONS="--import @neat.is/otel-node/register"')
+    expect(plan.startPath?.edits[0]?.after).toBe('node --import @neat.is/otel-node/register server.js')
   })
 
   it("names the registry's non-bundled instrumentations for the preload and adds their packages", async () => {
@@ -66,6 +66,7 @@ describe('JS installer — attachment by default (ADR-232)', () => {
         name: 'api',
         version: '1.0.0',
         main: 'main.js',
+        scripts: { start: 'node main.js' },
         dependencies: { '@prisma/client': '^6.1.0', '@nestjs/core': '^11.0.0' },
       },
       { 'main.js': "require('@nestjs/core')\n" },
@@ -78,6 +79,33 @@ describe('JS installer — attachment by default (ADR-232)', () => {
       /^NEAT_OTEL_INSTRUMENTATIONS=@prisma\/instrumentation#PrismaInstrumentation,@opentelemetry\/instrumentation-nestjs-core#NestInstrumentation$/m,
     )
     expect(plan.entrypointEdits).toEqual([])
+  })
+
+  it('adds nothing, instrumentations included, to a package none of whose starts carries the preload (#2373)', async () => {
+    const dir = await service(
+      { name: 'shared', version: '1.0.0', main: 'index.js', dependencies: { '@prisma/client': '^6.1.0' } },
+      { 'index.js': 'module.exports = {}\n' },
+    )
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(plan.startPath?.unplaced).toEqual([expect.objectContaining({ reason: 'package.json has no start or dev script' })])
+    expect(plan.dependencyEdits).toEqual([])
+    expect(plan.generatedFiles).toEqual([])
+    expect(plan.startUnplaced?.packages).toEqual(['@neat.is/otel-node', '@prisma/instrumentation'])
+    const outcome = await javascriptInstaller.apply(plan)
+    expect(outcome.outcome).toBe('start-unplaced')
+    expect(outcome.writtenFiles).toEqual([])
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8')).dependencies).toEqual({ '@prisma/client': '^6.1.0' })
+    await expect(fs.access(path.join(dir, '.env.neat'))).rejects.toThrow()
+  })
+
+  it('keeps the NODE_OPTIONS fallback for an unplaced package that already declares otel-node', async () => {
+    const dir = await service(
+      { name: 'web', version: '1.0.0', main: 'index.js', scripts: { start: 'node a.js && node index.js' }, dependencies: { '@neat.is/otel-node': '^0.13.0' } },
+      { 'index.js': 'console.log(1)\n' },
+    )
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(plan.startUnplaced).toBeUndefined()
+    expect(envNeat(plan)).toContain('NODE_OPTIONS="--require @neat.is/otel-node/register"')
   })
 
   it('does not add otel-node twice', async () => {
