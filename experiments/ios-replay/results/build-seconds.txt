@@ -1,0 +1,5 @@
+replayer 4
+base 30
+unchanged 25
+regression 25
+renamed 25

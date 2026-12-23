@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version = "1.7">
+   <BuildAction buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry buildForTesting = "YES">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A00000000000000000000006" BuildableName = "Replayer.xctest" BlueprintName = "Replayer" ReferencedContainer = "container:Replayer.xcodeproj"/>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction buildConfiguration = "Debug">
+      <Testables>
+         <TestableReference skipped = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A00000000000000000000006" BuildableName = "Replayer.xctest" BlueprintName = "Replayer" ReferencedContainer = "container:Replayer.xcodeproj"/>
+         </TestableReference>
+      </Testables>
+   </TestAction>
+</Scheme>

@@ -1,0 +1,14 @@
+diff --git a/iOS/Inspector/AccountInspectorView.swift b/iOS/Inspector/AccountInspectorView.swift
+index 1dc6fd9..27483c0 100644
+--- a/iOS/Inspector/AccountInspectorView.swift
++++ b/iOS/Inspector/AccountInspectorView.swift
+@@ -76,9 +76,6 @@ struct AccountInspectorView: View {
+ 				}
+ 			}
+ 		}
+-		.onChange(of: name) {
+-			saveName()
+-		}
+ 		.onChange(of: isActive) {
+ 			account.isActive = isActive
+ 		}
