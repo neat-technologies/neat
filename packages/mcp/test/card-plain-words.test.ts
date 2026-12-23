@@ -13,6 +13,24 @@ const client = (card: unknown): HttpClient => ({
 
 const factor = (value: number | null) => ({ value, weight: 1, evidence: [] })
 
+describe('a card naming an unverified route (#2286)', () => {
+  it('says the route was joined by the request path, before the agent fixes it', async () => {
+    const route = 'route:web:GET /api/articles'
+    const card = (unverifiedRoutes?: string[]) => ({
+      kind: 'incident', id: null, at: null, incidentKind: null, service: 'web', affectedNode: route,
+      message: null, noIncident: { reason: 'no recorded incident' },
+      locus: null, rootCause: null, headline: 'ROUTE GET /api/articles has no recorded incident',
+      ...(unverifiedRoutes ? { unverifiedRoutes } : {}),
+    })
+    const flagged = (await getIncidentCard(client(card([route])), { nodeId: route })).content[0]!.text
+    expect(flagged).toContain(
+      `route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`,
+    )
+    const plain = (await getIncidentCard(client(card()), { nodeId: route })).content[0]!.text
+    expect(plain).not.toContain('route unverified')
+  })
+})
+
 describe('a no-incident card in plain words', () => {
   it('says there is nothing to fix instead of printing the grade factors', async () => {
     const text = (
