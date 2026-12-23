@@ -12,6 +12,10 @@ import { WIRE_SPAN_KIND_CLIENT } from './span.js'
 // so a later span fills in only what the counted one lacked.
 export interface DbCallGroup {
   table?: string
+  // The OBSERVED edges the counted span upserted, and whether the call has
+  // already been recorded as failing on them.
+  edges: string[]
+  errored: boolean
 }
 
 interface DbSpanEntry {
@@ -32,6 +36,10 @@ const entries = new Map<string, DbSpanEntry>()
 // parent key -> keys of the cached spans whose parent it is, so a parent that
 // arrives after its child can find it.
 const childrenByParent = new Map<string, Set<string>>()
+
+function newGroup(span: ParsedSpan): DbCallGroup {
+  return { ...(span.dbTable ? { table: span.dbTable } : {}), edges: [], errored: false }
+}
 
 export function resetDbSpanPairs(): void {
   entries.clear()
@@ -83,7 +91,7 @@ export function collapseNestedDbSpan(span: ParsedSpan, now: number): DbSpanPairi
     !span.traceId ||
     !span.spanId
   ) {
-    return { duplicate: false, group: { ...(span.dbTable ? { table: span.dbTable } : {}) } }
+    return { duplicate: false, group: newGroup(span) }
   }
   const system = span.dbSystem
   const key = parentSpanKey(span.traceId, span.spanId)
@@ -129,7 +137,7 @@ export function collapseNestedDbSpan(span: ParsedSpan, now: number): DbSpanPairi
     expiresAt: now + PARENT_SPAN_CACHE_TTL_MS,
     absorbedChild,
     joinedParent,
-    group: group ?? { ...(span.dbTable ? { table: span.dbTable } : {}) },
+    group: group ?? newGroup(span),
   }
   entries.set(key, entry)
   if (parentKey) {

@@ -13,7 +13,7 @@ import { nodeScope, type NeatGraph } from '../graph.js'
 import type { SpanIngest } from './context.js'
 import type { ParsedSpan } from '../otel.js'
 import { collapseNestedDbSpan, type DbCallGroup } from './db-span-pair.js'
-import { upsertObservedEdge } from './edges.js'
+import { addErrorToObservedEdge, upsertObservedEdge } from './edges.js'
 import { ensureInfraNode } from './service.js'
 import { mergeObservedColumns } from './table-column.js'
 import { pickAddress, pickAttrFrom } from './span.js'
@@ -202,7 +202,11 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         : 'localName' in target
           ? ensureLocalDatabaseNode(ctx.graph, span.service, target.localName, span.dbSystem)
           : target.id
-    upsertObservedEdge(
+    const counted = (r: { edge: { id: string } } | null): void => {
+      if (r) pairing.group.edges.push(r.edge.id)
+    }
+    pairing.group.errored = isError
+    counted(upsertObservedEdge(
       ctx.graph,
       EdgeType.CONNECTS_TO,
       observedSource(),
@@ -210,7 +214,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
       ts,
       isError,
       { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
-    )
+    ))
 
     // ADR-148 — a mongodb span also names the collection it operated on, one
     // grain finer than the database node above. Mint an additive OBSERVED
@@ -224,7 +228,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
     // above.
     if (span.dbSystem === 'mongodb' && span.dbCollection) {
       const collectionId = ensureInfraNode(ctx.graph, 'mongodb-collection', span.dbCollection, 'self')
-      upsertObservedEdge(
+      counted(upsertObservedEdge(
         ctx.graph,
         EdgeType.CALLS,
         observedSource(),
@@ -232,7 +236,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         ts,
         isError,
         { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
-      )
+      ))
     }
     // A SQL span's table (ADR-152), recovered from `db.statement` because the
     // SQLAlchemy / dbapi instrumentation carries no table attribute. It mints
@@ -242,7 +246,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
     // model→table derivation is unresolved; additive to the db-grain edge.
     if (span.dbTable) {
       const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')
-      upsertObservedEdge(
+      counted(upsertObservedEdge(
         ctx.graph,
         EdgeType.CALLS,
         observedSource(),
@@ -250,7 +254,7 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
         ts,
         isError,
         { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env },
-      )
+      ))
       // ADR-157 — the same `db.statement` that named the table also names the
       // columns it touched. Merge them onto the table node as OBSERVED column
       // attributes (parsed in `parseOtlpRequest` via `columnsFromSqlStatement`).
@@ -261,22 +265,29 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
   }
 }
 
-// The second span of a nested pair, after the first was counted. Its columns
-// merge onto the table the call reached; when the counted span resolved no table
-// and this one names it, the table edge is minted now, once. The database edge
-// the counted span minted stays where it is.
+// The second span of a nested pair, after the first was counted. A failure on it
+// is the call's failure: when the counted span was clean, each edge it reached
+// gains the error without gaining a call, once per pair. Its columns merge onto
+// the table the call reached; when the counted span resolved no table and this
+// one names it, the table edge is minted now, once. The database edge the
+// counted span minted stays where it is.
 function fillPairedDbCall(s: SpanIngest, group: DbCallGroup): void {
   const { ctx, span, ts, isError, durationMs, errorDetail, callSiteEvidence, observedSource } = s
+  if (isError && !group.errored) {
+    group.errored = true
+    for (const id of group.edges) addErrorToObservedEdge(ctx.graph, id, ts, errorDetail)
+  }
   if (!span.dbTable || (group.table !== undefined && group.table !== span.dbTable)) return
   const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')
   if (group.table === undefined) {
     group.table = span.dbTable
-    upsertObservedEdge(ctx.graph, EdgeType.CALLS, observedSource(), tableId, ts, isError, {
+    const r = upsertObservedEdge(ctx.graph, EdgeType.CALLS, observedSource(), tableId, ts, group.errored, {
       evidence: callSiteEvidence,
       durationMs,
       errorDetail,
       env: s.env,
     })
+    if (r) group.edges.push(r.edge.id)
   }
   mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
 }

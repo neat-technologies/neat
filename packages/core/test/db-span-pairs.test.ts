@@ -51,6 +51,24 @@ async function ingest(spans: ParsedSpan[]): Promise<void> {
   for (const s of spans) await handleSpan(ctx, s)
 }
 
+function observedErrors(target: string): number {
+  let n = 0
+  g.forEachEdge((_e, a) => {
+    const edge = a as GraphEdge
+    if (edge.provenance === Provenance.OBSERVED && edge.target === target) n += edge.signal?.errorCount ?? 0
+  })
+  return n
+}
+
+function observedEdge(target: string): GraphEdge {
+  let found: GraphEdge | undefined
+  g.forEachEdge((_e, a) => {
+    const edge = a as GraphEdge
+    if (edge.provenance === Provenance.OBSERVED && edge.target === target) found = edge
+  })
+  return found!
+}
+
 function observedCalls(target: string): number {
   let n = 0
   g.forEachEdge((_e, a) => {
@@ -197,6 +215,69 @@ describe('a database span nested in one for the same statement', () => {
     const pgChild = KNEX.find((s) => s.parentSpanId === knexSelect!.spanId)!
     await ingest([pgChild, clone(knexSelect!, { service: 'other-service' })])
     expect(observedCalls(DB)).toBe(2)
+  })
+})
+
+describe('an error on either span of a nested pair', () => {
+  const pair = (): { parent: ParsedSpan; child: ParsedSpan } => {
+    const [parent] = byStatement(KNEX, 'knex', KNEX_SELECT)
+    return { parent: parent!, child: KNEX.find((s) => s.parentSpanId === parent!.spanId)! }
+  }
+  const failing = (s: ParsedSpan): ParsedSpan =>
+    clone(s, { statusCode: 2, exception: { type: 'KnexTimeoutError', message: 'Defined query timeout of 1ms exceeded' } })
+
+  it('lands on the counted edges when the child is counted clean and the parent errors', async () => {
+    const { parent, child } = pair()
+    await ingest([child, failing(parent)])
+    expect(observedCalls(DB)).toBe(1)
+    expect(observedErrors(DB)).toBe(1)
+    expect(observedCalls(USERS)).toBe(1)
+    expect(observedErrors(USERS)).toBe(1)
+    const edge = observedEdge(DB)
+    expect(edge.signal?.lastError?.exceptionType).toBe('KnexTimeoutError')
+    expect(edge.signal?.lastErrorAt).toBeDefined()
+    expect(edge.callCount).toBe(1)
+  })
+
+  it('lands on the counted edges when the parent is counted clean and the child errors', async () => {
+    const { parent, child } = pair()
+    await ingest([parent, failing(child)])
+    expect(observedCalls(DB)).toBe(1)
+    expect(observedErrors(DB)).toBe(1)
+    expect(observedCalls(USERS)).toBe(1)
+    expect(observedErrors(USERS)).toBe(1)
+  })
+
+  it('counts one error when both spans error, in either order', async () => {
+    const { parent, child } = pair()
+    for (const order of [
+      [failing(child), failing(parent)],
+      [failing(parent), failing(child)],
+    ]) {
+      resetDbSpanPairs()
+      g.clear()
+      await ingest(order)
+      expect(observedCalls(DB)).toBe(1)
+      expect(observedErrors(DB)).toBe(1)
+      expect(observedErrors(USERS)).toBe(1)
+    }
+  })
+
+  it('adds nothing when the counted span errored and the second is clean', async () => {
+    const { parent, child } = pair()
+    await ingest([failing(child), parent])
+    expect(observedCalls(DB)).toBe(1)
+    expect(observedErrors(DB)).toBe(1)
+  })
+
+  it('marks a table minted from the second span as failing when the call failed', async () => {
+    const { parent, child } = pair()
+    const join = 'select "users"."id" from "users" join "orders" on "orders"."user_id" = "users"."id"'
+    const c = failing(clone(child, { dbTable: undefined, dbColumns: [], attributes: { 'db.query.text': join } }))
+    await ingest([c, clone(parent, { attributes: { 'db.query.text': join } })])
+    expect(observedCalls(USERS)).toBe(1)
+    expect(observedErrors(USERS)).toBe(1)
+    expect(observedErrors(DB)).toBe(1)
   })
 })
 
