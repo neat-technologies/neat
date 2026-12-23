@@ -1,0 +1,152 @@
+import { DbErrorMessages, maskStatement, redactDbErrorText, type DbErrorSpan } from '@neat.is/types/redact'
+import type { OtlpKeyValue, OtlpSpan, OtlpTracesRequest } from './otlp-wire.js'
+
+// Ingest-side database redaction (otel-ingest.md, §Ingest redacts database
+// error text and statement literals before anything is stored, #2384). Runs on
+// the decoded OTLP request inside parseOtlpRequest, before a span is flattened,
+// so every door and every sink downstream sees the redacted span. The rules
+// are @neat.is/types/redact, the same code NEAT's Node preload runs at export;
+// this file only adapts the OTLP wire shape to it and writes the result back.
+
+// OTLP wire span kind (opentelemetry/proto/trace/v1): 3 is CLIENT. The SDK's
+// own enum differs, which is why the shared rule takes `client` as a flag.
+const WIRE_SPAN_KIND_CLIENT = 3
+
+const OFF = new Set(['0', 'false', 'off', 'no'])
+
+/** On unless `NEAT_INGEST_REDACT_DB` is explicitly off, like NEAT_OTEL_STRIP_DB_ERRORS. */
+export function ingestRedactionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.NEAT_INGEST_REDACT_DB
+  return v === undefined || !OFF.has(v.trim().toLowerCase())
+}
+
+// Database error messages already redacted, per trace, across request bodies.
+// Bounded inside DbErrorMessages (traces, messages per trace, 60 s per trace).
+const daemonMemory = new DbErrorMessages()
+
+const ERROR_TEXT_KEYS = ['exception.message', 'exception.stacktrace'] as const
+export const STATEMENT_KEYS = ['db.statement', 'db.query.text'] as const
+
+function stringOf(kv: OtlpKeyValue | undefined): string | undefined {
+  return typeof kv?.value?.stringValue === 'string' ? kv.value.stringValue : undefined
+}
+
+function recordOf(attrs: OtlpKeyValue[] | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const kv of attrs ?? []) {
+    if (!kv.key) continue
+    const v = kv.value
+    out[kv.key] = v?.stringValue ?? (typeof v?.intValue === 'string' ? Number(v.intValue) : v?.intValue) ?? v?.boolValue ?? v?.doubleValue
+  }
+  return out
+}
+
+interface SpanRef {
+  wire: OtlpSpan
+  trace: string
+  view: DbErrorSpan
+}
+
+// Only a span with a status message or an exception event can carry error text.
+function viewOf(span: OtlpSpan): DbErrorSpan | undefined {
+  const hasStatusText = typeof span.status?.message === 'string' && span.status.message.length > 0
+  const exceptions = (span.events ?? []).filter((e) => e.name === 'exception')
+  if (!hasStatusText && exceptions.length === 0) return undefined
+  return {
+    client: span.kind === WIRE_SPAN_KIND_CLIENT,
+    attributes: recordOf(span.attributes),
+    ...(span.status ? { status: { code: span.status.code, message: span.status.message } } : {}),
+    events: exceptions.map((e) => ({ name: e.name, attributes: recordOf(e.attributes) })),
+  }
+}
+
+// A copy of the span carrying the redacted status and exception text, or
+// undefined when nothing changed. The request body itself is never written to.
+function redactedCopy(ref: SpanRef): OtlpSpan | undefined {
+  const { wire, view } = ref
+  let changed = false
+  const status =
+    wire.status && view.status && view.status.message !== wire.status.message
+      ? ((changed = true), { ...wire.status, message: view.status.message })
+      : wire.status
+  let i = 0
+  const events = (wire.events ?? []).map((ev) => {
+    if (ev.name !== 'exception') return ev
+    const redacted = view.events?.[i++]?.attributes
+    if (!redacted) return ev
+    let evChanged = false
+    const attributes = (ev.attributes ?? []).map((kv) => {
+      if (!(ERROR_TEXT_KEYS as readonly string[]).includes(kv.key)) return kv
+      const next = redacted[kv.key]
+      if (typeof next !== 'string' || stringOf(kv) === next) return kv
+      evChanged = true
+      return { key: kv.key, value: { stringValue: next } }
+    })
+    if (!evChanged) return ev
+    changed = true
+    return { ...ev, attributes }
+  })
+  return changed ? { ...wire, ...(status ? { status } : {}), ...(wire.events ? { events } : {}) } : undefined
+}
+
+/**
+ * Redact database error text across one decoded request body. Returns a
+ * redacted copy of each span that changed, keyed by the original; the parse
+ * reads the copy. Two passes, so the per-trace memory is order-free within the
+ * body: the first redacts by rule and remembers what it took, the second
+ * re-checks every span of a trace that has remembered messages.
+ */
+export function redactDbErrorsInRequest(
+  body: OtlpTracesRequest,
+  memory: DbErrorMessages = daemonMemory,
+): Map<OtlpSpan, OtlpSpan> {
+  const replaced = new Map<OtlpSpan, OtlpSpan>()
+  const refs: SpanRef[] = []
+  for (const rs of body.resourceSpans ?? []) {
+    for (const ss of rs.scopeSpans ?? []) {
+      for (const wire of ss.spans ?? []) {
+        const view = viewOf(wire)
+        if (view) refs.push({ wire, trace: wire.traceId ?? '', view })
+      }
+    }
+  }
+  if (refs.length === 0) return replaced
+  for (const ref of refs) memory.remember(ref.trace || undefined, redactDbErrorText(ref.view, memory.known(ref.trace || undefined)))
+  for (const ref of refs) {
+    const known = [...memory.known(ref.trace || undefined)]
+    if (known.length > 0) redactDbErrorText(ref.view, known)
+    const copy = redactedCopy(ref)
+    if (copy) replaced.set(ref.wire, copy)
+  }
+  return replaced
+}
+
+/**
+ * Mask the literals in a span's flattened statement attributes. The caller has
+ * already read the table and columns from the unmasked text.
+ */
+export function maskStatementAttributes(attrs: Record<string, unknown>, system: string | undefined): void {
+  for (const key of STATEMENT_KEYS) {
+    const v = attrs[key]
+    if (typeof v === 'string') attrs[key] = maskStatement(v, system)
+  }
+}
+
+// The nested-span pairing (ingest/db-span-pair.ts) compares statements. It
+// compares this key, computed from the unmasked statement during the parse, so
+// masking can't merge two different queries or split one: a 64-bit FNV-1a hash
+// of the statement with `$N` placeholders read as `?` (knex writes `?` where pg
+// writes `$1` for the same query). The unmasked text itself is kept nowhere.
+export function dbStatementKey(statement: string): string {
+  return statement.replace(/\$\d+/g, '?')
+}
+
+export function statementPairKey(statement: string): string {
+  let h = 0xcbf29ce484222325n
+  const key = dbStatementKey(statement)
+  for (let i = 0; i < key.length; i++) {
+    h ^= BigInt(key.charCodeAt(i))
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn
+  }
+  return h.toString(16).padStart(16, '0')
+}
