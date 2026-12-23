@@ -91,37 +91,10 @@ function placeFirst(host: ProcessorHost, processor: unknown): boolean {
   return list[0] === processor
 }
 
-export function wire(deps: WireDeps): void {
-  const g = globalThis as unknown as Record<symbol, unknown>
-  if (g[REGISTERED]) return
-  g[REGISTERED] = true
-
-  if (tracingDisabled()) {
-    console.warn('[neat] tracing is switched off (NEAT_OTEL_DISABLED or OTEL_SDK_DISABLED); the app is running without OBSERVED tracing.')
-    return
-  }
-
-  // Endpoint, auth header and protocol, set before the SDK reads them.
-  applyNeatEnv()
-  const sdk = new deps.NodeSDK({
-    // postgres.js and the pre-3.3 mongodb lines have no upstream instrumentation;
-    // NEAT ships its own. The
-    // OpenFeature hook records flag evaluations, only in apps that load the SDK.
-    instrumentations: [
-      deps.getNodeAutoInstrumentations(),
-      new PostgresJsInstrumentation(),
-      // mongodb 2.x / 3.0-3.2 (mongodb-core); the upstream instrumentation starts at 3.3.
-      new MongodbCoreInstrumentation(),
-      new OpenFeatureInstrumentation(),
-      ...loadExtraInstrumentations(),
-    ],
-  })
-  sdk.start()
-  // One line on the first failed export, instead of silence (#1993).
-  warnOnFirstExportFailure()
-  // Export what's pending when the process ends, bounded (#1353).
-  if (typeof sdk.shutdown === 'function') flushOnExit({ shutdown: () => sdk.shutdown!() })
-
+// Attaches NEAT's processors to the started provider, and throws when they
+// aren't attached: no provider, a throwing addSpanProcessor, or a readable
+// processor list that lacks the strip or the call-site processor.
+function attachProcessors(deps: WireDeps): void {
   // NodeSDK keeps its env-configured OTLP exporter; add the call-site processor
   // to the started provider via addSpanProcessor (passing spanProcessors to the
   // constructor would replace the exporter). Assert it attached — a silent
@@ -156,15 +129,70 @@ export function wire(deps: WireDeps): void {
   const redis = stripRedisEnabled()
   // Placed even with every strip off: it also checks each server span's route
   // against the request it served (route.ts, #2271).
-  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
+  const strip = new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis })
+  if (!placeFirst(delegate, strip)) {
     console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
   }
   const processor = new NeatCallSiteSpanProcessor()
   delegate.addSpanProcessor(processor)
   const registered = delegate._registeredSpanProcessors
+  if (Array.isArray(registered) && registered.indexOf(strip) === -1) {
+    throw new Error('[neat] the privacy strip did not attach to the active TracerProvider')
+  }
   if (Array.isArray(registered) && registered.indexOf(processor) === -1) {
     throw new Error('[neat] call-site processor did not attach to the active TracerProvider')
   }
+}
+
+export function wire(deps: WireDeps): void {
+  const g = globalThis as unknown as Record<symbol, unknown>
+  if (g[REGISTERED]) return
+  g[REGISTERED] = true
+
+  if (tracingDisabled()) {
+    console.warn('[neat] tracing is switched off (NEAT_OTEL_DISABLED or OTEL_SDK_DISABLED); the app is running without OBSERVED tracing.')
+    return
+  }
+
+  // Endpoint, auth header and protocol, set before the SDK reads them.
+  applyNeatEnv()
+  const sdk = new deps.NodeSDK({
+    // postgres.js and the pre-3.3 mongodb lines have no upstream instrumentation;
+    // NEAT ships its own. The
+    // OpenFeature hook records flag evaluations, only in apps that load the SDK.
+    instrumentations: [
+      deps.getNodeAutoInstrumentations(),
+      new PostgresJsInstrumentation(),
+      // mongodb 2.x / 3.0-3.2 (mongodb-core); the upstream instrumentation starts at 3.3.
+      new MongodbCoreInstrumentation(),
+      new OpenFeatureInstrumentation(),
+      ...loadExtraInstrumentations(),
+    ],
+  })
+  sdk.start()
+
+  // NEAT's processors attach to the provider the started SDK registered, so the
+  // exporter is already live. If they don't attach, fail closed: shut the SDK
+  // down before the app runs, so no span leaves without passing the strip
+  // (sdk-install.md, NEAT's processors attach, or nothing exports; #2376).
+  // Wiring is synchronous, so no app span exists yet for the shutdown to flush.
+  try {
+    attachProcessors(deps)
+  } catch (err) {
+    if (typeof sdk.shutdown === 'function') {
+      try {
+        sdk.shutdown()!.catch(() => {})
+      } catch {
+        // Shutting down is best-effort; the throw below still reports the fault.
+      }
+    }
+    throw err
+  }
+
+  // One line on the first failed export, instead of silence (#1993).
+  warnOnFirstExportFailure()
+  // Export what's pending when the process ends, bounded (#1353).
+  if (typeof sdk.shutdown === 'function') flushOnExit({ shutdown: () => sdk.shutdown!() })
 
   try {
     installFacades(deps.loaders)
