@@ -178,11 +178,21 @@ The oracle logic was prototyped against scratch graphs built exactly as §1 says
 
 Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-divergences` counts the types the built-in condition counts (§3), so `missing-observed` and `missing-extracted` are listed, never failing: in a scratch graph a runtime-built call to a new host is a `missing-extracted`, and counting it would block any intended addition made through one. The counted positive above is `observed-failing`: a call the code declares that the run sees failing. The first column and the last were re-run under the key and the removed-on-purpose rule above. The rule was first tried as "both endpoints declared in head", which wrongly excused the database break, because the database exists only in spans; the rule now compares base's extracted graph with head's. The service-grain rule was then measured on the same spans. The two rename rows use the real healthy capture with service-b's paths rewritten to `db.js`, and for the dropped-query row its `pg.*` and `tcp.connect` spans removed: a transformation of real spans, not a new capture. A removed target, a removed service and the `recon-connectors` rules aren't measured on a real change yet, and the code PR's tests cover them.
 
+**`recon-connectors` in real containers** (neat#2140, one run each, on a developer box with Docker, not the hosted runner). A small Node app calls a vendor host that only `.neat/stubs.json` names, a `.test` name nothing real answers to:
+
+| Run | `recon-connectors` |
+|---|---|
+| head the same as base | passes, one write a side |
+| head repeats the write | fails: 1 more write than base |
+| head also calls a second stubbed host | fails: a call to a new host head's code doesn't declare |
+| head also calls a host nothing stubs | passes, and the coverage note names the host as not stubbed. `recon-errors` fails on the failing call |
+| compose, `web` calls `mailer`, head's `mailer` calls a second stubbed host | fails, naming `service:mailer` as the caller |
+
 **Pending (needs the hosted runner, K3 / neat-infra#499, or Docker; asked for before it runs):**
 1. Attach and sink inside the real sandbox. otel-node in a planned image on the `--internal` network, spans reaching `neat-sink`, and a scratch graph matching the replayed one.
 2. Each oracle firing on a real regression inside the sandbox, three repeats each, with the flake rate recorded.
 3. Time and cost against neat#1932's limits (30 minutes, 8 vCPU and 8 GB) for both boots plus the sink.
-4. `recon-connectors` on neat#1987's stub.
+4. `recon-connectors` on the hosted runner. The stub part is measured below.
 
 ## 7. Not built
 
