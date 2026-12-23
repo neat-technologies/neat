@@ -14,6 +14,7 @@ import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
 import { NeatQueryStripSpanProcessor, stripClientEnabled, stripPathEnabled, stripQueryEnabled, stripRedisEnabled } from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
+import { tracingDisabled } from './gate.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
 // `--import` (or a leftover injected init) from registering twice in one process.
@@ -68,11 +69,9 @@ export function addSpanProcessorFirst(processor: unknown, api: { getTracerProvid
 
 // The off switch: NEAT_OTEL_DISABLED=1 (or OTEL_SDK_DISABLED=true, the
 // standard OpenTelemetry one) leaves the preload in NODE_OPTIONS but starts
-// nothing: no SDK, no exporter, no module hooks.
-export function tracingDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  const on = (v: string | undefined) => ['1', 'true', 'yes', 'on'].includes((v ?? '').trim().toLowerCase())
-  return on(env.NEAT_OTEL_DISABLED) || on(env.OTEL_SDK_DISABLED)
-}
+// nothing: no SDK, no exporter, no module hooks. The register entries check it
+// before loading the SDK (gate.ts); wire() checks again for direct callers.
+export { tracingDisabled }
 
 // Adds a processor and moves it to the front of the provider's list, so it runs
 // before the exporter's batch processor. The batch processor can serialise a
