@@ -52,7 +52,8 @@ if (!(await isToolingProcess())) {
     )
     const trace = pick(await import('@opentelemetry/api'), 'trace')
     const mod = await import('./dist/index.js')
-    mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, loaders: moduleLoaders() })
+    const loaders = moduleLoaders()
+    mod.wire({ NodeSDK, getNodeAutoInstrumentations, trace, require: loaders.require, loaders })
   } catch (err) {
     try {
       const mod = await import('./dist/index.js')
