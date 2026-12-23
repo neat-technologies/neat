@@ -404,7 +404,7 @@ describe('pyproject.toml dependencies', () => {
     ])
     expect(plan.dependencyEdits.every((e) => path.basename(e.file) === 'pyproject.toml')).toBe(true)
     expect(plan.dependencyEdits.map((e) => e.name + e.version)).toEqual([
-      'neat-otel>=0.1.0',
+      'neat-otel>=0.1.1',
       'opentelemetry-distro>=0.49b0',
       'opentelemetry-exporter-otlp>=1.28.0',
       ...instr.map((n) => `opentelemetry-instrumentation-${n}==0.67b2`),
@@ -413,7 +413,7 @@ describe('pyproject.toml dependencies', () => {
     expect(text).toContain(
       [
         '    "fastapi[standard]>=0.141.1,<1.0.0",',
-        '    "neat-otel>=0.1.0",',
+        '    "neat-otel>=0.1.1",',
         '    "opentelemetry-distro>=0.49b0",',
         '    "opentelemetry-exporter-otlp>=1.28.0",',
         ...instr.map((n) => `    "opentelemetry-instrumentation-${n}==0.67b2",`),
@@ -430,7 +430,7 @@ describe('pyproject.toml dependencies', () => {
   it('bikeaction.org (uv, PEP 621, sorted list): appended at the end with the list\'s trailing comma', async () => {
     const { dir } = await planApplyReplan('bikeaction')
     expect(await read(dir, 'pyproject.toml')).toContain(
-      '    "discord-py-interactions>=5.14.0",\n    "neat-otel>=0.1.0",\n    "opentelemetry-distro>=0.49b0",\n    "opentelemetry-exporter-otlp>=1.28.0",\n    "opentelemetry-instrumentation-asgi==0.67b2",',
+      '    "discord-py-interactions>=5.14.0",\n    "neat-otel>=0.1.1",\n    "opentelemetry-distro>=0.49b0",\n    "opentelemetry-exporter-otlp>=1.28.0",\n    "opentelemetry-instrumentation-asgi==0.67b2",',
     )
     // celery and asgiref are among its declared dependencies.
     expect(await read(dir, 'pyproject.toml')).toContain(
@@ -463,10 +463,10 @@ describe('pyproject.toml dependencies', () => {
   it('handles one-line, empty, missing and dynamic lists', () => {
     const deps = [{ name: 'neat-otel', version: '>=0.1.0' }]
     const one = addPyprojectDeps('[project]\nname = "x"\ndependencies = ["flask>=3", "requests"]\n', deps)
-    expect(one).toEqual({ text: '[project]\nname = "x"\ndependencies = ["flask>=3", "neat-otel>=0.1.0", "requests"]\n' })
-    expect(addPyprojectDeps("[project]\ndependencies = []\n", deps)).toEqual({ text: '[project]\ndependencies = ["neat-otel>=0.1.0"]\n' })
+    expect(one).toEqual({ text: '[project]\nname = "x"\ndependencies = ["flask>=3", "neat-otel>=0.1.1", "requests"]\n' })
+    expect(addPyprojectDeps("[project]\ndependencies = []\n", deps)).toEqual({ text: '[project]\ndependencies = ["neat-otel>=0.1.1"]\n' })
     expect(addPyprojectDeps('[project]\nname = "x"\n\n[tool.x]\n', deps)).toEqual({
-      text: '[project]\nname = "x"\ndependencies = ["neat-otel>=0.1.0"]\n\n[tool.x]\n',
+      text: '[project]\nname = "x"\ndependencies = ["neat-otel>=0.1.1"]\n\n[tool.x]\n',
     })
     expect(pyprojectTarget('[project]\ndynamic = ["dependencies"]\n')).toEqual({
       reason: '[project].dependencies is dynamic (filled by the build backend)',
@@ -474,7 +474,7 @@ describe('pyproject.toml dependencies', () => {
     expect(pyprojectTarget('[tool.black]\n')).toHaveProperty('reason')
     // Single quotes and no trailing comma are kept.
     expect(addPyprojectDeps("[project]\ndependencies = [\n  'a',\n  'b'\n]\n", deps)).toEqual({
-      text: "[project]\ndependencies = [\n  'a',\n  'b',\n  'neat-otel>=0.1.0'\n]\n",
+      text: "[project]\ndependencies = [\n  'a',\n  'b',\n  'neat-otel>=0.1.1'\n]\n",
     })
   })
 
