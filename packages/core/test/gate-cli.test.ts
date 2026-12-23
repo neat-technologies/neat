@@ -441,7 +441,8 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     expect(code).toBe(0)
     // The oracles, ui and visual are always registered; each decides whether it applies
     // (recon-oracles.md section 3: only with traffic to send; recon-ui.md).
-    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'stated-conditions']])
+    // ui-replay (ADR-320) is registered too, and applies only when a side holds a recorded UI flow.
+    expect(seen).toEqual([['tests', 'routes', 'n8n-workflows', 'recon-errors', 'recon-divergences', 'recon-observed-breaks', 'ui', 'visual', 'ui-replay', 'stated-conditions']])
   })
 
   it('adds the openapi check after routes with --sandbox when a head openapi rule covers violated, required for a block rule', async () => {

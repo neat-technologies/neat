@@ -13,6 +13,8 @@ import {
   type UiPlatform,
   type UiPlatformPlan,
   type UiSideResult,
+  type UiDriverReplayOutput,
+  type UiFlowRecording,
 } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
 import { DRIVER_IMAGE, withSandboxedApp, type AppResponse, type BootedApp } from './app.js'
@@ -162,6 +164,19 @@ export interface UiDriver {
   /** An Electron app's windows, launched from the side's checkout in its own image (recon-ui.md section 3). Absent: Electron isn't runnable. */
   visitElectron?(appDir: string, plan: UiVisitPlan, shotsDir: string): Promise<UiSideResult | UiUnavailable>
   compare(entries: UiCompareEntry[], baseShots: string, headShots: string): Promise<UiComparison[] | null>
+  /** Replay recorded UI flows against a booted app (recon-ui-flows.md section 3). Absent: replays aren't runnable. */
+  replay?(app: BootedApp, plan: UiReplayDriverPlan): Promise<UiDriverReplayOutput['replays'] | UiUnavailable>
+}
+
+/** A replay plan for the driver: the flows of one platform, one engine, against the booted app. */
+export interface UiReplayDriverPlan {
+  mode: 'replay'
+  baseUrl: string
+  engine: UiEngine
+  device?: string
+  stepTimeoutMs: number
+  loadTimeoutMs: number
+  flows: Array<{ name: string; path: string; inputs: Record<string, string>; steps: UiFlowRecording['steps']; anchors: UiFlowRecording['anchors'] }>
 }
 
 export interface UiRunOptions {
@@ -671,6 +686,12 @@ export function dockerUiDriver(exec: Exec, limits: SandboxLimits, image: string 
         if (built) await removeBuild(exec, tag, id)
         await fs.rm(scratch, { recursive: true, force: true })
       }
+    },
+    async replay(app, plan) {
+      const stdout = await runDriver(app.network, plan, [], null)
+      const parsed = stdout === null ? null : parseUiDriverOutput(stdout)
+      if (!parsed || parsed.kind !== 'replay') return { reason: 'sandbox-unavailable', detail: 'the UI driver did not answer the replay' }
+      return parsed.replays
     },
     async compare(entries, baseShots, headShots) {
       // The shot directories are mkdtemp's 0700, and docker cp keeps the mode, so the driver's
