@@ -182,8 +182,8 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('### start path (ADR-322)')
       for (const e of plan.startPath.edits) {
         lines.push(`--- ${e.file} ${e.where}`)
-        lines.push(`- ${oneLine(e.before)}`)
-        lines.push(`+ ${oneLine(e.after)}`)
+        for (const l of e.before.split(/\r?\n/)) lines.push(`- ${l}`)
+        for (const l of e.after.split(/\r?\n/)) lines.push(`+ ${l}`)
       }
       for (const c of plan.startPath.carried) {
         lines.push(`already carries the preload: ${c.file} ${c.where}`)

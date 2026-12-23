@@ -270,7 +270,7 @@ export async function applyInstallersOver(
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: svc.node.name })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })

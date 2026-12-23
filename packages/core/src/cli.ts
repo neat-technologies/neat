@@ -706,7 +706,7 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit })
+    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: svc.node.name })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented

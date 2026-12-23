@@ -2,7 +2,7 @@
 // started (installers/templates.ts — OTEL_OTLP_HEADERS_JS, OTEL_OTLP_PROTOCOL_JS,
 // OTEL_ENDPOINT_RESOLVER_*). Attachment has no generated init, so the preload
 // applies them itself, before NodeSDK reads the environment.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -41,12 +41,105 @@ export function endpointFromDaemonRecord(
   return undefined
 }
 
+interface PackageFile {
+  dir: string
+  name: string
+  workspaceRoot: boolean
+}
+
+interface FsLike {
+  readFile: (file: string, enc: 'utf8') => string
+  exists: (file: string) => boolean
+}
+
+const realFs: FsLike = { readFile: readFileSync, exists: existsSync }
+
+// The nearest package.json at or above `start`, skipping every directory inside
+// a node_modules tree (a dependency's manifest never names the app). Its name is
+// the package's `name`, else the directory's, as the installer names the service.
+export function nearestPackage(start: string, fs: FsLike = realFs): PackageFile | undefined {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    if (!dir.split(path.sep).includes('node_modules')) {
+      try {
+        const pkg = JSON.parse(fs.readFile(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown; workspaces?: unknown }
+        if (pkg && typeof pkg === 'object') {
+          return {
+            dir,
+            name: typeof pkg.name === 'string' && pkg.name.trim() ? pkg.name.trim() : path.basename(dir),
+            workspaceRoot: pkg.workspaces !== undefined || fs.exists(path.join(dir, 'pnpm-workspace.yaml')),
+          }
+        }
+      } catch {
+        // No readable package.json here; keep walking.
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// The extracted service name the installer wrote to `.neat/service.json` in the
+// service's directory, nearest at or above `start`, outside node_modules.
+export function serviceNameFromNeatFile(start: string, fs: FsLike = realFs): string | undefined {
+  let dir = path.resolve(start)
+  for (let i = 0; i < 64; i++) {
+    if (!dir.split(path.sep).includes('node_modules')) {
+      try {
+        const rec = JSON.parse(fs.readFile(path.join(dir, '.neat', 'service.json'), 'utf8')) as { name?: unknown }
+        if (rec && typeof rec.name === 'string' && rec.name.trim()) return rec.name.trim()
+      } catch {
+        // None here; keep walking.
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+// ADR-322: a start NEAT placed runs with nothing sourced, so there is no
+// OTEL_SERVICE_NAME, and spans would land as `unknown_service:node` and never
+// fuse with the extracted service. The name must equal the extracted one or the
+// graph splits (#1707), so the installer writes it to `.neat/service.json` and
+// that wins: nearest the main module first (it sits in the service's code),
+// then the working directory. Without one, fall back to the way the installer
+// names a service: the nearest package.json to the working directory. Under a workspace root the
+// main module is the better signal, so its nearest package.json wins when it
+// is a different one. Explicit env always wins.
+export function serviceNameFromPackage(
+  env: Env,
+  cwd: string,
+  mainModule: string | undefined,
+  fs: FsLike = realFs,
+): string | undefined {
+  if (env.OTEL_SERVICE_NAME && env.OTEL_SERVICE_NAME.trim()) return undefined
+  if (/(?:^|,)\s*service\.name\s*=/.test(env.OTEL_RESOURCE_ATTRIBUTES ?? '')) return undefined
+  const written =
+    (mainModule ? serviceNameFromNeatFile(path.dirname(mainModule), fs) : undefined) ?? serviceNameFromNeatFile(cwd, fs)
+  if (written) return written
+  const atCwd = nearestPackage(cwd, fs)
+  const atMain = mainModule ? nearestPackage(path.dirname(mainModule), fs) : undefined
+  if (!atCwd) return atMain?.name
+  if (atCwd.workspaceRoot && atMain && atMain.dir !== atCwd.dir) return atMain.name
+  return atCwd.name
+}
+
 // Precedence matches the generated init: an explicit endpoint wins (a platform
 // or collector owns the target); then the project daemon's own record; then the
 // canonical 4318 route for the project `.env.neat` names. Never throws — this
 // runs inside the user's app before it boots.
-export function applyNeatEnv(env: Env = process.env, cwd: string = process.cwd()): void {
+export function applyNeatEnv(
+  env: Env = process.env,
+  cwd: string = process.cwd(),
+  mainModule: string | undefined = process.argv[1],
+): void {
   try {
+    const name = serviceNameFromPackage(env, cwd, mainModule)
+    if (name) env.OTEL_SERVICE_NAME = name
     if (env.NEAT_OTEL_TOKEN && !env.OTEL_EXPORTER_OTLP_HEADERS) {
       // URL-encoded per the OTLP exporter spec, as core's otlpBearerHeader prints it (#1339).
       env.OTEL_EXPORTER_OTLP_HEADERS = 'Authorization=Bearer%20' + encodeURIComponent(env.NEAT_OTEL_TOKEN)

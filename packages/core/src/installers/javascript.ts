@@ -1385,8 +1385,10 @@ async function planAttachment(
   pkg: PackageJsonShape,
   manifestPath: string,
   project: string | undefined,
+  extractedName: string | undefined,
 ): Promise<InstallPlan> {
-  const svcName = serviceNodeName(pkg, serviceDir)
+  // The extracted ServiceNode name, so spans fuse with the static service (#1707).
+  const svcName = extractedName ?? serviceNodeName(pkg, serviceDir)
   const projectName = projectToken(pkg, serviceDir, project)
   const envNeatFile = path.join(serviceDir, '.env.neat')
   // ESM services load the bootstrap with `--import` (the import-in-the-middle
@@ -1416,7 +1418,7 @@ async function planAttachment(
   // ADR-322: put the preload on the command that starts the app. When every
   // start the service has carries it, .env.neat leaves NODE_OPTIONS out, so
   // loading it no longer preloads the SDK into npm or a task runner.
-  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape)
+  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape, svcName)
   const carriedBy = [
     ...startPath.edits.map((e) => `${path.relative(serviceDir, e.file) || e.file} ${e.where}`),
     ...startPath.carried.map((c) => `${path.relative(serviceDir, c.file) || c.file} ${c.where}`),
@@ -1424,6 +1426,15 @@ async function planAttachment(
 
   const generatedFiles: GeneratedFile[] = []
   const warnings: string[] = []
+  // A start NEAT placed runs with nothing sourced, so the preload reads the
+  // service's extracted name from `.neat/service.json` beside it. A package
+  // script can't carry `OTEL_SERVICE_NAME=x cmd` portably (npm runs scripts
+  // with cmd.exe on Windows), and Nx's node executor takes no env option.
+  if (startPath.edits.length + startPath.carried.length > 0) {
+    const serviceFile = path.join(serviceDir, '.neat', 'service.json')
+    const contents = renderServiceJson(svcName)
+    if ((await readFileMaybe(serviceFile)) !== contents) generatedFiles.push({ file: serviceFile, contents })
+  }
   const existingEnv = await readFileMaybe(envNeatFile)
   if (existingEnv === null) {
     generatedFiles.push({
@@ -1542,7 +1553,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // source, and needs none of the per-framework planners. Source-edit
   // injection runs only under --source-edit.
   if (!opts?.sourceEdit) {
-    return planAttachment(serviceDir, pkg, manifestPath, project)
+    return planAttachment(serviceDir, pkg, manifestPath, project, opts?.serviceName)
   }
 
   // ── Source-edit delivery (--source-edit) — the pre-ADR-232 path. ──
@@ -1668,6 +1679,8 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
   const base = path.basename(target)
   if (base === 'package.json') return true
   if (base === '.env.neat') return true
+  // ADR-322: the extracted service name the preload reads.
+  if (rel.split(path.sep).join('/') === '.neat/service.json') return true
   if (/^otel-init\.(?:js|cjs|mjs|ts)$/.test(base)) return true
   // ADR-073 §1 / ADR-126 — Next framework files at the package root, or
   // under src/ when create-next-app's --src-dir layout is in use. The
@@ -1690,6 +1703,12 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
   if (relPosix === 'server/plugins/otel-init.ts' || relPosix === 'server/plugins/otel-init.js') return true
   if (relPosix === 'src/middleware.ts' || relPosix === 'src/middleware.js') return true
   return false
+}
+
+// ADR-322: `.neat/service.json`, which the preload reads its service.name from
+// when no env names it. One key, the extracted ServiceNode name.
+export function renderServiceJson(name: string): string {
+  return `${JSON.stringify({ name }, null, 2)}\n`
 }
 
 // ADR-322: the files a start-path edit may write: a package.json script, an

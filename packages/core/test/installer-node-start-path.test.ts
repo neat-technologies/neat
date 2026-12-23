@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { javascriptInstaller, renderPatch } from '../src/installers/index.js'
 import type { InstallPlan } from '../src/installers/index.js'
 import { classifyCommand, startPathNextSteps } from '../src/installers/node-start-path.js'
+import { discoverServices } from '../src/extract/services.js'
+import { spawnSync } from 'node:child_process'
 
 // ADR-322: the Node installer puts the preload on the command that starts the
 // app. The fixtures are trimmed from real repositories, config files kept as
@@ -304,13 +306,16 @@ describe('Node start path: Dockerfile', () => {
         file: 'Dockerfile',
         where: 'CMD (line 35)',
         before: 'CMD [ "node", "src/index.js" ]',
-        after: 'CMD [ "node", "--require", "@neat.is/otel-node/register", "src/index.js" ]',
+        // The image's process gets the extracted service name as an ENV.
+        after:
+          'ENV OTEL_SERVICE_NAME="node-docker-good-defaults"\nCMD [ "node", "--require", "@neat.is/otel-node/register", "src/index.js" ]',
       },
     ])
     await javascriptInstaller.apply(plan)
-    expect((await read(dir, 'Dockerfile')).split('\n')[34]).toBe(
+    expect((await read(dir, 'Dockerfile')).split('\n').slice(34, 36)).toEqual([
+      'ENV OTEL_SERVICE_NAME="node-docker-good-defaults"',
       'CMD [ "node", "--require", "@neat.is/otel-node/register", "src/index.js" ]',
-    )
+    ])
     // The HEALTHCHECK's own `CMD node healthcheck.js` is not the start.
     expect(await read(dir, 'Dockerfile')).toContain('  CMD node healthcheck.js')
   })
@@ -330,7 +335,7 @@ describe('Node start path: Dockerfile', () => {
         where: 'CMD (line 23)',
         // The line's trailing space is the file's own, kept as it is.
         before: 'CMD ["node", "dist/src/index.js"] ',
-        after: 'CMD ["node", "--import", "@neat.is/otel-node/register", "dist/src/index.js"] ',
+        after: 'ENV OTEL_SERVICE_NAME="homeassistant-mcp"\nCMD ["node", "--import", "@neat.is/otel-node/register", "dist/src/index.js"] ',
       },
     ])
   })
@@ -343,19 +348,29 @@ describe('Node start path: Dockerfile', () => {
     })
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(edits(plan)).toEqual([
-      { file: 'Dockerfile', where: 'CMD (line 6)', before: 'CMD node server.js', after: `CMD node ${REQ} server.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 6)',
+        before: 'CMD node server.js',
+        after: `ENV OTEL_SERVICE_NAME="api"\nCMD node ${REQ} server.js`,
+      },
     ])
     // No package script start, so .env.neat keeps the fallback for local runs.
     expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
   })
 
-  it('leaves CMD ["npm","start"] to the script edit', async () => {
+  it('leaves the preload in CMD ["npm","start"] to the script edit, and names the service with an ENV', async () => {
     const dir = await copyFixture('compose-redis-web')
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(edits(plan)).toEqual([
       { file: 'package.json', where: 'scripts.start', before: 'node server.js', after: `node ${REQ} server.js` },
+      { file: 'Dockerfile', where: 'CMD (line 11)', before: 'CMD ["npm","start"]', after: 'ENV OTEL_SERVICE_NAME="web"\nCMD ["npm","start"]' },
     ])
-    expect(plan.startPath?.carried).toEqual([{ file: path.join(dir, 'Dockerfile'), where: 'CMD (line 11)' }])
+    // A stage that already names the service gets no ENV, and the start is carried.
+    const docker = await read(dir, 'Dockerfile')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), docker.replace('CMD ["npm","start"]', 'ENV OTEL_SERVICE_NAME=web\nCMD ["npm","start"]'))
+    const again = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(again.startPath?.carried).toEqual([{ file: path.join(dir, 'Dockerfile'), where: 'CMD (line 12)' }])
   })
 
   it('plans the script a final-stage CMD ["npm","run","dev"] runs', async () => {
@@ -364,8 +379,13 @@ describe('Node start path: Dockerfile', () => {
     expect(edits(plan)).toEqual([
       { file: 'package.json', where: 'scripts.start', before: 'node server.js', after: `node ${REQ} server.js` },
       { file: 'package.json', where: 'scripts.dev', before: 'nodemon server.js', after: `nodemon ${REQ} server.js` },
+      {
+        file: 'Dockerfile',
+        where: 'CMD (line 33)',
+        before: 'CMD [ "npm", "run", "dev" ]',
+        after: 'ENV OTEL_SERVICE_NAME="docker_node_mongo_starter"\nCMD [ "npm", "run", "dev" ]',
+      },
     ])
-    expect(plan.startPath?.carried).toEqual([{ file: path.join(dir, 'Dockerfile'), where: 'CMD (line 33)' }])
     await javascriptInstaller.apply(plan)
     const pkg = JSON.parse(await read(dir, 'package.json')) as { scripts: Record<string, string> }
     expect(pkg.scripts.dev).toBe(`nodemon ${REQ} server.js`)
@@ -400,7 +420,7 @@ describe('Node start path: determinism, idempotency, restore', () => {
     expect(patch).toContain('### start path (ADR-322)')
     expect(patch).toContain(`--- ${path.join(dir, 'Dockerfile')} CMD (line 35)`)
     expect(patch).toContain('- CMD [ "node", "src/index.js" ]')
-    expect(patch).toContain('+ CMD [ "node", "--require", "@neat.is/otel-node/register", "src/index.js" ]')
+    expect(patch).toContain('+ ENV OTEL_SERVICE_NAME="node-docker-good-defaults"\n+ CMD [ "node", "--require", "@neat.is/otel-node/register", "src/index.js" ]')
   })
 
   it('changes nothing on a second apply', async () => {
@@ -445,4 +465,37 @@ describe('Node start path: determinism, idempotency, restore', () => {
     expect(lines.join('\n')).toContain('/r/Dockerfile CMD (line 23): why')
     expect(lines.join('\n')).toContain('. ./.env.neat')
   })
+})
+
+describe('Node start path: the running app names itself as extraction does', () => {
+  const OTEL_NODE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../otel-node')
+
+  it('an Nx app started with nothing sourced reports the extracted service name, not its build manifest', async () => {
+    const dir = await copyFixture('nx-realworld')
+    const [svc] = await discoverServices(dir)
+    expect(svc!.node.name).toBe('@api/source')
+    const plan = await javascriptInstaller.plan(dir, { project: 'realworld', serviceName: svc!.node.name })
+    expect(plan.generatedFiles?.find((f) => f.file.endsWith(path.join('.neat', 'service.json')))?.contents).toBe(
+      '{\n  "name": "@api/source"\n}\n',
+    )
+    await javascriptInstaller.apply(plan)
+
+    // What nx serve runs: the build output, with Nx's generated manifest beside
+    // it, from the workspace root, with only runtimeArgs carrying the preload.
+    await fs.mkdir(path.join(dir, 'dist/api'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'dist/api/package.json'), JSON.stringify({ name: 'api' }))
+    await fs.copyFile(path.join(OTEL_NODE, 'test/fixtures/app.cjs'), path.join(dir, 'dist/api/main.js'))
+    const env: Record<string, string | undefined> = { ...process.env, OTEL_TRACES_EXPORTER: 'console', OTEL_LOG_LEVEL: 'error' }
+    delete env.OTEL_SERVICE_NAME
+    delete env.OTEL_RESOURCE_ATTRIBUTES
+    delete env.NODE_OPTIONS
+    const res = spawnSync(process.execPath, ['--require', path.join(OTEL_NODE, 'register.cjs'), 'dist/api/main.js'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env,
+    })
+    const out = `${res.stdout}${res.stderr}`
+    expect(out).toContain("'service.name': '@api/source'")
+    expect(out).not.toContain('unknown_service')
+  }, 30000)
 })

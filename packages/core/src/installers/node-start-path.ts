@@ -204,6 +204,8 @@ export function classifyCommand(command: string, scripts: Record<string, string>
 // ── Script rule ──────────────────────────────────────────────────────────
 
 interface Ctx {
+  // The name static extraction gives the service (the ServiceNode name).
+  serviceName: string
   serviceDir: string
   manifestPath: string
   pkg: PackageShape
@@ -576,7 +578,22 @@ async function planDockerfile(
   if (!target) return unplaced(undefined, 'the final stage has no CMD or ENTRYPOINT')
   const where = `${target.keyword} (line ${target.line})`
   if (target.multiline) return unplaced(target, 'the start instruction spans several lines')
-  if (carriesPreload(target.args)) return { ...empty, carried: [{ file, where }] }
+  // ADR-322: the image's process gets the extracted service name as an ENV
+  // in the stage that runs it, unless the stage chain already sets one.
+  const namesItself = stage.some(
+    (x) => x.keyword === 'ENV' && /\bOTEL_SERVICE_NAME\b|service\.name\s*=/.test(x.args),
+  )
+  const indent = /^\s*/.exec(target.text)![0]
+  const envLine = `${indent}ENV OTEL_SERVICE_NAME=${JSON.stringify(ctx.serviceName)}`
+  const withName = (line: string): string => (namesItself ? line : `${envLine}\n${line}`)
+  const carriedOrNamed = () =>
+    namesItself
+      ? { ...empty, carried: [{ file, where }] }
+      : {
+          ...empty,
+          edits: [{ kind: 'dockerfile-line' as const, file, where, line: target!.line, before: target!.text, after: withName(target!.text) }],
+        }
+  if (carriesPreload(target.args)) return carriedOrNamed()
 
   const exec = parseExecForm(target.args)
   const argv = exec ?? (hasShellChain(target.args) ? null : target.args.split(/\s+/).filter((p) => p.length > 0))
@@ -589,7 +606,7 @@ async function planDockerfile(
       return unplaced(target, `it runs scripts.${script}, which is unplaced: ${outcome.unplaced.reason}`)
     }
     // The script edit carries the preload into the image.
-    return { ...empty, carried: [{ file, where }] }
+    return carriedOrNamed()
   }
   if (path.basename(argv[0] ?? '') !== 'node') {
     return unplaced(target, `the image starts \`${argv[0] ?? ''}\`, not node or a package script`)
@@ -615,7 +632,7 @@ async function planDockerfile(
   }
   return {
     ...empty,
-    edits: [{ kind: 'dockerfile-line', file, where, line: target.line, before: target.text, after: afterLine }],
+    edits: [{ kind: 'dockerfile-line', file, where, line: target.line, before: target.text, after: withName(afterLine) }],
   }
 }
 
@@ -676,13 +693,14 @@ async function planProcfile(
 export async function planNodeStartPath(
   serviceDir: string,
   pkg: PackageShape,
+  serviceName: string,
 ): Promise<StartPathPlan & { envCarries: boolean }> {
   const manifestPath = path.join(serviceDir, 'package.json')
   const nodemonRaw = await readText(path.join(serviceDir, 'nodemon.json'))
   const nodemonHasExec =
     (nodemonRaw !== null && /"exec"\s*:/.test(nodemonRaw)) ||
     (typeof pkg.nodemonConfig === 'object' && pkg.nodemonConfig !== null && 'exec' in pkg.nodemonConfig)
-  const ctx: Ctx = { serviceDir, manifestPath, pkg, nodemonHasExec }
+  const ctx: Ctx = { serviceName, serviceDir, manifestPath, pkg, nodemonHasExec }
   const edits: StartPathEdit[] = []
   const carried: StartPathRef[] = []
   const unplaced: UnplacedStart[] = []
@@ -736,9 +754,11 @@ export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
     const eol = raw.includes('\r\n') ? '\r\n' : '\n'
     const lines = raw.split(/\r?\n/)
     const at = (edit.line ?? 0) - 1
-    if (lines[at] === edit.after) return raw
+    // An edit may insert a line before the one it rewrites (a Dockerfile ENV).
+    const afterLines = edit.after.split('\n')
+    if (lines.slice(at, at + afterLines.length).join('\n') === edit.after) return raw
     if (lines[at] !== edit.before) throw new Error(`${edit.file} changed since the plan: ${edit.where} no longer reads \`${edit.before}\``)
-    lines[at] = edit.after
+    lines.splice(at, 1, ...afterLines)
     return lines.join(eol)
   }
   const root = parseJsonWithSpans(raw)

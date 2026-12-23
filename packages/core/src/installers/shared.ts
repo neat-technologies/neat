@@ -192,6 +192,10 @@ export interface PlanOptions {
   // never automatically and never from the front-door run. Per-installer
   // branches on this flag land the behaviour; the flag is threaded here first.
   sourceEdit?: boolean
+  // The name static extraction gives this service (its ServiceNode name). The
+  // runtime service.name must equal it or the graph splits (#1707). Absent
+  // (ad-hoc / test usage), installers fall back to the manifest's own name.
+  serviceName?: string
 }
 
 export interface Installer {
