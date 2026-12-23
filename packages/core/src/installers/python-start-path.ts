@@ -38,6 +38,9 @@ const UV_RUN_FLAGS = new Set([
   '-q',
   '--quiet',
 ])
+// Directories a launcher path can name that are not a venv's bin: the wrapper
+// for these is the bare word, found on PATH.
+const SYSTEM_BIN_DIRS = new Set(['/usr/bin', '/bin', '/usr/local/bin', '/usr/sbin', '/sbin', '/usr/local/sbin'])
 // Process managers that pass their arguments straight to the next command.
 const PASSTHROUGH = new Set(['tini', 'dumb-init'])
 
@@ -132,6 +135,10 @@ export function placeWrapper(words: readonly string[]): Placement {
     // from the same PATH.
     if (!word.includes('/')) return { kind: 'wrap', index: i, wrapper: WRAPPER }
     const dir = path.posix.dirname(word)
+    // A system bin directory holds the distribution's Python, but pip puts
+    // console scripts elsewhere (/usr/local/bin, a user or venv bin), so the
+    // bare wrapper, resolved on PATH where pip put it, is the right one there.
+    if (SYSTEM_BIN_DIRS.has(path.posix.normalize(dir))) return { kind: 'wrap', index: i, wrapper: WRAPPER }
     if (/[$~`*?[\]\s'"\\]/.test(dir)) {
       return { kind: 'unplaced', reason: `the launcher path ${word} is not a plain path, so where \`${WRAPPER}\` lives can't be determined` }
     }

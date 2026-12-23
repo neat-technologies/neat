@@ -101,6 +101,16 @@ describe('a launcher given by path', () => {
     expect(planProcfileStartPath('P', 'web: gunicorn app:app\n').edits[0]!.after).toBe('web: opentelemetry-instrument gunicorn app:app')
   })
 
+  it('a launcher in a system bin directory gets the bare wrapper, a venv launcher its sibling', () => {
+    const after = (cmd: string) => planDockerfileStartPath('D', `FROM python:3.12\nCMD ${cmd}\n`).edits[0]!.after
+    expect(after('["/usr/bin/python3", "app.py"]')).toBe('CMD ["opentelemetry-instrument", "/usr/bin/python3", "app.py"]')
+    expect(after('["/usr/local/bin/gunicorn", "app:app"]')).toBe('CMD ["opentelemetry-instrument", "/usr/local/bin/gunicorn", "app:app"]')
+    expect(after('/bin/python3 -m app')).toBe('CMD opentelemetry-instrument /bin/python3 -m app')
+    expect(after('["/opt/venv/bin/gunicorn", "app:app"]')).toBe(
+      'CMD ["/opt/venv/bin/opentelemetry-instrument", "/opt/venv/bin/gunicorn", "app:app"]',
+    )
+  })
+
   it('lists a launcher path that is not plain as unplaced', () => {
     for (const cmd of ['web: $VENV/bin/gunicorn app:app', 'web: ~/venv/bin/uvicorn main:app', 'web: "/my venv/bin/python" app.py']) {
       const r = planProcfileStartPath('Procfile', `${cmd}\n`)
