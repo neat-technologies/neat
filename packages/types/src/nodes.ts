@@ -410,6 +410,13 @@ export const RouteNodeSchema = z.object({
   line: z.number().int().nonnegative().optional(),
   framework: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // Set when part of the declared path's mount prefix is a pydantic settings
+  // field's default, which an environment variable can override at runtime
+  // (static-extraction.md, Python mount prefixes). `prefixSettings` names the
+  // `<SettingsClass>.<field>` values the prefix read. Absent for a literal or
+  // module-constant prefix.
+  prefixSource: z.literal('settings-default').optional(),
+  prefixSettings: z.array(z.string()).optional(),
 })
 export type RouteNode = z.infer<typeof RouteNodeSchema>
 
@@ -585,6 +592,10 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // The credentials a `workflow-step` uses (ADR-293 decision 7): the credential type
+  // and its id on the platform, `id: 'unknown'` when the export names none. Never the
+  // display name. Sorted by type, then id; absent when the step uses none.
+  credentials: z.array(z.object({ type: z.string(), id: z.string() })).optional(),
   // What a `workflow-step` reads or writes in a CRM (ADR-304): set on an n8n HubSpot
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.

@@ -1,0 +1,1756 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "repro-api"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "@opentelemetry/instrumentation-express"
+     },
+     "spans": [
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "15cd47d6f00714d9",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352682000000",
+       "endTimeUnixNano": "1798035352682303250",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "17bfae8444c529c5",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352682000000",
+       "endTimeUnixNano": "1798035352682175834",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "bbbbe8dd92ed80b8",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352682000000",
+       "endTimeUnixNano": "1798035352682070958",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "35c534b7a45f61c7",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352682000000",
+       "endTimeUnixNano": "1798035352682087125",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "418ca9a9a595100f",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352682000000",
+       "endTimeUnixNano": "1798035352682050167",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "caa974ccd182fbd8",
+       "parentSpanId": "cc8139f6799dc57e",
+       "name": "request handler - /api/tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035352683000000",
+       "endTimeUnixNano": "1798035352683006916",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api/tags"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/api/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "request_handler"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "8326d5773864d483",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002039083",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "cf25102b49224fa3",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002044500",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "015db6f5d86457c0",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002017167",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "b20fcbc9be41d146",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002013333",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "b4b38ba57c3b850b",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002007375",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "8f1ff46e047db9dc",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "router - /articles",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002008625",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/articles"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "ba672955b67e1c01",
+       "parentSpanId": "5459dca2adb14bda",
+       "name": "request handler - /articles/:slug",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002003500",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/articles/:slug"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/articles/:slug"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "request_handler"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "7a974da608c4948e",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353317000000",
+       "endTimeUnixNano": "1798035353317036083",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "64537fb3bda4874b",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318030584",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "2696f769a809e182",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318012125",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "2921c1506f2d1e1c",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318011083",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "6c4acfb07cfb3eff",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318006375",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "be64009cec5dc1aa",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "router - /articles",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318003333",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/articles"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "9694b370b4072253",
+       "parentSpanId": "a7795ba3634c08f3",
+       "name": "router - /users",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353318000000",
+       "endTimeUnixNano": "1798035353318006417",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/users"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "bc29fc020a3937af803b0f93bc8f9ea4",
+       "spanId": "c330ac25a2f7a5b8",
+       "parentSpanId": "ccafd7a28a296ae2",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353634000000",
+       "endTimeUnixNano": "1798035353634040250",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "bc29fc020a3937af803b0f93bc8f9ea4",
+       "spanId": "61ea9ef72f95729e",
+       "parentSpanId": "ccafd7a28a296ae2",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353634000000",
+       "endTimeUnixNano": "1798035353634023667",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "bc29fc020a3937af803b0f93bc8f9ea4",
+       "spanId": "2a0f22c640e842b0",
+       "parentSpanId": "ccafd7a28a296ae2",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353634000000",
+       "endTimeUnixNano": "1798035353634012667",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "bc29fc020a3937af803b0f93bc8f9ea4",
+       "spanId": "998d1b06304dcbd0",
+       "parentSpanId": "ccafd7a28a296ae2",
+       "name": "request handler - /",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353634000000",
+       "endTimeUnixNano": "1798035353634005000",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "request_handler"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "ead51e14921fa181",
+       "parentSpanId": "095e4d156daba935",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353949000000",
+       "endTimeUnixNano": "1798035353949033083",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "2c634af441bd678e",
+       "parentSpanId": "095e4d156daba935",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353949000000",
+       "endTimeUnixNano": "1798035353949028333",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "bf0f81b53179c597",
+       "parentSpanId": "095e4d156daba935",
+       "name": "middleware - __neatHandler",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353949000000",
+       "endTimeUnixNano": "1798035353954816875",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "__neatHandler"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "middleware"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "08787b4b491f595b",
+       "parentSpanId": "095e4d156daba935",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353955000000",
+       "endTimeUnixNano": "1798035353955016792",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "84fa867788a51757",
+       "parentSpanId": "095e4d156daba935",
+       "name": "router - /tags",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353955000000",
+       "endTimeUnixNano": "1798035353955005292",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/tags"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "af3a2e8602ede186",
+       "parentSpanId": "095e4d156daba935",
+       "name": "router - /articles",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353955000000",
+       "endTimeUnixNano": "1798035353955003625",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/articles"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "a6bb81465af9b26e",
+       "parentSpanId": "095e4d156daba935",
+       "name": "router - /users",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353955000000",
+       "endTimeUnixNano": "1798035353955003542",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/users"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "router"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "be89fbeb0a037eb1",
+       "parentSpanId": "095e4d156daba935",
+       "name": "request handler - /users",
+       "kind": 1,
+       "startTimeUnixNano": "1798035353955000000",
+       "endTimeUnixNano": "1798035353955003292",
+       "attributes": [
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/users"
+         }
+        },
+        {
+         "key": "express.name",
+         "value": {
+          "stringValue": "/users"
+         }
+        },
+        {
+         "key": "express.type",
+         "value": {
+          "stringValue": "request_handler"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "@opentelemetry/instrumentation-http"
+     },
+     "spans": [
+      {
+       "traceId": "67aef86200e82c19ae2261d1b6b2362c",
+       "spanId": "cc8139f6799dc57e",
+       "name": "GET /api/tags",
+       "kind": 2,
+       "startTimeUnixNano": "1798035352680000000",
+       "endTimeUnixNano": "1798035352685615041",
+       "attributes": [
+        {
+         "key": "http.url",
+         "value": {
+          "stringValue": "http://localhost:4399/api/tags"
+         }
+        },
+        {
+         "key": "http.host",
+         "value": {
+          "stringValue": "localhost:4399"
+         }
+        },
+        {
+         "key": "net.host.name",
+         "value": {
+          "stringValue": "localhost"
+         }
+        },
+        {
+         "key": "http.method",
+         "value": {
+          "stringValue": "GET"
+         }
+        },
+        {
+         "key": "http.scheme",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "http.target",
+         "value": {
+          "stringValue": "/api/tags"
+         }
+        },
+        {
+         "key": "http.flavor",
+         "value": {
+          "stringValue": "1.1"
+         }
+        },
+        {
+         "key": "net.transport",
+         "value": {
+          "stringValue": "ip_tcp"
+         }
+        },
+        {
+         "key": "code.file.path",
+         "value": {
+          "stringValue": "/srv/app/app.cjs"
+         }
+        },
+        {
+         "key": "code.line.number",
+         "value": {
+          "intValue": 3
+         }
+        },
+        {
+         "key": "code.function.name",
+         "value": {
+          "stringValue": "Object.<anonymous>"
+         }
+        },
+        {
+         "key": "net.host.port",
+         "value": {
+          "intValue": 4399
+         }
+        },
+        {
+         "key": "http.status_code",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "http.status_text",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api/tags"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "611453f93f057ae8c444bf2f0b65b103",
+       "spanId": "5459dca2adb14bda",
+       "name": "GET /articles/:slug",
+       "kind": 2,
+       "startTimeUnixNano": "1798035353002000000",
+       "endTimeUnixNano": "1798035353002990208",
+       "attributes": [
+        {
+         "key": "http.url",
+         "value": {
+          "stringValue": "http://localhost:4399/api/articles/x"
+         }
+        },
+        {
+         "key": "http.host",
+         "value": {
+          "stringValue": "localhost:4399"
+         }
+        },
+        {
+         "key": "net.host.name",
+         "value": {
+          "stringValue": "localhost"
+         }
+        },
+        {
+         "key": "http.method",
+         "value": {
+          "stringValue": "GET"
+         }
+        },
+        {
+         "key": "http.scheme",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "http.target",
+         "value": {
+          "stringValue": "/api/articles/x"
+         }
+        },
+        {
+         "key": "http.flavor",
+         "value": {
+          "stringValue": "1.1"
+         }
+        },
+        {
+         "key": "net.transport",
+         "value": {
+          "stringValue": "ip_tcp"
+         }
+        },
+        {
+         "key": "code.file.path",
+         "value": {
+          "stringValue": "/srv/app/app.cjs"
+         }
+        },
+        {
+         "key": "code.line.number",
+         "value": {
+          "intValue": 6
+         }
+        },
+        {
+         "key": "code.function.name",
+         "value": {
+          "stringValue": "Object.<anonymous>"
+         }
+        },
+        {
+         "key": "net.host.port",
+         "value": {
+          "intValue": 4399
+         }
+        },
+        {
+         "key": "http.status_code",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "http.status_text",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api/articles/:slug"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "c28c398d2f5f1b9f52caa3f219a4c814",
+       "spanId": "a7795ba3634c08f3",
+       "name": "GET /",
+       "kind": 2,
+       "startTimeUnixNano": "1798035353317000000",
+       "endTimeUnixNano": "1798035353318188666",
+       "attributes": [
+        {
+         "key": "http.url",
+         "value": {
+          "stringValue": "http://localhost:4399/api/no/such"
+         }
+        },
+        {
+         "key": "http.host",
+         "value": {
+          "stringValue": "localhost:4399"
+         }
+        },
+        {
+         "key": "net.host.name",
+         "value": {
+          "stringValue": "localhost"
+         }
+        },
+        {
+         "key": "http.method",
+         "value": {
+          "stringValue": "GET"
+         }
+        },
+        {
+         "key": "http.scheme",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "http.target",
+         "value": {
+          "stringValue": "/api/no/such"
+         }
+        },
+        {
+         "key": "http.flavor",
+         "value": {
+          "stringValue": "1.1"
+         }
+        },
+        {
+         "key": "net.transport",
+         "value": {
+          "stringValue": "ip_tcp"
+         }
+        },
+        {
+         "key": "code.file.path",
+         "value": {
+          "stringValue": "/srv/app/app.cjs"
+         }
+        },
+        {
+         "key": "code.line.number",
+         "value": {
+          "intValue": 10
+         }
+        },
+        {
+         "key": "code.function.name",
+         "value": {
+          "stringValue": "Object.<anonymous>"
+         }
+        },
+        {
+         "key": "net.host.port",
+         "value": {
+          "intValue": 4399
+         }
+        },
+        {
+         "key": "http.status_code",
+         "value": {
+          "intValue": 404
+         }
+        },
+        {
+         "key": "http.status_text",
+         "value": {
+          "stringValue": "NOT FOUND"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "bc29fc020a3937af803b0f93bc8f9ea4",
+       "spanId": "ccafd7a28a296ae2",
+       "name": "GET /",
+       "kind": 2,
+       "startTimeUnixNano": "1798035353634000000",
+       "endTimeUnixNano": "1798035353634640958",
+       "attributes": [
+        {
+         "key": "http.url",
+         "value": {
+          "stringValue": "http://localhost:4399/"
+         }
+        },
+        {
+         "key": "http.host",
+         "value": {
+          "stringValue": "localhost:4399"
+         }
+        },
+        {
+         "key": "net.host.name",
+         "value": {
+          "stringValue": "localhost"
+         }
+        },
+        {
+         "key": "http.method",
+         "value": {
+          "stringValue": "GET"
+         }
+        },
+        {
+         "key": "http.scheme",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "http.target",
+         "value": {
+          "stringValue": "/"
+         }
+        },
+        {
+         "key": "http.flavor",
+         "value": {
+          "stringValue": "1.1"
+         }
+        },
+        {
+         "key": "net.transport",
+         "value": {
+          "stringValue": "ip_tcp"
+         }
+        },
+        {
+         "key": "code.file.path",
+         "value": {
+          "stringValue": "/srv/app/app.cjs"
+         }
+        },
+        {
+         "key": "code.line.number",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "code.function.name",
+         "value": {
+          "stringValue": "Object.<anonymous>"
+         }
+        },
+        {
+         "key": "net.host.port",
+         "value": {
+          "intValue": 4399
+         }
+        },
+        {
+         "key": "http.status_code",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "http.status_text",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      },
+      {
+       "traceId": "71295db66bf23aeb98aeb4b49a03ab0a",
+       "spanId": "095e4d156daba935",
+       "name": "POST /users",
+       "kind": 2,
+       "startTimeUnixNano": "1798035353949000000",
+       "endTimeUnixNano": "1798035353955559084",
+       "attributes": [
+        {
+         "key": "http.url",
+         "value": {
+          "stringValue": "http://localhost:4399/api/users"
+         }
+        },
+        {
+         "key": "http.host",
+         "value": {
+          "stringValue": "localhost:4399"
+         }
+        },
+        {
+         "key": "net.host.name",
+         "value": {
+          "stringValue": "localhost"
+         }
+        },
+        {
+         "key": "http.method",
+         "value": {
+          "stringValue": "POST"
+         }
+        },
+        {
+         "key": "http.scheme",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "http.target",
+         "value": {
+          "stringValue": "/api/users"
+         }
+        },
+        {
+         "key": "http.request_content_length_uncompressed",
+         "value": {
+          "intValue": 2
+         }
+        },
+        {
+         "key": "http.flavor",
+         "value": {
+          "stringValue": "1.1"
+         }
+        },
+        {
+         "key": "net.transport",
+         "value": {
+          "stringValue": "ip_tcp"
+         }
+        },
+        {
+         "key": "code.file.path",
+         "value": {
+          "stringValue": "/srv/app/app.cjs"
+         }
+        },
+        {
+         "key": "code.line.number",
+         "value": {
+          "intValue": 7
+         }
+        },
+        {
+         "key": "code.function.name",
+         "value": {
+          "stringValue": "Object.<anonymous>"
+         }
+        },
+        {
+         "key": "net.host.port",
+         "value": {
+          "intValue": 4399
+         }
+        },
+        {
+         "key": "http.status_code",
+         "value": {
+          "intValue": 200
+         }
+        },
+        {
+         "key": "http.status_text",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "http.route",
+         "value": {
+          "stringValue": "/api/users"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "events": [],
+       "droppedEventsCount": 0,
+       "status": {
+        "code": 0
+       },
+       "links": [],
+       "droppedLinksCount": 0
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

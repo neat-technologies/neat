@@ -36,7 +36,8 @@ export interface CheckPoliciesInput {
   // violation-read and dry-run modes.
   applicableTo?: string
   // The authored policy set and its sources (GET /policies, ADR-297 decision 8): each
-  // policy as policy.json declares it, and the OpenAPI specs the openapi rules name.
+  // policy as policy.json declares it, and the OpenAPI specs the openapi rules name or
+  // extraction discovered.
   // Takes precedence over the violation-read and dry-run modes; applicableTo wins over it.
   authored?: boolean
   project?: string
@@ -220,7 +221,7 @@ export const policyTools = [
   defineTool({
     name: 'check_policies',
     description:
-      'The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes.',
+      'The one policy tool. With no argument, the current policy violations and a status line per policy. Before an edit, pass applicableTo to see which architectural policies govern its node; before a proposed action, pass hypotheticalAction to dry-run its policy effect; pass authored: true to read the authored policy set (policy.json) and its sources (the OpenAPI specs its rules name or extraction discovered, and any that failed to load). Covers structure, compatibility, provenance, ownership, blast radius, OpenAPI and standing conditions. Policies inform the agent; this tool does not block changes.',
     schema: {
       scope: CheckPoliciesScopeSchema.optional().describe('Narrow to a subset. Default "all". { policyId } narrows the violations, or the authored set, to one policy.'),
       hypotheticalAction: HypotheticalActionSchema.optional().describe(
@@ -236,7 +237,7 @@ export const policyTools = [
         .boolean()
         .optional()
         .describe(
-          'Pass true to read the authored policy set instead of violations: each policy in policy.json with its id, severity, action and rule type, and the OpenAPI specs its rules name (owner, whether it loaded, operation count, load errors). Combine with scope { policyId } for one policy.',
+          'Pass true to read the authored policy set instead of violations: each policy in policy.json with its id, severity, action and rule type, and the OpenAPI specs its rules name or extraction discovered (owner, the rules naming it, whether it loaded, operation count, load errors). Combine with scope { policyId } for one policy.',
         ),
       project: projectField,
     },
@@ -257,8 +258,10 @@ function formatStatusLine(r: PolicyStatusRow): string {
 }
 
 // The authored policy set (GET /policies, ADR-297 decision 8): each policy as policy.json
-// declares it, then its sources. A spec that failed to load is named as an error, never
-// left out, so an openapi rule that can't be checked reads as such.
+// declares it, then its sources, named or discovered. A spec that failed to load is named
+// as an error, never left out, so an openapi rule that can't be checked reads as such. A
+// discovered spec no rule names is listed as not evaluated, which it isn't until a rule
+// names it (policy-schema.md, only named specs count).
 function formatAuthoredPolicies(body: PoliciesResponse, onePolicy?: string): ToolResponse {
   // An older daemon serves the parsed file without its sources.
   const sources = body.sources ?? { specs: [], errors: [], skipped: [] }
@@ -267,7 +270,7 @@ function formatAuthoredPolicies(body: PoliciesResponse, onePolicy?: string): Too
   const files = new Set(specs.map((s) => s.file))
   const errors = sources.errors.filter((e) => onePolicy === undefined || files.has(e.file))
   const skipped = sources.skipped.filter((e) => onePolicy === undefined || files.has(e.file))
-  if (policies.length === 0) {
+  if (policies.length === 0 && (onePolicy !== undefined || specs.length === 0)) {
     return formatEmptyResponse(
       onePolicy === undefined
         ? 'No policies are authored for this project (policy.json is absent or empty). check_policies with no argument reports current violations; with applicableTo it lists the rules for a node.'
@@ -278,14 +281,15 @@ function formatAuthoredPolicies(body: PoliciesResponse, onePolicy?: string): Too
     const spec = p.rule.type === 'openapi' ? ` spec ${p.rule.spec}` : ''
     return `  • [${p.severity}${p.onViolation ? `/${p.onViolation}` : ''}] ${p.id} (${p.rule.type}${spec}): ${p.name}`
   })
-  const blocks = [lines.join('\n')]
+  const blocks = lines.length > 0 ? [lines.join('\n')] : []
   if (specs.length > 0) {
     blocks.push(
       `Sources:\n${specs
         .map((s) => {
           const owner = s.service ? `, owned by ${s.service}` : ''
           const state = s.loaded ? `loaded, ${s.operations ?? 0} operation${s.operations === 1 ? '' : 's'}` : 'FAILED TO LOAD'
-          return `  • ${s.file}${owner}: ${state}; named by ${s.policies.join(', ')}`
+          const by = s.policies.length > 0 ? `named by ${s.policies.join(', ')}` : 'discovered, named by no rule, so not evaluated'
+          return `  • ${s.file}${owner}: ${state}; ${by}`
         })
         .join('\n')}`,
     )
@@ -293,12 +297,17 @@ function formatAuthoredPolicies(body: PoliciesResponse, onePolicy?: string): Too
   if (errors.length > 0) blocks.push(`Load errors:\n${errors.map((e) => `  • ${e.file}: ${e.message}`).join('\n')}`)
   if (skipped.length > 0) blocks.push(`Skipped parts:\n${skipped.map((e) => `  • ${e.file}: ${e.message}`).join('\n')}`)
   const n = policies.length
-  const failed = specs.filter((s) => !s.loaded).length
+  const failed = specs.filter((s) => !s.loaded && s.policies.length > 0).length
   const failedNote = failed > 0
     ? ` ${failed} OpenAPI spec${failed === 1 ? '' : 's'} a policy names failed to load, so ${failed === 1 ? 'its rules' : 'their rules'} can't be checked until fixed.`
     : ''
+  const unnamed = specs.filter((s) => s.policies.length === 0).length
+  const unnamedNote = unnamed > 0
+    ? ` ${unnamed} discovered OpenAPI spec${unnamed === 1 ? '' : 's'} no rule names ${unnamed === 1 ? 'is' : 'are'} listed and not evaluated; an openapi rule in policy.json that names ${unnamed === 1 ? 'it' : 'one'} opts it in.`
+    : ''
+  const head = n > 0 ? `${n} authored polic${n === 1 ? 'y' : 'ies'} (policy.json).` : 'No policies are authored for this project (policy.json is absent or empty).'
   return formatToolResponse({
-    summary: `${n} authored polic${n === 1 ? 'y' : 'ies'} (policy.json).${failedNote} For current violations call check_policies with no argument; for the rules governing a node, check_policies with applicableTo.`,
+    summary: `${head}${failedNote}${unnamedNote} For current violations call check_policies with no argument; for the rules governing a node, check_policies with applicableTo.`,
     block: blocks.join('\n\n'),
     confidence: 1,
     provenance: 'EXTRACTED (policy.json)',

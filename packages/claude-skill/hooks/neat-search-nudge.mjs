@@ -234,8 +234,9 @@ function pidAlive(pid) {
 }
 
 // The daemon this session talks to, the way the MCP server finds it: the env,
-// else the address `neat claude install` wrote into mcpServers.neat, else the
-// running daemon whose project holds the session's cwd, else the only one.
+// else a NEAT_CORE_URL the user set in mcpServers.neat (NEAT's installers no
+// longer write one, ADR-321), else the running daemon whose project holds the
+// session's cwd, else the only one.
 function resolveDaemon(cwd) {
   const envUrl = process.env.NEAT_CORE_URL || process.env.NEAT_API_URL
   const envToken = process.env.NEAT_AUTH_TOKEN || undefined

@@ -37,9 +37,11 @@ import { upsertRouteNode } from '../route-node.js'
 //                          step ──CALLS──▶ callee's trigger step, or the callee workflow
 //                                          (a sub-workflow call, subworkflow.ts)
 //
-// Credentials, code-node bodies and version sources are later pieces. pinData and every parameter outside the
-// allowlist are never read: the parse schema drops them before they reach this
-// module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
+// Triggers, outbound hosts, code-node bodies and version sources are later
+// pieces. pinData, every parameter outside the allowlist and a credential's
+// display name are never read: the parse schema drops them before they reach this
+// module. A step's credentials are `{ type, id }` only (ADR-293 decision 7). A
+// HubSpot step's resource, operation and trigger events are read (ADR-304).
 
 const PLATFORM = 'n8n'
 
@@ -187,12 +189,14 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          // `{ type, id }` only: the parse schema already dropped every display name.
+          ...(step.credentials ? { credentials: step.credentials.map(({ type, id }) => ({ type, id })) } : {}),
           ...(crmAccess ? { crmAccess } : {}),
           ...(subWorkflowUnknown ? { subWorkflow: { target: 'unknown' as const, reason: subWorkflowUnknown } } : {}),
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'subWorkflow', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'credentials', 'crmAccess', 'subWorkflow', 'outbound'])
         mintedSteps.add(sid)
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
