@@ -2694,11 +2694,10 @@ describe('REST API contract (ADR-040)', () => {
     // Documented exceptions to dual-mount routing:
     //  1. /projects — machine registry list (ADR-051 #4)
     //  2. /projects/:project — singular registry lookup (ADR-061 #7)
-    //  3. /api/config — unauthenticated public-read negotiation (ADR-073 §3)
-    //  4. /health — daemon-wide readiness; per-project /health stays at
+    //  3. /health — daemon-wide readiness; per-project /health stays at
     //     /projects/:project/health (issue #343)
     // Everything else routes through registerRoutes.
-    expect(bareGet.length).toBeLessThanOrEqual(4)
+    expect(bareGet.length).toBeLessThanOrEqual(3)
   })
 
   it('error responses are JSON-shaped { error, status, details? }', () => {
@@ -10533,8 +10532,6 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
     }
   })
 
-  it.todo('ADR-073 §3 — web UI reads the token from /api/config and carries it on subsequent requests')
-
   // ── §4. OTLP bearer + NEAT_OTEL_TOKEN rotation ────────────────────────
   it('ADR-073 §4 — OTLP receiver at :4318 validates `Authorization: Bearer <NEAT_AUTH_TOKEN>` by default', async () => {
     const { buildOtelReceiver } = await import('../../src/otel.js')
@@ -10674,42 +10671,27 @@ describe('ADR-073 — one-command CLI + deployment-target + delegated auth', () 
       }
     })
 
-    it('GET /api/config is always unauthenticated and returns exactly { publicRead, authProxy, requiresAuth }', async () => {
+    it('GET /api/config is gone, and is not an open path (ADR-324)', async () => {
       const { buildApi } = await import('../../src/api.js')
       const { resetGraph, getGraph } = await import('../../src/graph.js')
-      resetGraph()
-      const app = await buildApi({
-        graph: getGraph(),
-        authToken: 'secret-token',
-        publicRead: true,
-      })
-      try {
-        const res = await app.inject({ method: 'GET', url: '/api/config' })
-        expect(res.statusCode).toBe(200)
-        const body = res.json() as Record<string, unknown>
-        // ADR-139 — public-read still requires the bearer on writes, so it both
-        // renders read-only *and* requires auth.
-        expect(body).toEqual({ publicRead: true, authProxy: false, requiresAuth: true })
-      } finally {
-        await app.close()
+      const status = async (opts: { authToken?: string; trustProxy?: boolean; publicRead?: boolean }, url: string): Promise<number> => {
+        resetGraph()
+        const app = await buildApi({ graph: getGraph(), ...opts })
+        try {
+          return (await app.inject({ method: 'GET', url })).statusCode
+        } finally {
+          await app.close()
+        }
       }
-
-      resetGraph()
-      const proxyApp = await buildApi({
-        graph: getGraph(),
-        authToken: 'secret-token',
-        trustProxy: true,
-      })
-      try {
-        const res = await proxyApp.inject({ method: 'GET', url: '/api/config' })
-        expect(res.statusCode).toBe(200)
-        const body = res.json() as Record<string, unknown>
-        // ADR-139 — a proxy-terminated daemon mounts no bearer hook, so it needs
-        // no login: requiresAuth is false.
-        expect(body).toEqual({ publicRead: false, authProxy: true, requiresAuth: false })
-      } finally {
-        await proxyApp.close()
-      }
+      // Under a token it needs the bearer like any other path, root and project-scoped alike.
+      expect(await status({ authToken: 'secret-token' }, '/api/config')).toBe(401)
+      expect(await status({ authToken: 'secret-token' }, '/projects/default/api/config')).toBe(401)
+      // Where reads are open, there is nothing there.
+      expect(await status({}, '/api/config')).toBe(404)
+      expect(await status({ authToken: 'secret-token', trustProxy: true }, '/api/config')).toBe(404)
+      expect(await status({ authToken: 'secret-token', publicRead: true }, '/api/config')).toBe(404)
+      // The probes stay open.
+      expect(await status({ authToken: 'secret-token' }, '/health')).toBe(200)
     })
 
     it('publicRead unset → GET still requires Authorization (baseline §3 behavior)', async () => {
