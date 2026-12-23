@@ -7,10 +7,10 @@ import {
   type GraphEdge,
   type RouteNode,
 } from '@neat.is/types'
-import { normalizePathTemplate, observedRouteTemplate } from '../identity/route.js'
+import { normalizePathTemplate, observedRouteTemplate, templateProducesPath } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { httpResponseStatus, pickAttr, pickAttrFrom, type AttrBag } from './span.js'
+import { httpResponseStatus, pickAttr, pickAttrFrom, spanServesHttpRoute, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -241,11 +241,19 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
   // when exactly one route of this service matches it (ADR-253).
   // A template that matches no declared route mints an observed-first RouteNode
   // (ADR-275), like a gRPC method or GraphQL operation; a bare path never does.
-  const fusionRoute = nextApiRouteTemplate(span) ?? span.httpRoute
-  const requestPath = fusionRoute ? undefined : serverRequestPath(span)
+  // A template that can't produce the span's own request path isn't the route
+  // the request was served by (a mount prefix the instrumentation lost, a 404
+  // carrying a middleware's path). It is set aside and the span joins by its
+  // path, never minting, and the edge says so (otel-ingest.md, #2271).
+  const spanTemplate = nextApiRouteTemplate(span) ?? span.httpRoute
+  const concretePath = serverRequestPath(span)
+  const routeUnverified =
+    spanTemplate !== undefined && concretePath !== undefined && templateProducesPath(spanTemplate, concretePath) === false
+  const fusionRoute = routeUnverified ? undefined : spanTemplate
+  const requestPath = fusionRoute ? undefined : concretePath
   if (
     (fusionRoute || requestPath) &&
-    (span.kind === 2 || span.kind === 1 || span.kind === 0 || span.kind === undefined)
+    spanServesHttpRoute(span.kind, span.httpMethod)
   ) {
     let routeNodeId = fusionRoute
       ? findRouteNodeByHttpRoute(ctx.graph, span.service, span.httpMethod, fusionRoute)
@@ -262,6 +270,11 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
     if (routeNodeId) {
       const routeSvc = (ctx.graph.getNodeAttributes(routeNodeId) as RouteNode).service
       const up = upsertObservedEdge(ctx.graph, EdgeType.CONTAINS, serviceId(routeSvc), routeNodeId, ts, isError, { durationMs, errorDetail, env: s.env })
+      if (up) {
+        if (routeUnverified) ctx.graph.setEdgeAttribute(up.edge.id, 'routeUnverified', true)
+        else if (fusionRoute && (ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).routeUnverified)
+          ctx.graph.removeEdgeAttribute(up.edge.id, 'routeUnverified')
+      }
       const status = httpResponseStatus(span)
       if (up && status !== undefined) {
         const statusCodes = countStatusCode((ctx.graph.getEdgeAttributes(up.edge.id) as GraphEdge).statusCodes, status)

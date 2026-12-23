@@ -11,6 +11,7 @@
  * output without spawning the CLI.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import type {
   Divergence,
   FileNode,
@@ -40,7 +41,7 @@ export interface SummaryInput {
 // What every deployed service needs, whichever NEAT receives its spans.
 const DEPLOY_EVERY_SERVICE = [
   '  on every deployed service or process:',
-  '    NODE_OPTIONS=<the value in that service\'s .env.neat>',
+  '    NODE_OPTIONS=<the value in that service\'s .env.neat>, unless its start command carries the preload',
   '    OTEL_SERVICE_NAME=<a distinct name per service>',
 ]
 
@@ -72,7 +73,8 @@ export function renderOtelEnvBlock(binding?: SummaryInput['binding']): string {
     ].join('\n')
   }
   return [
-    'deploying: locally, load each service\'s .env.neat and spans reach this project\'s daemon.',
+    'deploying: locally, spans reach this project\'s daemon from a start NEAT placed the preload on;',
+    '  load a service\'s .env.neat only for the starts NEAT listed as unplaced.',
     ...DEPLOY_EVERY_SERVICE,
     '  and, for a hosted NEAT project (also after `neat project set-hosted`):',
     ...HOSTED_ROUTE,
@@ -265,7 +267,8 @@ export function renderValueForwardSummary(input: SummaryInput): string {
   if (noObserved.length > 0) {
     lines.push(`services without OBSERVED coverage: ${noObserved.length}`)
     for (const svc of noObserved) lines.push(`  ${svc.name}`)
-    lines.push('  → start your services with their .env.neat loaded (NODE_OPTIONS set) to populate OBSERVED edges.')
+    lines.push('  → start your services to populate OBSERVED edges: a start NEAT wrote the preload into runs as usual;')
+    lines.push('    for an unplaced start, load the service\'s .env.neat (NODE_OPTIONS set) first.')
     lines.push('')
   }
 
@@ -284,6 +287,7 @@ export function renderValueForwardSummary(input: SummaryInput): string {
     for (const e of edges) byEdge.set(e.type, (byEdge.get(e.type) ?? 0) + 1)
     lines.push('=== graph (verbose) ===')
     lines.push(`total: ${graph.order} nodes, ${graph.size} edges`)
+    lines.push(`size: ${formatGraphSize(graphSize(graph))}`)
     lines.push('nodes:')
     for (const [t, c] of [...byNode.entries()].sort()) lines.push(`  ${t}: ${c}`)
     lines.push('edges:')
