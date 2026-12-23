@@ -22,19 +22,20 @@ afterEach(async () => {
 async function sink(cap: number): Promise<{ dir: string; url: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-sink-test-'))
   dirs.push(dir)
-  const port = 40000 + Math.floor(Math.random() * 20000)
-  const p = spawn(process.execPath, ['-e', SINK_SCRIPT, dir, String(cap), String(port)], { stdio: 'ignore' })
+  // Port 0: the sink binds a free port and names it once it listens, so the test never
+  // races its startup or another process for a port it guessed.
+  const p = spawn(process.execPath, ['-e', SINK_SCRIPT, dir, String(cap), '0'], { stdio: ['ignore', 'pipe', 'ignore'] })
   procs.push(p)
-  const url = `http://127.0.0.1:${port}`
-  for (let i = 0; i < 50; i++) {
-    try {
-      await fetch(`${url}/`)
-      break
-    } catch {
-      await new Promise((r) => setTimeout(r, 50))
-    }
-  }
-  return { dir, url }
+  const port = await new Promise<number>((resolve, reject) => {
+    let out = ''
+    p.stdout!.on('data', (c: Buffer) => {
+      out += c.toString('utf8')
+      const m = /neat-sink listening on (\d+)\n/.exec(out)
+      if (m) resolve(Number(m[1]))
+    })
+    p.once('exit', (code) => reject(new Error(`sink exited (${code}) before it listened`)))
+  })
+  return { dir, url: `http://127.0.0.1:${port}` }
 }
 const post = (url: string, body: string) => fetch(`${url}/v1/traces`, { method: 'POST', body, headers: { 'content-type': 'application/json' } })
 
