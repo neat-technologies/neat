@@ -47,6 +47,21 @@ describe('uiCandidates (recon-ui-flows.md §1)', () => {
     expect(destructiveClass('Confirm booking')).toBe('pay')
     expect(destructiveClass('Cancel lesson')).toBe('cancel')
     expect(destructiveClass('View lesson')).toBeUndefined()
+    // Not destructive though they name a destructive word (neat-c7's review of #2275).
+    for (const label of ['Remove filter', 'Undo delete', 'Purchase history', 'Send verification code', 'Pay-as-you-go', 'Resend link']) {
+      expect(destructiveClass(label), label).toBeUndefined()
+    }
+    // A real action that only mentions one of those words stays destructive (neat-c7's review of #2279).
+    for (const [label, cls] of [
+      ['Delete account and history', 'delete'], ['Delete history', 'delete'], ['Delete link', 'delete'], ['Remove payment link', 'delete'],
+      ['Send payment link', 'send'], ['Delete code', 'delete'], ['Cancel verification', 'cancel'], ['Buy with code', 'pay'],
+      ['Checkout with promo code', 'pay'], ['Undo payment', 'pay'], ['Undo-delete everything', 'delete'],
+    ] as const) {
+      expect(destructiveClass(label), label).toBe(cls)
+    }
+    for (const [label, cls] of [['Delete account', 'delete'], ['Remove item', 'delete'], ['Pay now', 'pay'], ['Send message', 'send'], ['Log out', 'logout']] as const) {
+      expect(destructiveClass(label), label).toBe(cls)
+    }
   })
 
   it('offers Enter after a fill, and typing and hiding the keyboard while it is up, never a value', () => {
