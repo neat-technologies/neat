@@ -31,7 +31,7 @@ These hold for every container the sandbox starts. A change to any of them is a 
 
 ## 2. What may appear in a verdict
 
-A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value. For `cases` (section 9) they carry case names, the fault and whether the stub served it, and per host, method and path template a call count and a count of distinct recipients. They never carry a recipient, a recipient hash, a query string or a stub fixture body.
+A verdict is posted on public pull requests. A check's detail and evidence carry outcomes, counts, timings, HTTP statuses, methods, route templates, step names, where a step was declared, and the path of a replayed request. They never carry test output, a response body, a request body, a request header, or an error message. For `n8n-workflows` they carry workflow keys and names, step names, per-workflow and per-node outcomes and item counts, and never node output or a credential value. For `cases` (section 9) they carry case names, the fault and whether the stub served it, and per host, method and path template a call count and a count of distinct recipients, and per table a case names in `rows`, a count of rows written. They never carry a row's contents, a recipient, a recipient hash, a query string or a stub fixture body.
 
 A verdict may carry the number of edges a change's proposal has staged (`stagedCount`, ADR-310). It never carries a staged edge, a Sniper or Recon run id, or a PR reference.
 
@@ -58,7 +58,8 @@ A verdict may carry the number of edges a change's proposal has staged (`stagedC
                 "request": { … as a step … }, "expect": { … as a step … },
                 "faults": [ { "host": "api.vendor.test", "method": "POST", "path": "/v1/send", "fault": "429" } ],
                 "effects": [ { "host": "api.vendor.test", "method": "POST", "path": "/v1/send",
-                               "exactly": 1, "recipients": { "fields": ["to"], "distinct": 1, "values": ["…"] } } ] } ]
+                               "exactly": 1, "recipients": { "fields": ["to"], "distinct": 1, "values": ["…"] } } ],
+                "rows": [ { "table": "orders", "exactly": 1 } ] } ]
 }
 ```
 
@@ -68,7 +69,7 @@ A verdict may carry the number of edges a change's proposal has staged (`stagedC
 { "fixtures": [ { "host": "api.vendor.test", "method": "GET", "path": "/v1/items/{id}", "status": 200, "body": … } ] }
 ```
 
-A case's `request` and `expect` have exactly a step's shape and rules, including whichever of `expect.status` or `expect.class` the step shape allows (neat#2021 adds `class`), so cases and steps never diverge. A case's `service` is a compose service name, and without it the case goes to the root app. A step may name a `service` the same way, with the same meaning (ruled by the orchestrator, 2026-12-13): on a compose topology the step goes to that service, else to the root service. Without a compose file `service` is ignored, since there is only the one app. `profiles` boots profiled services for that case (section 7). An effect has `exactly` or `atMost`, not both. Sections 8 and 9 give the rules.
+A case's `request` and `expect` have exactly a step's shape and rules, including whichever of `expect.status` or `expect.class` the step shape allows (neat#2021 adds `class`), so cases and steps never diverge. A case's `service` is a compose service name, and without it the case goes to the root app. A step may name a `service` the same way, with the same meaning (ruled by the orchestrator, 2026-12-13): on a compose topology the step goes to that service, else to the root service. Without a compose file `service` is ignored, since there is only the one app. `profiles` boots profiled services for that case (section 7). An effect has `exactly` or `atMost`, not both, and so does a `rows` entry, which counts what the case wrote to a table of the run's seeded database (section 9). Sections 8 and 9 give the rules.
 
 `.neat/traffic.json`:
 
@@ -245,7 +246,12 @@ A case is one unit: what is sent, which faults the stub injects, and what must h
   Expected recipient values may be given in the case. They are compared as salted hashes inside the run, and neither a value nor a hash leaves it (section 2).
 
   Recipient values are compared exactly after trimming, with no case folding: folding would be wrong for some fields, such as tokens or phone formats. An effect whose recipients the stub couldn't read (an empty body, one over 1 MB, or one neither JSON nor form-encoded) can't be judged, so the case is `unknown`, never `fail`, with the reason `stub-unread-body` (NEAT's side: the stub's read limit and formats are NEAT's). Its call count still counts.
-- **Outcome.** A case passes when its expectation and every side-effect count hold and every fault was served. It fails on its side when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
+- **Rows written** (neat-infra#488). A case may also expect, per table, how many rows it wrote, `exactly` N or `atMost` N, at most 20 tables. A call the case skipped and a row it never wrote fail it the same way.
+  - **Which database.** The run's seeded Postgres (section 10), NEAT's own or the compose file's, and no other. When base's suite asks for no seeded database there is nothing to count in, so a case with `rows` is `unknown` with `no-runtime-plan` (the repo's side: it can add `testData.database: seeded`).
+  - **What counts.** A row the case inserted or updated that is there when the count is read. NEAT notes the database's transaction snapshot before the case's request, and afterwards counts the table's rows whose last writing transaction (`xmin`) isn't visible in that snapshot. So the seed, the app's own migrations and earlier cases never count, a rolled-back write never counts, a row written twice counts once, and a deleted row doesn't count. NEAT only reads: nothing is added to the repo's schema.
+  - **When.** With the stub log: after the 2 second floor, once neither the log nor any count has changed for 500 ms, at most 5 seconds after the answer.
+  - **A table** is `name` or `schema.name`, letters, digits and underscores, matched exactly as Postgres stores it. One the database doesn't have can't be counted, so the case is `unknown` with `no-runtime-plan`, never a count of zero: an `atMost` on a misspelled table would otherwise pass. A count that can't be read for any other reason is `sandbox-unavailable`.
+- **Outcome.** A case passes when its expectation and every side-effect count, rows included, hold and every fault was served. It fails on its side when one doesn't hold and every fault was served. Otherwise it is `unknown`, per the table in section 5.
 - **A case that fails on head is held against base** (neat-infra#485). Only a case that passed on base can fail a change, the rule `tests` follows (neat#2214):
   - Base is booted only when a case failed on head, with the same stub fixtures, seed and faults, from base's own checkout and graph. An n8n case runs alone, since each has its own instance. Cases on the app or the compose topology share one boot, and a later case can read what an earlier one wrote, so when one of them failed on head base runs all of them, in head's order, and only the failing ones are compared.
   - It passes on base: the case is `fail`, and the detail says it passed on base.
