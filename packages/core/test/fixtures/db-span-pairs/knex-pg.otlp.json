@@ -1,0 +1,536 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "dbspan-node"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "@opentelemetry/instrumentation-pg",
+      "version": "0.80.0"
+     },
+     "spans": [
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "a9cd938b9645bfa7",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "pg.connect",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375351000000",
+       "endTimeUnixNano": "1798038375402813542",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "3a1f1eaf0bf02e04",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "pg.query:SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375404000000",
+       "endTimeUnixNano": "1798038375407849042",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "select version();"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "9be5c87e168e7374",
+       "parentSpanId": "be91e8ae00dade03",
+       "name": "pg.query:SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375413000000",
+       "endTimeUnixNano": "1798038375415855958",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "select \"id\", \"name\" from \"users\" where \"id\" = $1"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "a6e9c5502d4d54b8",
+       "parentSpanId": "85a4e4fba9a20f20",
+       "name": "pg.query:SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375417000000",
+       "endTimeUnixNano": "1798038375418007208",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "select \"id\", \"name\" from \"users\" where \"id\" = $1"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "84cf7d09094a5dda",
+       "parentSpanId": "28c0abe90e752531",
+       "name": "pg.query:SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375418000000",
+       "endTimeUnixNano": "1798038375419170334",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "1781db82c9f17a60",
+       "parentSpanId": "40133e3f507e1c46",
+       "name": "pg.query:SELECT shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375419000000",
+       "endTimeUnixNano": "1798038375420018000",
+       "attributes": [
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": 55499
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "@opentelemetry/instrumentation-knex",
+      "version": "0.71.0"
+     },
+     "spans": [
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "be91e8ae00dade03",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "select shop.users",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375412000000",
+       "endTimeUnixNano": "1798038375415991167",
+       "attributes": [
+        {
+         "key": "knex.version",
+         "value": {
+          "stringValue": "3.3.0"
+         }
+        },
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.collection.name",
+         "value": {
+          "stringValue": "users"
+         }
+        },
+        {
+         "key": "db.operation.name",
+         "value": {
+          "stringValue": "select"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "stringValue": "55499"
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "select \"id\", \"name\" from \"users\" where \"id\" = ?"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "85a4e4fba9a20f20",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "select shop.users",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375416000000",
+       "endTimeUnixNano": "1798038375417112500",
+       "attributes": [
+        {
+         "key": "knex.version",
+         "value": {
+          "stringValue": "3.3.0"
+         }
+        },
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.collection.name",
+         "value": {
+          "stringValue": "users"
+         }
+        },
+        {
+         "key": "db.operation.name",
+         "value": {
+          "stringValue": "select"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "stringValue": "55499"
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "select \"id\", \"name\" from \"users\" where \"id\" = ?"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "28c0abe90e752531",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "raw shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375418000000",
+       "endTimeUnixNano": "1798038375419327959",
+       "attributes": [
+        {
+         "key": "knex.version",
+         "value": {
+          "stringValue": "3.3.0"
+         }
+        },
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation.name",
+         "value": {
+          "stringValue": "raw"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "stringValue": "55499"
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      },
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "40133e3f507e1c46",
+       "parentSpanId": "b50313862779b4e8",
+       "name": "raw shop",
+       "kind": 3,
+       "startTimeUnixNano": "1798038375419000000",
+       "endTimeUnixNano": "1798038375420149791",
+       "attributes": [
+        {
+         "key": "knex.version",
+         "value": {
+          "stringValue": "3.3.0"
+         }
+        },
+        {
+         "key": "db.system.name",
+         "value": {
+          "stringValue": "postgresql"
+         }
+        },
+        {
+         "key": "db.operation.name",
+         "value": {
+          "stringValue": "raw"
+         }
+        },
+        {
+         "key": "db.namespace",
+         "value": {
+          "stringValue": "shop"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "127.0.0.1"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "stringValue": "55499"
+         }
+        },
+        {
+         "key": "db.query.text",
+         "value": {
+          "stringValue": "SELECT count(*) FROM users"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 257
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "dbspan-app"
+     },
+     "spans": [
+      {
+       "traceId": "76f6019ecd479b0ae9b9c0e02e7eafc0",
+       "spanId": "b50313862779b4e8",
+       "name": "GET /users/:id",
+       "kind": 2,
+       "startTimeUnixNano": "1798038375328000000",
+       "endTimeUnixNano": "1798038375420123167",
+       "attributes": [],
+       "status": {},
+       "flags": 257
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
