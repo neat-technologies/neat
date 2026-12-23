@@ -28,7 +28,8 @@ import { loadSeed, POSTGRES_SERVICE, readSeededDatabase, startSeededPostgres, to
 // is booted beside the stub (section 8), on one internal network, with the run's CA trusted.
 // Cases run one at a time: each starts its faults and effects in the stub, sends its request,
 // reads the stub log back, and is graded. A case whose flow has a service that isn't ready is
-// unknown with that service's reason.
+// unknown with that service's reason. A case that fails on head is then run on base, and fails the
+// change only when base passes it (neat-infra#485).
 
 export interface SandboxCasesOptions {
   exec?: Exec
@@ -179,13 +180,45 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
 }
 
 
-function summarize(results: CaseResult[], hosts: SandboxCasesEvidence['hosts'], cases: readonly QaCase[]): GateProviderResult {
-  const byName = new Map<string, QaCase>()
-  for (const c of cases) if (!byName.has(c.name)) byName.set(c.name, c)
-  const kept = results.map((r) => {
-    const c = byName.get(r.name)
-    return { name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}), detail: r.detail, ...(c ? { target: caseTarget(c) } : {}) }
+/** A case beside its result. Base and head can each hold a case of one name, so results go by case, never by name. */
+export interface JudgedCase {
+  kase: QaCase
+  result: CaseResult
+}
+
+/** One side's run of the cases, or why none of them could be run there. */
+type SideRun = { ok: true; judged: JudgedCase[]; hosts: SandboxCasesEvidence['hosts'] } | { ok: false; result: GateProviderResult }
+
+/** The cases base runs when some failed on head: each failing n8n case alone, and every app case when one failed, since they share one boot. */
+export function casesForBase(judged: readonly JudgedCase[]): QaCase[] {
+  const failed = judged.filter((j) => j.result.status === 'fail')
+  const appFailed = failed.some((j) => !isN8nCase(j.kase))
+  return judged.filter((j) => (isN8nCase(j.kase) ? j.result.status === 'fail' : appFailed)).map((j) => j.kase)
+}
+
+/**
+ * Head's results held against base's (sandbox-qa.md section 9, neat-infra#485): a case that failed on
+ * head stays `fail` only when base passed it. One base fails too is `failing-on-base`, and one base
+ * couldn't decide takes base's reason: both unknown, never a pass.
+ */
+export function holdAgainstBase(head: readonly JudgedCase[], base: (kase: QaCase) => CaseResult): JudgedCase[] {
+  return head.map(({ kase, result }) => {
+    if (result.status !== 'fail') return { kase, result }
+    const b = base(kase)
+    const kept = { status: b.status, ...(b.reason ? { reason: b.reason } : {}) }
+    if (b.status === 'pass') return { kase, result: { ...result, detail: `${result.detail}; it passes on base`, base: kept } }
+    if (b.status === 'fail') {
+      return { kase, result: { ...result, status: 'unknown', reason: 'failing-on-base', detail: `it fails on base too, so the run can't tell whether this change broke it: ${result.detail}`, base: kept } }
+    }
+    return { kase, result: { ...result, status: 'unknown', reason: b.reason ?? 'sandbox-unavailable', detail: `it failed on head (${result.detail}), and base's run couldn't decide it: ${b.detail}`, base: kept } }
   })
+}
+
+function summarize(judged: readonly JudgedCase[], hosts: SandboxCasesEvidence['hosts']): GateProviderResult {
+  const results = judged.map((j) => j.result)
+  const kept = judged.map(({ kase, result: r }) => ({
+    name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}), detail: r.detail, target: caseTarget(kase), ...(r.base ? { base: r.base } : {}),
+  }))
   const failed = results.filter((r) => r.status === 'fail')
   const unknown = results.filter((r) => r.status === 'unknown')
   const coverage = { note: 'external hosts stubbed', covered: hosts.served, total: hosts.served + hosts.unservable }
@@ -213,7 +246,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
   }
 
   async function runCases(ctx: GateContext): Promise<GateProviderResult> {
-      const none = (outcome: SandboxCasesEvidence['outcome']): SandboxCasesEvidence => ({ outcome, cases: [], hosts: { served: 0, unservable: 0 } })
+      const none = noEvidence
       const read = await readCases(ctx.baseDir, ctx.headDir)
       if (!read.ok) return { name: 'cases', status: 'unknown', detail: `.neat/qa.json: ${read.reason}`, evidence: none('bad-qa-config') }
       const cases = read.cases
@@ -223,8 +256,31 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           return { name: 'cases', status: 'unknown', detail: `case ${c.name} has faults that overlap, so which one a request gets would be a guess`, evidence: none('overlapping-faults') }
         }
       }
+      const head = await runSide(ctx, 'head', cases)
+      if (!head.ok) return head.result
+      const again = casesForBase(head.judged)
+      if (again.length === 0) return summarize(head.judged, head.hosts)
+      // A fail on head says nothing about the change until base has run the same cases.
+      const base = await runSide(ctx, 'base', again)
+      const onBase = new Map(base.ok ? base.judged.map((j) => [j.kase, j.result]) : [])
+      const whole = base.ok ? null : withCasesReason(base.result)
+      return summarize(
+        holdAgainstBase(head.judged, (k) => onBase.get(k) ?? { name: k.name, status: 'unknown', ...(whole?.reason ? { reason: whole.reason } : {}), detail: whole?.detail ?? "base's run gave no result for it" }),
+        head.hosts,
+      )
+  }
+
+  /**
+   * Run `cases` on one side's checkout and graph. The stub's fixtures and the seed are the same on
+   * both sides (sandbox-qa.md sections 8 and 10), so the sides differ only in the code under test.
+   */
+  async function runSide(ctx: GateContext, which: 'base' | 'head', cases: readonly QaCase[]): Promise<SideRun> {
+      const none = noEvidence
+      const dir = which === 'base' ? ctx.baseDir : ctx.headDir
+      const graph = which === 'base' ? ctx.baseGraph : ctx.headGraph
+      const stop = (result: Omit<GateProviderResult, 'name'>): SideRun => ({ ok: false, result: { name: 'cases', ...result } })
       const fixtures = await readStubFixtures(ctx.baseDir, ctx.headDir)
-      if (!fixtures.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}`, evidence: none('bad-stubs') }
+      if (!fixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${fixtures.reason}`, evidence: none('bad-stubs') })
 
       // The run's seeded database, from base's suite only (section 10). Absent when base asks for none.
       const seeded = await readSeededDatabase(ctx.baseDir)
@@ -243,18 +299,18 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         let n8nHosts = { served: 0, unservable: 0 }
         if (n8nCases.length > 0) {
           // `n8n` is reserved for webhook cases: a compose service of that name makes them malformed (section 10).
-          const composeFile = await findComposeFile(ctx.headDir)
+          const composeFile = await findComposeFile(dir)
           const composeNames = composeFile ? Object.keys((await readComposeServices(composeFile).catch(() => null)) ?? {}) : []
-          if (n8nWorkflows(ctx.headGraph).length === 0) {
+          if (n8nWorkflows(graph).length === 0) {
             n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'no-runtime-plan' as const, detail: `case ${c.name} targets n8n, and the checkout has no n8n workflows` }))
           } else if (composeNames.includes(N8N_SERVICE) && n8nCases.some((c) => c.service === N8N_SERVICE)) {
             n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, reason: 'no-runtime-plan' as const, detail: `the compose file has a service named ${N8N_SERVICE}, which webhook cases reserve` }))
           } else {
             // n8n reads base's fixtures only (section 10).
             const baseFixtures = await readStubFixtures(ctx.baseDir, ctx.baseDir)
-            if (!baseFixtures.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') }
+            if (!baseFixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') })
             const ran = await runN8nCases({
-              ctx, cases: n8nCases, fixtures: baseFixtures.fixtures, exec, limits, scratch,
+              ctx: { ...ctx, headDir: dir, headGraph: graph }, cases: n8nCases, fixtures: baseFixtures.fixtures, exec, limits, scratch,
               runCase: (stub, k, send, workflow) => runCase(exec, stub, k, send, undefined, workflow),
               ...(database ? { database } : {}),
             })
@@ -264,15 +320,18 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               n8nHosts = ran.hosts
             }
           }
-          if (appCases.length === 0) return summarize(n8nResults, n8nHosts, cases)
+          if (appCases.length === 0) return { ok: true, judged: beside(n8nCases, n8nResults), hosts: n8nHosts }
         }
-        const withN8n = (results: CaseResult[], hosts: { served: number; unservable: number }) =>
-          summarize([...n8nResults, ...results], { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable }, cases)
-        const compose = await findComposeFile(ctx.headDir)
+        const withN8n = (results: CaseResult[], hosts: { served: number; unservable: number }): SideRun => ({
+          ok: true,
+          judged: [...beside(n8nCases, n8nResults), ...beside(appCases, results)],
+          hosts: { served: hosts.served + n8nHosts.served, unservable: hosts.unservable + n8nHosts.unservable },
+        })
+        const compose = await findComposeFile(dir)
         if (compose) {
           // A compose topology (section 7).
           const read = await readComposeServices(compose).catch(() => null)
-          if (!read) return { name: 'cases', status: 'unknown', detail: 'the compose file could not be read', evidence: none('boot-failed') }
+          if (!read) return stop({ status: 'unknown', detail: 'the compose file could not be read', evidence: none('boot-failed') })
           // With a seeded database, the topology's own official Postgres is it; else NEAT's joins as `postgres` (section 10).
           const dbOf = database && !('unavailable' in database) ? topologyDatabase(read) : null
           if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), { served: 0, unservable: 0 })
@@ -281,20 +340,20 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           const profiles = [...new Set(appCases.flatMap((c) => c.profiles ?? []))]
           const plan = planComposeBoot({ services, activeProfiles: profiles })
           if (!plan.ok) {
-            return { name: 'cases', status: 'unknown', detail: plan.detail, ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), evidence: none(plan.reason === 'capacity' ? 'capacity' : 'boot-failed') }
+            return stop({ status: 'unknown', detail: plan.detail, ...(plan.reason === 'capacity' ? { reason: 'capacity' as const } : {}), evidence: none(plan.reason === 'capacity' ? 'capacity' : 'boot-failed') })
           }
           const aliases = plan.services.flatMap((s) => s.aliases)
-          const stubPlan = planStub(ctx.headGraph, { services: serviceIds(ctx.headGraph), aliases, fixtures: fixtures.fixtures })
-          if (!stubPlan.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') }
+          const stubPlan = planStub(graph, { services: serviceIds(graph), aliases, fixtures: fixtures.fixtures })
+          if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
           const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
           const network = `neat-cases-net-${id}`
-          if (!(await createInternalNetwork(exec, network))) return { name: 'cases', status: 'unknown', reason: 'sandbox-unavailable', detail: 'the run network could not be created', evidence: none('no-docker') }
+          if (!(await createInternalNetwork(exec, network))) return stop({ status: 'unknown', reason: 'sandbox-unavailable', detail: 'the run network could not be created', evidence: none('no-docker') })
           let stub: Awaited<ReturnType<typeof startStub>> = null
           let boot: Awaited<ReturnType<typeof bootCompose>> | null = null
           try {
             stub = await startStub(exec, network, stubPlan.plan, id, scratch)
-            if (!stub) return { name: 'cases', status: 'unknown', reason: 'sandbox-unavailable', detail: 'the stub could not be started', evidence: none('boot-failed') }
-            boot = await bootCompose({ exec, checkout: ctx.headDir, services: plan.services, network, caPath: stub.caPath })
+            if (!stub) return stop({ status: 'unknown', reason: 'sandbox-unavailable', detail: 'the stub could not be started', evidence: none('boot-failed') })
+            boot = await bootCompose({ exec, checkout: dir, services: plan.services, network, caPath: stub.caPath })
             const byName = new Map(boot.services.map((s) => [s.name, s]))
             const root = composeRootService(plan.services).name
             const composeServices = plan.services.map((s) => ({ name: s.name, aliases: s.aliases }))
@@ -309,7 +368,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             }
             const results: CaseResult[] = []
             for (const c of appCases) {
-              const flow = caseFlow(ctx.headGraph, { ...(c.service ? { service: c.service } : {}), rootService: root, composeServices })
+              const flow = caseFlow(graph, { ...(c.service ? { service: c.service } : {}), rootService: root, composeServices })
               if (!flow.ok) {
                 results.push({ name: c.name, status: 'unknown', reason: flow.gateReason, detail: flow.reason })
                 continue
@@ -337,8 +396,8 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
 
         // One app (section 3), with the stub beside it through the boot's beforeStart seam.
         // The seeded database answers under its alias, so the stub never serves that name.
-        const stubPlan = planStub(ctx.headGraph, { services: serviceIds(ctx.headGraph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures })
-        if (!stubPlan.ok) return { name: 'cases', status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') }
+        const stubPlan = planStub(graph, { services: serviceIds(graph), aliases: database ? [POSTGRES_SERVICE] : [], fixtures: fixtures.fixtures })
+        if (!stubPlan.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${stubPlan.reason}`, evidence: none('bad-stubs') })
         const hosts = { served: stubPlan.plan.hosts.length, unservable: stubPlan.plan.unservable.length }
         if (database && 'unavailable' in database) return withN8n(noDatabase(appCases, database.unavailable), hosts)
         let stubName: string | null = null
@@ -348,7 +407,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           // NEAT's Postgres first, on the app's network, so the app finds it when it starts (section 10).
           let dropDatabase: () => Promise<void> = async () => undefined
           if (database && 'sql' in database) {
-            const db = await startSeededPostgres({ exec: x, network, checkout: ctx.headDir, sql: database.sql })
+            const db = await startSeededPostgres({ exec: x, network, checkout: dir, sql: database.sql })
             dropDatabase = db.teardown
             if (!db.ok) databaseFailed = db.detail
           }
@@ -370,14 +429,14 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
           }
           return { image: tag, teardown: async () => { await removeBuild(x, tag, appId); await removeBuild(x, stub.image, appId); await dropDatabase() } }
         }
-        const ran = await withSandboxedApp(ctx.headDir, { exec, limits, beforeStart }, async (app) => {
+        const ran = await withSandboxedApp(dir, { exec, limits, beforeStart }, async (app) => {
           if (databaseFailed) return noDatabase(appCases, databaseFailed)
           const results: CaseResult[] = []
           for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null))
           return results
         })
         if (!ran.ok) {
-          return { name: 'cases', status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') }
+          return stop({ status: 'unknown', reason: bootFailureReason(ran.failure), detail: `the app could not be booted in the sandbox: ${ran.detail}`, evidence: none(ran.failure === 'no-docker' ? 'no-docker' : 'boot-failed') })
         }
         return withN8n(ran.value, hosts)
       } finally {
@@ -385,6 +444,13 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
       }
   }
 }
+
+/** Each case beside its result: every path of a run gives one result per case, in order. */
+function beside(cases: readonly QaCase[], results: readonly CaseResult[]): JudgedCase[] {
+  return cases.map((kase, i) => ({ kase, result: results[i] ?? { name: kase.name, status: 'unknown', detail: 'the run gave no result for it' } }))
+}
+
+const noEvidence = (outcome: SandboxCasesEvidence['outcome']): SandboxCasesEvidence => ({ outcome, cases: [], hosts: { served: 0, unservable: 0 } })
 
 /** What leaves the check unknown with no more precise reason, by its outcome (neat#2238). */
 const CASES_OUTCOME_REASON: Partial<Record<SandboxCasesEvidence['outcome'], GateUnknownReason>> = {

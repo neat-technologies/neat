@@ -14,6 +14,8 @@ export interface CaseResult {
   reason?: GateUnknownReason
   /** One line, names and counts only (section 2). */
   detail: string
+  /** What the same case did on base, when it failed on head and base was run to compare. */
+  base?: { status: 'pass' | 'fail' | 'unknown'; reason?: GateUnknownReason }
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
