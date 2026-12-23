@@ -988,6 +988,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       divergences: divergenceResult.divergences,
       verbose: opts.verbose,
       ...(binding ? { binding } : {}),
+      notAttached: opts.apply ? sections.filter((s) => s.plan.startUnplaced).map((s) => s.plan.serviceDir) : [],
     }),
   )
   // ADR-065 — loud failure mode banner. Unconditional; 0 is a positive
