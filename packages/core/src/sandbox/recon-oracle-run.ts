@@ -45,7 +45,7 @@ export interface ReconOracleOptions {
   /** Base's deny words (`suiteDenyWords`). */
   denyWords?: readonly string[]
   /** Accepted flows, as the steps check gets them. */
-  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  flows?: { accepted: readonly string[]; selected?: readonly string[]; skip?: readonly string[] }
   /** Methods the routes check calls (`routes.methods` in base's qa.json). */
   methods?: readonly string[]
   sleep?: (ms: number) => Promise<void>

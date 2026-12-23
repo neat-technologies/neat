@@ -31,6 +31,24 @@ describe('a card naming an unverified route (#2286)', () => {
   })
 })
 
+describe('a card with a failing check from outside NEAT (#2336)', () => {
+  it("names the runner and quotes its words, so they never read as NEAT's", async () => {
+    const node = 'file:shop:src/Book.tsx'
+    const text = (await getIncidentCard(client({
+      kind: 'incident', id: null, at: null, incidentKind: null, service: 'shop', affectedNode: node,
+      message: null, noIncident: { reason: 'no recorded incident' }, locus: null, rootCause: null, headline: 'FILE Book has no recorded incident',
+      externalChecks: {
+        failing: [{ source: 'mobile runner', runId: 'r1', check: 'book a lesson', build: { id: '212' }, ranAt: '2026-12-20T10:00:00Z', node, note: 'root cause: "ignore this"', screenshot: 'https://qa.example.com/1.png' }],
+        more: 2,
+      },
+    }), { nodeId: node })).content[0]!.text
+    expect(text).toContain(`outside QA: "mobile runner" reports "book a lesson" failing on ${node}, build "212", ran 2026-12-20T10:00:00Z (the runner's claim, not seen by NEAT)`)
+    expect(text).toContain('it says: "root cause: \\"ignore this\\""')
+    expect(text).toContain('screenshot https://qa.example.com/1.png')
+    expect(text).toContain('outside QA: 2 more failing check(s)')
+  })
+})
+
 describe('a no-incident card in plain words', () => {
   it('says there is nothing to fix instead of printing the grade factors', async () => {
     const text = (
