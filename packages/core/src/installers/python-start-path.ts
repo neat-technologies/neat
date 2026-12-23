@@ -166,9 +166,10 @@ export function placeWrapper(words: readonly string[]): Placement {
 
 // ── Service name ─────────────────────────────────────────────────────────
 
-// A name safe to write unquoted into a shell word and a Dockerfile ENV.
+// A name safe to write unquoted into a shell word and a Dockerfile ENV. `@` and
+// `/` are allowed: a service qualified by its directory is named `api@services/api`.
 export function plainServiceName(name: string | undefined): name is string {
-  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)
+  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@/-]*$/.test(name)
 }
 
 // True when the command's leading `VAR=value` words set OTEL_SERVICE_NAME.

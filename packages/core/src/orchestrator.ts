@@ -46,6 +46,7 @@ import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
   startPathReport,
+  planService,
   applyReport,
   planWarnings,
   pickInstaller,
@@ -267,7 +268,7 @@ export async function applyInstallersOver(
     const plan: InstallPlan = await installer.plan(svc.dir, {
       project,
       sourceEdit: options.sourceEdit,
-      service: { name: svc.node.name, repoPath: svc.node.repoPath ?? '' },
+      service: planService(svc),
     })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))

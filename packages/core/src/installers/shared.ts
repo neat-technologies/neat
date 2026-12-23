@@ -238,6 +238,17 @@ export function startPathReport(plan: InstallPlan): string[] {
   return out
 }
 
+// ADR-322: the service a plan writes onto the start path. Spans join their
+// ServiceNode by the name inside its id, which is `pkg.name`: for a service
+// discovery qualified by its directory that is `web@web`, while `node.name` is
+// the display form `web (web/)`. So the id's name is the one written.
+export function planService(svc: {
+  pkg: { name?: string }
+  node: { name: string; repoPath?: string }
+}): { name: string; repoPath: string } {
+  return { name: svc.pkg.name || svc.node.name, repoPath: svc.node.repoPath ?? '' }
+}
+
 // ADR-322: what an apply did beyond the plan: each lock change, and each
 // start it left unwrapped because it refused the lock.
 export function applyReport(result: ApplyResult): string[] {

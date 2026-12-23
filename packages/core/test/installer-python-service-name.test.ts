@@ -4,7 +4,7 @@ import { fakeLockTools, type FakeLock } from './python-lock-fake.js'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pythonInstaller, renderPatch } from '../src/installers/index.js'
+import { planService, pythonInstaller, renderPatch } from '../src/installers/index.js'
 import { discoverServices } from '../src/extract/services.js'
 import {
   planDockerfileStartPath,
@@ -47,7 +47,7 @@ async function planAll(root: string) {
     if (svc.node.language !== 'python') continue
     const plan = await pythonInstaller.plan(svc.dir, {
       project: 'p',
-      service: { name: svc.node.name, repoPath: svc.node.repoPath ?? '' },
+      service: planService(svc),
     })
     out.push({ svc, plan })
   }
@@ -117,6 +117,38 @@ describe('the service name on the start path', () => {
     expect(planDockerfileStartPath('D', 'FROM python:3.12\nENTRYPOINT ["/entrypoint.sh"]\n', 'app').edits).toEqual([])
     expect(planProcfileStartPath('P', 'web: gunicorn app:app\n', 'my app').edits[0]!.after).toBe(
       'web: opentelemetry-instrument gunicorn app:app',
+    )
+  })
+})
+
+describe('a service discovery qualified by its directory', () => {
+  it('every carrier gets the id name (`web@web`), never the display name', async () => {
+    const root = await tmpCopy({ web: 'bikeaction' })
+    const dir = path.join(root, 'web')
+    // The shape discovery gives a Python service whose name another service
+    // already holds: id and pkg.name qualified, node.name the display form.
+    const svc = {
+      dir,
+      pkg: { name: 'web@web' },
+      node: { id: 'service:web@web', name: 'web (web/)', repoPath: 'web' },
+    }
+    expect(planService(svc)).toEqual({ name: 'web@web', repoPath: 'web' })
+    await fs.writeFile(path.join(dir, 'Makefile'), 'run:\n\tuvicorn app:app\n')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM python:3.12\nCMD ["gunicorn", "app:app"]\n')
+    const plan = await pythonInstaller.plan(dir, { project: 'p', service: planService(svc) })
+    const afters = plan.entrypointEdits.map((e) => e.after)
+    expect(afters).toContain('FROM python:3.12\nENV OTEL_SERVICE_NAME=web@web')
+    expect(afters).toContain(
+      'web: OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-web@web} uv run opentelemetry-instrument python -m gunicorn -c gunicorn.conf.py pbaabp.asgi --bind :$PORT',
+    )
+    expect(afters).toContain('\tOTEL_SERVICE_NAME=$${OTEL_SERVICE_NAME:-web@web} opentelemetry-instrument uvicorn app:app')
+    expect(plan.serviceNameEntry).toEqual({ file: path.join(root, '.neat', 'services.json'), key: 'web', name: 'web@web' })
+    expect(JSON.stringify(plan)).not.toContain('web (web/)')
+  })
+
+  it('a qualifier with a nested directory is still a plain word', () => {
+    expect(planProcfileStartPath('P', 'web: gunicorn app:app\n', 'api@services/api').edits[0]!.after).toBe(
+      'web: OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-api@services/api} opentelemetry-instrument gunicorn app:app',
     )
   })
 })

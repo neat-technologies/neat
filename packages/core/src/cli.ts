@@ -63,6 +63,7 @@ import {
   pickInstaller,
   planWarnings,
   startPathReport,
+  planService,
   applyReport,
   renderPatch,
   type InstallPlan,
@@ -710,7 +711,7 @@ async function buildPatchSections(
     const plan: InstallPlan = await installer.plan(svc.dir, {
       project,
       sourceEdit,
-      service: { name: svc.node.name, repoPath: svc.node.repoPath ?? '' },
+      service: planService(svc),
     })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
