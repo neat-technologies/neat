@@ -49,7 +49,7 @@ export async function prismaTracingWarning(
   if (need === 'ok' || need === 'unknown') return null
   const shown = version ?? `${declaredRange} (declared)`
   if (need === 'unsupported') {
-    return `Prisma ${shown} in ${serviceDir} has no tracing (it arrived in ${TRACING_PREVIEW_FROM}), so its queries will not appear at runtime. Upgrade @prisma/client to ${TRACING_GA_FROM} or later.`
+    return `Prisma ${shown} in ${serviceDir} has no tracing (it arrived in ${TRACING_PREVIEW_FROM}), so its queries will not appear at runtime and NEAT adds no Prisma instrumentation for it. Upgrade @prisma/client to ${TRACING_GA_FROM} or later.`
   }
   const located = await locatePrismaSchema(serviceDir)
   if (located && 'unresolved' in located) {

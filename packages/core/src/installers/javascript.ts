@@ -124,15 +124,32 @@ export function getMajor(versionRange: string | undefined): number {
   return match ? parseInt(match[1]!, 10) : 0
 }
 
-// The `@prisma/instrumentation` range for a client. Prisma publishes the two
-// in lockstep (every client release from 4.1.0 has an instrumentation release
-// of the same version), and the interface the client calls on the
+// The `@prisma/instrumentation` range for a client, or null when there is no
+// point adding one. Prisma publishes the two in lockstep (every client release
+// from 4.1.0 has an instrumentation release of the same version; there is no
+// 3.x and no 4.0.0 instrumentation), and the interface the client calls on the
 // instrumentation changed between releases, not only majors: #381 hit
 // `dispatchEngineSpans is not a function` pairing ^5 with Prisma 6, and a 4.16
-// client sent no spans through ^5 (#2271). So the exact client version when it
-// is known, else the client's major, else the old ^5 default.
-export function prismaInstrumentationRange(clientRange: string | undefined, clientVersion?: string | null): string {
-  if (clientVersion && semver.valid(clientVersion)) return clientVersion
+// client sent no spans through ^5 (#2271). So:
+//   - a client below 4.2.0 has no tracing at all: null, nothing to add;
+//   - a known release client: that exact version;
+//   - a known prerelease client: its major's caret range;
+//   - only a declared range: its major's caret range, ^5 when it names none.
+const PRISMA_TRACING_FROM = '4.2.0'
+
+export function prismaInstrumentationRange(
+  clientRange: string | undefined,
+  clientVersion?: string | null,
+): string | null {
+  const known = clientVersion ? semver.valid(clientVersion) : null
+  if (known) {
+    if (semver.lt(known, PRISMA_TRACING_FROM)) return null
+    if (semver.prerelease(known)) return `^${semver.major(known)}.0.0`
+    return known
+  }
+  if (clientRange && semver.validRange(clientRange) && !semver.intersects(clientRange, `>=${PRISMA_TRACING_FROM}`, { includePrerelease: true })) {
+    return null
+  }
   const major = getMajor(clientRange)
   return major >= 4 ? `^${major}.0.0` : '^5.0.0'
 }
@@ -151,7 +168,8 @@ export function detectNonBundledInstrumentations(
   const out: NonBundledInstrumentation[] = []
   if ('@prisma/client' in deps) {
     const prismaInstrVersion = prismaInstrumentationRange(deps['@prisma/client'], prismaClientVersion)
-    out.push({
+    // Below 4.2.0 Prisma has no tracing; the init warning says so.
+    if (prismaInstrVersion) out.push({
       pkg: '@prisma/instrumentation',
       version: prismaInstrVersion,
       registration:

@@ -208,6 +208,50 @@ describe('@prisma/instrumentation matches the client (#2271)', () => {
     expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^4.16.1' } })[0]!.version).toBe('^4.0.0')
   })
 
+  it('adds nothing below 4.2.0, and a caret range for a prerelease', () => {
+    // No @prisma/instrumentation exists for 3.x or 4.0.0, and 4.1.x has no tracing.
+    expect(prismaInstrumentationRange('^3.15.0', '3.15.2')).toBeNull()
+    expect(prismaInstrumentationRange('4.0.0', '4.0.0')).toBeNull()
+    expect(prismaInstrumentationRange('~4.1.0', '4.1.1')).toBeNull()
+    expect(prismaInstrumentationRange('^3.15.0', null)).toBeNull()
+    expect(prismaInstrumentationRange('~4.1.0', null)).toBeNull()
+    expect(prismaInstrumentationRange('4.2.0', '4.2.0')).toBe('4.2.0')
+    expect(prismaInstrumentationRange('6.2.0-dev.12', '6.2.0-dev.12')).toBe('^6.0.0')
+    expect(prismaInstrumentationRange('4.2.0-dev.1', '4.2.0-dev.1')).toBeNull()
+    expect(detectNonBundledInstrumentations({ dependencies: { '@prisma/client': '^3.15.0' } }, '3.15.2')).toEqual([])
+  })
+
+  it('writes no instrumentation for a 3.x client and says why in the plan', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-prisma-pin3-'))
+    try {
+      await fs.mkdir(path.join(dir, '.git'))
+      await fs.writeFile(
+        path.join(dir, 'package-lock.json'),
+        JSON.stringify({ packages: { 'node_modules/@prisma/client': { version: '3.15.2' } } }),
+      )
+      await fs.writeFile(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'legacy',
+          version: '1.0.0',
+          main: 'index.js',
+          dependencies: { '@prisma/client': '^3.15.0', express: '^4.19.0' },
+        }),
+      )
+      await fs.writeFile(path.join(dir, 'index.js'), "require('express')().listen(3000)\n")
+      const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+      expect(plan.dependencyEdits.some((e) => e.name === '@prisma/instrumentation')).toBe(false)
+      const env = plan.generatedFiles?.find((f) => f.file.endsWith('.env.neat'))?.contents ?? ''
+      expect(env).not.toContain('@prisma/instrumentation')
+      const warning = (plan.warnings ?? []).find((w) => w.includes('Prisma'))
+      expect(warning).toContain('3.15.2')
+      expect(warning).toContain('no tracing')
+      expect(warning).toContain('adds no Prisma instrumentation')
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('adds the instrumentation at the installed client version', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-prisma-pin-'))
     try {
