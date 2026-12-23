@@ -103,6 +103,34 @@ interface PreToolUseEntry {
   hooks?: Array<{ type?: string; command?: string; timeout?: number }>
 }
 
+// Put one of NEAT's PreToolUse entries into ~/.claude/settings.json, replacing the
+// one `isOurs` finds or adding it, and leaving everything else the user has there.
+// Throws on a settings file that exists but can't be read.
+async function upsertPreToolUse(
+  entry: PreToolUseEntry,
+  isOurs: (entry: PreToolUseEntry) => boolean,
+): Promise<{ settingsFile: string; alreadyPresent: boolean }> {
+  const settingsFile = claudeSettingsPath()
+  let settings: Record<string, unknown> = {}
+  try {
+    settings = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`failed to read ${settingsFile}: ${(err as Error).message}`)
+    }
+  }
+  const hooks = (settings.hooks ?? {}) as Record<string, unknown>
+  const preToolUse = Array.isArray(hooks.PreToolUse) ? [...(hooks.PreToolUse as PreToolUseEntry[])] : []
+  const existingIdx = preToolUse.findIndex(isOurs)
+  const alreadyPresent = existingIdx >= 0
+  if (alreadyPresent) preToolUse[existingIdx] = entry
+  else preToolUse.push(entry)
+  const merged = { ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }
+  await fs.mkdir(path.dirname(settingsFile), { recursive: true })
+  await fs.writeFile(settingsFile, JSON.stringify(merged, null, 2) + '\n', 'utf8')
+  return { settingsFile, alreadyPresent }
+}
+
 // True when this settings entry is our search-nudge — keyed on the script
 // filename in the command, so a user who moved the file still gets refreshed
 // rather than duplicated.
@@ -165,30 +193,7 @@ export async function applyHooks(opts: { gate?: boolean } = {}): Promise<HookApp
 
   // 3. Merge the PreToolUse entry into ~/.claude/settings.json, leaving any
   //    hooks the user wired by hand in place.
-  const settingsFile = claudeSettingsPath()
-  let settings: Record<string, unknown> = {}
-  try {
-    settings = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new Error(`failed to read ${settingsFile}: ${(err as Error).message}`)
-    }
-  }
-
-  const hooks = (settings.hooks ?? {}) as Record<string, unknown>
-  const preToolUse = Array.isArray(hooks.PreToolUse) ? [...(hooks.PreToolUse as PreToolUseEntry[])] : []
-  const command = hookCommand(scriptPath)
-  const existingIdx = preToolUse.findIndex(isNeatSearchEntry)
-  const alreadyPresent = existingIdx >= 0
-  if (alreadyPresent) {
-    preToolUse[existingIdx] = neatHookEntry(command)
-  } else {
-    preToolUse.push(neatHookEntry(command))
-  }
-
-  const merged = { ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }
-  await fs.mkdir(path.dirname(settingsFile), { recursive: true })
-  await fs.writeFile(settingsFile, JSON.stringify(merged, null, 2) + '\n', 'utf8')
+  const { settingsFile, alreadyPresent } = await upsertPreToolUse(neatHookEntry(hookCommand(scriptPath)), isNeatSearchEntry)
 
   // 4. Persist the mode. `--gate` writes the flag the hook reads to switch to
   //    hard-gate; a plain apply clears it so the mode reflects the flags given
@@ -263,24 +268,7 @@ export async function applyShipGate(opts: { block?: boolean; cli?: string } = {}
     await fs.rm(shipGateConfigPath(), { force: true })
   }
 
-  const settingsFile = claudeSettingsPath()
-  let settings: Record<string, unknown> = {}
-  try {
-    settings = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new Error(`failed to read ${settingsFile}: ${(err as Error).message}`)
-    }
-  }
-  const hooks = (settings.hooks ?? {}) as Record<string, unknown>
-  const preToolUse = Array.isArray(hooks.PreToolUse) ? [...(hooks.PreToolUse as PreToolUseEntry[])] : []
-  const entry = shipHookEntry(hookCommand(scriptPath))
-  const existingIdx = preToolUse.findIndex(isNeatShipEntry)
-  const alreadyPresent = existingIdx >= 0
-  if (alreadyPresent) preToolUse[existingIdx] = entry
-  else preToolUse.push(entry)
-  await fs.mkdir(path.dirname(settingsFile), { recursive: true })
-  await fs.writeFile(settingsFile, JSON.stringify({ ...settings, hooks: { ...hooks, PreToolUse: preToolUse } }, null, 2) + '\n', 'utf8')
+  const { settingsFile, alreadyPresent } = await upsertPreToolUse(shipHookEntry(hookCommand(scriptPath)), isNeatShipEntry)
 
   const flag = shipBlockFlagPath()
   if (opts.block) await fs.writeFile(flag, '1\n', 'utf8')

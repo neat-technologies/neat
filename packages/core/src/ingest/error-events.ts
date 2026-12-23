@@ -381,8 +381,6 @@ export function buildErrorEventForReceiver(
 ): ErrorEvent | null {
   if (span.statusCode !== 2) return null
   const ts = span.startTimeIso ?? new Date().toISOString()
-  const locus = incidentLocus(span, graph, scanPath)
-  const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
   // #1118 — an ERROR-status span can also carry an HTTP response status: an
   // ingress/proxy (Envoy) returns a 504 with status=Error and the code in the
   // old-semconv `http.status_code` (a string). httpResponseStatus reads both
@@ -394,6 +392,19 @@ export function buildErrorEventForReceiver(
   // absent errorType (isSynthesizedHttpIncident) so the trace-dedupe (#624) can
   // drop it — tagging it would defeat that collapse.
   const httpStatus = httpResponseStatus(span)
+  return spanIncident(span, ts, graph, scanPath, httpStatus)
+}
+
+// The incident one failed span records, attributed to its locus.
+function spanIncident(
+  span: ParsedSpan,
+  ts: string,
+  graph: NeatGraph | undefined,
+  scanPath: string | undefined,
+  httpStatus?: number,
+): ErrorEvent {
+  const locus = incidentLocus(span, graph, scanPath)
+  const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
   return {
     id: `${span.traceId}:${span.spanId}`,
     timestamp: ts,
@@ -525,25 +536,7 @@ export async function recordExceptionIncident(
   span: ParsedSpan,
   ts: string,
 ): Promise<void> {
-  const locus = incidentLocus(span, ctx.graph, ctx.scanPath)
-  const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
-  const ev: ErrorEvent = {
-    id: `${span.traceId}:${span.spanId}`,
-    timestamp: ts,
-    service: span.service,
-    traceId: span.traceId,
-    spanId: span.spanId,
-    errorMessage: incidentMessage(span),
-    ...(span.exception?.type ? { exceptionType: span.exception.type } : {}),
-    ...(span.exception?.stacktrace
-      ? { exceptionStacktrace: span.exception.stacktrace }
-      : {}),
-    ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
-    affectedNode: locus.affectedNode,
-    ...incidentDependency(span, ctx.graph),
-    ...incidentEnv(span),
-  }
-  await appendErrorEvent(ctx, ev)
+  await appendErrorEvent(ctx, spanIncident(span, ts, ctx.graph, ctx.scanPath))
 }
 
 // Record one incident for a non-OK gRPC span (issue #1065). OTel's gRPC

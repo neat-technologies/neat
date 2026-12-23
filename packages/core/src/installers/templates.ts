@@ -831,11 +831,7 @@ export function renderNextInstrumentationNode(
   projectName: string,
   registrations: readonly string[] = [],
 ): string {
-  const block = registrations.length === 0 ? '' : `\n${registrations.join('\n')}\n`
-  return template
-    .replace(/__SERVICE_NAME__/g, serviceName)
-    .replace(/__PROJECT__/g, projectName)
-    .replace(/__INSTRUMENTATION_BLOCK__\n?/g, block)
+  return renderNodeOtelInit(template, serviceName, projectName, registrations)
 }
 
 // ── Next.js edge-runtime template (ADR-126). ─────────────────────────────

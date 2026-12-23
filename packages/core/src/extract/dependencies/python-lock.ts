@@ -54,6 +54,14 @@ export interface PoetryProject {
   'dependency-groups'?: Record<string, unknown[]>
 }
 
+// The direct dependencies to walk from. One that is both prod and dev is prod.
+function directRoots(prod: ReadonlySet<string>, dev: ReadonlySet<string>): Array<{ name: string; dev: boolean }> {
+  return [
+    ...[...prod].map((name) => ({ name, dev: false })),
+    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
+  ]
+}
+
 export function resolvePoetryLock(lock: PoetryLock, lockPath: string, pyproject: PoetryProject): ServiceInventory {
   const packages = new Map<string, LockedPackage>()
   for (const p of lock.package ?? []) {
@@ -71,11 +79,7 @@ export function resolvePoetryLock(lock: PoetryLock, lockPath: string, pyproject:
   for (const g of Object.values(poetry?.group ?? {})) {
     for (const n of Object.keys(g.dependencies ?? {})) dev.add(bareName(n))
   }
-  const roots = [
-    ...[...prod].map((name) => ({ name, dev: false })),
-    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
-  ]
-  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, roots).result() }
+  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, directRoots(prod, dev)).result() }
 }
 
 // --- uv.lock ---------------------------------------------------------------
@@ -116,11 +120,7 @@ export function resolveUvLock(lock: UvLock, lockPath: string, serviceName: strin
   }
   const prod = new Set((project.dependencies ?? []).map((d) => normalizePypiName(d.name)))
   const dev = new Set(Object.values(project['dev-dependencies'] ?? {}).flat().map((d) => normalizePypiName(d.name)))
-  const roots = [
-    ...[...prod].map((name) => ({ name, dev: false })),
-    ...[...dev].filter((n) => !prod.has(n)).map((name) => ({ name, dev: true })),
-  ]
-  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, roots).result() }
+  return { source: lockPath, resolution: 'complete', dependencies: walk(packages, directRoots(prod, dev)).result() }
 }
 
 // --- requirements.txt ------------------------------------------------------
