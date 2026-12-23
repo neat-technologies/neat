@@ -59,3 +59,62 @@ export function observedRouteTemplate(template: string): string | undefined {
   if (t.split('/').some((seg) => VALUE_SEGMENT.test(seg))) return undefined
   return t
 }
+
+// Whether a SERVER span's route template can produce the concrete request path
+// the same span carries (otel-ingest.md, #2271). Segment by segment, after a
+// trailing slash is dropped: a parameter (`:id`, `{id}`, `<id>` / `<int:id>`,
+// `[id]`) matches exactly one non-empty segment, an optional parameter (`:id?`)
+// zero or one, a wildcard (`*`, `*rest`, `:rest*`, `:rest+`, `{*rest}`,
+// `[...slug]`, `[[...slug]]`) any run of segments, and a literal itself without
+// case. Returns undefined for a template it can't judge (a regex group, an
+// operator inside a segment), which the caller treats as producing the path.
+type RouteSegment = { kind: 'literal'; text: string } | { kind: 'param' } | { kind: 'optional' } | { kind: 'rest' }
+
+const PARAM_SEGMENT = /^(?::[A-Za-z0-9_$]+|\{[A-Za-z0-9_]+\}|<(?:[A-Za-z0-9_]+:)?[A-Za-z0-9_]+>|\[[A-Za-z0-9_]+\])$/
+const OPTIONAL_SEGMENT = /^:[A-Za-z0-9_$]+\?$/
+const REST_SEGMENT = /^(?:\*[A-Za-z0-9_$]*|:[A-Za-z0-9_$]+[*+]|\{\*[A-Za-z0-9_]+\}|\[\.\.\.[A-Za-z0-9_]+\]|\[\[\.\.\.[A-Za-z0-9_]+\]\])$/
+const LITERAL_SEGMENT = /^[^*?+()|\\[\]{}:<>]+$/
+
+function routeSegment(seg: string): RouteSegment | undefined {
+  if (PARAM_SEGMENT.test(seg)) return { kind: 'param' }
+  if (OPTIONAL_SEGMENT.test(seg)) return { kind: 'optional' }
+  if (REST_SEGMENT.test(seg)) return { kind: 'rest' }
+  if (LITERAL_SEGMENT.test(seg)) return { kind: 'literal', text: seg }
+  return undefined
+}
+
+function sameLiteral(a: string, b: string): boolean {
+  if (a.toLowerCase() === b.toLowerCase()) return true
+  try {
+    return decodeURIComponent(a).toLowerCase() === decodeURIComponent(b).toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function segmentsProduce(tpl: readonly RouteSegment[], path: readonly string[], i: number, j: number): boolean {
+  if (i === tpl.length) return j === path.length
+  const seg = tpl[i]!
+  switch (seg.kind) {
+    case 'rest':
+      for (let k = j; k <= path.length; k++) if (segmentsProduce(tpl, path, i + 1, k)) return true
+      return false
+    case 'optional':
+      return segmentsProduce(tpl, path, i + 1, j) || (j < path.length && segmentsProduce(tpl, path, i + 1, j + 1))
+    case 'param':
+      return j < path.length && segmentsProduce(tpl, path, i + 1, j + 1)
+    case 'literal':
+      return j < path.length && sameLiteral(seg.text, path[j]!) && segmentsProduce(tpl, path, i + 1, j + 1)
+  }
+}
+
+export function templateProducesPath(template: string, path: string): boolean | undefined {
+  if (!template.startsWith('/') || !path.startsWith('/')) return undefined
+  const tpl: RouteSegment[] = []
+  for (const seg of template.split('/').filter((s) => s.length > 0)) {
+    const parsed = routeSegment(seg)
+    if (!parsed) return undefined
+    tpl.push(parsed)
+  }
+  return segmentsProduce(tpl, path.split('/').filter((s) => s.length > 0), 0, 0)
+}
