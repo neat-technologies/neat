@@ -108,7 +108,7 @@ const realClock: CaseClock = { now: () => Date.now(), sleep: (ms) => new Promise
 /**
  * The stub log once it has gone `LOG_QUIET_MS` without a new row, at most `LOG_CAP_MS` after the
  * app's answer, so a call the app makes after responding still counts. `settled: false` means rows
- * were still arriving at the cap.
+ * were still arriving at the cap, seen by comparing readings: a slow reading alone never says so.
  */
 export async function quietLog(read: () => Promise<StubLogRow[] | null>, clock: CaseClock = realClock, floorMs = 0): Promise<{ rows: StubLogRow[]; settled: boolean } | null> {
   const got = await quiet(read, (rows) => rows.length, clock, floorMs)
@@ -124,14 +124,22 @@ async function quiet<T>(read: () => Promise<T | null>, mark: (value: T) => strin
   let value = await read()
   if (value === null) return null
   let changedAt = clock.now()
+  let grew = false
   while (clock.now() - changedAt < LOG_QUIET_MS) {
-    if (clock.now() - start >= LOG_CAP_MS) return { value, settled: false }
+    if (clock.now() - start >= LOG_CAP_MS) {
+      if (grew) return { value, settled: false }
+      // Nothing was seen arriving: the readings themselves used up the time. One more tells a quiet log from a busy one.
+      await clock.sleep(LOG_QUIET_MS)
+      const last = await read()
+      return last === null ? null : { value, settled: mark(last) === mark(value) }
+    }
     await clock.sleep(LOG_POLL_MS)
     const next = await read()
     if (next === null) return null
     if (mark(next) !== mark(value)) {
       value = next
       changedAt = clock.now()
+      grew = true
     }
   }
   return { value, settled: true }
@@ -177,11 +185,9 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   // The rows written are read with the log, so a write the app makes after answering counts too.
   let written: RowCount[] = []
   const readBoth = async () => {
-    const rows = await readLog()
-    if (!rows) return null
-    const counts: RowCount[] = []
-    for (const t of tables) counts.push(await rowsWritten(exec, rowsIn!, since, t.table))
-    return { rows, counts }
+    // At once, not in turn: each is a docker call, and the window they're read in is 5 s.
+    const [rows, counts] = await Promise.all([readLog(), Promise.all(tables.map((t) => rowsWritten(exec, rowsIn!, since, t.table)))])
+    return rows && { rows, counts }
   }
   let log: { rows: StubLogRow[]; settled: boolean } | null
   if (hasEffects) {

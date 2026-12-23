@@ -135,6 +135,17 @@ describe('reading the stub log once quiet (sandbox-qa.md section 9)', () => {
     expect(r).toMatchObject({ settled: false })
     expect(c.now()).toBeLessThanOrEqual(LOG_CAP_MS + 100)
   })
+
+  it("doesn't take its own slow reading for rows still arriving", async () => {
+    const c = clock()
+    const slow = (rows: () => StubLogRow[]) => async () => {
+      await c.sleep(3500)
+      return rows()
+    }
+    expect(await quietLog(slow(() => [row({})]), c, LOG_EFFECTS_FLOOR_MS)).toMatchObject({ settled: true, rows: [row({})] })
+    // The same slow machine with rows that do keep arriving is still unsettled.
+    expect(await quietLog(slow(() => Array.from({ length: Math.floor(c.now() / 100) }, () => row({}))), c, LOG_EFFECTS_FLOOR_MS)).toMatchObject({ settled: false })
+  })
 })
 
 describe('recipient values never leave the run on a command line', () => {
