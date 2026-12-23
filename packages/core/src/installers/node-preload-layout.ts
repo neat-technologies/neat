@@ -62,6 +62,10 @@ export async function installPlacement(serviceDir: string): Promise<InstallPlace
     const linker = (rc.get('node-linker') ?? yamlTop(ws, 'nodeLinker'))?.toLowerCase()
     if (linker === 'hoisted') return { kind: 'root', root }
     if (linker === 'pnp') return { kind: 'unplaced', root, reason: "pnpm's `node-linker=pnp` installs no node_modules; a preload through Plug'n'Play is not verified" }
+    // dedupe-direct-deps drops a member's direct dependency that the root
+    // also declares at the same version, leaving it in the root's node_modules.
+    const dedupe = (rc.get('dedupe-direct-deps') ?? yamlTop(ws, 'dedupeDirectDeps'))?.toLowerCase() === 'true'
+    if (dedupe && /"@neat\.is\/otel-node"\s*:/.test((await readText(path.join(root, 'package.json'))) ?? '')) return { kind: 'root', root }
     // isolated (the default), with or without shamefully-hoist: direct
     // dependencies stay symlinked in the member's own node_modules.
     return { kind: 'own', root }

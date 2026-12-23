@@ -880,6 +880,45 @@ describe('Node start path: the Dockerfile preload resolves from the working dire
     expect(edits(plan2).find((e) => e.file === 'Dockerfile')?.after).toContain(`"node", "--require", "@neat.is/otel-node/register", "server.js"`)
   })
 
+  it("skips node options' values when finding the script (--env-file .env, --loader x, -C x)", async () => {
+    for (const opts of [['--env-file', '.env'], ['--loader', 'tsx'], ['-C', 'production'], ['--title', 'api']]) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', `CMD ["node", ${opts.map((o) => JSON.stringify(o)).join(', ')}, "apps/api/main.mjs"]`),
+      })
+      expect(await dockerAfter(svc)).toContain('"./apps/api/node_modules/@neat.is/otel-node/register.mjs"')
+    }
+  })
+
+  it('leaves a node command whose script it cannot tell unplaced', async () => {
+    for (const cmd of ['CMD ["node", "-e", "require(\'./apps/api/main.mjs\')"]', 'CMD ["node", "--some-new-flag", "value", "apps/api/main.mjs"]']) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', cmd),
+      })
+      expect(await dockerUnplaced(svc)).toMatch(/cannot tell which argument/)
+    }
+  })
+
+  it('keeps the bare specifier where pnpm dedupes a direct dependency the root also declares', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, dependencies: { '@neat.is/otel-node': '^0.13.9' } }),
+      '.npmrc': 'dedupe-direct-deps=true\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE,
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
   it('leaves a WORKDIR built from a variable unplaced', async () => {
     const dir = await service({
       'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),

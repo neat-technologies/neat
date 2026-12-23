@@ -539,6 +539,35 @@ function finalStageCopiesPackage(instrs: DockerInstruction[]): boolean {
   return false
 }
 
+// Node options that take their value as the next argument (`--env-file .env`).
+// Their value is never the script. From `node --help`, Node 20 to 26.
+const NODE_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file',
+  '--env-file-if-exists', '--title', '--input-type', '--inspect-port', '--debug-port', '--stack-trace-limit',
+  '--max-old-space-size', '--max-semi-space-size', '--openssl-config', '--icu-data-dir', '--redirect-warnings',
+  '--diagnostic-dir', '--report-dir', '--report-directory', '--report-filename', '--report-signal', '--cpu-prof-dir',
+  '--cpu-prof-name', '--heap-prof-dir', '--heap-prof-name', '--heapsnapshot-signal', '--secure-heap',
+  '--secure-heap-min', '--disable-warning', '--experimental-sea-config', '--watch-path', '--test-reporter',
+  '--test-reporter-destination', '--unhandled-rejections', '--dns-result-order', '--localstorage-file',
+])
+
+// The script a `node` argv runs: the first argument that is not an option or
+// an option's value, and that reads as a script (a JS or TS file, a path, or
+// `.`). Anything else (`-e`, `-p`, a value NEAT doesn't know is a value) is
+// undefined, so the caller leaves the start unplaced rather than guess.
+function nodeEntry(argv: string[]): string | undefined {
+  for (let k = 1; k < argv.length; k++) {
+    const a = argv[k]!
+    if (a === '-e' || a === '--eval' || a === '-p' || a === '--print' || a === '-') return undefined
+    if (a.startsWith('-')) {
+      if (!a.includes('=') && NODE_VALUE_FLAGS.has(a)) k++
+      continue
+    }
+    return /\.[cm]?[jt]sx?$/.test(a) || a.includes('/') || a === '.' ? a : undefined
+  }
+  return undefined
+}
+
 // The final stage chain's working directory, from its WORKDIR lines, oldest
 // stage first. With none, an official `node` image runs in `/`; any other
 // base may set its own, so it is unknown.
@@ -571,13 +600,16 @@ async function imageSpecifier(
   if (typeof cwd !== 'string') return { ok: false, reason: cwd.reason }
   const placement = await installPlacement(ctx.serviceDir)
   if (placement.kind === 'unplaced') return { ok: false, reason: placement.reason }
-  const entry = argv.slice(1).find((a, k, rest) => !a.startsWith('-') && !['--import', '--require', '-r'].includes(rest[k - 1] ?? ''))
+  const entry = nodeEntry(argv)
+  if (entry === undefined) {
+    return { ok: false, reason: 'NEAT cannot tell which argument of the node command is the script it runs' }
+  }
   const serviceRel = path.relative(placement.root, ctx.serviceDir).split(path.sep).join('/')
   let serviceDir = cwd
   // Run from inside the service's directory in a whole-repo image
   // (WORKDIR /app/apps/api): the install root is that many levels up.
   let rootDir = serviceRel !== '' && cwd.endsWith(`/${serviceRel}`) ? cwd.slice(0, -serviceRel.length - 1) || '/' : cwd
-  if (serviceRel !== '' && !serviceRel.startsWith('..') && entry !== undefined) {
+  if (serviceRel !== '' && !serviceRel.startsWith('..')) {
     const abs = path.posix.resolve(cwd, entry)
     const at = abs.indexOf(`/${serviceRel}/`)
     if (at >= 0) {
@@ -706,7 +738,7 @@ async function planDockerfile(
       'the final stage copies in no package.json or node_modules, so the image may not carry @neat.is/otel-node and the preload would stop the app',
     )
   }
-  const flag = preloadFlag(ctx.pkg, argv.slice(1).find((a) => !a.startsWith('-')))
+  const flag = preloadFlag(ctx.pkg, nodeEntry(argv))
   const spec = await imageSpecifier(ctx, chain, argv, flag)
   if (!spec.ok) return unplaced(target, spec.reason)
   const preload = spec.specifier
