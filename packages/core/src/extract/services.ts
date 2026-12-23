@@ -516,6 +516,35 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     return true
   }
 
+  // A walked service never yields its place, only its plain name: on a clash it takes
+  // an id qualified by its repo-relative directory, `service:api@services/api`, shown
+  // as "api (services/api/)". The qualifier depends only on where the service sits,
+  // so the id is stable across passes, and `pkg.name` carries it too, because file,
+  // symbol and route ids all hang off `pkg.name` (#2270).
+  function placeQualified(service: DiscoveredService): boolean {
+    const name = service.node.name
+    if (!seen.has(name)) {
+      seen.set(name, service.dir)
+      return true
+    }
+    const rel = service.node.repoPath!.split(path.sep).join('/')
+    const qualified = `${name}@${rel}`
+    const kept = path.relative(scanPath, seen.get(name)!).split(path.sep).join('/') || '.'
+    if (seen.has(qualified)) {
+      console.warn(
+        `[neat] duplicate package name "${name}": keeping ${kept}, ignoring ${rel} (its qualified name "${qualified}" is taken too)`,
+      )
+      return false
+    }
+    console.warn(
+      `[neat] duplicate package name "${name}": kept both, ${kept} as ${serviceId(name)} and ${rel} as ${serviceId(qualified)}`,
+    )
+    service.node = { ...service.node, id: serviceId(qualified), name: `${name} (${rel}/)` }
+    service.pkg = { ...service.pkg, name: qualified }
+    seen.set(qualified, service.dir)
+    return true
+  }
+
   // A directory-named service whose basename a declared service already holds takes
   // its repo-relative path instead (`apps/web`), which is unique per directory and
   // still a real name, not a made-up one. The root has no path to fall back on, so a
@@ -523,10 +552,10 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   for (const service of fromDir) {
     if (placeByPath(service, '(no name in its package.json)')) out.push(service)
   }
-  // A walked service beside JS workspace members places last and takes its path on
-  // a clash, so the walk never moves a member's id (#2270).
+  // A walked service beside JS workspace members places last, so on a clash the
+  // member keeps its id and the walked one is qualified by its directory (#2270).
   for (const service of walkedServices) {
-    if (!placeByPath(service, '(found beside the JS workspace members)')) continue
+    if (!placeQualified(service)) continue
     out.push(service)
     for (const bin of await splitGoBinaries(service)) {
       if (seen.has(bin.node.name)) {

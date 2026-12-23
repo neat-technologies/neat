@@ -3,7 +3,10 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fileId, serviceId, symbolId } from '@neat.is/types'
 import { discoverServices } from '../src/extract/services.js'
+import { extractFromDirectory } from '../src/extract.js'
+import { getGraph, resetGraph } from '../src/graph.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.resolve(__dirname, 'fixtures')
@@ -106,37 +109,87 @@ describe('discoverServices on a JS workspace root with non-JS services', () => {
     expect(services.map((s) => s.node.name).sort()).toEqual(['cli', 'mod', 'poller', 'uv-app', 'web'])
   })
 
-  it('lets a workspace member keep a name a walked service shares; the walked one takes its path', async () => {
+  it('keeps both on a name clash: the member keeps service:web, the walked one is service:web@web', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-tie-'))
-    // `api/` sorts before `apps/`, so a plain order would hand the walked service the name.
     await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['apps/*'] }))
     await write(tmp, 'apps/web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'next dev' } }))
-    await write(tmp, 'api/web/pyproject.toml', '[project]\nname = "web"\nversion = "0.1.0"\ndependencies = ["flask>=3"]\n')
+    await write(tmp, 'web/requirements.txt', 'fastapi==0.110.0\n')
+    await write(tmp, 'web/main.py', 'def handler():\n    return 1\n')
+    await write(tmp, 'apps/web/index.js', 'export function render() {\n  return 1\n}\n')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const services = await discoverServices(tmp)
+    const byId = new Map(services.map((s) => [s.node.id, s]))
+    expect([...byId.keys()].sort()).toEqual(['service:web', 'service:web@web'])
+    expect(byId.get('service:web')!.node.name).toBe('web')
+    expect(byId.get('service:web')!.node.repoPath).toBe(path.join('apps', 'web'))
+    const py = byId.get('service:web@web')!
+    expect(py.node.name).toBe('web (web/)')
+    expect(py.node.language).toBe('python')
+    expect(py.pkg.name).toBe('web@web')
+    expect(warn).toHaveBeenCalledOnce()
+    const message = warn.mock.calls[0]![0] as string
+    expect(message).toContain('kept both')
+    expect(message).toContain('service:web@web')
+    expect(message).toContain('apps/web')
+
+    // Stable: a second pass gives the same ids.
+    const again = await discoverServices(tmp)
+    expect(again.map((s) => s.node.id).sort()).toEqual(['service:web', 'service:web@web'])
+
+    // Each keeps its own files and symbols in the graph.
+    resetGraph()
+    const graph = getGraph()
+    await extractFromDirectory(graph, tmp)
+    expect(graph.hasNode('service:web@web')).toBe(true)
+    expect(graph.hasNode(symbolId('web@web', 'main.py', 'handler'))).toBe(true)
+    expect(graph.hasNode(symbolId('web', 'index.js', 'render'))).toBe(true)
+    expect(graph.hasNode(symbolId('web', 'main.py', 'handler'))).toBe(false)
+  })
+
+  it('qualifies nested paths, and settles clashes with a nameless member and between walked services', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-tie-nested-'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }))
+    await write(tmp, 'packages/api/package.json', JSON.stringify({ name: 'api', main: 'index.js' }))
+    await write(tmp, 'services/api/pyproject.toml', '[project]\nname = "api"\nversion = "0.1.0"\ndependencies = ["flask>=3"]\n')
+    await write(tmp, 'legacy/api/requirements.txt', 'django==5.0\n')
     // A nameless member named after its directory keeps that name too.
-    await write(tmp, 'apps/admin/package.json', JSON.stringify({ scripts: { dev: 'vite' } }))
+    await write(tmp, 'packages/admin/package.json', JSON.stringify({ scripts: { dev: 'vite' } }))
     await write(tmp, 'services/admin/go.mod', 'module example.com/admin\n\ngo 1.22\n')
     await write(tmp, 'services/admin/main.go', 'package main\n\nfunc main() {}\n')
     const services = await discoverServices(tmp)
-    const byName = new Map(services.map((s) => [s.node.name, s]))
-    expect([...byName.keys()].sort()).toEqual(['admin', 'api/web', 'services/admin', 'web'])
-    expect(byName.get('web')!.node.repoPath).toBe(path.join('apps', 'web'))
-    expect(byName.get('web')!.node.language).toBe('javascript')
-    expect(byName.get('api/web')!.node.id).toBe('service:api/web')
-    expect(byName.get('api/web')!.pkg.name).toBe('api/web')
-    expect(byName.get('admin')!.node.repoPath).toBe(path.join('apps', 'admin'))
-    expect(byName.get('services/admin')!.node.language).toBe('go')
+    const byId = new Map(services.map((s) => [s.node.id, s]))
+    expect([...byId.keys()].sort()).toEqual([
+      'service:admin',
+      'service:admin@services/admin',
+      'service:api',
+      'service:api@legacy/api',
+      'service:api@services/api',
+    ])
+    expect(byId.get('service:api')!.node.repoPath).toBe(path.join('packages', 'api'))
+    expect(byId.get('service:api@services/api')!.node.name).toBe('api (services/api/)')
+    expect(byId.get('service:admin')!.node.repoPath).toBe(path.join('packages', 'admin'))
+    expect(byId.get('service:admin@services/admin')!.node.language).toBe('go')
   })
 
-  it('skips a walked service whose path is the clashing name, with the duplicate warning', async () => {
-    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-tie-top-'))
-    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }))
-    await write(tmp, 'packages/api/package.json', JSON.stringify({ name: 'api', main: 'index.js' }))
-    await write(tmp, 'api/requirements.txt', 'fastapi==0.110.0\n')
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  it('extracts a skipped Python library under the service that encloses it, with no ServiceNode of its own', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-lib-'))
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['web'] }))
+    await write(tmp, 'web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'vite' } }))
+    await write(tmp, 'backend/pyproject.toml', '[project]\nname = "app"\nversion = "0.1.0"\ndependencies = ["fastapi>=0.110"]\n')
+    await write(tmp, 'backend/app/main.py', 'from fastapi import FastAPI\n\napp = FastAPI()\n')
+    await write(tmp, 'backend/libs/util/pyproject.toml', '[project]\nname = "util"\nversion = "0.1.0"\ndependencies = ["pydantic>=2"]\n')
+    await write(tmp, 'backend/libs/util/util/money.py', 'def to_cents(amount):\n    return int(amount * 100)\n')
     const services = await discoverServices(tmp)
-    expect(services.map((s) => [s.node.name, s.node.repoPath])).toEqual([['api', path.join('packages', 'api')]])
-    expect(warn).toHaveBeenCalledOnce()
-    expect(warn.mock.calls[0]![0]).toContain('found beside the JS workspace members')
+    expect(services.map((s) => s.node.name).sort()).toEqual(['app', 'web'])
+    expect(services.find((s) => s.node.name === 'app')!.excludeDirs).toEqual([])
+
+    resetGraph()
+    const graph = getGraph()
+    await extractFromDirectory(graph, tmp)
+    expect(graph.hasNode(serviceId('util'))).toBe(false)
+    expect(graph.hasNode(fileId('app', 'libs/util/util/money.py'))).toBe(true)
+    expect(graph.hasNode(symbolId('app', 'libs/util/util/money.py', 'to_cents'))).toBe(true)
   })
 
   it('leaves a JS-only workspace repo exactly as before', async () => {
