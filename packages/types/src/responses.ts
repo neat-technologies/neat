@@ -75,6 +75,23 @@ export const ExtractionCoverageSchema = z.object({
   // Up to a bounded sample of the files that failed to parse this pass.
   files: z.array(z.string()),
   updatedAt: z.string(),
+  // Route mount prefixes the pass could not resolve statically (#2270): the
+  // routes under them keep a shorter template and won't fuse with their spans.
+  // Absent when there are none. `items` is a bounded sample; `count` is exact.
+  unresolvedRoutePrefixes: z
+    .object({
+      count: z.number().int().nonnegative(),
+      items: z.array(
+        z.object({
+          service: z.string(),
+          file: z.string(),
+          line: z.number().int(),
+          expression: z.string(),
+          reason: z.string(),
+        }),
+      ),
+    })
+    .optional(),
 })
 export type ExtractionCoverage = z.infer<typeof ExtractionCoverageSchema>
 
