@@ -110,3 +110,31 @@ export const UiFlowDraftSchema = z.object({
   reason: z.literal('new-route-without-flow'),
 })
 export type UiFlowDraft = z.infer<typeof UiFlowDraftSchema>
+
+/** Why a flow was replayed (recon-ui-flows.md §4b): selection's own words, or what the change edited. */
+export const UiFlowPickReasonSchema = z.enum([
+  'route handler in the change radius',
+  'route service in the change radius',
+  'changed file has no inbound edge in the graph',
+  'no footprint in the graph',
+  'recording edited by this change',
+  'anchors edited by this change',
+  'full suite',
+])
+export type UiFlowPickReason = z.infer<typeof UiFlowPickReasonSchema>
+
+/** What `ui-replay` keeps in the run's `sandbox` section (recon-ui-flows.md §4b): names, reasons and counts. */
+export const UiReplayEvidenceSchema = z
+  .object({
+    mode: z.enum(['full', 'selected']),
+    /** Why every flow ran: the scope, or the change selection couldn't narrow. */
+    fullBecause: z.string().optional(),
+    picked: z.array(z.object({ flow: z.string(), why: UiFlowPickReasonSchema }).strict()),
+    notSelected: z.array(z.string()),
+    /** Nodes in the change's radius; 0 when no selection was made. */
+    radiusSize: z.number().int().nonnegative(),
+    /** The radius had no production runtime evidence. */
+    staticOnly: z.boolean(),
+  })
+  .strict()
+export type UiReplayEvidence = z.infer<typeof UiReplayEvidenceSchema>

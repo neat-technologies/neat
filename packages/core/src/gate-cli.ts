@@ -18,7 +18,7 @@ import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
 import { sandboxTestsProvider } from './sandbox/tests-provider.js'
-import { gateScopeFromEnv } from './sandbox/test-scope.js'
+import { gateScopeFromEnv, type GateScope } from './sandbox/test-scope.js'
 import { readTraffic } from './sandbox/traffic.js'
 import { sandboxUiProviders } from './sandbox/ui-run.js'
 import { sandboxUiReplayProvider } from './sandbox/ui-replay-run.js'
@@ -153,9 +153,10 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
-async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown): Promise<GateConditionProvider[]> {
-  // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change reaches.
-  const providers = [sandboxTestsProvider({ scope: gateScopeFromEnv() })]
+async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass: unknown, scope: GateScope): Promise<GateConditionProvider[]> {
+  // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change
+  // reaches, and ui-replay to the recorded flows it reaches or edits (neat#2335).
+  const providers = [sandboxTestsProvider({ scope })]
   const base = await readQaConfig(baseDir)
   const head = await readQaConfig(headDir)
   // The suite's deny words join core's destructive-GET list for the routes and steps checks. Base's only:
@@ -206,7 +207,7 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
       methods: base.ok ? base.config.routes?.methods : undefined,
     }),
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
-    sandboxUiReplayProvider({ checks: resolved.suite.checks }),
+    sandboxUiReplayProvider({ checks: resolved.suite.checks, scope }),
   )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
@@ -351,7 +352,7 @@ async function runGate(argv: string[], deps: GateCommandDeps, deadline: number |
   // `violated` check as held by it; without it a `block` rule covering `violated` fails closed
   // (formal-proofs.md section 7).
   const providersFor = async (baseDir: string, headDir: string, headConditions?: HeadConditions | null): Promise<GateConditionProvider[]> => {
-    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass) : gateProviders.list()
+    const checks = parsed.sandbox ? await sandboxProviders(baseDir, headDir, callerSteps, agentPass, gateScopeFromEnv(deps.env)) : gateProviders.list()
     return [
       ...checks,
       ...(await formalGateProviders({
@@ -455,12 +456,13 @@ async function runRefForm(a: {
 
   // A sandbox run on the working tree is a Recon run's local half: it records the subject it ran
   // on, read before the run so a later edit can't move it, so GET /recon/verdict can find it
-  // (rest-api.md, the Recon run routes). Its scope is `full` until D4's selection reaches it. A
+  // (rest-api.md, the Recon run routes). Its scope is the one its checks
+  // ran under (NEAT_GATE_SCOPE), `full` when unset, so a narrowed run never answers a `full` question. A
   // run the daemon started (POST /recon/runs) carries the id the daemon handed it.
   let subject: ReconSubjectKey | undefined
   if (a.sandbox && !headSha) {
     const s = await (a.deps.readSubject ?? readSubject)(repoRoot).catch(() => null)
-    if (s) subject = { owner: s.owner, name: s.name, commit: s.commit, subjectDigest: s.subjectDigest, scope: 'full' }
+    if (s) subject = { owner: s.owner, name: s.name, commit: s.commit, subjectDigest: s.subjectDigest, scope: gateScopeFromEnv(a.deps.env) }
   }
   const envRunId = (a.deps.env ?? process.env).NEAT_RECON_RUN_ID
   const reconRunId = envRunId && /^[0-9a-f]{16}$/.test(envRunId) ? envRunId : undefined

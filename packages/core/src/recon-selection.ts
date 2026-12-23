@@ -125,14 +125,23 @@ export function selectFlows(input: SelectionInput): Selection {
     for (const n of getBlastRadius(project, id, Number.POSITIVE_INFINITY).affectedNodes) radius.add(n.nodeId)
   }
 
+  // A file the change deletes has no node in head, so its dependents are base's.
+  const deleted = mapChangedPaths({ ...input, headGraph: input.baseGraph }).changedFiles.filter((id) => !input.headGraph.hasNode(id))
+  for (const id of deleted) {
+    radius.add(id)
+    for (const n of getBlastRadius(input.baseGraph, id, Number.POSITIVE_INFINITY).affectedNodes) radius.add(n.nodeId)
+  }
+
   // A changed file nothing points at but its service's CONTAINS selects that service's flows.
   const orphanServices = new Set<string>()
-  for (const id of changed) {
-    if (!project.hasNode(id)) continue
-    const inbound = project.inboundEdges(id).map((e) => project.getEdgeAttributes(e) as GraphEdge)
-    if (inbound.every((e) => e.type === EdgeType.CONTAINS)) {
-      const owner = inbound.find((e) => project.getNodeAttributes(e.source).type === NodeType.ServiceNode)
-      if (owner) orphanServices.add(owner.source)
+  for (const [graph, ids] of [[project, changed], [input.baseGraph, deleted]] as const) {
+    for (const id of ids) {
+      if (!graph.hasNode(id)) continue
+      const inbound = graph.inboundEdges(id).map((e) => graph.getEdgeAttributes(e) as GraphEdge)
+      if (inbound.every((e) => e.type === EdgeType.CONTAINS)) {
+        const owner = inbound.find((e) => graph.getNodeAttributes(e.source).type === NodeType.ServiceNode)
+        if (owner) orphanServices.add(owner.source)
+      }
     }
   }
 

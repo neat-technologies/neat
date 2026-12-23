@@ -256,6 +256,8 @@ describe('runGateCommand, the ref form', () => {
     const started = await run({ NEAT_RECON_RUN_ID: '0123456789abcdef' }, [])
     expect(started.reconRunId).toBe('0123456789abcdef')
     expect(started.subject).toEqual({ owner: 'acme', name: 'shop', commit: 'a'.repeat(40), subjectDigest: 'd'.repeat(64), scope: 'full' })
+    // A run narrowed to the change records that scope, so it never answers a `full` question (neat#2335).
+    expect((await run({ NEAT_GATE_SCOPE: 'blast-radius' }, [])).subject.scope).toBe('blast-radius')
     // An id that isn't the daemon's shape is ignored; a ref head isn't the working tree, so it has no subject.
     const odd = await run({ NEAT_RECON_RUN_ID: '../../etc' }, [])
     expect(odd.reconRunId).toBeUndefined()
