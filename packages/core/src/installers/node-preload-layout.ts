@@ -67,9 +67,11 @@ export async function installPlacement(serviceDir: string): Promise<InstallPlace
     return { kind: 'own', root }
   }
   if (pm === 'yarn') {
+    // Yarn 2+ (Berry) writes .yarnrc.yml when it is set up, and names itself
+    // in packageManager; Yarn classic has neither.
     const yarnrc = await readText(path.join(root, '.yarnrc.yml'))
-    const lock = await readText(path.join(root, 'yarn.lock'))
-    const berry = yarnrc !== null || /^__metadata:/m.test(lock ?? '')
+    const declared = /"packageManager"\s*:\s*"yarn@(\d+)/.exec((await readText(path.join(root, 'package.json'))) ?? '')?.[1]
+    const berry = yarnrc !== null || (declared !== undefined && Number(declared) >= 2)
     if (!berry) return { kind: 'root', root }
     const linker = (yamlTop(yarnrc, 'nodeLinker') ?? 'pnp').toLowerCase()
     if (linker === 'node-modules') return { kind: 'root', root }

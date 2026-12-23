@@ -843,15 +843,24 @@ describe('Node start path: the Dockerfile preload resolves from the working dire
     expect(await dockerAfter(svc)).toBeUndefined()
   })
 
-  it("leaves a Yarn Plug'n'Play image unplaced", async () => {
+  it("leaves a Yarn Plug'n'Play image unplaced, and hoists for Yarn classic", async () => {
     const { svc } = await monorepo({
       'yarn.lock': '__metadata:\n  version: 8\n',
       '.yarnrc.yml': 'enableTelemetry: false\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, packageManager: 'yarn@4.5.0', workspaces: ['apps/*'] }),
       'apps/api/package.json': api(),
       'apps/api/main.mjs': 'console.log(1)\n',
       'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --immutable\nCMD ["node", "apps/api/main.mjs"]\n',
     })
     expect(await dockerUnplaced(svc)).toMatch(/Plug'n'Play/)
+    const classic = await monorepo({
+      'yarn.lock': '# yarn lockfile v1\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }),
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --frozen-lockfile\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerAfter(classic.svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
   })
 
   it('leaves an image with no WORKDIR on a base other than node unplaced, and runs a node base from /', async () => {
