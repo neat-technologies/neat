@@ -6,6 +6,8 @@ governs:
   - "packages/core/src/sandbox/ui-flows.ts"
   - "packages/core/src/sandbox/ui-replay-run.ts"
   - "packages/core/src/sandbox/ui-replay-select.ts"
+  - "packages/core/src/sandbox/ui-accounts.ts"
+  - "packages/core/src/sandbox/seed-hook.ts"
   - "packages/core/test/sandbox-ui-flows*.test.ts"
 adr: [ADR-323, ADR-320, ADR-315, ADR-286]
 enforcement: [lint, review]
@@ -49,7 +51,8 @@ Not destructive though they name one of those words, matched as the **whole** la
 
 A passing flow is recorded in the repo at `.neat/recon/ui-flows/<name>.json` and reviewed like any code. `UiFlowRecordingSchema` (`@neat.is/types`, `recon-ui-flows.ts`) holds:
 - `version: 1`, `name` (lowercase, digits and hyphens, at most 64), `platform` (a `recon-ui.md` §1 name, or `android`/`ios`), and `start` (a route template to open, or `app` for a native app's launch screen);
-- `inputs`: name → literal value. Never a secret: a value that `redactSecretValues` (`credential-scrub.ts`) would change is refused. Accounts come from the run (neat#2269 piece 4);
+- `inputs`: name → literal value. Never a secret: a value that `redactSecretValues` (`credential-scrub.ts`) would change is refused, and a recording that types a standing login from here is never replayed (§4c);
+- `accounts`: the names of the inputs the run supplies (§4c), such as `email` and `password`. Names only, never a value, and a name is in `inputs` or `accounts`, not both. A step may enter either kind;
 - `allow`: destructive classes the flow may press (§1a);
 - `steps`: in order, each one of:
   - `{ op: 'press', role, label }`;
@@ -87,6 +90,7 @@ In the `sandbox` section, required like every Recon condition, and `recon.yml` c
 **Per flow, comparing sides:**
 - **regressed:** `passed` on base and not on head. Fails the condition.
 - **expectation changed:** head's `anchors` differ from base's for the same flow. Unknown, reason `expectation-changed`, the repo's side. Only a person clears it: an owner's or admin's Recon override, signed in (neat-infra recon-triggers rule 9). An agent can't, so a test can't quietly be made to agree with a bug.
+- **shared login:** the recording a side would run types a standing login (§4c), or the seed hook handed two replays the same accounts. Unknown, reason `shared-account`, the repo's side. Such a recording is never replayed on either side, so nothing it holds is typed.
 - **stale:** `step-missing` on base and not `passed` on head. Unknown, reason `recording-stale`, the repo's side: the recording needs a repair. When head's recording passes on head, the flow is fixed.
 - **failing on base:** `anchor-failed` on base and not `passed` on head. Unknown, reason `failing-on-base`, the repo's side, as for tests.
 - **not run:** `not-run` on either side because the platform isn't built (`android` until its runner image exists, `ios` until macOS runners or a customer-side runner exist). Unknown, reason `platform-unavailable`, NEAT's side. A side that couldn't boot keeps the boot's own reason (`no-regression-gate.md` §5).
@@ -95,7 +99,7 @@ In the `sandbox` section, required like every Recon condition, and `recon.yml` c
 
 **The condition:**
 - **fails** when any flow regressed;
-- otherwise **unknown** with the first reason in this order: `expectation-changed`, `platform-unavailable`, then a boot's reason, `recording-stale`, `failing-on-base`;
+- otherwise **unknown** with the first reason in this order: `expectation-changed`, `shared-account`, `platform-unavailable`, then a boot's or the seed hook's reason, `recording-stale`, `failing-on-base`;
 - otherwise **passes**. A run that had recordings and replayed none, because none reaches the change, passes too, and says so as its stated reason (§4b): never a bare pass.
 
 The detail lists flows by name, with the step number or anchor index, and why each replayed flow was picked (§4b). Never a value.
@@ -106,7 +110,8 @@ The detail lists flows by name, with the step number or anchor index, and why ea
 - **Reading.** Each side's recordings are read from `.neat/recon/ui-flows/*.json`. A file that doesn't parse, or whose `name` isn't its file name, makes the condition unknown with `recording-stale` (the repo's side), and is never skipped.
 - **Booting.** Each side boots once, as the other sandbox checks do. A failed boot gives every flow on that side `not-run` with the boot's own reason (`bootFailureReason`).
 - **Driving.** One driver run per platform, against the booted app on its internal network: Chromium for `web`, and the phone device for `mobile-web`. Each flow gets its own browser context.
-- **Not booted at all.** A flow whose platform isn't built, or whose expectation changed, never boots.
+- **The run's data** (neat#2334). When base's `.neat/recon.yml` says `testData.database: seeded`, each side boots beside its own fresh seeded Postgres (sandbox-qa.md §10), so nothing a replay wrote is there for the next side or the next run. A database that can't be given makes that side's flows `not-run` with `test-data-unavailable`.
+- **Not booted at all.** A flow whose platform isn't built, whose expectation changed, or whose recording types a standing login never boots. A malformed `recon.yml` on either side makes the condition unknown with `no-runtime-plan` before anything is picked or booted (recon-suite.md §7): base's can't say what data the run gets.
 
 The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) finds elements with Playwright's `getByRole(role, { name, exact: true })`. A step whose element doesn't show, or can't be acted on, within 10 seconds is `step-missing` at its number. A start page that doesn't load on a booted app is `not-run` with `repo-timeout`, the repo's side. The driver answers `{ replays: [{ name, result }] }`, checked against `UiDriverReplayOutputSchema`.
 
@@ -130,10 +135,38 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 - **Drafts.** `draftUiFlows(baseGraph, headGraph, headRecordings)` lists each `GET` route head has and base doesn't, which no recording starts at or reaches, as `{ method, path, service, reason: 'new-route-without-flow' }`, sorted. They appear in the detail, at most five named, by route template.
   - A draft is a prompt for the customer's side to record a flow. It never changes the verdict, and NEAT never writes a recording itself.
 
+## 4c. The run's accounts, and a standing login (neat#2334)
+
+A flow that signs in does so with accounts made for that replay. NEAT never types a login that outlives the run.
+
+**The seed hook.** Base's `.neat/recon.yml` names one script, `testData.seedHook` (recon-suite.md §3). NEAT runs it before each replay of a flow that declares `accounts`: once per flow and per side, so no two replays share an account.
+
+- **Whose code.** Base's, on both sides. The hook runs from an image built from base's checkout (sandbox-qa.md §3's plan, else the repo's own Dockerfile), so the script, the modules it imports and its dependencies are all base's, and a change can't rewrite the hook it is tested with. A pull request that adds the first hook has none in base, so the hook merges before the recordings that need it.
+- **Where it runs.** Only in the sandbox: one container per call on that side's `--internal` network, after the app is ready, under sandbox-qa.md §1's rules (no route out, nothing mounted or published, capped, no capabilities, not root), with 60 seconds to answer. It is started as `node`, `python` or `sh` with the script's path, by its extension, in the image's working directory.
+- **What it gets.** Base's literal `app.env`, plus `NEAT_APP_URL` (the booted app), `NEAT_FLOW` (the flow's name) and `NEAT_RUN_ID` (random, new for every call, to make account names from). Never the host's environment or anything from NEAT's vault. It can create accounts through the app or in the seeded database.
+- **What it answers.** The last line of its stdout is one JSON object, `{ "accounts": { "<input>": "<value>" } }`, with string values of 1 to 2000 characters. It must hold every name the recording declares. Other names are dropped.
+- **Where the values go.** Into the replay's plan and nowhere else: NEAT's memory, and the plan file in a private temporary directory that is copied into the browser container and removed with it. They are never on a command line. The hook's container runs with Docker's log off, and its stdout and stderr are never kept, logged or shown. A verdict says at most which name was missing.
+- **When it doesn't answer.** The flow is `not-run`, with a reason that says whose it is:
+  - no hook in base for a recording that declares `accounts`, a hook file that is missing or isn't a regular file in the checkout, a hook that exits non-zero, or an answer that isn't the shape above or lacks a declared name: `no-runtime-plan` (repo);
+  - no answer within 60 seconds: `repo-timeout` (repo);
+  - an image of base that doesn't build: `build-failed` (repo);
+  - a container Docker couldn't start: `sandbox-unavailable` (NEAT).
+
+**A standing login, read from the recording.** The rule is a fixed list and errs towards refusing. A recording types a standing login when one of its `fill` or `type` steps enters a value from `inputs` (a literal in the repo) and either holds:
+1. **The field is a secret's.** The field's label, or the input's name, has one of: password, passwd, pwd, passcode, passphrase, secret, token, API key, access key, OTP, one-time code, verification code, security code, or PIN, or `pass`, as the whole label or name; or password in Spanish, French, German, Portuguese, Italian or Dutch.
+2. **The field is an identity's, and the flow signs in.** The label or name has one of email, username, user name, user ID, login, phone or mobile, or is `user` as a whole; and the flow starts at a sign-in route, presses a sign-in control (sign in, signin, log in, login, log on), or has a step on a secret's field, whoever supplies that one.
+
+A `type` step has no label, so it takes the label of the last element the recording pressed or filled. An email typed into a flow that never signs in, such as a newsletter form, is an ordinary input.
+
+- **Refused is `shared-account`,** and names the step, never the value. A sign-up that types a literal password is refused too: its password is in the repo, and the next run would meet the account the last one made.
+- **Moving off a shared login.** When base's recording types a standing login and head's doesn't, head's recording runs on both sides, as for a flow head adds. The change that fixes a recording is judged by the fixed one. Changed anchors are still a changed expectation.
+- **A hook can't hand out a standing login either.** If two calls in one run give the same accounts, every value equal, the flows that got them are `shared-account`. The comparison stays in NEAT's process.
+- **What it can't catch.** A login field labelled in a language the list doesn't have, with an input name that doesn't say what it is. Such a value still reaches only the app in the sandbox, which has no route to a staging system.
+
 ## 5. What may appear in a verdict
 
 - Flow names, step numbers, anchor indexes, roles, labels and reason codes.
-- Never an input's value, a screenshot, a page's text beyond the labels a recording names, or a concrete URL.
+- Never an input's or an account's value, what the seed hook printed, a screenshot, a page's text beyond the labels a recording names, or a concrete URL.
 
 ## 6. Not built, and not decided here
 
@@ -141,4 +174,4 @@ The driver's `replay` mode (`ui-driver/driver.mjs`, `recon-ui.md` §2's image) f
 - **Piece 1 at an explore session's UI action.** The candidate list's place in `recon-explore.md` §3, as a UI action's result.
 - **Recording on the customer's side.** A customer-side runner that drives the app, asks its model for ids and writes a recording.
 - **Selection from the live graph.** The gate's selection reads the extracted graph alone (§4b) until a run is handed the project's production edges.
-- **The rest of #2269.** Per-run accounts (`shared-account`), and the Android runner image and iOS path, which are neat-infra#665's.
+- **The rest of #2269.** The Android runner image, the emulator's per-run snapshot and iOS path, which are neat-infra#665's.
