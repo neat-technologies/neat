@@ -58,7 +58,9 @@ import {
   extractionHealthPathFor,
   drainDroppedExtracted,
   drainSkippedFiles,
+  drainUnresolvedRoutePrefixes,
   type SkippedSourceFile,
+  type UnresolvedRoutePrefixNote,
   isRejectedLogEnabled,
   writeRejectedExtracted,
   type ExtractionError,
@@ -101,6 +103,9 @@ export interface ExtractResult {
   // NEAT_EXTRACTED_REJECTED_LOG=1.
   extractedDropped: number
   droppedEntries: DroppedExtractedEdge[]
+  // #2270: FastAPI / Flask mount prefixes left unresolved this pass, each with
+  // its reason. The routes under them keep the per-file prefix.
+  unresolvedRoutePrefixes: UnresolvedRoutePrefixNote[]
 }
 
 export interface ExtractOptions {
@@ -217,6 +222,7 @@ async function runCountedExtractionPass(
   // again at the end to capture this pass's failures.
   drainExtractionErrors()
   drainSkippedFiles()
+  drainUnresolvedRoutePrefixes()
   // Pass-scoped, like the error and skipped-file sinks above: every FileNode
   // this pass mints is stamped with it, and it is cleared before returning so a
   // later pass that names no source can't inherit this one's (ADR-233).
@@ -365,6 +371,7 @@ async function runCountedExtractionPass(
   // If a sidecar path was supplied, append the entries; otherwise return them
   // for the caller to surface.
   const errorEntries = drainExtractionErrors()
+  const routePrefixGaps = drainUnresolvedRoutePrefixes()
   if (opts.errorsPath && errorEntries.length > 0) {
     try {
       await writeExtractionErrors(errorEntries, opts.errorsPath)
@@ -380,7 +387,12 @@ async function runCountedExtractionPass(
   // complete?"; this can. Best-effort — a failed write never fails extraction.
   if (opts.errorsPath) {
     try {
-      await writeExtractionHealth(errorEntries, extractionHealthPathFor(opts.errorsPath))
+      await writeExtractionHealth(
+        errorEntries,
+        extractionHealthPathFor(opts.errorsPath),
+        undefined,
+        routePrefixGaps,
+      )
     } catch (err) {
       console.warn(
         `[neat] failed to write extraction health sidecar: ${(err as Error).message}`,
@@ -480,6 +492,7 @@ async function runCountedExtractionPass(
     droppedEntries,
     skippedFiles: skippedEntries.length,
     skippedEntries,
+    unresolvedRoutePrefixes: routePrefixGaps,
   }
 
   // extraction-complete (ADR-051). fileCount is the number of services

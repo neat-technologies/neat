@@ -120,6 +120,9 @@ export interface ConnectorIncident {
   errorType: string
   // The human-readable failure line the incident surface shows.
   errorMessage: string
+  // What the failing system itself said, when `errorMessage` is the provider's generic
+  // line. Never folded into `errorMessage`, which failures are counted by.
+  errorDetail?: string
   // Provider context passed through verbatim so an agent can read it off the
   // incident — the failure phase, the commit, the (capped) logs, a docs URL.
   // Same JSON-safe shape ErrorEvent.attributes carries.

@@ -372,6 +372,8 @@ export { isLoopbackHost } from '../loopback.js'
 // CLIENT call-site spans in ingest.test.ts (kind 3).
 export const WIRE_SPAN_KIND_INTERNAL = 1
 
+export const WIRE_SPAN_KIND_SERVER = 2
+
 export const WIRE_SPAN_KIND_CLIENT = 3
 
 export const WIRE_SPAN_KIND_PRODUCER = 4
@@ -456,4 +458,16 @@ export function spanServesWebsocketChannel(kind: number | undefined): boolean {
     kind !== WIRE_SPAN_KIND_PRODUCER &&
     kind !== WIRE_SPAN_KIND_CONSUMER
   )
+}
+
+// The serving side of an HTTP route (otel-ingest.md, #2271): the span that
+// stands for one served request. SERVER and unkinded spans qualify, as they
+// always have. An INTERNAL span qualifies only when it names the request's
+// method, as NestJS's request-context span does: Express's instrumentation
+// writes `http.route` on the INTERNAL span of every layer a request passes,
+// with no method and the path matched so far (`/` for a root middleware), and
+// those are steps inside a request, not the request.
+export function spanServesHttpRoute(kind: number | undefined, httpMethod: string | undefined): boolean {
+  if (kind === undefined || kind === 0 || kind === WIRE_SPAN_KIND_SERVER) return true
+  return kind === WIRE_SPAN_KIND_INTERNAL && httpMethod !== undefined && httpMethod.length > 0
 }

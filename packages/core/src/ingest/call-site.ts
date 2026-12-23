@@ -5,6 +5,7 @@ import type {
   FileNode,
   GraphEdge,
   GraphNode,
+  ObservedVia,
   ServiceNode,
   SymbolNode,
 } from '@neat.is/types'
@@ -22,7 +23,7 @@ import {
   codeFunctionOf,
   codeLinenoOf,
 } from '../otel-code-attrs.js'
-import { makeObservedEdgeId } from './edges.js'
+import { addRuntimePlane, makeObservedEdgeId } from './edges.js'
 
 // Call-site capture (file-awareness.md §4): code.* to a service-relative file,
 // source maps, and the observed FileNode/SymbolNode an edge originates from.
@@ -312,6 +313,8 @@ export function ensureObservedFileNode(
   serviceName: string,
   serviceNodeId: string,
   callSite: CallSite,
+  // The plane asking (#2084): span ingest passes nothing, a connector poll `connector:<provider>`.
+  via: ObservedVia = 'otel',
 ): string {
   // Key the file node on the service the span already FUSED onto, not the raw
   // span service.name. ensureServiceNode resolves a differently-cased or
@@ -340,8 +343,11 @@ export function ensureObservedFileNode(
       ...(language ? { language } : {}),
       ...(callSite.originalRelPath ? { originalPath: callSite.originalRelPath } : {}),
       discoveredVia: 'otel',
+      observedVia: [via],
     }
     graph.addNode(fileNodeId, node)
+  } else {
+    addRuntimePlane(graph, fileNodeId, via)
   }
   const containsId = makeObservedEdgeId(EdgeType.CONTAINS, serviceNodeId, fileNodeId)
   if (!graph.hasEdge(containsId)) {
@@ -356,7 +362,7 @@ export function ensureObservedFileNode(
   }
   // Observed-first edges land one grain finer than the file when the call site
   // falls inside a symbol's definition span (ADR-158, file-awareness.md §4).
-  return landObservedSymbol(graph, fileNodeId, canonicalService, relPath, callSite)
+  return landObservedSymbol(graph, fileNodeId, canonicalService, relPath, callSite, true, via)
 }
 
 // The terminal name of a source-declared qualname (`OrderService.create` →
@@ -405,6 +411,7 @@ export function ensureObservedSymbolNode(
   relPath: string,
   fn: string,
   line: number,
+  via: ObservedVia = 'otel',
 ): string {
   const sid = symbolId(service, relPath, fn)
   if (!graph.hasNode(sid)) {
@@ -417,8 +424,11 @@ export function ensureObservedSymbolNode(
       service,
       relPath,
       discoveredVia: 'otel',
+      observedVia: [via],
     }
     graph.addNode(sid, node)
+  } else {
+    addRuntimePlane(graph, sid, via)
   }
   const containsId = makeObservedEdgeId(EdgeType.CONTAINS, fileNodeId, sid)
   if (!graph.hasEdge(containsId)) {
@@ -457,6 +467,8 @@ export function landObservedSymbol(
   // reads the containing static symbol without mutating — safe at the receiver,
   // which runs before reply and off the mutation queue (otel-ingest §Non-blocking).
   mint = true,
+  // The plane the call came from (#2084), stamped on a symbol it mints or lands on.
+  via: ObservedVia = 'otel',
 ): string {
   const line = callSite.line
   if (line === undefined) return fileNodeId
@@ -473,10 +485,15 @@ export function landObservedSymbol(
     }
   })
 
-  if (candidates.length > 0) return pickContainingSymbol(candidates, callSite.fn)
+  if (candidates.length > 0) {
+    const picked = pickContainingSymbol(candidates, callSite.fn)
+    // A static symbol keeps no plane; an observed-only one learns this plane too.
+    if (mint) addRuntimePlane(graph, picked, via)
+    return picked
+  }
 
   if (mint && sawSymbol && callSite.fn) {
-    return ensureObservedSymbolNode(graph, fileNodeId, service, relPath, callSite.fn, line)
+    return ensureObservedSymbolNode(graph, fileNodeId, service, relPath, callSite.fn, line, via)
   }
   return fileNodeId
 }

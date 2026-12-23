@@ -5,6 +5,7 @@ import {
   ReconSetupError,
   TransportError,
   isFinished,
+  readHostedSubjectRun,
   readReconRun,
   reconTarget,
   startReconRun,
@@ -189,6 +190,29 @@ describe('startReconRun and readReconRun, hosted', () => {
     const err = await readReconRun(hosted('p1'), undefined, { fetchImpl: bare.fetchImpl }).catch((e) => e)
     expect(err).toBeInstanceOf(ReconSetupError)
     expect(err.message).toContain('run id')
+  })
+
+  it("reads one subject's hosted run, never the newest, and tells no run from no answer (cli-surface.md, the ship gate)", async () => {
+    const target = hosted('p1') as Extract<ReconTarget, { kind: 'hosted' }>
+    const { calls, fetchImpl } = fakeFetch((url) => {
+      if (url.startsWith(`${CP}/me/projects/p1/recon/verdict?`)) return { status: 200, body: { verdict: 'failed', blocks: true, runId: 'rcn_1' } }
+      if (url === `${CP}/me/projects/p1/recon/runs/rcn_1`) return { status: 200, body: { id: 'rcn_1', commit: SHA, status: 'completed', verdict: 'failed', conditions: [] } }
+      return { status: 500 }
+    })
+    expect(await readHostedSubjectRun(target, subject, 'full', { fetchImpl })).toMatchObject({ run: { runId: 'rcn_1', verdict: 'failed' } })
+    expect(calls.map((c) => c.url.split('?')[0])).toEqual([`${CP}/me/projects/p1/recon/verdict`, `${CP}/me/projects/p1/recon/runs/rcn_1`])
+    expect(new URL(calls[0]!.url).searchParams.get('scope')).toBe('full')
+
+    const none = fakeFetch(() => ({ status: 200, body: { verdict: 'none', blocks: true } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: none.fetchImpl })).toEqual({ run: null })
+    const noRoute = fakeFetch(() => ({ status: 404, body: { message: 'Route GET:/me/projects/p1/recon/verdict not found' } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: noRoute.fetchImpl })).toEqual({ unavailable: [] })
+    const down = fakeFetch(() => ({ status: 503, body: { capabilities: { blockers: ['no runner'] } } }))
+    expect(await readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: down.fetchImpl })).toEqual({ unavailable: ['no runner'] })
+    // A 404 for this repository (not a missing route) is a refusal, never "no run".
+    const unbound = fakeFetch(() => ({ status: 404, body: { error: 'repository not bound' } }))
+    await expect(readHostedSubjectRun(target, subject, 'blast-radius', { fetchImpl: unbound.fetchImpl })).rejects.toBeInstanceOf(HttpError)
+    await expect(readHostedSubjectRun(target, { ...subject, owner: null, name: null }, 'blast-radius', { fetchImpl })).rejects.toBeInstanceOf(ReconSetupError)
   })
 
   it('needs a GitHub repository and a full commit to start', async () => {

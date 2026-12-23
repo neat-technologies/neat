@@ -370,21 +370,56 @@ export async function readReconRun(
   return viewOfHostedRun(runs[0]!)
 }
 
+/** What hosted holds for one subject: its run, no run, or no answer at all (no runner, no route). */
+export type HostedSubjectRun = { run: ReconRunView | null } | { unavailable: string[] }
+
 /** The subject's run through GET /recon/verdict, then the run itself: the read a project key may make. */
+async function subjectRun(
+  fetchImpl: typeof fetch,
+  creds: CpCreds,
+  root: string,
+  s: { owner: string; name: string; commit: string },
+  scope: ReconScope,
+): Promise<HostedSubjectRun> {
+  const q = new URLSearchParams({ owner: s.owner, name: s.name, commit: s.commit, scope })
+  const v = await call(fetchImpl, `${root}/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
+  if (v.status === 503 || missingRoute(v)) return { unavailable: blockersOf(v.body) }
+  if (v.status !== 200) return fail(v)
+  const id = str((v.body as { runId?: unknown } | null)?.runId)
+  if (!id) return { run: null }
+  const r = await call(fetchImpl, `${root}/runs/${encodeURIComponent(id)}`, { headers: authHeaders(creds.apiKey) })
+  if (r.status === 200) return { run: viewOfHostedRun((r.body ?? {}) as HostedRun) }
+  return fail(r)
+}
+
 async function readBySubject(fetchImpl: typeof fetch, creds: CpCreds, root: string, opts: ReadReconRunOptions): Promise<ReconRunView | null> {
   const s = opts.subject
   if (!s?.owner || !s.name || !s.commit) {
     throw new ReconSetupError("this key can't list the project's runs (a project key): pass the run id recon_run answered with, or the commit the run was for")
   }
-  const q = new URLSearchParams({ owner: s.owner, name: s.name, commit: s.commit, scope: opts.scope ?? 'blast-radius' })
-  const v = await call(fetchImpl, `${root}/verdict?${q}`, { headers: authHeaders(creds.apiKey) })
-  if (v.status === 503 || missingRoute(v)) return hostedUnavailable(opts.scope ?? 'blast-radius', blockersOf(v.body))
-  if (v.status !== 200) return fail(v)
-  const id = str((v.body as { runId?: unknown } | null)?.runId)
-  if (!id) return null
-  const r = await call(fetchImpl, `${root}/runs/${encodeURIComponent(id)}`, { headers: authHeaders(creds.apiKey) })
-  if (r.status === 200) return viewOfHostedRun((r.body ?? {}) as HostedRun)
-  return fail(r)
+  const scope = opts.scope ?? 'blast-radius'
+  const got = await subjectRun(fetchImpl, creds, root, { owner: s.owner, name: s.name, commit: s.commit }, scope)
+  return 'unavailable' in got ? hostedUnavailable(scope, got.unavailable) : got.run
+}
+
+/**
+ * One subject's hosted run, never the newest run (cli-surface.md, the ship gate's hosted
+ * project): the verdict route for the repository, commit and scope, then that run. The caller
+ * checks the run is exactly its subject. `{ run: null }` when hosted has no run for it, and
+ * `unavailable` when hosted can't answer, which is never a verdict. Throws as readReconRun does:
+ * ReconSetupError without credentials, TransportError when unreachable, HttpError on a refusal.
+ */
+export async function readHostedSubjectRun(
+  target: Extract<ReconTarget, { kind: 'hosted' }>,
+  subject: Pick<ReconSubject, 'owner' | 'name' | 'commit'>,
+  scope: ReconScope,
+  deps: ReconRunDeps = {},
+): Promise<HostedSubjectRun> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  if (!subject.owner || !subject.name) throw new ReconSetupError("hosted Recon needs a GitHub repository, and this checkout's origin isn't one")
+  const { creds, projectId } = await hostedProject(target, fetchImpl)
+  const root = `${creds.cpUrl}/me/projects/${encodeURIComponent(projectId)}/recon`
+  return subjectRun(fetchImpl, creds, root, { owner: subject.owner, name: subject.name, commit: subject.commit }, scope)
 }
 
 // Applying a flow proposal to qa.json and recon.yml (recon_suite_propose), from the module that

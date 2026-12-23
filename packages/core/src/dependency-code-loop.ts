@@ -2,6 +2,7 @@ import type { NeatGraph } from './graph.js'
 import { advisoryDisclosureFor, goStdlibCallees, inventoryFromGraph, loadAdvisorySnapshot, matchAdvisories } from './advisories/index.js'
 import { discoverServices } from './extract/services.js'
 import { cpuHold } from './cpu-hold.js'
+import { markDependencyCodeReading } from './dependency-code-state.js'
 import { dropDependencyCode, extractDependencyCode, type DependencySymbolsResult } from './extract/dependency-symbols/index.js'
 import { isImportedDependency } from './security-card.js'
 import { isDependencyNodeId, isDependencySymbolId } from '@neat.is/types'
@@ -134,6 +135,7 @@ export function startDependencyCodeLoop(input: DependencyCodeLoopInput): () => v
   }
   let running = false
   let stopped = false
+  markDependencyCodeReading(input.project, true)
   const tick = async (): Promise<void> => {
     // One pass at a time: a slow pass is skipped over, never stacked.
     if (running || stopped) return
@@ -146,6 +148,8 @@ export function startDependencyCodeLoop(input: DependencyCodeLoopInput): () => v
       console.warn(`neatd: dependency code for project "${input.project}" failed: ${(err as Error).message}`)
     } finally {
       running = false
+      // A pass finished, read or failed: what the graph holds is what it will hold.
+      markDependencyCodeReading(input.project, false)
     }
   }
   const first = setTimeout(() => void tick(), input.initialDelayMs ?? DEFAULT_DEPENDENCY_CODE_DELAY_MS)
@@ -154,6 +158,7 @@ export function startDependencyCodeLoop(input: DependencyCodeLoopInput): () => v
   timer.unref?.()
   return () => {
     stopped = true
+    markDependencyCodeReading(input.project, false)
     clearTimeout(first)
     clearInterval(timer)
   }
