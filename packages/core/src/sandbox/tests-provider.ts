@@ -20,7 +20,7 @@ import {
   type SandboxRunResult,
 } from './docker.js'
 import { planTests, type SandboxRuntime } from './runtime.js'
-import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type TestScope } from './test-scope.js'
+import { packageManagerOf, readWorkspaces, scopedTestCommand, scopeWorkspaces, type GateScope, type SkippedWorkspace, type TestScope } from './test-scope.js'
 import { isProblem, leftOutNote, planTestServices, withTestServices, type ServiceProblem, type TestServicesPlan, type TestServiceState } from './test-services.js'
 import { MAX_CHANGED_FILES } from '../pr-verdict.js'
 
@@ -63,8 +63,8 @@ export interface SandboxTestsEvidence {
   runMs: number | null
   // Base's run, only when head's tests failed and base was run to compare (neat#2214).
   base?: { outcome: SandboxTestsOutcome; exitCode: number | null }
-  // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested, or why it ran full.
-  scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number }
+  // What ran under the run's scope (neat#2217): the workspaces a blast-radius run tested and the ones it left out, or why it ran full.
+  scope?: { kind: 'full'; why?: string } | { kind: 'workspaces'; workspaces: string[]; of: number; skipped: SkippedWorkspace[]; skippedLeftOut?: number }
   // The compose services the tests ran beside, by name and state (neat-infra#491).
   services?: TestServiceState[]
 }
@@ -107,11 +107,12 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
     status: GateProviderResult['status'],
     detail: string,
     evidence: SandboxTestsEvidence,
+    coverage?: GateProviderResult['coverage'],
     // Only for an outcome whose reason depends on what went wrong (`services-unavailable`).
     why?: GateUnknownReason,
   ): GateProviderResult => {
     const reason = status === 'unknown' ? (why ?? TESTS_UNKNOWN_REASON[evidence.outcome]) : undefined
-    return { name: 'tests', status, detail, evidence, ...(reason ? { reason } : {}) }
+    return { name: 'tests', status, detail, evidence, ...(reason ? { reason } : {}), ...(coverage ? { coverage } : {}) }
   }
 
   return {
@@ -138,7 +139,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
         const { plan } = planned
         // Decided before anything is built: a service that can't be planned can't be booted.
         const unavailable = (p: ServiceProblem, at: Partial<SandboxTestsEvidence> = {}): GateProviderResult =>
-          result('unknown', p.detail, { ...blank, runtime: plan.runtime, ...at, outcome: 'services-unavailable', ...(p.services ? { services: p.services } : {}) }, p.reason)
+          result('unknown', p.detail, { ...blank, runtime: plan.runtime, ...at, outcome: 'services-unavailable', ...(p.services ? { services: p.services } : {}) }, undefined, p.reason)
         if (services.kind === 'unplannable') return unavailable(services.problem)
         const beside = services.kind === 'services' ? services.side(onBase ? 'base' : 'head') : null
         if (beside && isProblem(beside)) return unavailable(beside)
@@ -193,7 +194,8 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               return result('unknown', 'none of the workspaces this change reaches is on base', { ...blank, runtime: plan.runtime, outcome: 'no-test-command' })
             }
             command = scopedTestCommand(await packageManagerOf(dir), set)
-            scoped = { kind: 'workspaces', workspaces: set.test, of: set.total }
+            const over = set.skipped.length - SKIPPED_KEPT
+            scoped = { kind: 'workspaces', workspaces: set.test, of: set.total, skipped: set.skipped.slice(0, SKIPPED_KEPT), ...(over > 0 ? { skippedLeftOut: over } : {}) }
           }
           let run: SandboxRunResult
           let besides: TestServiceState[] | undefined
@@ -224,7 +226,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
               ...(scoped ? { scope: scoped } : {}),
               ...ran,
               outcome: 'passed',
-            })
+            }, scopeCoverage(scoped))
           }
           if (run.code === null) {
             return result('unknown', 'the test run did not report an exit code', { ...ran, outcome: 'timed-out' })
@@ -236,7 +238,7 @@ export function sandboxTestsProvider(options: SandboxTestsOptions = {}): GateCon
             ...(scoped ? { scope: scoped } : {}),
             ...ran,
             outcome: 'failed',
-          })
+          }, scopeCoverage(scoped))
         } finally {
           await removeBuild(exec, tag, id)
           await fs.rm(scratch, { recursive: true, force: true })
@@ -280,10 +282,27 @@ async function planScope(ctx: { headDir: string; changedPaths: string[] }, scope
   return scopeWorkspaces(workspaces, ctx.changedPaths, { truncated: ctx.changedPaths.length >= MAX_CHANGED_FILES })
 }
 
-/** The detail's scope note: which workspaces ran, or why a blast-radius run was full. */
+/** How many left-out workspaces the evidence keeps, and how many the detail names. */
+const SKIPPED_KEPT = 100
+const SKIPPED_NAMED = 10
+const SKIPPED_WHY: Record<SkippedWorkspace['why'], string> = { 'not-reached': "the change doesn't reach it", 'no-test-script': 'no test script' }
+
+/** A narrowed run's coverage note, counts only: the one line a hosted run keeps of its scope. */
+function scopeCoverage(scope: SandboxTestsEvidence['scope']): GateProviderResult['coverage'] {
+  if (scope?.kind !== 'workspaces') return undefined
+  const all = scope.skipped.length + (scope.skippedLeftOut ?? 0)
+  return { note: `workspaces with tests run, those the change reaches; ${all} skipped as not reached or without tests`, covered: scope.workspaces.length, total: scope.of }
+}
+
+/** The detail's scope note: which workspaces ran and which didn't, or why a blast-radius run was full. */
 function scopeNote(scope: SandboxTestsEvidence['scope']): string {
   if (!scope) return ''
-  if (scope.kind === 'workspaces') return `; blast-radius: ${scope.workspaces.length} of ${scope.of} workspaces with tests: ${scope.workspaces.join(', ')}`
+  if (scope.kind === 'workspaces') {
+    const ran = `; blast-radius: ${scope.workspaces.length} of ${scope.of} workspaces with tests: ${scope.workspaces.join(', ')}`
+    const named = scope.skipped.slice(0, SKIPPED_NAMED).map((s) => `${s.name} (${SKIPPED_WHY[s.why]})`)
+    const more = scope.skipped.length + (scope.skippedLeftOut ?? 0) - named.length
+    return named.length === 0 ? ran : `${ran}; skipped ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  }
   return scope.why ? `; full: ${scope.why}` : ''
 }
 
@@ -308,6 +327,7 @@ export async function compareWithBase(head: GateProviderResult, runBase: () => P
       reason: 'failing-on-base',
       detail: `tests fail on base too (exit ${b?.exitCode ?? '?'} on base, ${h.exitCode ?? '?'} on head), so the run can't tell whether this change broke any`,
       evidence: { ...evidence, outcome: 'failing-on-base' },
+      ...(head.coverage ? { coverage: head.coverage } : {}),
     }
   }
   // Base's own reason: a NEAT-side cause there (no Docker) reads as NEAT's, a repo-side one as the repo's.
@@ -317,5 +337,6 @@ export async function compareWithBase(head: GateProviderResult, runBase: () => P
     ...(base.status === 'unknown' && base.reason ? { reason: base.reason } : {}),
     detail: `tests failed on head (exit ${h.exitCode ?? '?'}), and base's could not be run to compare: ${base.detail}`,
     evidence: { ...evidence, outcome: 'base-unrun' },
+    ...(head.coverage ? { coverage: head.coverage } : {}),
   }
 }

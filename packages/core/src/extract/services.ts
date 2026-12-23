@@ -359,7 +359,9 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // ownership (ADR-200, below) keeps its file walk out of the members.
     if (rootPkg && rootRunsItself(rootPkg)) candidateDirs.push(scanPath)
     const members = await expandWorkspaceGlobs(scanPath, wsGlobs)
-    candidateDirs.push(...members)
+    // A glob can match a fixture app (`packages/**`, or `test/fixtures/*` itself). It is test material here too
+    // (static-extraction.md, neat#2220), and it still prunes the walk below, so nothing in it is found again.
+    candidateDirs.push(...members.filter((m) => !isTestOrFixtureDir(path.relative(scanPath, m))))
     const walked: string[] = []
     // The workspace globs are authoritative for JS only. A polyglot repo keeps its
     // Python / Go / Dockerfile services beside the JS members (a `frontend` member

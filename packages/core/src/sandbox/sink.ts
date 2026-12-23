@@ -18,7 +18,8 @@ export const SINK_CAP_BYTES = 64 * 1024 * 1024
 const SINK_DIR = '/tmp/neat-sink'
 
 /**
- * The sink, as a script: `node -e SINK_SCRIPT <dir> <capBytes> [port]`. Writes `<dir>/spans.ndjson`,
+ * The sink, as a script: `node -e SINK_SCRIPT <dir> <capBytes> [port]`. Port 0 binds a free port.
+ * Once it listens it prints `neat-sink listening on <port>` on stdout. Writes `<dir>/spans.ndjson`,
  * and `<dir>/truncated`: `0` from the start, `1` once over the cap, so a flag that can't be read
  * is never read as "not truncated". A body that isn't JSON is answered and dropped. One body over
  * 16 MB isn't held (its parse would need several times that against the 256 MB budget): it's
@@ -48,7 +49,7 @@ http.createServer((req, res) => {
     } else if (size > bodyCap && !truncated) { truncated = true; fs.writeFileSync(flag, '1') }
     res.setHeader('content-type', 'application/json'); res.end('{}')
   })
-}).listen(Number(portArg || ${SINK_PORT}))
+}).listen(Number(portArg || ${SINK_PORT}), function () { process.stdout.write('neat-sink listening on ' + this.address().port + '\\n') })
 `
 
 /** The `docker run` arguments for one side's sink. */

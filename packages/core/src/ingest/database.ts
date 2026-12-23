@@ -38,6 +38,7 @@ export function ensureDatabaseNode(graph: NeatGraph, host: string, rawEngine: st
     compatibleDrivers: [],
     host,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -69,6 +70,7 @@ export function ensureLocalDatabaseNode(
     engineVersion: 'unknown',
     compatibleDrivers: [],
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
