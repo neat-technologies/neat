@@ -6792,6 +6792,8 @@ Proposed. Deniz's rulings of 2026-11-30, relayed by the orchestrator: Go at JS/T
 
 **Amends ADR-232 §1-2 for Go.** ADR-232 made attachment the default and counted Go's generated `neat_otel.go` (with its `go.mod` edit) as attachment. For Go that file instruments nothing on its own and is an edit to the module, so under this ADR Go's default is eBPF attach, which writes only `.env.neat`, and the generated file moves behind `--source-edit` with the rest of Go's in-source instrumentation.
 
+**Amended by ADR-322 for Go (2026-12-23).** Where NEAT finds the `go build` that produces a service's binary, the start path rewrites it to build with OpenTelemetry's compile-time instrumentation, which needs no root and runs on any OS (`sdk-install.md`, Go start path). eBPF attach stays for a binary NEAT can't rebuild.
+
 What is built where: decisions 1 to 3 in #1831, 4 and 5 in #1832, 6 in the stdlib follow-up on #1827, 7 in #1828.
 
 ### Contracts
@@ -8230,7 +8232,7 @@ This PR carries the pure core (candidate list, recording, verdict) that the gate
 
 ## ADR-322: NEAT writes the start path, so only the app process loads the SDK
 
-**Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271.
+**Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271. §1-2 amended 2026-12-23 (Deniz, in session, relayed by the orchestrator): for a compiled language with no preload, the start path is the build command, so a Go `go build` NEAT rewrites to build with OpenTelemetry's compile-time instrumentation is a start-path edit.
 **Contract:** `docs/contracts/sdk-install.md` (Start path, ADR-322)
 
 ### Context
@@ -8251,8 +8253,8 @@ App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Po
 
 ### Decision
 
-1. **NEAT writes the start path.** The command that launches the app process carries the preload itself. Depending on the stack that's a `package.json` script, a task runner's target (such as Nx's `runtimeArgs`), a Dockerfile `CMD`, `ENTRYPOINT` or `ENV`, a Procfile line, or a Python launch command. Attachment stays the delivery: no application source file is edited, and the SDK still arrives as a preload. ADR-232's source-edit fallback is unchanged.
-2. **Only the app process.** The flag goes on the runtime invocation that runs the app. It never goes into an environment that package managers and task runners inherit. `NODE_OPTIONS` in `.env.neat` stays only as the fallback for a start NEAT can't rewrite. Then the preload skips the processes a data list names as tooling (package managers, task runners), read from data, not hard-coded.
+1. **NEAT writes the start path.** The build or launch command of the app process carries the instrumentation itself. Depending on the stack that's a `package.json` script, a task runner's target (such as Nx's `runtimeArgs`), a Dockerfile `CMD`, `ENTRYPOINT` or `ENV`, a Procfile line, a Python launch command, or, for Go, which has no preload, the `go build` that produces the binary (a Dockerfile `RUN`, a Makefile recipe or a build script). No application source file is edited: the SDK arrives as a preload, or for Go is compiled in by the build. ADR-232's source-edit fallback is unchanged.
+2. **Only the app process.** The flag goes on the build or launch command of the app itself: the runtime invocation that runs it, or the build invocation that compiles it. It never goes into an environment that package managers and task runners inherit. `NODE_OPTIONS` in `.env.neat` stays only as the fallback for a start NEAT can't rewrite. Then the preload skips the processes a data list names as tooling (package managers, task runners), read from data, not hard-coded.
 3. **Deterministic.**
    - The same repo gives the same patch every time, and no prompt changes what it contains.
    - Every start-path edit is listed with its file and what changed.

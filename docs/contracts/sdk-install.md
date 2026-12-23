@@ -14,15 +14,15 @@ The second of four v0.2.5 distribution-layer contracts. Sibling contracts: [`ini
 
 NEAT's MVP success criterion (ADR-027) requires runtime telemetry. Pre-v1, NEAT installs the OTel SDK across the user's codebase via `neat init`. eBPF and service-mesh capture out of MVP.
 
-On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/installers/go-attach.ts), and attachment is the default delivery for every runtime (ADR-232, below).
+On main, Go is built with OpenTelemetry's compile-time instrumentation where NEAT finds the service's `go build` (Go start path, below; packages/core/src/installers/go-start-path.ts), and otherwise attached by eBPF (`neat attach go`, ADR-290; packages/core/src/installers/go-attach.ts). Attachment is the default delivery for every runtime (ADR-232, below).
 
 **Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
 
 ## Start path (ADR-322)
 
-NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
+NEAT writes the start path, so the build or launch command of the app process carries the instrumentation and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
 
-- **The app process only.** The preload goes on the runtime invocation that runs the app: a `node` or `python` command, a task runner's own option for the process it launches, or an image's `CMD`, `ENTRYPOINT` or `ENV`. Never in an environment that package managers or task runners inherit.
+- **The app process only.** The preload goes on the build or launch command of the app: a `node` or `python` command, a task runner's own option for the process it launches, an image's `CMD`, `ENTRYPOINT` or `ENV`, or for a compiled language with no preload (Go), the build command that produces the app's binary. Never in an environment that package managers or task runners inherit.
 - **A fallback for what can't be rewritten.** For a start NEAT can't rewrite, `.env.neat` keeps `NODE_OPTIONS` (or its language's equivalent). The preload then skips the processes a data list names as tooling, kept as data beside the other per-library facts, never in code.
 - **Deterministic.**
   - The same repo gives the same patch.
@@ -44,7 +44,20 @@ Not yet built (#2270 step 1).
 
 ### Go
 
-Not yet built (#2270 step 4).
+Go has no preload, so the start path is the build. NEAT rewrites the `go build` that produces a service's binary to build with OpenTelemetry's compile-time instrumentation, `otelc` (open-telemetry/opentelemetry-go-compile-instrumentation), pinned at **v1.3.0**. otelc compiles net/http, database/sql, gRPC, the common routers and database, cache and messaging clients into the binary, sets up the SDK from the standard `OTEL_*` variables, and restores `go.mod` and `go.sum` after the build. No source file changes, no root is needed, and it runs on any OS the Go toolchain runs on. Grain is service, route and query: otelc stamps no `code.*`. NEAT's call-site rule (the stamper as an otelc rule file) is added once an otelc release carries `--extra-rules` (#2270).
+
+- **Where.** In the module directory and each `cmd/<name>` directory: `Dockerfile`, `Dockerfile.*` and `*.Dockerfile` `RUN` instructions (shell form); `Makefile`, `makefile` and `GNUmakefile` recipe lines; `*.sh` scripts at the module root and in `scripts/` and `script/`. A line with a `\` continuation counts as one command.
+- **The rewrite.** Two edits per build, each listed with its file and line:
+  - A line inserted just before the build installs the pinned otelc for the build host: `GOOS= GOARCH= GOBIN= GOFLAGS=-mod=mod GOSUMDB=sum.golang.org go install go.opentelemetry.io/otelc/tool/cmd/otelc@v1.3.0`. A Dockerfile's copy is its own `RUN`, carrying the build's `RUN` flags (`--mount=...`); a Makefile's copy keeps the recipe's `@`/`-` prefix. Clearing `GOOS`/`GOARCH` builds otelc for the machine that runs the build even when the app cross-compiles. The Go checksum database verifies the module's SHA-256 (`h1:`) hash against the pinned version, so nothing unverified runs.
+  - The build itself becomes `<its own VAR=value prefix> "$(go env GOPATH)/bin/otelc" go build <its own arguments>` (`$$` in a Makefile).
+- **The service name.** A Dockerfile whose build NEAT rewrote also gets `ENV OTEL_SERVICE_NAME=<service>` in its final stage, under a `# Added by neat (ADR-322)` comment, unless the file already names `OTEL_SERVICE_NAME` or the service is ambiguous. The endpoint and token come from the environment at run time: locally from `.env.neat` as before, deployed from the platform. Nothing is compiled into the binary.
+- **Unplaced, with the reason:**
+  - a build chained with another command (`&&`, `||`, `;`, `|`, `&`) or behind anything but `VAR=value` assignments;
+  - a `go` command taken from a variable (`$(GO) build`), a `go build` inside a make variable, an exec-form or heredoc `RUN`;
+  - a build on Go below 1.26 (otelc's floor): a Dockerfile stage on a `golang` image tagged below 1.26, or, where the image doesn't say, a `go.mod` whose `go` and `toolchain` lines are both below 1.26. A Makefile or script that a Dockerfile on Go below 1.26 runs is unplaced too, so the image build never breaks;
+  - a module Dockerfile with no `go build` and no `make` or script in a `RUN`, so the binary is built elsewhere.
+- **eBPF stays** for what NEAT can't rebuild. When no build is placed or already carried, the plan is eBPF attach as before (ADR-290), and the unplaced builds are listed with it. `--source-edit` is unchanged and writes no start path.
+- **Idempotent and reversible.** A build that already runs otelc is left alone. `restoreGoStartPath` (packages/core/src/installers/go-start-path.ts) removes the inserted lines and the `ENV` and puts the `go build` back, and a failed apply restores every file it touched.
 
 On main, no start path is written: `.env.neat` carries the preload in `NODE_OPTIONS`, and nothing loads it (packages/core/src/installers/templates.ts:648).
 
