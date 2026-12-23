@@ -15,7 +15,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  CasesEvidenceSchema,
+  CaseFault, CasesEvidenceSchema,
   GateRunRecordSchema,
   N8nWorkflowsEvidenceSchema,
   ReconWorkerDispatchSchema as ReconDispatchSchema,
@@ -52,7 +52,7 @@ export interface WorkerCondition {
 }
 
 /** A case as the control plane takes it: its `detail` line is prose the control plane drops, so it isn't sent. */
-export type WorkerCase = Omit<CasesEvidence['cases'][number], 'detail'>
+export type WorkerCase = Omit<CasesEvidence['cases'][number], 'detail' | 'faults' | 'base'> & { faults?: Array<{ fault: CaseFault['fault']; served: boolean }> }
 
 export interface TerminalCallback {
   completed: true
@@ -137,7 +137,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
     }
   })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
-  return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' }]
+  return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }]
 }
 
 /** A directive's nodes the control plane's `name()` takes: 1 to 256 characters, no control characters. */
@@ -228,7 +228,7 @@ export function casesOf(record: GateRunRecord): { cases?: NonNullable<TerminalCa
     cases: {
       outcome: ev.outcome,
       // The control plane takes a case's reason on an unknown case, and only there.
-      cases: ev.cases.map((c) => ({ name: c.name, status: c.status, ...(c.reason && c.status === 'unknown' ? { reason: c.reason } : {}), ...(c.target ? { target: c.target } : {}) })),
+      cases: ev.cases.map((c) => ({ name: c.name, status: c.status, ...(c.reason && c.status === 'unknown' ? { reason: c.reason } : {}), ...(c.target ? { target: c.target } : {}), ...(c.faults ? { faults: c.faults.map((f) => ({ fault: f.fault, served: f.served })) } : {}) })),
       hosts: { served: ev.hosts.served, unservable: ev.hosts.unservable },
     },
   }
@@ -357,6 +357,11 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
   const phase = (p: WorkerPhase) => callback({ phase: p })
   const finish = async (t: TerminalCallback): Promise<number> => {
     if (await callback(t as unknown as Record<string, unknown>)) return 0
+    // Case faults are the newest thing the evidence carries: a control plane that doesn't take them yet keeps the rest.
+    if (lastStatus === 400 && t.cases?.cases.some((c) => c.faults)) {
+      const cases = { ...t.cases, cases: t.cases.cases.map(({ faults: _faults, ...c }) => c) }
+      if (await callback({ ...t, cases })) return 0
+    }
     // A 400 to a callback that carried evidence, coverage notes or reasons: the verdict must still land, so
     // it is sent once more with the conditions alone (name, status, source) and the directives (recon-worker.md rule 7).
     const extras =
@@ -406,7 +411,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const subject = await (deps.readSubject ?? readSubjectDefault)(repo).catch(() => null)
     if (!subject || subject.commit !== dispatch.commit || subject.subjectDigest !== dispatch.subjectDigest) {
       err('neat recon worker: the checkout is not the dispatched subject\n')
-      return finish({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle' }] })
+      return finish({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }] })
     }
 
     // Test data (recon-test-data): only when the run may have it, and only what base's suite names.

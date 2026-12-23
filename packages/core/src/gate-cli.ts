@@ -13,7 +13,7 @@ import { reconOracleProviders } from './sandbox/recon-oracle-run.js'
 import { sandboxRoutesProvider } from './sandbox/routes-provider.js'
 import { openApiCheckRules, sandboxOpenApiProvider } from './sandbox/openapi-provider.js'
 import { loadPolicyFile } from './policy.js'
-import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs } from './sandbox/recon-suite.js'
+import { readReconSuite, resolveReconSuite, suiteDenyWords, suiteFlowRefs, withSuiteChecks } from './sandbox/recon-suite.js'
 import { sandboxStepsProvider } from './sandbox/steps-provider.js'
 import { sandboxCasesProvider } from './sandbox/cases-provider.js'
 import { n8nWorkflowsProvider } from './sandbox/n8n-run.js'
@@ -153,7 +153,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; json: boolean;
  * a checkout has recorded traffic. The openapi check is only there when the head's policy.json
  * has an `openapi` rule covering `violated`.
  */
-async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass: unknown, scope: GateScope): Promise<GateConditionProvider[]> {
+export async function sandboxProviders(baseDir: string, headDir: string, callerSteps: unknown, agentPass?: unknown, scope: GateScope = gateScopeFromEnv()): Promise<GateConditionProvider[]> {
   // The run's scope (NEAT_GATE_SCOPE, neat#2217): blast-radius narrows a monorepo's tests to the workspaces the change
   // reaches, and ui-replay to the recorded flows it reaches or edits (neat#2335).
   const providers = [sandboxTestsProvider({ scope })]
@@ -173,7 +173,7 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   }
   // Accepted Recon flows: their qa.json steps run under `steps`. A local gate has no D4
   // selection, so every accepted flow runs (recon-flows.md section 5).
-  const flows = { accepted: suiteFlowRefs(baseSuite, headSuite) }
+  const flows = { accepted: suiteFlowRefs(baseSuite, headSuite), skip: baseSuite.ok ? (baseSuite.suite.flows?.skip ?? []) : [] }
   // A malformed QA file still gets the check, so it shows up as unknown and is not skipped.
   const declared = [base, head].some((qa) => !qa.ok || (qa.config.steps?.length ?? 0) > 0)
   if (declared || callerSteps !== undefined) {
@@ -211,7 +211,7 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
     sandboxUiReplayProvider({ checks: resolved.suite.checks, scope, ...suiteMalformed }),
   )
   const taken = new Set(providers.map((p) => p.name))
-  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]
+  return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...withSuiteChecks(providers, resolved.suite.checks)]
 }
 
 // undefined when absent, NaN when malformed.

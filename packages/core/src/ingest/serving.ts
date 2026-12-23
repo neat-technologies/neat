@@ -41,6 +41,7 @@ export function ensureGraphqlOperationNode(
     operationType: operationType.toLowerCase(),
     operationName,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -65,6 +66,7 @@ export function ensureGrpcMethodNode(
     rpcService,
     rpcMethod,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id
@@ -90,6 +92,7 @@ export function ensureWebsocketChannelNode(
     service: serviceName,
     channel,
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id

@@ -134,7 +134,7 @@ export async function loadSeed(exec: Exec, container: string, target: SeedTarget
 }
 
 export type StartedDatabase =
-  | { ok: true; teardown: () => Promise<void> }
+  | { ok: true; database: { container: string; target: SeedTarget }; teardown: () => Promise<void> }
   | { ok: false; detail: string; teardown: () => Promise<void> }
 
 /**
@@ -147,9 +147,10 @@ export async function startSeededPostgres(o: { exec: Exec; network: string; chec
   const boot: ComposeBoot = await bootCompose({ exec: o.exec, checkout: o.checkout, services: plan.services, network: o.network, ...(o.readyTimeoutMs ? { readyTimeoutMs: o.readyTimeoutMs } : {}) })
   const db = boot.services[0]
   if (!db || db.state !== 'ready') return { ok: false, detail: `the run's database did not become ready (${db?.state ?? 'not started'})`, teardown: boot.teardown }
-  const seeded = await loadSeed(o.exec, db.container, { user: SEEDED_DB.user, database: SEEDED_DB.database }, o.sql)
+  const target: SeedTarget = { user: SEEDED_DB.user, database: SEEDED_DB.database }
+  const seeded = await loadSeed(o.exec, db.container, target, o.sql)
   if (!seeded) return { ok: false, detail: "the seed didn't load into the run's database", teardown: boot.teardown }
-  return { ok: true, teardown: boot.teardown }
+  return { ok: true, database: { container: db.container, target }, teardown: boot.teardown }
 }
 
 /** The n8n credential data for a `postgres` credential: the run database's connection. */
