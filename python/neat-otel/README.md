@@ -29,6 +29,11 @@ when set, becomes the bearer header. Logs and metrics exporters default to
 service sets its endpoint and token in its environment. Set
 `NEAT_OTEL_DISCOVERY_DISABLED=1` to turn discovery off.
 
+When nothing names the service (`OTEL_SERVICE_NAME`, a `service.name` in
+`OTEL_RESOURCE_ATTRIBUTES`), the name comes from the nearest
+`.neat/services.json`, which `neat init` writes with the name NEAT gave each
+service directory, so the spans land on that service.
+
 ## If you configure OpenTelemetry yourself
 
 If you don't use `opentelemetry-instrument`, add the processor once, after your
