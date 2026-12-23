@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { UnknownVersionSchema } from './nodes.js'
 import { ScanCoverageSchema } from './coverage.js'
 
 // The security card (ADR-274, docs/contracts/security-card.md): the work order for
@@ -129,6 +130,28 @@ export const SecurityReachabilitySchema = z.object({
       ),
     })
     .optional(),
+  // The enabled n8n workflow steps of a node type the advisory names (security-card.md
+  // §2f). Absent when the advisory names no node NEAT maps, or no step has one.
+  // `steps` is capped and `more` counts the rest. `disabled` counts the steps of the type
+  // n8n doesn't run, which reach nothing.
+  workflowSteps: z
+    .object({
+      steps: z.array(
+        z.object({
+          workflow: z.string(),
+          step: z.string(),
+          symbol: z.string(),
+          file: z.string(),
+          line: z.number().int().nonnegative(),
+          type: z.string(),
+          typeVersion: z.number().optional(),
+          provenance: z.literal('EXTRACTED'),
+        }),
+      ),
+      more: z.number().int().nonnegative(),
+      disabled: z.number().int().nonnegative(),
+    })
+    .optional(),
   method: z.literal('call-graph, no dataflow'),
   limits: z.array(z.string()),
 })
@@ -184,6 +207,9 @@ export const SecurityScanResultSchema = z.object({
   // How much of the repository the scan covered (coverage.ts). Absent on a
   // daemon's live-graph answer, which isn't an extraction run.
   coverage: ScanCoverageSchema.optional(),
+  // Versions the repo doesn't pin, per service: their advisories can't be matched,
+  // so the answer says so rather than "none found" (dependency-inventory.md §3).
+  unknownVersions: z.array(UnknownVersionSchema.extend({ service: z.string() })).optional(),
 })
 export type SecurityScanResult = z.infer<typeof SecurityScanResultSchema>
 
@@ -241,5 +267,8 @@ export const SecurityDiffSchema = z.object({
   context: z.object({ introduced: z.array(SecurityDiffEntrySchema), removed: z.array(SecurityDiffEntrySchema) }),
   // How much of the two checkouts the diff covered (coverage.ts), both sides together.
   coverage: ScanCoverageSchema.optional(),
+  // Versions the head checkout doesn't pin: their advisories can't be matched on
+  // either side (dependency-inventory.md §3).
+  unknownVersions: z.array(UnknownVersionSchema.extend({ service: z.string() })).optional(),
 })
 export type SecurityDiff = z.infer<typeof SecurityDiffSchema>

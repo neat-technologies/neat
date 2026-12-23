@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import type { NoRegressionGateVerdict, SecurityDiff } from '@neat.is/types'
-import { runGateCommand } from '../src/gate-cli.js'
+import { runGateCommand, sandboxProviders } from '../src/gate-cli.js'
 import { gateFromCheckouts, type GateCheckoutsDeps } from '../src/pr-verdict.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -528,5 +528,43 @@ describe('neat gate --conditions / --proof (ADR-281)', () => {
     })
     expect(code).toBe(2)
     expect(err.join('')).toContain('--conditions')
+  })
+})
+
+describe("recon.yml's checks reach every sandbox condition (recon-suite.md section 3, neat#2199)", () => {
+  let root: string
+  beforeAll(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-suite-checks-')) })
+  afterAll(async () => { await fs.rm(root, { recursive: true, force: true }) })
+  const side = async (name: string, yml?: string) => {
+    const dir = path.join(root, name)
+    await fs.mkdir(path.join(dir, '.neat'), { recursive: true })
+    if (yml) await fs.writeFile(path.join(dir, '.neat', 'recon.yml'), yml)
+    await fs.writeFile(path.join(dir, '.neat', 'qa.json'), JSON.stringify({ steps: [{ name: 'a', request: { path: '/' } }], cases: [{ name: 'c', request: { path: '/' } }] }))
+    return dir
+  }
+  const required = async (base: string, head: string) =>
+    Object.fromEntries((await sandboxProviders(base, head, undefined, undefined)).map((p) => [p.name, p.required]))
+
+  it('with no file every one of them blocks', async () => {
+    const none = await side('none')
+    expect(await required(none, none)).toMatchObject({ tests: true, routes: true, steps: true, cases: true, 'n8n-workflows': true, 'recon-errors': true })
+  })
+
+  it('a warn on base makes the named ones non-required and leaves the rest', async () => {
+    const warned = await side('warned', 'version: 1\nchecks: { routes: warn, cases: warn, recon-errors: warn }\n')
+    expect(await required(warned, warned)).toMatchObject({ tests: true, routes: false, steps: true, cases: false, 'recon-errors': false })
+  })
+
+  it("a change can't warn a check for itself, and can put one back to block", async () => {
+    const none = await side('plain')
+    const warned = await side('change', 'version: 1\nchecks: { routes: warn }\n')
+    const block = await side('block', 'version: 1\nchecks: { routes: block }\n')
+    expect((await required(none, warned)).routes).toBe(true)
+    expect((await required(warned, block)).routes).toBe(true)
+  })
+
+  it("a warn on tests makes the file malformed, so nothing in it loosens the run", async () => {
+    const bad = await side('bad', 'version: 1\nchecks: { tests: warn, routes: warn }\n')
+    expect(await required(bad, bad)).toMatchObject({ tests: true, routes: true, ui: true })
   })
 })

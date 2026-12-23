@@ -111,6 +111,7 @@ export function preserveRuntimeAttributes(before: GraphNode, fresh: GraphNode): 
       ...(before.env !== undefined ? { env: before.env } : {}),
       ...(before.observedImage !== undefined ? { observedImage: before.observedImage } : {}),
       ...(before.observedReadyReplicas !== undefined ? { observedReadyReplicas: before.observedReadyReplicas } : {}),
+      ...(before.observedVia !== undefined ? { observedVia: before.observedVia } : {}),
       ...(before.discoveredVia === 'otel' || before.discoveredVia === 'merged' ? { discoveredVia: 'merged' as const } : {}),
     }
   }

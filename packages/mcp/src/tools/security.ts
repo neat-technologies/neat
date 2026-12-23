@@ -128,6 +128,12 @@ function formatSecurityFinding(c: SecurityCard): string {
     const files = c.reachability.importers.map((i) => `${i.file}:${i.line}${i.bindings?.length ? ` {${i.bindings.join(', ')}}` : ''}`)
     lines.push(`    imported at: ${files.join('; ')}`)
   }
+  const w = c.reachability.workflowSteps
+  if (w?.steps.length) {
+    // Names come from the export, so they are quoted: a line break can't start a new line here.
+    const steps = w.steps.map((s) => `${JSON.stringify(s.step)} in workflow ${JSON.stringify(s.workflow)} (${s.type}, ${s.file}:${s.line})`)
+    lines.push(`    workflow steps using the affected node: ${steps.join('; ')}${w.more > 0 ? `; and ${w.more} more` : ''}`)
+  }
   if (c.dependency.scope === 'transitive' && c.dependency.introducedBy.length) {
     lines.push(`    pulled in by: ${c.dependency.introducedBy.join(', ')}`)
   }
@@ -135,6 +141,10 @@ function formatSecurityFinding(c: SecurityCard): string {
   for (const l of c.reachability.limits) lines.push(`    limit: ${l}`)
   return lines.join('\n')
 }
+
+// How a finding's dependency is used. An n8n advisory reaches a workflow step without any
+// file importing n8n (security-card.md §2f), so "imported" alone would be false for it.
+const usedByStep = (c: SecurityCard | null): boolean => (c?.reachability.workflowSteps?.steps.length ?? 0) > 0
 
 function matchesAdvisory(c: SecurityCard, advisory: string): boolean {
   return c.advisory.id === advisory || c.advisory.aliases.includes(advisory)
@@ -211,9 +221,10 @@ export async function getReachableCves(client: HttpClient, input: ReachableCvesI
     const context = r.context.length
       ? ` ${r.context.length} more matched advisor${r.context.length === 1 ? 'y is' : 'ies are'} in dependencies nothing imports (context, not findings).`
       : ''
+    const unknown = unknownVersionsLine(r.unknownVersions)
     if (r.findings.length === 0) {
       return formatToolResponse({
-        summary: `No known-vulnerable dependency is imported by first-party code across ${r.inventory} resolved packages.${context} ${source}`,
+        summary: `No known-vulnerable dependency is imported by first-party code across ${r.inventory} resolved packages.${context}${unknown} ${source}`,
       })
     }
 
@@ -229,8 +240,8 @@ export async function getReachableCves(client: HttpClient, input: ReachableCvesI
     }
     const range = deps.length > PAGE ? ` Showing dependencies ${offset + 1} to ${nextOffset} of ${deps.length}.` : ''
     const summary =
-      `${r.findings.length} known vulnerabilit${r.findings.length === 1 ? 'y' : 'ies'} across ${deps.length} dependenc${deps.length === 1 ? 'y' : 'ies'} imported by first-party code (${severityCounts(r.findings)}), most exposed first.${range} ` +
-      `Top: ${r.findings[0]!.headline}${context} ${source}`
+      `${r.findings.length} known vulnerabilit${r.findings.length === 1 ? 'y' : 'ies'} across ${deps.length} dependenc${deps.length === 1 ? 'y' : 'ies'} imported by first-party code${r.findings.some(usedByStep) ? ' or used by an n8n workflow step' : ''} (${severityCounts(r.findings)}), most exposed first.${range} ` +
+      `Top: ${r.findings[0]!.headline}${context}${unknown} ${source}`
     return formatToolResponse({
       summary,
       block: lines.join('\n'),
@@ -277,7 +288,10 @@ export async function isReachableTool(client: HttpClient, input: IsReachableInpu
         summary: `reachable: false. No known advisory matches the resolved version(s) of ${input.package}. ${source}`,
       })
     }
-    const verdict = r.reachable
+    const byStep = r.findings.some(usedByStep)
+    const verdict = r.reachable && byStep
+      ? `reachable: true (dependency grain). A workflow step uses a node that a known advisory on this project's version of ${input.package} is about. The step's mode and options are not checked.`
+      : r.reachable
       ? `reachable: true (dependency grain). A known-vulnerable version of ${input.package} is imported by first-party code; whether the vulnerable function itself is called is not analysed yet.`
       : `reachable: false (dependency grain). A known-vulnerable version of ${input.package} is resolved, but no first-party file imports it.`
     // One package, so one line per advisory on it, with the fix.
@@ -371,14 +385,16 @@ export async function scanDiff(client: HttpClient, input: ScanDiffInput): Promis
       return formatToolResponse({ summary: `scan-diff for ${input.advisory}.`, block: block.join('\n'), confidence: 1, provenance: Provenance.EXTRACTED })
     }
 
+    const where = r.introduced.some((e) => usedByStep(e.after)) ? 'in imported dependencies or n8n nodes a workflow step uses' : 'in imported dependencies'
     const verdict =
       r.introduced.length === 0
         ? `${r.head.ref} introduces no known vulnerability in imported dependencies`
-        : `${r.head.ref} introduces ${n(r.introduced.length, 'known vulnerability', 'known vulnerabilities')} in imported dependencies`
+        : `${r.head.ref} introduces ${n(r.introduced.length, 'known vulnerability', 'known vulnerabilities')} ${where}`
     const summary =
       `${verdict}, removes ${r.removed.length} and leaves ${r.stillPresent.length} in place, against ${r.base.ref}.` +
       (r.context.introduced.length ? ` ${n(r.context.introduced.length, 'new match is', 'new matches are')} only in the lockfile (context).` : '') +
-      ` ${advisorySourceLine(r as unknown as SecurityScanResult)} Both sides were judged against the same advisories.`
+      ` ${advisorySourceLine(r as unknown as SecurityScanResult)} Both sides were judged against the same advisories.` +
+      unknownVersionsLine(r.unknownVersions)
     const block: string[] = []
     for (const [title, entries, side] of sections) {
       if (!entries.length) continue
@@ -598,3 +614,19 @@ export const securityTools = [
     build: (ctx) => async (input) => securityFixPlan(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
 ]
+
+// A version the repo doesn't pin can't be matched to advisories (dependency-inventory.md
+// §3), so the answer names it rather than letting "none found" cover it.
+function unknownVersionsLine(unknown: SecurityScanResult['unknownVersions']): string {
+  if (!unknown || unknown.length === 0) return ''
+  const words: Record<string, string> = {
+    'unpinned-tag': 'its image tag pins no version',
+    'env-interpolated': 'its image tag is a variable',
+    'digest-only': 'its image is pinned by digest only',
+    'no-image-found': 'no container file names its image',
+  }
+  const parts = unknown.map(
+    (u) => `${u.package} in ${u.service}: ${words[u.reason] ?? u.reason}${u.file ? ` (${u.file}${u.line ? `:${u.line}` : ''})` : ''}`,
+  )
+  return ` Version unknown, so advisories for it can't be matched: ${parts.join('; ')}.`
+}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "neat-otel"
-version = "0.1.0"
+version = "0.1.1"
 description = "Runtime-attachment call-site attribution for NEAT — stamps code.file.path/line/function on OpenTelemetry spans so NEAT fuses runtime to source, with no code changes."
 readme = "README.md"
 requires-python = ">=3.8"

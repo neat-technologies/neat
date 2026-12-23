@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { QaCaseSchema } from '@neat.is/types'
-import { executeScript, isN8nCase, judgeWorkflowCase, serverScript, webhookWorkflows } from '../src/sandbox/n8n-cases.js'
+import { executeScript, isN8nCase, judgeWorkflowCase, SERVER_ENV, serverScript, webhookWorkflows } from '../src/sandbox/n8n-cases.js'
+import { DEFAULT_LIMITS } from '../src/sandbox/docker.js'
+import { n8nEnv, n8nInstanceArgs } from '../src/sandbox/n8n-run.js'
 import { withWebhookIds } from '../src/sandbox/n8n-plan.js'
 import type { StubLogRow } from '../src/sandbox/stub-server.js'
 
@@ -31,6 +33,12 @@ describe('the instance scripts', () => {
     expect(s.trim().endsWith('exec n8n start')).toBe(true)
     expect(s).not.toMatch(/update:workflow/)
     expect(s).toMatch(/publish:workflow --id=wfA > \/dev\/null 2>&1 \|\| \{ echo wfA > \/home\/node\/neat-publish-failed; exit 4; \}/)
+  })
+
+  it('listens on IPv4, so the server starts on a host with no IPv6', () => {
+    const args = n8nInstanceArgs({ name: 'i', id: 'r', network: 'n', image: 'img', env: { ...n8nEnv('k'), ...SERVER_ENV }, limits: DEFAULT_LIMITS, alias: 'n8n' })
+    expect(args).toContain('N8N_LISTEN_ADDRESS=0.0.0.0')
+    expect(args).not.toContain('--publish')
   })
 
   it('runs a workflow case once, to its own output file', () => {
@@ -79,11 +87,15 @@ describe("a workflow case's run against its stub log", () => {
   })
 
   it("is unknown after the stub's default answer, at an uncovered node, or with no call to attribute", () => {
-    expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { template: '/a' }), row('slack.com')])).toMatchObject({ status: 'unknown' })
-    expect(judgeWorkflowCase('c', err('Notion'), covered, hosts, [])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', err('Notion'), covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [])).toMatchObject({ status: 'unknown' })
     expect(judgeWorkflowCase('c', { status: 'error', nodes: {} }, covered, hosts, [])).toMatchObject({ status: 'unknown' })
-    expect(judgeWorkflowCase('c', null, covered, hosts, [])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', null, covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+  })
+
+  it("names a workflow n8n execute can't start as the case's plan, not the stub's decision (sandbox-qa.md)", () => {
+    expect(judgeWorkflowCase('c', { status: 'not-startable', nodes: {} } as never, covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'no-runtime-plan' })
   })
 })
