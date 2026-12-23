@@ -125,6 +125,22 @@ describe('get_edges', () => {
     expect(text).toContain('→ database:pg (CONNECTS_TO, OBSERVED)')
     expect(text).toContain('← service:gw (CALLS, EXTRACTED)')
   })
+  it('says when a route edge was joined by the request path, not the span route (#2286)', async () => {
+    const route = 'route:web:GET:/api/articles'
+    const client = clientFor({
+      [`/graph/edges/${encodeURIComponent(route)}`]: {
+        outbound: [],
+        inbound: [
+          { id: 'e3', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'OBSERVED', routeUnverified: true },
+          { id: 'e4', source: 'service:web', target: route, type: 'CONTAINS', provenance: 'EXTRACTED' },
+        ],
+      },
+    })
+    const text = (await getEdges(client, { nodeId: route })).content[0]!.text
+    expect(text).toContain("← service:web (CONTAINS, OBSERVED, route unverified: joined by the request path, not the span's route)")
+    // A verified or extracted edge carries no such tag.
+    expect(text).toMatch(/← service:web \(CONTAINS, EXTRACTED\)$/m)
+  })
   it('reports a node with no edges', async () => {
     const client = clientFor({ '/graph/edges/service%3Ax': { inbound: [], outbound: [] } })
     expect((await getEdges(client, { nodeId: 'service:x' })).content[0]!.text).toContain('has no edges')

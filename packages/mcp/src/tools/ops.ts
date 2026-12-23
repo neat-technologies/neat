@@ -252,6 +252,17 @@ export interface EdgesInput {
   project?: string
 }
 
+// An edge's type and provenance, and what ingest says it could not confirm. A
+// service's CONTAINS edge to a route carries `routeUnverified` when the traffic
+// on it was joined by the request path because the span's own route template
+// could not produce that path (otel-ingest.md, #2286): the route is the one the
+// path matches, not one the instrumentation named.
+function edgeTags(e: GraphEdge): string {
+  const tags: string[] = [e.type, e.provenance]
+  if (e.routeUnverified) tags.push('route unverified: joined by the request path, not the span\'s route')
+  return tags.join(', ')
+}
+
 interface EdgesResponse {
   inbound: GraphEdge[]
   outbound: GraphEdge[]
@@ -269,12 +280,12 @@ export async function getEdges(client: HttpClient, input: EdgesInput): Promise<T
         return formatEmptyResponse(`${input.nodeId} has no edges in the graph.`)
       }
       const outbound = cap(
-        r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${e.type}, ${e.provenance})`),
+        r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${edgeTags(e)})`),
         r.outbound.length,
         'Use get_dependencies for a deeper walk.',
       )
       const inbound = cap(
-        r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${e.type}, ${e.provenance})`),
+        r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${edgeTags(e)})`),
         r.inbound.length,
         'Use get_blast_radius for dependents.',
       )
