@@ -2137,6 +2137,30 @@ describe('getIncidentCard', () => {
     expect(text).not.toContain('Γ')
   })
 
+  it('says which screen a mobile error happened on and what it calls, or why the screen is unknown (neat#2337)', async () => {
+    const card = {
+      kind: 'incident', id: 't1:s1', at: '2026-12-23T10:00:00.000Z', incidentKind: 'exception', service: 'shop',
+      affectedNode: 'file:shop:app/orders/[id].tsx', message: 'boom', locus: null, rootCause: null, headline: 'h',
+    }
+    const { client } = clientFor({
+      '/graph/incident-card/placed': {
+        ...card,
+        screen: { status: 'placed', node: card.affectedNode, name: '/orders/[id]', by: 'screen-attribute' },
+        blastRadius: {
+          totalAffected: 0, nearest: [],
+          backendCalls: { total: 2, nearest: [{ node: 'route:api:GET /orders/:id', distance: 2, provenance: 'EXTRACTED' }] },
+        },
+      },
+      '/graph/incident-card/unknown': { ...card, screen: { status: 'unknown', reason: 'stack-not-symbolicated' } },
+    })
+    const placed = (await getIncidentCard(client, { nodeId: 'placed' })).content[0].text
+    expect(placed).toContain('screen: /orders/[id] — file:shop:app/orders/[id].tsx (the app reported it)')
+    expect(placed).toContain('backend calls this screen makes: route:api:GET /orders/:id [EXTRACTED], and 1 more')
+    expect(placed).not.toContain('blast radius: 0')
+    const unknown = (await getIncidentCard(client, { nodeId: 'unknown' })).content[0].text
+    expect(unknown).toContain('screen: unknown — the app reported no screen, and the stack names only the bundle')
+  })
+
   it('renders a node-composed card without printing null for the incident fields (ADR-244)', async () => {
     const reason = 'composed from the graph; no recorded incident for this node'
     const { client } = clientFor({

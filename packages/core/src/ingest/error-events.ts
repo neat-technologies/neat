@@ -1,6 +1,7 @@
 import { storeRuntimeIncident } from '../incident-retry.js'
 import type {
   ErrorEvent,
+  IncidentScreen,
   ServiceNode,
 } from '@neat.is/types'
 import {
@@ -28,6 +29,7 @@ import {
 } from './call-site.js'
 import { type BurstState, type IngestContext, type SpanIngest } from './context.js'
 import { resolveFusedServiceId } from './service.js'
+import { isInScreen, placeOnScreen } from './screen.js'
 import { databaseTarget, transportTarget } from './database.js'
 import { datastoreTarget, grpcMethodTarget, loopbackServiceTarget, peerServiceTarget } from './peer.js'
 import {
@@ -344,6 +346,26 @@ export function incidentAffectedNode(
   return incidentLocus(span, graph, scanPath).affectedNode
 }
 
+// Where a failing span's incident goes: its code locus, and for a mobile error the
+// screen it happened on (otel-ingest.md §Mobile errors land on their screen). A
+// placed error is recorded on the screen's file, or the symbol in it the stack
+// names; the stack's own file:line stays on the locus either way.
+function locateIncident(
+  span: ParsedSpan,
+  graph?: NeatGraph,
+  scanPath?: string,
+): { locus: IncidentLocus; service: string; screen?: IncidentScreen } {
+  const placement = graph ? placeOnScreen(span, graph, scanPath) : null
+  if (!graph || !placement) return { locus: incidentLocus(span, graph, scanPath), service: span.service }
+  const service = placement.service ?? span.service
+  const locus = incidentLocus({ ...span, service }, graph, scanPath)
+  const { screen } = placement
+  if (screen.status === 'placed' && !isInScreen(locus.affectedNode, screen.node, graph)) {
+    return { locus: { ...locus, affectedNode: screen.node }, service, screen }
+  }
+  return { locus, service, screen }
+}
+
 // Merge a stacktrace-recovered code locus onto an incident's attributes so the
 // synthesized `code.filepath`/`code.lineno` ride the record the same way a
 // span's own `code.*` would — `symbolLocus` (divergences.ts), root-cause, and
@@ -381,7 +403,7 @@ export function buildErrorEventForReceiver(
 ): ErrorEvent | null {
   if (span.statusCode !== 2) return null
   const ts = span.startTimeIso ?? new Date().toISOString()
-  const locus = incidentLocus(span, graph, scanPath)
+  const { locus, service, screen } = locateIncident(span, graph, scanPath)
   const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
   // #1118 — an ERROR-status span can also carry an HTTP response status: an
   // ingress/proxy (Envoy) returns a 504 with status=Error and the code in the
@@ -397,7 +419,7 @@ export function buildErrorEventForReceiver(
   return {
     id: `${span.traceId}:${span.spanId}`,
     timestamp: ts,
-    service: span.service,
+    service,
     traceId: span.traceId,
     spanId: span.spanId,
     errorMessage: incidentMessage(span),
@@ -408,6 +430,7 @@ export function buildErrorEventForReceiver(
     ...(httpStatus !== undefined ? { httpStatusCode: httpStatus } : {}),
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode: locus.affectedNode,
+    ...(screen ? { screen } : {}),
     ...incidentDependency(span, graph),
     ...incidentEnv(span),
   }
@@ -525,12 +548,12 @@ export async function recordExceptionIncident(
   span: ParsedSpan,
   ts: string,
 ): Promise<void> {
-  const locus = incidentLocus(span, ctx.graph, ctx.scanPath)
+  const { locus, service, screen } = locateIncident(span, ctx.graph, ctx.scanPath)
   const attrs = withRecoveredCodeAttrs(sanitizeAttributes(span.attributes), locus)
   const ev: ErrorEvent = {
     id: `${span.traceId}:${span.spanId}`,
     timestamp: ts,
-    service: span.service,
+    service,
     traceId: span.traceId,
     spanId: span.spanId,
     errorMessage: incidentMessage(span),
@@ -540,6 +563,7 @@ export async function recordExceptionIncident(
       : {}),
     ...(Object.keys(attrs).length > 0 ? { attributes: attrs } : {}),
     affectedNode: locus.affectedNode,
+    ...(screen ? { screen } : {}),
     ...incidentDependency(span, ctx.graph),
     ...incidentEnv(span),
   }

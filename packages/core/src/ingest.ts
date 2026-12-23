@@ -882,7 +882,8 @@ function isSynthesizedHttpIncident(ev: ErrorEvent): boolean {
 // back to the raw pair for any record that predates the id. Records that carry
 // neither (extract parse-failure rows, `source: 'extract'`) pass through
 // untouched — they aren't span incidents. First write wins so the original
-// timestamp is preserved.
+// timestamp is preserved, with one exception for a mobile crash's later,
+// symbolicated copy.
 //
 // Pass 2 — collapse one failure recorded from two spans of the same trace. A
 // failing request lands one incident from the span that actually threw (the DB
@@ -895,7 +896,7 @@ function isSynthesizedHttpIncident(ev: ErrorEvent): boolean {
 // callee's exception land on different `affectedNode`s (separate ledgers per the
 // otel-ingest contract), so they never share a group.
 function dedupeIncidents(events: ErrorEvent[]): ErrorEvent[] {
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   const once: ErrorEvent[] = []
   for (const ev of events) {
     const key =
@@ -905,8 +906,17 @@ function dedupeIncidents(events: ErrorEvent[]): ErrorEvent[] {
       once.push(ev)
       continue
     }
-    if (seen.has(key)) continue
-    seen.add(key)
+    const first = seen.get(key)
+    if (first !== undefined) {
+      // A mobile crash sent raw, then symbolicated on the next launch under the
+      // same span id (neat#2337): the record that found the screen is the one to read.
+      const was = once[first]!.screen
+      if (was?.status === 'unknown' && was.reason === 'stack-not-symbolicated' && ev.screen?.status === 'placed') {
+        once[first] = ev
+      }
+      continue
+    }
+    seen.set(key, once.length)
     once.push(ev)
   }
 

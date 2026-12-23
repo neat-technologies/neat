@@ -1,0 +1,1 @@
+{ "expo": { "name": "Shop", "slug": "shop", "ios": { "bundleIdentifier": "com.acme.shop" }, "android": { "package": "com.acme.shop" } } }

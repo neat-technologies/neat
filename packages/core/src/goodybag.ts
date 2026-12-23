@@ -41,7 +41,7 @@ import {
 } from './incidents-render.js'
 import type { NeatGraph } from './graph.js'
 import { stagedTouching } from './staged.js'
-import { getBlastRadius, getRootCause } from './traverse.js'
+import { getBlastRadius, getRootCause, getScreenBackendCalls } from './traverse.js'
 import { incidentLead } from './incident-lead.js'
 import { selectApplicablePolicies } from './policy.js'
 import { computeDivergences } from './divergences.js'
@@ -49,6 +49,7 @@ import { computeDivergences } from './divergences.js'
 const CODE_FILEPATH_ATTR = 'code.filepath'
 const CODE_LINENO_ATTR = 'code.lineno'
 const BLAST_NEAREST_LIMIT = 5
+const BACKEND_CALLS_LIMIT = 10
 
 // The faulted workload's deploy/process/config context (ADR-237/239), read off the
 // workload node where ingest fused it (ADR-243). Shown on the card of the incident it
@@ -205,7 +206,8 @@ function renderHeadline(
   locus: IncidentLocus | null,
   causeNode: string | null,
 ): string {
-  const what = ev.exceptionType ? `raised ${ev.exceptionType}` : ev.errorMessage || 'failed'
+  const onScreen = ev.screen?.status === 'placed' ? ` on screen ${ev.screen.name ?? shortLabel(graph, ev.screen.node)}` : ''
+  const what = `${ev.exceptionType ? `raised ${ev.exceptionType}` : ev.errorMessage || 'failed'}${onScreen}`
   const causeLabel = causeNode && causeNode !== ev.affectedNode ? shortLabel(graph, causeNode) : ''
   if (locus) {
     const base = baseName(locus.file)
@@ -413,6 +415,11 @@ function composeCard(
     }
   }
 
+  // A mobile error on a screen whose stack named no source line still points at the
+  // screen's file (neat#2337).
+  const screen = errorEvent?.screen
+  if (locus === null && screen?.status === 'placed') locus = locusFromNode(graph, screen.node)
+
   // #1111: the incident surfaced on a node with no code locus of its own (a
   // frontend/proxy victim), but the root cause resolved to a node that carries a
   // file:line. Promote the cause's locus (INFERRED) so the card — and its
@@ -429,6 +436,14 @@ function composeCard(
     .sort((a, b) => a.distance - b.distance)
     .slice(0, BLAST_NEAREST_LIMIT)
     .map((n) => ({ node: n.nodeId, distance: n.distance, provenance: n.edgeProvenance }))
+  // What the screen calls, apart from what depends on it (get-blast-radius.md).
+  const calls = screen?.status === 'placed' ? getScreenBackendCalls(graph, screen.node) : []
+  const backendCalls = {
+    total: calls.length,
+    nearest: calls
+      .slice(0, BACKEND_CALLS_LIMIT)
+      .map((c) => ({ node: c.nodeId, distance: c.distance, provenance: c.provenance })),
+  }
 
   // The rules that govern the node (soft guardrail, ADR-108). An incident on a file or a
   // symbol also carries the policies of the service that owns it (Deniz, 2026-12-07,
@@ -480,8 +495,15 @@ function composeCard(
     ...(errorEvent?.spanId ? { spanId: errorEvent.spanId } : {}),
     locus,
     rootCause,
-    ...(nearest.length > 0
-      ? { blastRadius: { totalAffected: blast.totalAffected, nearest } }
+    ...(screen ? { screen } : {}),
+    ...(nearest.length > 0 || calls.length > 0
+      ? {
+          blastRadius: {
+            totalAffected: blast.totalAffected,
+            nearest,
+            ...(calls.length > 0 ? { backendCalls } : {}),
+          },
+        }
       : {}),
     ...(policyCards.length > 0 ? { policies: policyCards } : {}),
     ...(divergences.length > 0 ? { divergence: divergences } : {}),
@@ -625,7 +647,7 @@ export function gradeIncidentCard(card: Omit<IncidentCard, 'grade'>): IncidentGr
     'the card carries no test-file classification or test-to-symbol edges',
   )
 
-  const reach = card.blastRadius
+  const reach = card.blastRadius && card.blastRadius.nearest.length > 0
     ? factor(
         'reach',
         Math.max(0, 1 - card.blastRadius.totalAffected / REACH_NODES_MAX),

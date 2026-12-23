@@ -8,6 +8,7 @@ import { mountBearerAuth, type PreviousToken } from './auth.js'
 import { cpuHold } from './cpu-hold.js'
 import { incidentRetry, UNRESOLVED_INCIDENT_PROJECT } from './incident-retry.js'
 import {
+  isMobileOs,
   reshapeGrpcRequest,
   type OtlpAnyValue,
   type OtlpEvent,
@@ -160,6 +161,11 @@ export interface ParsedSpan {
     message?: string
     stacktrace?: string
   }
+  // The mobile OS the span's app runs on (`os.name` of the resource or the span,
+  // lower-cased), and the screen names its SDK reported, most trusted first. Both
+  // read only by ingest/screen.ts (otel-ingest.md §Mobile errors land on their screen).
+  mobileOs?: string
+  reportedScreens?: string[]
   // Feature-flag evaluations recorded on the span as `feature_flag.evaluation`
   // events (OTel feature-flag semconv; ADR-242). Each is what one evaluation
   // returned: the flag key, the variant, the provider, and the OpenFeature
@@ -259,17 +265,56 @@ function extractExceptionFromEvents(events: OtlpEvent[] | undefined): ParsedSpan
   if (!events) return undefined
   for (const ev of events) {
     if (ev.name !== 'exception') continue
-    const attrs = attrsToRecord(ev.attributes)
-    const out: ParsedSpan['exception'] = {}
-    const t = attrs['exception.type']
-    const m = attrs['exception.message']
-    const s = attrs['exception.stacktrace']
-    if (typeof t === 'string') out.type = t
-    if (typeof m === 'string') out.message = m
-    if (typeof s === 'string') out.stacktrace = s
-    if (out.type || out.message || out.stacktrace) return out
+    const found = exceptionFromAttrs(attrsToRecord(ev.attributes))
+    if (found) return found
   }
   return undefined
+}
+
+function exceptionFromAttrs(attrs: Record<string, AttributeValue>): ParsedSpan['exception'] {
+  const out: ParsedSpan['exception'] = {}
+  const t = attrs['exception.type']
+  const m = attrs['exception.message']
+  const s = attrs['exception.stacktrace']
+  if (typeof t === 'string') out.type = t
+  if (typeof m === 'string') out.message = m
+  if (typeof s === 'string') out.stacktrace = s
+  return out.type || out.message || out.stacktrace ? out : undefined
+}
+
+function mobileOsOf(...bags: Record<string, AttributeValue>[]): string | undefined {
+  return bags
+    .map((attrs) => attrs['os.name'])
+    .find((os): os is string => typeof os === 'string' && isMobileOs(os))
+    ?.toLowerCase()
+}
+
+// `app.screen.*` is OTel's own registry (@opentelemetry/semantic-conventions
+// 1.45.0, experimental_attributes). `screen.name` is what react-native-otel 0.1.14
+// and @splunk/otel-react-native 1.4.0 set, `screen.route` what
+// @honeycombio/opentelemetry-react-native 0.8.0 sets.
+const SCREEN_ATTRS = ['app.screen.name', 'app.screen.id', 'screen.name', 'screen.route']
+
+function reportedScreensOf(attrs: Record<string, AttributeValue>): string[] | undefined {
+  const names = SCREEN_ATTRS.map((k) => attrs[k]).filter((v): v is string => typeof v === 'string' && v.length > 0)
+  return names.length > 0 ? [...new Set(names)] : undefined
+}
+
+// The exception and the screen a mobile SDK reported on one span. Those SDKs write
+// `exception.*` on the span itself rather than in an `exception` event.
+function mobileFieldsOf(
+  attrs: Record<string, AttributeValue>,
+  resourceAttrs: Record<string, AttributeValue>,
+  span: { events?: OtlpEvent[]; status?: { code?: number } },
+): Pick<ParsedSpan, 'exception' | 'mobileOs' | 'reportedScreens'> {
+  const mobileOs = mobileOsOf(attrs, resourceAttrs)
+  const reportedScreens = reportedScreensOf(attrs)
+  const onSpan = mobileOs !== undefined || reportedScreens !== undefined || span.status?.code === 2
+  return {
+    exception: extractExceptionFromEvents(span.events) ?? (onSpan ? exceptionFromAttrs(attrs) : undefined),
+    ...(mobileOs ? { mobileOs } : {}),
+    ...(reportedScreens ? { reportedScreens } : {}),
+  }
 }
 
 // Current semconv names first, then the legacy names OpenFeature's older
@@ -667,7 +712,7 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
           websocketChannel: websocketChannelOf(attrs),
           statusCode: span.status?.code,
           errorMessage: span.status?.message,
-          exception: extractExceptionFromEvents(span.events),
+          ...mobileFieldsOf(attrs, resourceAttrs, span),
           ...messageEventCountOf(span.events),
           flagEvaluations: extractFlagEvaluations(span.events),
         }
@@ -691,15 +736,14 @@ export interface OtelReceiver {
 let exportTraceServiceRequestType: protobuf.Type | null = null
 let exportTraceServiceResponseType: protobuf.Type | null = null
 
-function loadProtoRoot(): protobuf.Root {
+function loadProtoRoot(
+  service = 'opentelemetry/proto/collector/trace/v1/trace_service.proto',
+): protobuf.Root {
   const here = path.dirname(fileURLToPath(import.meta.url))
   const protoRoot = path.resolve(here, '..', 'proto')
   const root = new protobuf.Root()
   root.resolvePath = (_origin, target) => path.resolve(protoRoot, target)
-  root.loadSync(
-    'opentelemetry/proto/collector/trace/v1/trace_service.proto',
-    { keepCase: true },
-  )
+  root.loadSync(service, { keepCase: true })
   return root
 }
 
@@ -963,21 +1007,24 @@ export async function buildOtelReceiver(
   // Shared body-decode + content-negotiation. Both `/v1/traces` and
   // `/projects/:project/v1/traces` go through this so the protobuf/JSON
   // dispatch stays in one place.
-  async function readOtlpBody(req: import('fastify').FastifyRequest): Promise<
-    | { ok: true; body: OtlpTracesRequest; flavor: 'json' | 'protobuf' }
+  async function readOtlpBody<T = OtlpTracesRequest>(
+    req: import('fastify').FastifyRequest,
+    decode: (buf: Buffer) => T | Promise<T> = decodeProtobufBody as (buf: Buffer) => Promise<T>,
+  ): Promise<
+    | { ok: true; body: T; flavor: 'json' | 'protobuf' }
     | { ok: false; code: 400 | 415; error: string }
   > {
     const ct = (req.headers['content-type'] ?? '').toString().split(';')[0]!.trim().toLowerCase()
     if (ct === 'application/x-protobuf') {
       try {
-        const body = await decodeProtobufBody(req.body as Buffer)
+        const body = await decode(req.body as Buffer)
         return { ok: true, body, flavor: 'protobuf' }
       } catch (err) {
         return { ok: false, code: 400, error: `protobuf decode failed: ${(err as Error).message}` }
       }
     }
     if (!ct || ct === 'application/json') {
-      return { ok: true, body: (req.body ?? {}) as OtlpTracesRequest, flavor: 'json' }
+      return { ok: true, body: (req.body ?? {}) as T, flavor: 'json' }
     }
     return { ok: false, code: 415, error: `unsupported content-type: ${ct}` }
   }

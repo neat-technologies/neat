@@ -130,12 +130,9 @@ function isApplicationFrame(file: string): boolean {
   return true
 }
 
-// Recover the deepest application frame — the frame nearest the throw site that
-// is not runtime / vendor code. Returns null when the stacktrace names no
-// application frame at all: an all-vendor trace recovers nothing, so the caller
-// keeps its honest service attribution and nothing is fabricated (ADR-158 §6).
-export function deepestApplicationFrame(stacktrace: string | undefined): StackFrame | null {
-  if (!stacktrace) return null
+// Every application frame, nearest the throw site first.
+export function applicationFrames(stacktrace: string | undefined): StackFrame[] {
+  if (!stacktrace) return []
 
   const appFrames: OrientedFrame[] = []
   const lines = stacktrace.split('\n')
@@ -145,16 +142,20 @@ export function deepestApplicationFrame(stacktrace: string | undefined): StackFr
     if (!isApplicationFrame(matched.frame.file)) continue
     appFrames.push(matched)
   }
-  if (appFrames.length === 0) return null
 
   // Orientation is a property of the frame syntax, and a real trace is written
   // in one syntax: the `File "…"` shape puts the throw site last, the `at …`
   // shapes put it first. Read the dominant orientation off the frames we matched
-  // and pick the throw-site-nearest application frame among that orientation.
-  const orientation: 'first' | 'last' = appFrames.some((f) => f.deepest === 'last')
-    ? 'last'
-    : 'first'
-  const oriented = appFrames.filter((f) => f.deepest === orientation)
-  const chosen = orientation === 'last' ? oriented[oriented.length - 1] : oriented[0]
-  return chosen ? chosen.frame : null
+  // and order the application frames among that orientation from the throw site.
+  const last = appFrames.some((f) => f.deepest === 'last')
+  const oriented = appFrames.filter((f) => (f.deepest === 'last') === last).map((f) => f.frame)
+  return last ? oriented.reverse() : oriented
+}
+
+// Recover the deepest application frame — the frame nearest the throw site that
+// is not runtime / vendor code. Returns null when the stacktrace names no
+// application frame at all: an all-vendor trace recovers nothing, so the caller
+// keeps its honest service attribution and nothing is fabricated (ADR-158 §6).
+export function deepestApplicationFrame(stacktrace: string | undefined): StackFrame | null {
+  return applicationFrames(stacktrace)[0] ?? null
 }

@@ -8,6 +8,7 @@ import type {
   ErrorEvent,
   IncidentCard,
   IncidentLead,
+  IncidentScreenUnknownReason,
   RootCauseResult,
 } from '@neat.is/types'
 import { Provenance, serviceId } from '@neat.is/types'
@@ -172,6 +173,18 @@ const GATE_WORDS: Record<string, string> = {
   locusResolves: 'no code location resolved',
 }
 
+const SCREEN_BY_WORDS: Record<'screen-attribute' | 'stack-frame', string> = {
+  'screen-attribute': 'the app reported it',
+  'stack-frame': 'the stack names its file',
+}
+const SCREEN_UNKNOWN_WORDS: Record<IncidentScreenUnknownReason, string> = {
+  'no-screen-reported': 'the app reported no screen and sent no stack',
+  'stack-not-symbolicated': 'the app reported no screen, and the stack names only the bundle (no source map)',
+  'stack-not-on-a-screen': "the app reported no screen, and the stack touches no screen's file",
+  'screen-not-in-graph': 'no screen in the code matches',
+  'screen-ambiguous': 'more than one screen matches',
+}
+
 // Fetch the composed incident card for an exact node id and render it (ADR-221,
 // ADR-244). Shared by get_incident_card and investigate so the work order reads
 // the same however the agent reached the node. `prefixLines` prepends a note —
@@ -210,6 +223,12 @@ async function composeCardResponse(
   } else {
     lines.push('  locus: none recovered — service grain')
   }
+  // Where a mobile error happened, or why that is unknown (neat#2337).
+  if (card.screen?.status === 'placed') {
+    lines.push(`  screen: ${card.screen.name ? `${card.screen.name} — ` : ''}${card.screen.node} (${SCREEN_BY_WORDS[card.screen.by]})`)
+  } else if (card.screen) {
+    lines.push(`  screen: unknown — ${SCREEN_UNKNOWN_WORDS[card.screen.reason]}`)
+  }
   // ADR-268: when present, the ranked candidates lead — the grade judged the single
   // verdict too weak to commit to, so the card hands the failing-path candidates with
   // their mechanism and lets the agent select, rather than overshooting to one node.
@@ -237,10 +256,15 @@ async function composeCardResponse(
   for (const route of card.unverifiedRoutes ?? []) {
     lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
   }
-  if (card.blastRadius) {
+  if (card.blastRadius && card.blastRadius.nearest.length > 0) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,
     )
+  }
+  if (card.blastRadius?.backendCalls) {
+    const { total, nearest } = card.blastRadius.backendCalls
+    const more = total > nearest.length ? `, and ${total - nearest.length} more` : ''
+    lines.push(`  backend calls this screen makes: ${nearest.map((n) => `${n.node} [${n.provenance}]`).join(', ')}${more}`)
   }
   if (card.policies && card.policies.length > 0) {
     lines.push(
