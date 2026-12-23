@@ -6,7 +6,7 @@ import { GateCoverageNoteSchema, QaConfigSchema } from '@neat.is/types'
 import type { GateContext } from '../src/gate-providers.js'
 import { makeGraph } from '../src/graph.js'
 import type { Exec, ExecResult } from '../src/sandbox/docker.js'
-import { sandboxTestsProvider, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
+import { sandboxTestsProvider, withUndeclared, type SandboxTestsEvidence } from '../src/sandbox/tests-provider.js'
 
 // Tests that need compose services (sandbox-qa.md section 5, neat-infra#491). Docker is a scripted
 // `Exec`; sandbox-test-services-e2e.test.ts runs the same thing against a real Postgres.
@@ -240,6 +240,15 @@ describe('a repo that names no services', () => {
     expect(note.note).toContain('40 image services')
     for (const dir of [base, head]) await fs.rm(path.join(dir, 'compose.yaml'))
     expect((await run()).r.coverage).toBeUndefined()
+  })
+
+  it('keeps the counts and the note a run already has, and drops only a note that no longer fits', () => {
+    const services = { kind: 'none' as const, undeclared: ['db'] }
+    const pass = (note: string) => withUndeclared({ name: 'tests', status: 'pass', detail: '', coverage: { note, covered: 2, total: 3 } }, services).coverage!
+    expect(pass('2 skipped')).toMatchObject({ covered: 2, total: 3 })
+    expect(pass('2 skipped').note).toMatch(/^ran without the compose services db; .*; 2 skipped$/)
+    expect(pass('x'.repeat(190))).toMatchObject({ covered: 2, total: 3 })
+    expect(pass('x'.repeat(190)).note).not.toContain('x')
   })
 })
 

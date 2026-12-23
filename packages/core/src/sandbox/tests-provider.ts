@@ -263,7 +263,11 @@ export function withUndeclared(r: GateProviderResult, services: TestServicesPlan
   const said = (which: string): string => `ran without ${which}; if they need one, name it under tests.services in .neat/qa.json`
   const named = said(`the compose services ${services.undeclared.join(', ')}`)
   const line = named.length <= COVERAGE_NOTE_MAX ? named : said(`the compose file's ${services.undeclared.length} image services`)
-  if (r.status === 'pass') return { ...r, coverage: { note: line } }
+  if (r.status === 'pass') {
+    // Beside what the run already says of its coverage, whose counts stay. This line leads, and stays when both don't fit.
+    const both = r.coverage ? `${line}; ${r.coverage.note}` : line
+    return { ...r, coverage: { ...r.coverage, note: both.length <= COVERAGE_NOTE_MAX ? both : line } }
+  }
   const outcome = (r.evidence as SandboxTestsEvidence | undefined)?.outcome
   return outcome === 'failed' || outcome === 'failing-on-base' ? { ...r, detail: `${r.detail}; they ${line}` } : r
 }
