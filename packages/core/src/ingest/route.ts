@@ -10,7 +10,7 @@ import {
 import { normalizePathTemplate, observedRouteTemplate, templateProducesPath } from '../identity/route.js'
 import type { NeatGraph } from '../graph.js'
 import type { ParsedSpan } from '../otel.js'
-import { httpResponseStatus, pickAttr, pickAttrFrom, type AttrBag } from './span.js'
+import { httpResponseStatus, pickAttr, pickAttrFrom, spanServesHttpRoute, type AttrBag } from './span.js'
 import type { SpanIngest } from './context.js'
 import { upsertObservedEdge } from './edges.js'
 
@@ -252,7 +252,7 @@ export function ingestServerRoute(s: SpanIngest): string | undefined {
   const requestPath = fusionRoute ? undefined : concretePath
   if (
     (fusionRoute || requestPath) &&
-    (span.kind === 2 || span.kind === 1 || span.kind === 0 || span.kind === undefined)
+    spanServesHttpRoute(span.kind, span.httpMethod)
   ) {
     let routeNodeId = fusionRoute
       ? findRouteNodeByHttpRoute(ctx.graph, span.service, span.httpMethod, fusionRoute)

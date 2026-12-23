@@ -8,6 +8,7 @@ import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
 import { startPathEditLine, startPathNextSteps } from './installers/node-start-path.js'
+import { goStartPathReport } from './installers/go-start-path.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -367,7 +368,7 @@ export function usage(): void {
   console.log(`                                   example: ${neat} divergences --min-confidence 0.7`)
   console.log('')
   console.log('flags:')
-  console.log('  --project <name>   Name the project this command targets. Default: "default".')
+  console.log('  --project <name>   Name the project this command targets. Default: the project the current directory belongs to.')
   console.log('  --json             Emit machine-readable JSON instead of human text. Query verbs only.')
   console.log('')
   console.log('exit codes:')
@@ -864,6 +865,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
         const outcome = await installer.apply(section.plan)
+        for (const line of goStartPathReport(section.plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)

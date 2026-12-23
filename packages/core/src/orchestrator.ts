@@ -53,6 +53,7 @@ import {
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
 import { startPathEditLine, startPathNextSteps, type ServiceStartPath } from './installers/node-start-path.js'
+import { goStartPathReport } from './installers/go-start-path.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -284,6 +285,7 @@ export async function applyInstallersOver(
       continue
     }
     const outcome = await installer.apply(plan)
+    for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
     if (outcome.outcome === 'instrumented') {
       instrumented++
       for (const e of plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
@@ -1460,6 +1462,8 @@ export function printSummary(
   // The example names something in this project, so the first question a user
   // copies answers about their code (#2271).
   console.log(`      ${neat} ask ${shellQuote(exampleQuestion(nodes))}`)
+  // doctor is the preflight a user wants when something looks off (#2271).
+  console.log(`if something looks off, \`${neat} doctor\` names what is missing (Node, project setup, daemon) and how to fix it`)
 
   // Local NEAT is CLI-first. The visual dashboard is the hosted experience, so
   // GUI-seekers get a single pointer there rather than a local web URL.
