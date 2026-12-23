@@ -312,6 +312,22 @@ describe('rows left out, ranges and the self-trigger guard', () => {
   const instrNames = (plan: InstallPlan) =>
     plan.dependencyEdits.map((e) => e.name).filter((n) => n.startsWith('opentelemetry-instrumentation-'))
 
+  it('SQLAlchemy covers its drivers; a Django app keeps its driver', () => {
+    const skipped: string[] = []
+    const names = (libs: string[], present: string[] = []) =>
+      instrumentationPackages(new Set(libs), new Set(present), skipped).map((p) => p.name.replace('opentelemetry-instrumentation-', ''))
+    const withOrm = names(['sqlalchemy', 'psycopg', 'psycopg2', 'asyncpg'])
+    expect(withOrm).toContain('sqlalchemy')
+    for (const d of ['psycopg', 'psycopg2', 'asyncpg', 'sqlite3']) expect(withOrm).not.toContain(d)
+    expect(skipped.filter((l) => l.includes(' left out: '))).toHaveLength(4)
+    // -sqlalchemy already declared covers them too.
+    expect(names(['psycopg'], ['opentelemetry-instrumentation-sqlalchemy'])).not.toContain('psycopg')
+    const django = names(['django', 'psycopg2-binary'])
+    expect(django).toContain('django')
+    expect(django).toContain('psycopg2')
+    expect(django).toContain('sqlite3')
+  })
+
   it('a pydantic-only project gets no Tortoise instrumentation, and psutil adds no system metrics', () => {
     const names = instrumentationPackages(new Set(['pydantic', 'psutil']), new Set()).map((p) => p.name)
     expect(names).not.toContain('opentelemetry-instrumentation-tortoiseorm')
@@ -334,6 +350,7 @@ describe('rows left out, ranges and the self-trigger guard', () => {
     expect(skipped).toEqual([
       "flask 0.12.5 is outside opentelemetry-instrumentation-flask's supported range >= 1.0",
       "sqlalchemy 2.2.1 is outside opentelemetry-instrumentation-sqlalchemy's supported range >= 1.4.3, < 2.2.0",
+      'openai version unknown: opentelemetry-instrumentation-openai-v2 added without a check against its range >= 1.26.0, < 3',
     ])
     expect(pick([['flask', ['3.0.3']], ['sqlalchemy', ['2.0.36']]])).toEqual(['flask', 'sqlalchemy'])
   })
@@ -344,7 +361,10 @@ describe('rows left out, ranges and the self-trigger guard', () => {
     const plan = await pythonInstaller.plan(dir)
     expect(instrNames(plan)).not.toContain('opentelemetry-instrumentation-flask')
     expect(instrNames(plan)).toContain('opentelemetry-instrumentation-redis')
-    expect(plan.warnings).toEqual(["flask 0.12.5 is outside opentelemetry-instrumentation-flask's supported range >= 1.0"])
+    expect(plan.warnings).toEqual([
+      "flask 0.12.5 is outside opentelemetry-instrumentation-flask's supported range >= 1.0",
+      'redis version unknown: opentelemetry-instrumentation-redis added without a check against its range >= 2.6',
+    ])
   })
 
   it('a second run over a lock where grpcio and asgiref arrive only through NEAT\'s packages adds nothing', async () => {
@@ -375,8 +395,13 @@ describe('pyproject.toml dependencies', () => {
     // The instrumentation packages come from opentelemetry-bootstrap's table,
     // matched against what the service declares and what uv.lock resolves them
     // to (sqlmodel brings sqlalchemy, fastapi brings starlette). pydantic's
-    // Tortoise row is left out, so no tortoiseorm.
-    const instr = ['asyncio', 'click', 'dbapi', 'exceptions', 'fastapi', 'httpx', 'jinja2', 'logging', 'psycopg', 'sqlalchemy', 'sqlite3', 'starlette', 'threading', 'urllib', 'urllib3', 'wsgi']
+    // Tortoise row is left out, so no tortoiseorm; -sqlalchemy covers the
+    // psycopg and sqlite3 drivers, so neither is added.
+    const instr = ['asyncio', 'click', 'dbapi', 'exceptions', 'fastapi', 'httpx', 'jinja2', 'logging', 'sqlalchemy', 'starlette', 'threading', 'urllib', 'urllib3', 'wsgi']
+    expect(plan.warnings).toEqual([
+      "opentelemetry-instrumentation-psycopg left out: opentelemetry-instrumentation-sqlalchemy already traces these queries, and the service's code doesn't import psycopg",
+      "opentelemetry-instrumentation-sqlite3 left out: opentelemetry-instrumentation-sqlalchemy already traces these queries, and the service's code doesn't import sqlite3",
+    ])
     expect(plan.dependencyEdits.every((e) => path.basename(e.file) === 'pyproject.toml')).toBe(true)
     expect(plan.dependencyEdits.map((e) => e.name + e.version)).toEqual([
       'neat-otel>=0.1.0',

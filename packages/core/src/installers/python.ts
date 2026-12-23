@@ -45,7 +45,8 @@ import {
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
 import { appPackages, diffLocks, lockDependencies, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
-import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES } from './python-instrumentations.js'
+import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES, DRIVER_MODULES, ORM_COVERS } from './python-instrumentations.js'
+import { driverImports } from './python-imports.js'
 import { satisfies } from './python-version-spec.js'
 import { parse as parseToml } from 'smol-toml'
 import {
@@ -323,7 +324,11 @@ export function instrumentationPackages(
   libraries: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
   present: ReadonlySet<string>,
   skipped: string[] = [],
+  // Driver module -> where the service's own code imports it (`file:line`).
+  imports: ReadonlyMap<string, string> = new Map(),
 ): { name: string; version: string }[] {
+  // Packages added with no known version to check the range against.
+  const unchecked = new Map<string, string>()
   const known = (lib: string): readonly string[] | undefined =>
     libraries instanceof Map ? libraries.get(lib) : (libraries as ReadonlySet<string>).has(lib) ? [] : undefined
   const out = new Map<string, string>()
@@ -344,9 +349,32 @@ export function instrumentationPackages(
       }
       continue
     }
+    const pkg = splitRequirement(instrumentation).name
+    if (versions.length === 0 && range && !unchecked.has(pkg)) {
+      unchecked.set(pkg, `${lib.name} version unknown: ${pkg} added without a check against its range ${range}`)
+    }
     add(instrumentation)
   }
   for (const spec of BOOTSTRAP_DEFAULTS) add(spec)
+  // An ORM instrumentation added (or already declared) covers its drivers',
+  // unless the service's own code imports the driver.
+  for (const [orm, drivers] of Object.entries(ORM_COVERS)) {
+    if (!out.has(orm) && !present.has(normaliseName(orm))) continue
+    for (const driver of drivers) {
+      if (!out.has(driver)) continue
+      const mod = DRIVER_MODULES[driver]
+      const where = mod ? imports.get(mod) : undefined
+      if (where) {
+        skipped.push(
+          `${driver} kept beside ${orm}: ${where} imports ${mod} directly, so those queries need the driver's spans (a query through SQLAlchemy is then traced twice)`,
+        )
+      } else {
+        out.delete(driver)
+        skipped.push(`${driver} left out: ${orm} already traces these queries, and the service's code doesn't import ${mod ?? driver}`)
+      }
+    }
+  }
+  for (const [pkg, note] of unchecked) if (out.has(pkg)) skipped.push(note)
   return [...out].map(([name, version]) => ({ name, version })).sort((a, b) => (a.name < b.name ? -1 : 1))
 }
 
@@ -440,7 +468,12 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
   const reqSkipped: string[] = []
   const reqs = await planRequirementsTxtEdits(serviceDir, [
     ...ATTACHMENT_PACKAGES,
-    ...instrumentationPackages(librariesWithVersions(declared, exactPins(reqsRaw, 'requirements'), null), declared, reqSkipped),
+    ...instrumentationPackages(
+      librariesWithVersions(declared, exactPins(reqsRaw, 'requirements'), null),
+      declared,
+      reqSkipped,
+      await driverImports(serviceDir, Object.values(DRIVER_MODULES)),
+    ),
   ])
   if (reqs) {
     // A hashed file, or one a Dockerfile installs with --require-hashes,
@@ -479,7 +512,11 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
     const locked = lockForLibs ? lockedPackages(lockRaw) : null
     const graph = lockForLibs ? lockDependencies(lockRaw) : null
     const lockedNames = new Set(locked ? [...locked.keys()] : [])
-    const libraries = new Set([...present, ...(graph ? appPackages(graph, present) : [])])
+    // A name the graph reaches that isn't itself a locked package (a dependency
+    // excluded by a marker, or behind an extra nobody asked for) won't be
+    // installed, so it isn't a library the app uses.
+    const reached = graph ? [...appPackages(graph, present)].filter((n) => lockedNames.has(n)) : []
+    const libraries = new Set([...present, ...reached])
     const skipped: string[] = []
     const missing = [
       ...ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name))),
@@ -487,6 +524,7 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
         librariesWithVersions(libraries, exactPins(raw, 'pyproject'), locked),
         new Set([...present, ...lockedNames]),
         skipped,
+        await driverImports(serviceDir, Object.values(DRIVER_MODULES)),
       ),
     ]
     const trial = addPyprojectDeps(raw, missing)

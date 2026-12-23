@@ -54,6 +54,8 @@ test = [
   "opentelemetry-instrumentation-django",
   "celery",
   "opentelemetry-instrumentation-celery",
+  "sqlalchemy",
+  "opentelemetry-instrumentation-sqlalchemy",
 ]
 
 # The zero-source-edit delivery: `opentelemetry-instrument` loads this after it

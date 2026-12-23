@@ -79,3 +79,28 @@ export const BOOTSTRAP_DEFAULTS: readonly string[] = [
   "opentelemetry-instrumentation-urllib==0.67b2",
   "opentelemetry-instrumentation-wsgi==0.67b2",
 ]
+
+// NEAT's own rule, not upstream's: an ORM instrumentation that already traces
+// every query its drivers run. A driver's instrumentation is left out only when
+// the service's own code doesn't import the driver (DRIVER_MODULES): a direct
+// query outside SQLAlchemy would otherwise lose its span. With both installed, each query makes two DB
+// CLIENT spans that are siblings or separate traces (never nested), so ingest
+// can't fold them. The SQLAlchemy span carries db.system, db.statement,
+// db.name and the peer host on its own. Django's instrumentation makes no DB
+// spans, so it covers nothing here.
+export const ORM_COVERS: Readonly<Record<string, readonly string[]>> = {
+  'opentelemetry-instrumentation-sqlalchemy': [
+    'opentelemetry-instrumentation-psycopg',
+    'opentelemetry-instrumentation-psycopg2',
+    'opentelemetry-instrumentation-asyncpg',
+    'opentelemetry-instrumentation-sqlite3',
+  ],
+}
+
+// The module a service imports to use each driver directly.
+export const DRIVER_MODULES: Readonly<Record<string, string>> = {
+  'opentelemetry-instrumentation-psycopg': 'psycopg',
+  'opentelemetry-instrumentation-psycopg2': 'psycopg2',
+  'opentelemetry-instrumentation-asyncpg': 'asyncpg',
+  'opentelemetry-instrumentation-sqlite3': 'sqlite3',
+}
