@@ -117,6 +117,23 @@ The same `db.statement` that names the table also names the columns the statemen
 
 On main, `mergeObservedColumns` is in `packages/core/src/ingest/table-column.ts`.
 
+## NEAT's Node preload masks literals in database statements before export (#2386)
+
+The two sections above read tables and columns from the statement, never the values in it, but a statement can carry values: `@opentelemetry/instrumentation-mysql2` formats every query with its bound values before it records `db.statement`, and any app can run raw SQL with literals written in. `@neat.is/otel-node` therefore rewrites the statement by default, in the same privacy strip (`NeatQueryStripSpanProcessor`, placed ahead of the exporter) that takes query strings off HTTP spans and arguments off Redis commands.
+
+- **Which attributes.** `db.statement` and `db.query.text` on every span, whatever instrumentation set them, in the strip's `onStart` and again in its `onEnd`. The mask is idempotent, so the second pass changes nothing the first already did.
+- **What becomes `?`.** Every literal: a quoted string (with doubled quotes, MySQL backslash escapes, Postgres `E''` and `U&''`, SQL Server `N''`, MySQL charset introducers such as `_utf8mb4''`), a number, a hex or bit literal (`0x1F`, `X'..'`, `B'..'`), and a Postgres dollar-quoted body (`$$..$$`, `$tag$..$tag$`). An `IN (...)` or `VALUES (...)` list that holds a literal and nothing else but placeholders, signs, `NULL`, `TRUE`, `FALSE` or `DEFAULT` becomes `(?)`, and the further rows of a multi-row `VALUES` fold into it. In MySQL (`db.system` `mysql` or `mariadb`), a double-quoted run is a string, so it is masked.
+- **What stays.** Keywords, table and column names, quoted identifiers (`"x"` outside MySQL, `` `x` ``, `[x]`), operators, and the placeholders already there (`?`, `$1`, `:name`, `@p1`), so a list of placeholders alone is left as written. `tableFromSqlStatement` and `columnsFromSqlStatement` read the same table and columns from the masked text as from the original.
+- **Comments are dropped**, since they can carry values: `--`, `/* */` (nested in Postgres) and MySQL's `#`.
+- **How.** A single-pass tokenizer, linear in the input, not a regex over the text. Multi-statement text is masked statement by statement in the same pass.
+- **When it can't be sure, it fails closed.** An unterminated quote, dollar quote, block comment or bracket identifier reduces the statement to its leading verb and the tables named after `FROM`, `INTO`, `UPDATE`, `JOIN` or `TABLE` before that point (`SELECT FROM users`, `UPDATE public.accounts`). With no verb, the attribute is dropped.
+- **Length cap.** Only the first 32,768 characters are read; the rest is dropped, and a token the cut splits is dropped with it.
+- **Other statement shapes.** A JSON command document (`db.system` `mongodb`, `mongoose`, `elasticsearch`, `opensearch`) keeps its keys and every scalar value becomes `"?"`; text that isn't JSON is dropped. A `memcached` statement keeps its command and loses its key, and the memcached instrumentation's `db.memcached.key` attribute is dropped (a cache key is often built from a user id or an address; ingest never reads it). Redis keeps its own rule (command name only, `NEAT_OTEL_STRIP_REDIS`), and this mask leaves Redis spans alone.
+- **The switch.** `NEAT_OTEL_STRIP_STATEMENTS=0` (or `false`, `off`, `no`) keeps statements as the instrumentation wrote them, like the other `NEAT_OTEL_STRIP_*` switches; unset means on.
+- **What ingest loses.** Nothing it reads. Captured with real mysql2, mysql, pg and knex servers, `parseOtlpRequest` recovers the same table and columns from every span with the mask on as with it off. Both spans of a nested pair (next section) are masked by the same rule, so in the knex-over-mysql2 capture each pair still carries byte-identical statements.
+
+On main, the tokenizer is `maskSqlStatement` in `packages/otel-node/src/sql-mask.ts`, run through `maskStatementAttributes` in `packages/otel-node/src/privacy.ts`.
+
 ## A database span nested in a database span for the same statement is one call (refs #2270)
 
 An ORM instrumentation and its driver's instrumentation can both be installed (opentelemetry-bootstrap installs both; so does a Node app that registers `instrumentation-knex` beside `instrumentation-pg`). When the ORM opens its span as the active context, the driver's span for the same query is its child: one query, two `CLIENT` spans, and two counts on the OBSERVED `CONNECTS_TO` database edge and the table `CALLS` edge. Ingest counts that query once.
