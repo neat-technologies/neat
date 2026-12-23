@@ -22,5 +22,13 @@ export function upsertRouteNode(graph: NeatGraph, node: RouteNode): boolean {
       discoveredVia: 'merged',
     })
   }
+  // Whether the declared prefix is assumed from a settings default follows the
+  // latest declaration, so a prefix that became a literal drops the marker.
+  if (node.prefixSource) {
+    graph.mergeNodeAttributes(node.id, { prefixSource: node.prefixSource, prefixSettings: node.prefixSettings })
+  } else if (existing.prefixSource) {
+    graph.removeNodeAttribute(node.id, 'prefixSource' as never)
+    graph.removeNodeAttribute(node.id, 'prefixSettings' as never)
+  }
   return false
 }

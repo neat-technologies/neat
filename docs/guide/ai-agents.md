@@ -32,7 +32,7 @@ Restart Claude Code after editing the config so it picks up the new server.
 
 ## The tools
 
-NEAT exposes forty-two tools by default, in four groups below (the read tools, `neat extend`, connectors and Recon). Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
+NEAT exposes thirty-eight tools by default, in the groups below (the read tools, `neat extend` and Recon). The four connector tools join them once `NEAT_CP_URL` and `NEAT_API_KEY` are set, since until then they could only say connectors aren't configured, which makes forty-two. Eight more are opt-in and not counted here: six read-only operational tools (`NEAT_MCP_TOOLS=ops`) and two agent-session tools (`NEAT_MCP_TOOLS=sessions`).
 
 ### Twenty-two read tools, query the graph
 
@@ -93,6 +93,8 @@ NEAT instruments the common runtimes out of the box (see [installer scope](../in
 These only touch instrumentation files, `package.json`, and the lockfile, never your application logic. The pattern an agent follows is `list → lookup → dry-run → apply`: find the gap, confirm the fix, preview the diff, then apply. After an `apply` or `rollback`, run your package manager's install to sync the lockfile.
 
 ### Four connector tools, attach a provider to a hosted project
+
+They appear once `NEAT_CP_URL` and `NEAT_API_KEY` are set for the MCP server; `NEAT_MCP_TOOLS=connectors` (or `all`) registers them regardless.
 
 These are the headless half of `neat connect`: an agent pastes a provider API token instead of walking a human through a browser consent screen. They're the only tools that talk to the control plane rather than your daemon, so they need `NEAT_CP_URL` and a `neat_pat_` API key, without those they return a "not configured" note rather than failing. Hosted projects only.
 

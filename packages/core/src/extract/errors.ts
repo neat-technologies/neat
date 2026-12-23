@@ -119,6 +119,7 @@ export async function writeExtractionHealth(
   errors: ExtractionError[],
   healthPath: string,
   now: string = new Date().toISOString(),
+  routePrefixGaps: UnresolvedRoutePrefixNote[] = [],
 ): Promise<void> {
   const byProducer: Record<string, number> = {}
   for (const e of errors) byProducer[e.producer] = (byProducer[e.producer] ?? 0) + 1
@@ -127,6 +128,14 @@ export async function writeExtractionHealth(
     byProducer,
     files: errors.slice(0, HEALTH_FILE_SAMPLE).map((e) => e.file),
     updatedAt: now,
+  }
+  // Absent on a pass with no gap, so a service with no Python mounts reads as
+  // it always has.
+  if (routePrefixGaps.length > 0) {
+    coverage.unresolvedRoutePrefixes = {
+      count: routePrefixGaps.length,
+      items: routePrefixGaps.slice(0, HEALTH_FILE_SAMPLE),
+    }
   }
   await fs.mkdir(path.dirname(healthPath), { recursive: true })
   await fs.writeFile(healthPath, JSON.stringify(coverage), 'utf8')
@@ -169,6 +178,33 @@ export function isStrictExtractionEnabled(): boolean {
 export function formatExtractionBanner(count: number): string {
   if (count === 1) return `[neat] 1 file skipped due to parse errors`
   return `[neat] ${count} files skipped due to parse errors`
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// #2270: route mount prefixes left unresolved.
+//
+// A FastAPI / Flask route under a mount prefix NEAT can't resolve statically (an
+// env-only value, a computed string) keeps the prefix the per-file reader
+// composes, so its RouteNode won't fuse with the span's full path. The gap is
+// recorded here with its reason rather than guessed, and lands on the
+// extraction-health sidecar (`coverage.unresolvedRoutePrefixes` on /health).
+
+export interface UnresolvedRoutePrefixNote {
+  service: string
+  file: string
+  line: number
+  expression: string
+  reason: string
+}
+
+const routePrefixSink: UnresolvedRoutePrefixNote[] = []
+
+export function noteUnresolvedRoutePrefix(note: UnresolvedRoutePrefixNote): void {
+  routePrefixSink.push(note)
+}
+
+export function drainUnresolvedRoutePrefixes(): UnresolvedRoutePrefixNote[] {
+  return routePrefixSink.splice(0, routePrefixSink.length)
 }
 
 // ─────────────────────────────────────────────────────────────────────────

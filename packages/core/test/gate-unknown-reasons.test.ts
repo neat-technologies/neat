@@ -108,6 +108,22 @@ describe('every unknown carries a reason and a side (neat#2238)', () => {
     expectEveryUnknownHasAReason(unknowns)
   })
 
+  it('gives a provider that throws a NEAT-side reason, in applies or in run (neat#2293)', async () => {
+    const boom = (): never => { throw new Error('boom') }
+    const { evaluated } = await evaluateGateProviders(
+      [
+        { name: 'throws-in-applies', required: true, applies: boom, run: async () => ({ condition: { name: 'throws-in-applies', status: 'pass', detail: '' } }) },
+        { name: 'throws-in-run', required: true, run: async () => boom() },
+      ],
+      ctx(),
+    )
+    expect(evaluated.map((e) => [e.condition.name, e.condition.status, e.condition.reason])).toEqual([
+      ['throws-in-applies', 'unknown', 'sandbox-unavailable'],
+      ['throws-in-run', 'unknown', 'sandbox-unavailable'],
+    ])
+    for (const e of evaluated) expect(GATE_UNKNOWN_REASON_SIDE[e.condition.reason!]).toBe('neat')
+  })
+
   it('names a reason for every way a boot can fail', () => {
     const all: BootFailure[] = ['no-docker', 'bad-qa-config', 'no-plan', 'no-start-command', 'context-failed', 'build-failed', 'build-timed-out', 'start-failed', 'app-exited', 'sandbox-failed', 'not-ready', 'port-guessed']
     for (const f of all) expect(GATE_UNKNOWN_REASON_SIDE[bootFailureReason(f)], f).toBeDefined()

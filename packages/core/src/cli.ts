@@ -7,6 +7,8 @@ import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
+import { startPathEditLine, startPathNextSteps } from './installers/node-start-path.js'
+import { goStartPathReport } from './installers/go-start-path.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
@@ -22,6 +24,7 @@ import {
   neatCommand,
 } from './banner.js'
 import { unknownCommandLines } from './cli-suggest.js'
+import { migrateNeatEnv } from './mcp-entry-env.js'
 import { DEFAULT_PROJECT, getGraph, resetGraph } from './graph.js'
 import { extractFromDirectory } from './extract.js'
 import {
@@ -62,9 +65,13 @@ import {
   isEmptyPlan,
   pickInstaller,
   planWarnings,
+  startPathReport,
+  planService,
+  applyReport,
   renderPatch,
   type InstallPlan,
   type PatchSection,
+  runtimeServiceName,
 } from './installers/index.js'
 import { runOrchestrator } from './orchestrator.js'
 import { runConnectorCommand } from './connector-cli.js'
@@ -364,7 +371,7 @@ export function usage(): void {
   console.log(`                                   example: ${neat} divergences --min-confidence 0.7`)
   console.log('')
   console.log('flags:')
-  console.log('  --project <name>   Name the project this command targets. Default: "default".')
+  console.log('  --project <name>   Name the project this command targets. Default: the project the current directory belongs to.')
   console.log('  --json             Emit machine-readable JSON instead of human text. Query verbs only.')
   console.log('')
   console.log('exit codes:')
@@ -681,11 +688,11 @@ function printDiscoveryReport(opts: InitOptions, services: DiscoveredService[]):
   }
   console.log(`languages: ${languages.length > 0 ? languages.join(', ') : '(none)'}`)
   if (opts.noInstall) {
-    console.log('install:   skipped (--no-install)')
+    console.log('install:   skipped (--no-install): no manifest, start-path or service-name edit is planned or applied')
   } else if (opts.dryRun) {
     console.log('install:   patch will be written to neat.patch; nothing else.')
   } else if (opts.apply) {
-    console.log('install:   patch will be applied in place. Run `npm install` afterwards.')
+    console.log('install:   patch will be applied in place; the summary names any install command left to run.')
   } else {
     console.log('install:   patch will be written to neat.patch for review.')
   }
@@ -696,8 +703,12 @@ async function buildPatchSections(
   services: DiscoveredService[],
   project: string,
   sourceEdit?: boolean,
+  repoRoot?: string,
 ): Promise<PatchSection[]> {
   const sections: PatchSection[] = []
+  // ADR-322: every service's extracted name, for a start that reaches another
+  // service's code (an Nx project).
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
@@ -705,7 +716,16 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit })
+    // Node names the service by its id name (runtimeServiceName); Python takes
+    // the same name and its repo-relative directory (planService).
+    const plan: InstallPlan = await installer.plan(svc.dir, {
+      project,
+      sourceEdit,
+      serviceName: runtimeServiceName(svc),
+      serviceNames,
+      repoRoot,
+      service: planService(svc),
+    })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented
@@ -731,7 +751,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   printDiscoveryReport(opts, services)
 
   // ── Step 3: plan SDK install (pure data, no fs writes) ───────────────
-  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit)
+  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit, opts.scanPath)
   // What a plan can't fix itself (an older .env.neat it won't overwrite,
   // #1964), printed before anything is written so it isn't lost under the summary.
   for (const w of planWarnings(sections.map((s) => s.plan))) console.warn(style.warn(w))
@@ -853,13 +873,29 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       let reactNative = 0
       let goAttach = 0
       const goAttachPrinted = new Set<string>()
+      // Install commands left for the operator, per service (ADR-186, ADR-322).
+      const followUps: Array<{ dir: string; command: string }> = []
+      let failed = 0
       for (const section of sections) {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
         const outcome = await installer.apply(section.plan)
+        // ADR-322: each start-path edit, and each start left alone with why.
+        for (const line of startPathReport(section.plan)) console.log(line)
+        for (const line of applyReport(outcome)) console.log(line)
+        // Go's start path (otelc) reports its own edits; only for a Go plan.
+        if (section.plan.language === 'go') {
+          for (const line of goStartPathReport(section.plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+        }
+        if (outcome.followUpInstall) followUps.push({ dir: section.plan.serviceDir, command: outcome.followUpInstall })
+        if (outcome.outcome === 'failed') {
+          failed++
+          console.error(`neat init: ${section.plan.serviceDir}: ${outcome.reason ?? 'apply failed'}`)
+        }
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)
+          for (const e of section.plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
         } else if (outcome.outcome === 'already-instrumented') {
           alreadyInstrumented++
         } else if (outcome.outcome === 'lib-only') {
@@ -890,8 +926,20 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (browserBundle > 0) parts.push(`browser-bundle ${browserBundle}`)
         if (reactNative > 0) parts.push(`react-native ${reactNative}`)
         if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
+        if (failed > 0) parts.push(`failed ${failed}`)
         console.log(`apply: ${parts.join(', ')}`)
-        console.log('Run `npm install` (or your language equivalent) to refresh lockfiles.')
+        for (const f of followUps) console.log(`neat: dependencies staged in ${f.dir}; run \`${f.command}\` to install them.`)
+        if (sections.some((s) => s.plan.language === 'javascript' && s.plan.dependencyEdits.length > 0)) {
+          console.log('Run `npm install` (or your package manager) to install the new packages.')
+        }
+        // ADR-322: which starts now carry the preload, and which are unplaced.
+        const startPaths = sections.flatMap((sec) =>
+          sec.plan.startPath ? [{ serviceDir: sec.plan.serviceDir, ...sec.plan.startPath }] : [],
+        )
+        if (startPaths.length > 0) {
+          console.log('next: start your app with NEAT attached.')
+          for (const line of startPathNextSteps(startPaths)) console.log(line)
+        }
       }
     } else {
       await fs.writeFile(patchPath, patch, 'utf8')
@@ -966,29 +1014,22 @@ export const CLAUDE_SKILL_CONFIG = {
   },
 }
 
-// The env block an installer writes into mcpServers.neat (ADR-259): the address
-// of this directory's daemon, resolved the way the CLI resolves it
-// (resolveClientTarget, sole running daemon included), and its bearer when one is
-// known at install time (an env pin's NEAT_AUTH_TOKEN, a profile's token). A
-// local daemon records no token, so one is written only when this shell carries
-// it. Nothing resolved → no env, and the MCP server resolves at start.
-export async function resolvedMcpEnv(cwd: string = process.cwd()): Promise<Record<string, string>> {
-  let target: ClientTarget
-  try {
-    const cwdProject = await projectForCwd(cwd)
-    target = await resolveClientTarget({ cwd, ...(cwdProject ? { cwdProject } : {}) })
-  } catch {
-    return {}
-  }
-  if (target.source === 'default') return {}
-  const token = target.authToken ?? resolveAuthToken()
-  return { NEAT_CORE_URL: target.endpoint, ...(token ? { NEAT_AUTH_TOKEN: token } : {}) }
+// The env block an installer writes into mcpServers.neat (ADR-321, superseding
+// ADR-259's installer half): no daemon address. The MCP server resolves the project
+// it serves from the session's project directory, so one user-level entry serves
+// every repo; a pinned NEAT_CORE_URL sent them all to one project's daemon (#2278).
+// A bearer this shell carries still rides along, as before (a local daemon records
+// none, so none is invented).
+export function resolvedMcpEnv(): Record<string, string> {
+  const token = resolveAuthToken()
+  return token ? { NEAT_AUTH_TOKEN: token } : {}
 }
 
-// Merge mcpServers.neat into Claude Code's user config with the resolved env,
-// leaving every other server the user wired up untouched. Shared by `neat skill
-// --apply` and `neat claude install`.
-export async function writeClaudeMcpEntry(cwd: string = process.cwd()): Promise<{ target: string; env: Record<string, string> }> {
+// Merge mcpServers.neat into Claude Code's user config, leaving every other server
+// the user wired up untouched. The entry's existing env is migrated (ADR-321): a
+// NEAT_CORE_URL an earlier NEAT wrote is removed, one the user set is kept. Shared by
+// `neat skill --apply` and `neat claude install`.
+export async function writeClaudeMcpEntry(): Promise<{ target: string; env: Record<string, string>; removed?: string; kept?: string }> {
   const target = claudeConfigPath()
   let existing: Record<string, unknown> = {}
   try {
@@ -998,21 +1039,24 @@ export async function writeClaudeMcpEntry(cwd: string = process.cwd()): Promise<
       throw new Error(`failed to read ${target} — ${(err as Error).message}`)
     }
   }
-  const env = await resolvedMcpEnv(cwd)
-  const entry = { ...CLAUDE_SKILL_CONFIG.mcpServers.neat, ...(Object.keys(env).length > 0 ? { env } : {}) }
   const mcp = (existing as { mcpServers?: Record<string, unknown> }).mcpServers ?? {}
+  const prior = mcp.neat as { env?: Record<string, unknown> } | undefined
+  const migrated = migrateNeatEnv(prior?.env)
+  const env = { ...migrated.env, ...resolvedMcpEnv() }
+  const entry = { ...CLAUDE_SKILL_CONFIG.mcpServers.neat, env }
   const merged = { ...existing, mcpServers: { ...mcp, neat: entry } }
   await fs.mkdir(path.dirname(target), { recursive: true })
   await fs.writeFile(target, JSON.stringify(merged, null, 2) + '\n', 'utf8')
-  return { target, env }
+  return { target, env, ...(migrated.removed ? { removed: migrated.removed } : {}), ...(migrated.kept ? { kept: migrated.kept } : {}) }
 }
 
-// One line saying what the MCP entry was aimed at, never the token itself.
-export function describeMcpEnv(env: Record<string, string>): string {
-  if (!env.NEAT_CORE_URL) {
-    return 'no daemon found from here, so the MCP server will find one when it starts (or set NEAT_CORE_URL in its env).'
+// What the MCP entry will serve, in one line, never the token itself.
+export function describeMcpEnv(written: { env: Record<string, string>; removed?: string; kept?: string }): string {
+  if (written.kept) {
+    return `kept the NEAT_CORE_URL you set (${written.kept}), so the MCP server talks to that daemon from every project; remove it to have each project's agent read its own graph.`
   }
-  return `aimed at ${env.NEAT_CORE_URL}${env.NEAT_AUTH_TOKEN ? ' with the NEAT_AUTH_TOKEN from this shell' : ''}.`
+  const removed = written.removed ? ` It no longer pins ${written.removed}, which sent every project to one daemon.` : ''
+  return `the MCP server serves the project each agent session starts in.${removed}`
 }
 
 function claudeConfigPath(): string {
@@ -1043,14 +1087,14 @@ export async function runSkill(opts: SkillOptions): Promise<{ exitCode: number }
 
   if (opts.apply) {
     // 1. The MCP server (both modes).
-    let written: { target: string; env: Record<string, string> }
+    let written: Awaited<ReturnType<typeof writeClaudeMcpEntry>>
     try {
       written = await writeClaudeMcpEntry()
     } catch (err) {
       console.error(`neat skill: ${(err as Error).message}`)
       return { exitCode: 1 }
     }
-    console.log(`neat skill: wrote mcpServers.neat to ${written.target}, ${describeMcpEnv(written.env)}`)
+    console.log(`neat skill: wrote mcpServers.neat to ${written.target}; ${describeMcpEnv(written)}`)
 
     if (opts.mcpOnly) {
       console.log('(--mcp-only) left the graph-first directive, the search-nudge hook and the ship gate alone.')
@@ -1372,8 +1416,8 @@ export async function main(): Promise<void> {
   if (cmd0 === 'claude') {
     // `install` also wires the MCP server the directive names (#1397, ADR-259).
     const code = await runClaudeCommand(argv.slice(1), async () => {
-      const { target, env } = await writeClaudeMcpEntry()
-      return `wrote mcpServers.neat to ${target}, ${describeMcpEnv(env)}`
+      const written = await writeClaudeMcpEntry()
+      return `wrote mcpServers.neat to ${written.target}; ${describeMcpEnv(written)}`
     })
     if (code !== 0) process.exit(code)
     return
