@@ -191,7 +191,7 @@ export interface UiRunOptions {
   denyWords?: readonly string[]
   methods?: readonly string[]
   /** The accepted flows, and the run's selection; no selection walks every accepted flow (recon-flows.md section 5). */
-  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  flows?: { accepted: readonly string[]; selected?: readonly string[]; skip?: readonly string[] }
   /** Why the resolved suite is malformed, when it is: Recon's conditions are unknown, never skipped (recon-suite.md section 7). */
   suiteMalformed?: string
   scope?: 'blast-radius' | 'full'

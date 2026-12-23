@@ -9,6 +9,8 @@ export interface ResolvedDependency {
   dev: boolean
   // Direct dependency names whose subtree pulls this one in. Empty when direct.
   introducedBy: string[]
+  // The line that pins it, when the source is read by line.
+  line?: number
 }
 
 export interface ServiceInventory {
