@@ -18,7 +18,23 @@ On main, Go is attached by eBPF (`neat attach go`, ADR-290; packages/core/src/in
 
 **Delivery is by attachment (ADR-232).** The default runs the SDK setup, including NEAT's call-site span processor, by runtime attachment, editing no source: **JS/TS** load `@neat.is/otel-node` via `--require` / `--import`, wired through `NODE_OPTIONS` in `.env.neat`; **Python** installs `neat-otel` (PyPI), loaded by a bootstrap; **Go** is attached by eBPF (ADR-290, amending ADR-232 for Go): the installer writes only `.env.neat` (one per binary of a multi-binary module, ADR-255) and prints the `sudo neat attach go` command, once per module. That verb runs the pinned OpenTelemetry Go automatic instrumentation binary (fetched by digest, sha256-checked, and run from a private verified copy) against the built service binary. It needs Linux and root. Without root, or on macOS or Windows, it attaches nothing and says why, naming `--source-edit`; nothing falls back to a source edit. Dependencies still install so the app boots (Node drives `<pm> install`; Python names the follow-up install; Go's eBPF path adds none), but no source file is edited. The source-edit apply this contract describes below (the generated `otel-init` plus the injected entry-point require/import) is retained as a strictly-gated fallback that runs only under an explicit `--source-edit`, for runtimes that cannot set a preload. Rust/C++ stay symbol-static + service-runtime (#1198). When the app itself uses an OpenFeature server SDK, the preload also records each flag evaluation as a semconv `feature_flag.evaluation` event on the active span, never a string value or the evaluation context (ADR-245); it takes no dependency on OpenFeature.
 
-### Node start path (ADR-322)
+## Start path (ADR-322)
+
+NEAT writes the start path, so the command that launches the app process carries the preload and nothing else does (ADR-322, amending ADR-232 §1). These rules hold for every language:
+
+- **The app process only.** The preload goes on the runtime invocation that runs the app: a `node` or `python` command, a task runner's own option for the process it launches, or an image's `CMD`, `ENTRYPOINT` or `ENV`. Never in an environment that package managers or task runners inherit.
+- **A fallback for what can't be rewritten.** For a start NEAT can't rewrite, `.env.neat` keeps `NODE_OPTIONS` (or its language's equivalent). The preload then skips the processes a data list names as tooling, kept as data beside the other per-library facts, never in code.
+- **Deterministic.**
+  - The same repo gives the same patch.
+  - Every start-path edit appears in the plan with its file and what changed, before and after.
+  - A second run changes nothing, and each file can be restored. The restore is built with the writer; `neat init` has no rollback verb on main yet.
+  - A start NEAT can't place the preload in is listed as unplaced, with the reason, never guessed.
+- **Reviewed.** `neat init` writes the patch; `--apply` and the bare `neat` run apply it and print each start-path edit. On a hosted project the change arrives as a pull request the gate checks.
+- **No endpoint or token** is written into a start-path edit. Locally the preload discovers the daemon; a deployed service reads its endpoint and token from its environment.
+
+What each language rewrites lands with the PR that builds it:
+
+### Node
 
 For each Node service the installer finds the command that launches the app process and puts `--require @neat.is/otel-node/register` on it (`--import` for an ESM service: `pkg.type === 'module'`, or an `.mjs`/`.mts` entry). The rules, in order:
 
@@ -27,15 +43,24 @@ For each Node service the installer finds the command that launches the app proc
 | `scripts.start`, else `scripts.dev`: `node <file>` | flag right after `node` | Node |
 | `tsx` / `tsx watch`, `nodemon`, `ts-node`, `ts-node-dev` / `tsnd` | flag right after the launcher (after `watch` for `tsx watch`) | tsx 4.23, nodemon 3.1, ts-node 10.9, ts-node-dev 2.0: the preload runs in the app's own process |
 | `npm run x`, `npm start`, `pnpm x`, `yarn x` | the rule applied to `scripts.x`, one level deep | |
+| `Procfile` `web:` (and other process) lines: the same commands | the same edit on the Procfile line; `npm start` and the like are carried by the script edit | |
 | `nx serve [proj]`, `nx run proj:serve` | `--require`/`--import` appended to the target's `options.runtimeArgs` in `project.json` (or `package.json` `nx.targets`), keeping existing entries and the file's layout | executors `@nx/js:node`, `@nrwl/js:node`, `@nx/node:node`, `@nrwl/node:node`, `@nrwl/node:execute`, whose schemas declare `runtimeArgs` |
 | `nest start` | `--exec "node --require @neat.is/otel-node/register"` | @nestjs/cli 10 and 12 spawn the app with the `--exec` binary through a shell |
 | `Dockerfile` final stage `CMD` / `ENTRYPOINT` running `node` (exec or shell form) | flag after `node` | |
 | `Dockerfile` `CMD ["npm","start"]` and the like | carried by the script edit | |
 
-- **Unplaced, with the reason:** a chained or piped script (`&&`, `||`, `;`, `|`); a launcher not in the table; a nested script indirection; `ts-node` on an ESM service (it takes no `--import`); `nodemon` with its own `exec`; an Nx target whose executor takes no `runtimeArgs`, that a plugin infers, or that sets `runtimeArgs` per configuration; `next`, `nuxt`/`nuxi`, `remix`, `react-router`, `astro` and `vite`, which own their server process; `nest start --no-shell` or with its own `--exec`; a Dockerfile whose final stage copies in no `package.json` or `node_modules` (the image might not carry `@neat.is/otel-node`, and a missing preload stops the app), or whose start is a multi-line instruction or something other than `node` or a package script.
+- **Unplaced, with the reason:** a chained, piped or backgrounded script (`&&`, `||`, `;`, `|`, `&`); a launcher not in the table; a nested script indirection; `ts-node` on an ESM service (it takes no `--import`); `nodemon` with its own `exec`; an Nx target whose executor takes no `runtimeArgs`, that a plugin infers, or that sets `runtimeArgs` per configuration; `next`, `nuxt`/`nuxi`, `remix`, `react-router`, `astro` and `vite`, which own their server process; `nest start --no-shell` or with its own `--exec`; a Dockerfile whose final stage copies in no `package.json` or `node_modules` (the image might not carry `@neat.is/otel-node`, and a missing preload stops the app), or whose start is a multi-line instruction or something other than `node` or a package script.
 - **Already carried:** a command or `runtimeArgs` that already names `@neat.is/otel-node/register` gets no edit.
-- **`.env.neat`:** when the package script start is placed or already carried, `.env.neat` carries no `NODE_OPTIONS` and its header says the start command carries the preload. Otherwise it keeps `NODE_OPTIONS` as the fallback. An existing `.env.neat` that still sets `NODE_OPTIONS` once the start path carries the preload is left as it is and named in a warning.
-- **Patch and apply:** the plan lists each edit as file, location, before and after, and each unplaced start with its reason; `--dry-run` writes them to `neat.patch` only. Apply checks each edit against the file it finds, writes only `package.json`, `project.json` and `Dockerfile` inside the service directory, prints each edit, and restores every file it touched if any write fails (`neat-rollback.patch`). A start-path edit is a one-line, listed change, so reverting a successful apply is restoring the listed files from version control.
+- **`.env.neat`:** when the package script start is placed or already carried and no other start the service has (a Procfile line or the Dockerfile's) is unplaced, `.env.neat` carries no `NODE_OPTIONS` and its header says the start commands carry the preload. Otherwise it keeps `NODE_OPTIONS` as the fallback for the unplaced starts. An existing `.env.neat` that still sets `NODE_OPTIONS` once the start path carries the preload is left as it is and named in a warning.
+- **Patch and apply:** the plan lists each edit as file, location, before and after, and each unplaced start with its reason; `--dry-run` writes them to `neat.patch` only. Apply checks each edit against the file it finds, writes only `package.json`, `project.json`, `Procfile` and `Dockerfile` inside the service directory, prints each edit, and restores every file it touched if any write fails (`neat-rollback.patch`). A start-path edit is a one-line, listed change, so reverting a successful apply is restoring the listed files from version control.
+
+### Python
+
+Not yet built (#2270 step 1).
+
+### Go
+
+Not yet built (#2270 step 4).
 
 ## Installer module interface
 

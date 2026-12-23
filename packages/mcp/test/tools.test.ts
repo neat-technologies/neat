@@ -2155,7 +2155,9 @@ describe('getIncidentCard', () => {
       },
     })
     const text = (await getIncidentCard(client, { nodeId: 'service:cart' })).content[0].text
-    expect(text).toContain(`service:cart: ${reason}`)
+    // Said plainly, not as the card's reason string (#2271).
+    expect(text).toContain('no failure recorded for service:cart yet; what follows is what the graph says about it')
+    expect(text).not.toContain(reason)
     expect(text).toContain('root cause: database:cart-db')
     expect(text).not.toMatch(/\bnull\b/)
     // It claims only its chain's provenance, never an observed incident.
