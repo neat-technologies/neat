@@ -20,7 +20,7 @@ A Recon run (neat#1932: Recon is the one sandbox system) watches what the app un
 - the oracles are four separate required conditions;
 - the connector oracle compares stub state, never live connectors.
 
-The code is in `packages/core/src/sandbox/`, in the tooling layer. None of it exists yet; this contract comes first.
+The code is in `packages/core/src/sandbox/`, in the tooling layer.
 
 ## What already exists
 
@@ -78,6 +78,14 @@ Recon reuses all of it; none of it is rebuilt.
 - **Reading it back.** The file is read back with `docker cp` before the container is removed, the same way as the stub log. Nothing is published and nothing reaches the host network. It is the pattern used to capture the real spans in neat#2008, about 15 lines of Node, with no new dependency.
 - **After the boots end.** NEAT waits 2 seconds after the last request so the batch processors flush, then stops the services and reads the sink.
 
+**The stub beside the run** (neat#2140). Each side also boots the stub ([`sandbox-qa.md`](./sandbox-qa.md) §8), on its network before any service starts, so a call made while booting reaches it too.
+- **Hosts, planned once for both sides.** The hosts [`sandbox-qa.md`](./sandbox-qa.md) §8 names, read from base's graph, head's graph and the project's live graph when the run has one, for the services base and head extract. A host either side boots as a service is never stubbed on either side. Both sides get the same hosts and the same fixtures, so a difference between the two logs is the change's.
+- **Trust.** Every booted service gets the CA trust layer, built on top of its attach layer when it has one. A trust layer changes only what the service trusts, so a service from the repo's own Dockerfile gets it too and is still unattached.
+- **Fresh per attempt,** like the sink: its own container, CA and empty log per side.
+- **No host to serve, no stub.** When nothing names an external host the stub would answer for nobody, so none is built.
+- **A stub that failed is the run's failure.** If it couldn't be started, or its log can't be read back at the end (it died, and later calls failed for NEAT's reason), that side can't be judged and all four conditions are `unknown` with `sandbox-unavailable`. A malformed `.neat/stubs.json` leaves all four `unknown` with `no-runtime-plan` ([`sandbox-qa.md`](./sandbox-qa.md) §8).
+- **Reading it back.** Once, after the 2 second wait above and before the sink.
+
 **What stays in the run.** Span attributes can hold anything the app put there. The scratch graph applies ingest's own scrubbing, and nothing from the spans reaches a verdict except what §4 allows.
 
 ## 3. The four conditions
@@ -100,6 +108,10 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | the condition is quarantined as flaky (D5) | `quarantined` (repo) |
 | a side's sink received no spans although its services were attached | `no-run-spans` (NEAT) |
 | the sink hit its 64 MB cap | `sink-truncated` (NEAT) |
+| the stub couldn't start, or its log couldn't be read | `sandbox-unavailable` (NEAT) |
+| the stub dropped log rows past its cap (`recon-connectors` only) | `sink-truncated` (NEAT) |
+| which service made a call to a new host can't be told, and head's code declares that host from some service (`recon-connectors` only) | `sandbox-unavailable` (NEAT) |
+| `.neat/stubs.json` is malformed | `no-runtime-plan` (repo) |
 
   `capacity`, `service-exited`, `no-run-spans` and `sink-truncated` join the set in neat#2028 (decided by the orchestrator, 2026-12-13).
 - **Warn instead of block.** `.neat/recon.yml` can set any of the four to `warn` under `checks` (neat#1989). That is the only way one stops blocking.
@@ -109,7 +121,7 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 | `recon-errors` | the head run raised no error that the base run didn't | the head run raised an error the base run didn't | either side failed to boot; the run timed out; either side's sink received no spans; the sink truncated |
 | `recon-divergences` | the head scratch graph introduces no divergence over the base scratch graph | it introduces one of the types the built-in divergence condition counts (ADR-277, G3) | as `recon-errors` |
 | `recon-observed-breaks` | no production edge the run exercised broke on head, other than one the change removed on purpose | a production edge whose base twin had no errors has a head twin with errors, or the base run exercised it and the head run didn't, and the change didn't remove it on purpose (below) | as `recon-errors`. With no production graph it passes, with `coverage.note` "no production graph: production edges not checked" |
-| `recon-connectors` | the head run's stub log shows no write to a host beyond base's, and no call to a new host other than one head's code declares | the head run made more writes than base to a host both runs called (always a fail), or called a stubbed host the base run never called and head's extracted graph declares no call from that service to that host | the stub log could not be read, or the stub didn't start |
+| `recon-connectors` | the head run's stub log shows no write to a host beyond base's, and no call to a new host other than one head's code declares | the head run made more writes than base to a host both runs called (always a fail), or called a stubbed host the base run never called and head's extracted graph declares no call from that service to that host | the stub log could not be read or was cut at its cap, the stub didn't start, or the caller of a declared new host can't be told |
 
 - **What counts as an error** (`recon-errors`). An incident in the head scratch errors file, keyed by `(affectedNode, incident kind, dependencyNode)` (`incidentKindOf`, ADR-306), with no matching key in the base scratch errors file. The message is never part of the key: a message carrying a changing value (an id, a time) would make every head error new, and it never appears in a verdict anyway. One request's failure usually records several keys (the caller's 5xx, the callee's 5xx, the failing call). They count as distinct, and the detail gives the count and the affected node ids.
 - **The divergence delta** (`recon-divergences`). `newDivergences` over `computeDivergences(base scratch, { incidents: base incidents })` and the same for head. The type set is the built-in divergence condition's, so the two conditions agree on what counts.
@@ -128,12 +140,14 @@ Each is a required condition provider ([`no-regression-gate.md`](./no-regression
 - **Stub state** (`recon-connectors`). The base and head stub logs ([`sandbox-qa.md`](./sandbox-qa.md) §8). This condition doesn't repeat a case's own side-effect checks ([`sandbox-qa.md`](./sandbox-qa.md) §9): it catches what no case declared.
   - **Added on purpose, so not new.** A call to a host the base run never called, which head's code declares (an EXTRACTED call from that booted service to the stubbed host's node in head's extracted graph), is an intended addition and doesn't fail the condition.
   - **More writes is never excused.** More writes than base to a host both runs called always fails, declared or not: a duplicate charge or a second email is the failure this oracle exists for.
-  - It waits for neat#1987's stub; until the stub exists the condition is not added to a run.
+  - **A write** is any request whose method isn't GET, HEAD, OPTIONS or TRACE. Counted per host, over every path.
+  - **Which service called.** In a single-app run, the app. On a compose topology, the stub logs the address each request came from and NEAT matches it to the booted container's ([`sandbox-qa.md`](./sandbox-qa.md) §8). A new host no service in head's graph declares fails whoever called it.
+  - **Not judged is said.** The condition's coverage is `external hosts stubbed`, with how many of the external hosts it knows the stub served. A host either run's spans show called, and the stub didn't serve, is named there. Its call failed name resolution, so `recon-errors` judges it: a failing call only head makes is a new error. With no external host to serve, the condition passes with the note "no external host known, so none was stubbed".
 
 ## 4. What may appear in a verdict
 
 The same rule as [`sandbox-qa.md`](./sandbox-qa.md) §2, because the verdict is posted on public pull requests.
-- **Allowed:** counts, node ids, edge keys, divergence types, and incident kinds.
+- **Allowed:** counts, node ids, edge keys, divergence types, incident kinds, and external hosts (`recon-connectors`).
 - **Never:** an error message, a span attribute value, a request or response body, a header, a URL with its query, or a screenshot.
 
 `recon-errors` names the affected nodes and the kind of each new incident (`5xx`, `exception`, `grpc-failure`, `transport`), never its message.
@@ -173,6 +187,6 @@ Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-div
 ## 7. Not built
 
 - **Python attach.** A planned Python image runs unattached, and is named in the coverage note, until `neat-otel`'s attach is wired.
-- **`recon-connectors`, and the stub in the oracle run**, until the run boots the stub (neat#2140). Until then the oracle run boots no stub, on either path, so a call to an external host fails alike on base and head: it reads as neither a new error nor a break, and it isn't exercised either.
+- **An excused new host.** Static extraction records no external host for application code ([`sandbox-qa.md`](./sandbox-qa.md) §8), so until it does, `recon-connectors`' "added on purpose" rule excuses nothing: a new call to a stubbed host fails.
 - **Attach for other runtimes.** Only Node and Python are planned, matching [`sandbox-qa.md`](./sandbox-qa.md) §3.
 - **Spans from a browser.** UI drivers (J4) and their browser spans are out of scope here.
