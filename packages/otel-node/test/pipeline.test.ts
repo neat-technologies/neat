@@ -240,3 +240,14 @@ describe("the strip on @fastify/otel's request span", () => {
     expect(fastifyRequestSpan(new NeatQueryStripSpanProcessor({ path: false }))).toMatchObject({ 'url.path': '/orders/61' })
   })
 })
+
+describe('the old second argument to addSpanProcessor / addSpanProcessorFirst', () => {
+  it('is accepted and ignored, with one warning per process', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const legacyApi = { getTracerProvider: () => ({}) }
+    expect(addSpanProcessor({}, legacyApi)).toBe(false)
+    expect(addSpanProcessorFirst({}, legacyApi)).toBe(false)
+    const warnings = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('second argument'))
+    expect(warnings).toHaveLength(1)
+  })
+})

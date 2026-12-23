@@ -73,13 +73,25 @@ function asProcessor(p: unknown): SpanProcessorLike {
   }
 }
 
+// Before 0.13.10 both functions took the OpenTelemetry API (or a stand-in) as
+// a second argument, to find the started provider. The slot needs no provider,
+// so the argument is accepted and ignored, with one warning per process, and
+// goes in a later minor release.
+let warnedIgnoredApi = false
+function warnIgnoredApi(api: unknown): void {
+  if (api === undefined || warnedIgnoredApi) return
+  warnedIgnoredApi = true
+  console.warn('[neat] addSpanProcessor/addSpanProcessorFirst ignore their second argument; it will be removed in a later minor release')
+}
+
 // Adds a span processor to the pipeline the preload started, so a second
 // consumer of the same spans (Sentry's SentrySpanProcessor under
 // `skipOpenTelemetrySetup: true`, #1965) can share one OpenTelemetry setup
 // instead of registering a rival provider. It runs after NEAT's own processors
 // and before the exporter. Returns false, and changes nothing, when the
 // preload is not running.
-export function addSpanProcessor(processor: unknown): boolean {
+export function addSpanProcessor(processor: unknown, api?: unknown): boolean {
+  warnIgnoredApi(api)
   const slot = activeSlot()
   if (!slot) return false
   slot.processors.push(asProcessor(processor))
@@ -91,7 +103,8 @@ export function addSpanProcessor(processor: unknown): boolean {
 // set at any point in a span's life before the exporter serialises the span.
 // NEAT's privacy strip still runs first. Returns false when the preload is not
 // running.
-export function addSpanProcessorFirst(processor: unknown): boolean {
+export function addSpanProcessorFirst(processor: unknown, api?: unknown): boolean {
+  warnIgnoredApi(api)
   const slot = activeSlot()
   if (!slot) return false
   slot.processors.unshift(asProcessor(processor))
