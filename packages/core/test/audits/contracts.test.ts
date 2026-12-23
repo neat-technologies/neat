@@ -4809,7 +4809,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
   it('a bare node server.js engages — instruments, no false won\'t-engage warning (#570)', async () => {
     const { discoverServices } = await import('../../src/extract/services.js')
     const { applyInstallersOver } = await import('../../src/orchestrator.js')
-    // Stale main, entry at root server.js — the #545 shape, but here with no
+    // Stale main, entry at root server.js: the #545 shape, but here with no
     // DB so the only honest outcome is a clean instrument.
     const { dir, cleanup } = await makeService(
       { name: 'bare-server', main: 'dist/index.js', scripts: { start: 'node server.js' } },
