@@ -4,12 +4,9 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
-<<<<<<< HEAD
   - "packages/otel-node/src/env.ts"
-=======
   - "packages/otel-node/src/tooling.ts"
   - "packages/otel-node/src/tooling-processes.json"
->>>>>>> origin/main
 adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
