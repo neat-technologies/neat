@@ -77,6 +77,8 @@ export const GateUnknownReasonSchema = z.enum([
   'expectation-changed',
   'recording-stale',
   'platform-unavailable',
+  // A recorded UI flow that signs in with a login outliving the run (neat#2334), the repo's.
+  'shared-account',
 ])
 export type GateUnknownReason = z.infer<typeof GateUnknownReasonSchema>
 
@@ -114,6 +116,7 @@ export const GATE_UNKNOWN_REASON_SIDE: Readonly<Record<GateUnknownReason, 'repo'
   'expectation-changed': 'repo',
   'recording-stale': 'repo',
   'platform-unavailable': 'neat',
+  'shared-account': 'repo',
 }
 
 // What a check that ran could not cover. `note` is one line; `covered` of `total` is the

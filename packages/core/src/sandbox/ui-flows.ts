@@ -161,10 +161,12 @@ export interface UiReplayOutcome {
   plan: UiReplayPlan
   base: UiFlowSideResult
   head: UiFlowSideResult
+  /** Why a side wasn't run, in words fit for the verdict: never a value. */
+  why?: string
 }
 
 // The order an unknown takes its reason in (recon-ui-flows.md §4).
-const REASON_ORDER: readonly GateUnknownReason[] = ['expectation-changed', 'platform-unavailable']
+const REASON_ORDER: readonly GateUnknownReason[] = ['expectation-changed', 'shared-account', 'platform-unavailable']
 
 function describe(r: UiFlowSideResult): string {
   if (r.status === 'step-missing') return `step ${r.step} missing`
@@ -185,7 +187,7 @@ export function uiReplayVerdict(outcomes: readonly UiReplayOutcome[]): GateProvi
     }
     const notRun = o.base.status === 'not-run' ? o.base : o.head.status === 'not-run' ? o.head : undefined
     if (notRun) {
-      unknowns.push({ name, reason: notRunReason(notRun.reason), why: `not run (${notRun.reason})` })
+      unknowns.push({ name, reason: notRunReason(notRun.reason), why: `not run (${notRun.reason}${o.why ? `: ${o.why}` : ''})` })
       continue
     }
     if (o.base.status === 'passed' && o.head.status !== 'passed') {

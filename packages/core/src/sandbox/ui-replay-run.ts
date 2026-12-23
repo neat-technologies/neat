@@ -4,9 +4,13 @@ import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { UiFlowRecording, UiFlowSideResult, UiReplayEvidence } from '@neat.is/types'
 import type { GateConditionProvider, GateContext, GateProviderResult } from '../gate-providers.js'
-import { bootFailureReason, withSandboxedApp } from './app.js'
+import { bootFailureReason, withSandboxedApp, type BeforeStart } from './app.js'
 import { DEFAULT_LIMITS, spawnExec, type Exec, type SandboxLimits } from './docker.js'
+import { prepareSeedHook, type SeedHook } from './seed-hook.js'
+import { readSeededDatabase, startSeededPostgres, type SeededDatabase } from './seeded-postgres.js'
+import { readReconSuite } from './recon-suite.js'
 import type { GateScope } from './test-scope.js'
+import { IssuedAccounts, standingLogin, withoutBaseStandingLogin } from './ui-accounts.js'
 import { NO_FLOW_REACHED, pickCoverage, pickDetail, pickUiFlows } from './ui-replay-select.js'
 import { buildUiDriverImage, dockerUiDriver, enginesFor, type UiDriver, type UiReplayDriverPlan } from './ui-run.js'
 import { draftUiFlows, parseUiFlowRecording, planUiReplays, uiReplayVerdict, UI_REPLAY_BUILT_PLATFORMS, type UiReplayOutcome, type UiReplayPlan } from './ui-flows.js'
@@ -64,26 +68,85 @@ export interface UiReplayOptions {
    * change reaches or edits. Absent or `full`: every flow, as on a merge, publish or deploy.
    */
   scope?: GateScope
+  /** Why the resolved suite is malformed, when it is: unknown, never a skip (recon-suite.md §7). */
+  suiteMalformed?: string
+  /** Tests stand in for the seed hook's image and containers. */
+  seedHook?: typeof prepareSeedHook
+  /** Tests stand in for the run's seeded Postgres. */
+  startDatabase?: typeof startSeededPostgres
 }
 
 const notRun = (reason: string): UiFlowSideResult => ({ status: 'not-run', reason })
 
+/** One flow on one side, and why it wasn't run when there's more to say than the reason. */
+interface SideOutcome {
+  result: UiFlowSideResult
+  why?: string
+}
+const skipped = (reason: string, why?: string): SideOutcome => ({ result: notRun(reason), ...(why ? { why } : {}) })
+
+/** What each side's boot gives its flows (recon-ui-flows.md §4a, §4c): base's data and base's hook, on both sides. */
+interface RunData {
+  database: SeededDatabase
+  hook: SeedHook | null
+  issued: IssuedAccounts
+}
+
+const HANDED_OUT_TWICE = 'the seed hook handed two replays the same accounts'
+
 /** One side: boot once, then replay that side's recordings, one driver run per platform. */
-async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, options: UiReplayOptions): Promise<Map<string, UiFlowSideResult>> {
-  const out = new Map<string, UiFlowSideResult>()
+async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'head', driver: UiDriver, data: RunData, options: UiReplayOptions): Promise<Map<string, SideOutcome>> {
+  const out = new Map<string, SideOutcome>()
   if (plans.length === 0) return out
   if (!driver.replay) {
-    for (const p of plans) out.set(p.name, notRun('sandbox-unavailable'))
+    for (const p of plans) out.set(p.name, skipped('sandbox-unavailable'))
     return out
   }
+  if (!data.database.ok) {
+    for (const p of plans) out.set(p.name, skipped('test-data-unavailable', data.database.detail))
+    return out
+  }
+  const seed = data.database.seed
+  // A fresh seeded Postgres beside this side's app, gone with its boot (sandbox-qa.md §10). The app
+  // finds it when it starts.
+  let databaseFailed: string | null = null
+  const beforeStart: BeforeStart = async ({ exec, network }) => {
+    const db = await (options.startDatabase ?? startSeededPostgres)({ exec, network, checkout: dir, sql: seed!.sql })
+    if (!db.ok) databaseFailed = db.detail
+    return { teardown: db.teardown }
+  }
   const boot = options.boot ?? withSandboxedApp
-  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts }, async (app) => {
+  const ran = await boot(dir, { exec: options.exec ?? spawnExec, limits: options.limits ?? DEFAULT_LIMITS, installScripts: options.installScripts, ...(seed ? { beforeStart } : {}) }, async (app) => {
+    if (databaseFailed !== null) {
+      for (const p of plans) out.set(p.name, skipped('test-data-unavailable', databaseFailed))
+      return
+    }
     const byPlatform = new Map<string, UiReplayPlan[]>()
     for (const p of plans) {
       const platform = p[side].platform
       byPlatform.set(platform, [...(byPlatform.get(platform) ?? []), p])
     }
-    for (const [platform, group] of byPlatform) {
+    for (const [platform, all] of byPlatform) {
+      // This replay's accounts, made just before it. They go into the plan and nowhere else (§4c).
+      const accounts = new Map<string, Record<string, string>>()
+      const group: UiReplayPlan[] = []
+      for (const p of all) {
+        const names = p[side].accounts
+        if (names.length > 0) {
+          const made = data.hook ? await data.hook.accounts(app, p.name, names) : { ok: false as const, reason: 'no-runtime-plan' as const, why: 'no seed hook' }
+          if (!made.ok) {
+            out.set(p.name, skipped(made.reason, made.why))
+            continue
+          }
+          if (!data.issued.take(p.name, made.accounts)) {
+            out.set(p.name, skipped('shared-account', HANDED_OUT_TWICE))
+            continue
+          }
+          accounts.set(p.name, made.accounts)
+        }
+        group.push(p)
+      }
+      if (group.length === 0) continue
       const engine = enginesFor(platform as 'web' | 'mobile-web', 'blast-radius')[0]!
       const plan: UiReplayDriverPlan = {
         mode: 'replay',
@@ -94,18 +157,18 @@ async function replaySide(dir: string, plans: UiReplayPlan[], side: 'base' | 'he
         loadTimeoutMs: 30_000,
         flows: group.map((p) => {
           const r = p[side]
-          return { name: p.name, path: r.start === 'app' ? '/' : r.start, inputs: r.inputs, steps: r.steps, anchors: r.anchors }
+          return { name: p.name, path: r.start === 'app' ? '/' : r.start, inputs: { ...r.inputs, ...accounts.get(p.name) }, steps: r.steps, anchors: r.anchors }
         }),
       }
       const result = await driver.replay!(app, plan)
       if (!Array.isArray(result)) {
-        for (const p of group) out.set(p.name, notRun(result.reason ?? 'sandbox-unavailable'))
+        for (const p of group) out.set(p.name, skipped(result.reason ?? 'sandbox-unavailable'))
         continue
       }
-      for (const p of group) out.set(p.name, result.find((r) => r.name === p.name)?.result ?? notRun('sandbox-unavailable'))
+      for (const p of group) out.set(p.name, { result: result.find((r) => r.name === p.name)?.result ?? notRun('sandbox-unavailable') })
     }
   })
-  if (!ran.ok) for (const p of plans) out.set(p.name, notRun(bootFailureReason(ran.failure)))
+  if (!ran.ok) for (const p of plans) out.set(p.name, skipped(bootFailureReason(ran.failure)))
   return out
 }
 
@@ -116,8 +179,12 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
   if (malformed.length > 0) {
     return { name: 'ui-replay', status: 'unknown', reason: 'recording-stale', detail: `a recording doesn't parse: ${malformed.slice(0, 3).join('; ')}` }
   }
-  const all = planUiReplays(base.recordings, head.recordings)
+  // A recording that stops typing a standing login is judged by the fixed one, on both sides (§4c).
+  const all = planUiReplays(base.recordings, head.recordings).map(withoutBaseStandingLogin)
   if (all.length === 0) return null
+  const suite = await readReconSuite(ctx.baseDir)
+  const malformedSuite = options.suiteMalformed ?? (suite.ok ? undefined : suite.reason)
+  if (malformedSuite) return { name: 'ui-replay', status: 'unknown', reason: 'no-runtime-plan', detail: malformedSuite }
   // A PR runs the flows it reaches or edits, a changed expectation always among them; the rest are
   // named, never counted as passing (§4b).
   const pick: UiReplayEvidence = pickUiFlows(options.scope ?? 'full', ctx, base.recordings, head.recordings)
@@ -134,15 +201,21 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
 
   // A platform with no runner yet is NEAT's gap, never booted and never a pass (ADR-320 decision 6).
   const built = (p: UiReplayPlan) => UI_REPLAY_BUILT_PLATFORMS.has(p.base.platform) && UI_REPLAY_BUILT_PLATFORMS.has(p.head.platform)
-  const runnable = plans.filter((p) => built(p) && !p.expectationChanged)
-  const outcomes: UiReplayOutcome[] = plans
-    .filter((p) => !built(p) || p.expectationChanged)
-    .map((p) => ({ plan: p, base: notRun('platform-unavailable'), head: notRun('platform-unavailable') }))
+  const runnable: UiReplayPlan[] = []
+  const outcomes: UiReplayOutcome[] = []
+  for (const p of plans) {
+    // A standing login is never typed, so its flow never boots (§4c).
+    const login = standingLogin(p.head) ?? standingLogin(p.base)
+    if (login && !p.expectationChanged) outcomes.push({ plan: p, base: notRun('shared-account'), head: notRun('shared-account'), why: login })
+    else if (!built(p) || p.expectationChanged) outcomes.push({ plan: p, base: notRun('platform-unavailable'), head: notRun('platform-unavailable') })
+    else runnable.push(p)
+  }
 
   if (runnable.length > 0) {
     const exec = options.exec ?? spawnExec
     let driver = options.driver
     let buildDir: string | null = null
+    let hook: SeedHook | null = null
     try {
       if (!driver) {
         buildDir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-ui-replay-build-'))
@@ -150,12 +223,23 @@ export async function runUiReplay(ctx: GateContext, options: UiReplayOptions = {
         if (!tag) return withNotes({ name: 'ui-replay', status: 'unknown', reason: 'sandbox-unavailable', detail: "the UI driver image didn't build" })
         driver = dockerUiDriver(exec, options.limits ?? DEFAULT_LIMITS, tag)
       }
-      const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, options)
-      const baseResults = await replaySide(ctx.baseDir, runnable, 'base', driver, options)
+      if (runnable.some((p) => p.base.accounts.length > 0 || p.head.accounts.length > 0)) {
+        const file = suite.ok ? suite.suite.testData?.seedHook : undefined
+        hook = await (options.seedHook ?? prepareSeedHook)({ exec, limits: options.limits ?? DEFAULT_LIMITS, baseDir: ctx.baseDir, file, installScripts: options.installScripts })
+      }
+      const data: RunData = { database: await readSeededDatabase(ctx.baseDir), hook, issued: new IssuedAccounts() }
+      const headResults = await replaySide(ctx.headDir, runnable, 'head', driver, data, options)
+      const baseResults = await replaySide(ctx.baseDir, runnable, 'base', driver, data, options)
       for (const p of runnable) {
-        outcomes.push({ plan: p, base: baseResults.get(p.name) ?? notRun('sandbox-unavailable'), head: headResults.get(p.name) ?? notRun('sandbox-unavailable') })
+        // The first of two replays given one account had already run: it doesn't count either.
+        const twice = data.issued.repeated.has(p.name) ? skipped('shared-account', HANDED_OUT_TWICE) : undefined
+        const b = twice ?? baseResults.get(p.name) ?? skipped('sandbox-unavailable')
+        const h = twice ?? headResults.get(p.name) ?? skipped('sandbox-unavailable')
+        const why = b.why ?? h.why
+        outcomes.push({ plan: p, base: b.result, head: h.result, ...(why ? { why } : {}) })
       }
     } finally {
+      if (hook) await hook.close()
       if (buildDir) await fs.rm(buildDir, { recursive: true, force: true })
     }
   }

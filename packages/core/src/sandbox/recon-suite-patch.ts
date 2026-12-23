@@ -128,7 +128,7 @@ export interface ReconSuiteEdit {
  */
 const EDITABLE_PATHS = new Set([
   'budgets.minutes', 'budgets.fixAttempts', 'personas', 'platforms', 'flows.skip', 'flows.deny',
-  'testData.accounts', 'testData.seeds', 'testData.database', 'testData.seed', 'autoMerge.classes',
+  'testData.accounts', 'testData.seeds', 'testData.database', 'testData.seed', 'testData.seedHook', 'autoMerge.classes',
 ])
 const CHECK_PATH = /^checks\.[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 

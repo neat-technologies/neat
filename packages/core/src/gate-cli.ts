@@ -197,17 +197,18 @@ async function sandboxProviders(baseDir: string, headDir: string, callerSteps: u
   // Recon's UI conditions (recon-ui.md). They decide from both graphs whether they're in the run
   // (`applies`), and say why not in a run note: no platform, or no UI driver yet.
   const resolved = resolveReconSuite({ preset: { budgets: { minutes: 30, fixAttempts: 0 }, personas: [], platforms: [] }, base: baseSuite, head: headSuite })
+  const suiteMalformed = resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}
   providers.push(
     ...sandboxUiProviders({
       suitePlatforms: resolved.suite.platforms,
       checks: resolved.suite.checks,
       denyWords,
       flows,
-      ...(resolved.malformed.length > 0 ? { suiteMalformed: resolved.malformed.map((m) => `${m.reason} (${m.side})`).join('; ') } : {}),
+      ...suiteMalformed,
       methods: base.ok ? base.config.routes?.methods : undefined,
     }),
     // Recorded UI flows, replayed on base and head with no model (ADR-320, recon-ui-flows.md).
-    sandboxUiReplayProvider({ checks: resolved.suite.checks, scope }),
+    sandboxUiReplayProvider({ checks: resolved.suite.checks, scope, ...suiteMalformed }),
   )
   const taken = new Set(providers.map((p) => p.name))
   return [...gateProviders.list().filter((p) => !taken.has(p.name)), ...providers]

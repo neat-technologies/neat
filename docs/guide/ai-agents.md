@@ -126,7 +126,8 @@ In CI, `neat recon --wait` runs the same check and exits non-zero on anything bu
 
 A few rules that change what an answer means:
 
-- **Seeded test data.** `testData.database: seeded` with `testData.seed: <file>.sql` in base's `.neat/recon.yml` gives Recon's cases a Postgres filled from that file. Only cases get it, and only base's setting counts. A database that doesn't start or a seed that doesn't load makes those cases `unknown` with `test-data-unavailable`, which blocks: NEAT never runs them without the data.
+- **Seeded test data.** `testData.database: seeded` with `testData.seed: <file>.sql` in base's `.neat/recon.yml` gives Recon's cases a Postgres filled from that file. Only cases and recorded UI flows get it, and only base's setting counts. A database that doesn't start or a seed that doesn't load makes those cases `unknown` with `test-data-unavailable`, which blocks: NEAT never runs them without the data.
+- **A recorded UI flow's accounts.** A recording lists the inputs it signs in with under `accounts`, and `testData.seedHook` in base's `.neat/recon.yml` names a script that makes them before each replay, inside the sandbox. A recording that types a literal login is `unknown` with `shared-account` and is never replayed.
 - **Production or static-only.** `gate_verdict` and the PR comment call a change checked against production only when the evidence line's `production` is `true` and production edges were in scope. With none, or with a count from staging or unlabelled traffic, it is static-only and never an all-clear. A verdict with no evidence line is unknown, which isn't static-only either.
 
 ### When NEAT wakes your agent for a job

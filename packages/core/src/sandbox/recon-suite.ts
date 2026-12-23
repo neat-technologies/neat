@@ -155,6 +155,7 @@ export function resolveReconSuite({ preset, base, head }: ResolveReconSuiteInput
       seeds: [...(b.testData?.seeds ?? [])],
       ...(b.testData?.database ? { database: b.testData.database } : {}),
       ...(b.testData?.seed ? { seed: b.testData.seed } : {}),
+      ...(b.testData?.seedHook ? { seedHook: b.testData.seedHook } : {}),
     },
     autoMerge: { classes },
   }
