@@ -730,3 +730,202 @@ describe('Node start path: a service qualified by its directory', () => {
     expect(mapEdits(plan)[0]?.after).toEqual({ name: 'web@web' })
   })
 })
+
+describe('Node start path: the Dockerfile preload resolves from the working directory (#2369)', () => {
+  // A per-service Dockerfile built from the workspace root, as a pnpm or npm
+  // workspace image usually is: the command runs from WORKDIR /app.
+  const ROOT_IMAGE = [
+    'FROM node:22-slim',
+    'WORKDIR /app',
+    'COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./',
+    'COPY packages packages',
+    'COPY apps/api apps/api',
+    'RUN corepack enable && pnpm install --frozen-lockfile --prod --filter "api..."',
+    'CMD ["node", "apps/api/main.mjs"]',
+    '',
+  ].join('\n')
+  const api = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ name: 'api', type: 'module', scripts: { start: 'node main.mjs' }, ...extra }, null, 2)
+
+  async function monorepo(files: Record<string, string>): Promise<{ root: string; svc: string }> {
+    const root = await service(files)
+    return { root, svc: path.join(root, 'apps', 'api') }
+  }
+  async function dockerAfter(svc: string): Promise<string | undefined> {
+    const plan = await javascriptInstaller.plan(svc, { project: 'shop', serviceName: 'api' })
+    return (plan.startPath?.edits ?? []).find((e) => e.file === path.join(svc, 'Dockerfile'))?.after
+  }
+  async function dockerUnplaced(svc: string): Promise<string | undefined> {
+    const plan = await javascriptInstaller.plan(svc, { project: 'shop', serviceName: 'api' })
+    return plan.startPath?.unplaced.find((u) => u.file === path.join(svc, 'Dockerfile'))?.reason
+  }
+
+  it('names the file under the service in a pnpm workspace with the default isolated layout', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, packageManager: 'pnpm@10.28.0' }),
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE,
+    })
+    expect(await dockerAfter(svc)).toBe(
+      'ENV OTEL_SERVICE_NAME="api"\nCMD ["node", "--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs", "apps/api/main.mjs"]',
+    )
+  })
+
+  it('names register.cjs for a --require preload', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }),
+      'apps/api/server.js': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /srv\nCOPY . .\nRUN pnpm install --frozen-lockfile\nCMD node apps/api/server.js\n',
+    })
+    expect(await dockerAfter(svc)).toContain('CMD node --require ./apps/api/node_modules/@neat.is/otel-node/register.cjs apps/api/server.js')
+  })
+
+  it('keeps the bare specifier where pnpm hoists (node-linker=hoisted, in .npmrc or pnpm-workspace.yaml)', async () => {
+    for (const files of [{ '.npmrc': 'node-linker=hoisted\n' }, { 'pnpm-workspace.yaml': 'nodeLinker: hoisted\npackages:\n  - apps/*\n' }]) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        ...files,
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE,
+      })
+      expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+    }
+  })
+
+  it('keeps the bare specifier in an npm workspace, which hoists to the root', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }),
+      'package-lock.json': '{"lockfileVersion":3}\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci --omit=dev\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('keeps the bare specifier when the image runs from inside the service directory', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile':
+        'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN pnpm install --frozen-lockfile\nWORKDIR apps/api\nCMD ["node", "main.mjs"]\n',
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "main.mjs"`)
+  })
+
+  it('rewrites a bare preload an earlier plan wrote, where it does not resolve', async () => {
+    const { svc } = await monorepo({
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE.replace(
+        'CMD ["node", "apps/api/main.mjs"]',
+        'ENV OTEL_SERVICE_NAME="api"\nCMD ["node", "--import", "@neat.is/otel-node/register", "apps/api/main.mjs"]',
+      ),
+    })
+    expect(await dockerAfter(svc)).toBe('CMD ["node", "--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs", "apps/api/main.mjs"]')
+    // Once rewritten, the start is carried and a second plan changes nothing.
+    const fixed = (await read(svc, 'Dockerfile')).replace(
+      '"--import", "@neat.is/otel-node/register"',
+      '"--import", "./apps/api/node_modules/@neat.is/otel-node/register.mjs"',
+    )
+    await fs.writeFile(path.join(svc, 'Dockerfile'), fixed)
+    expect(await dockerAfter(svc)).toBeUndefined()
+  })
+
+  it("leaves a Yarn Plug'n'Play image unplaced, and hoists for Yarn classic", async () => {
+    const { svc } = await monorepo({
+      'yarn.lock': '__metadata:\n  version: 8\n',
+      '.yarnrc.yml': 'enableTelemetry: false\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, packageManager: 'yarn@4.5.0', workspaces: ['apps/*'] }),
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --immutable\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerUnplaced(svc)).toMatch(/Plug'n'Play/)
+    const classic = await monorepo({
+      'yarn.lock': '# yarn lockfile v1\n',
+      'package.json': JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] }),
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN yarn install --frozen-lockfile\nCMD ["node", "apps/api/main.mjs"]\n',
+    })
+    expect(await dockerAfter(classic.svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('leaves an image with no WORKDIR on a base other than node unplaced, and runs a node base from /', async () => {
+    const unknown = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM registry.example.com/base/node-runtime:22\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan = await javascriptInstaller.plan(unknown, { project: 'shop', serviceName: 'api' })
+    expect(plan.startPath?.unplaced.find((u) => u.file === path.join(unknown, 'Dockerfile'))?.reason).toMatch(/sets no WORKDIR/)
+    const official = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM node:22\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan2 = await javascriptInstaller.plan(official, { project: 'shop', serviceName: 'api' })
+    expect(edits(plan2).find((e) => e.file === 'Dockerfile')?.after).toContain(`"node", "--require", "@neat.is/otel-node/register", "server.js"`)
+  })
+
+  it("skips node options' values when finding the script (--env-file .env, --loader x, -C x)", async () => {
+    for (const opts of [['--env-file', '.env'], ['--loader', 'tsx'], ['-C', 'production'], ['--title', 'api']]) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', `CMD ["node", ${opts.map((o) => JSON.stringify(o)).join(', ')}, "apps/api/main.mjs"]`),
+      })
+      expect(await dockerAfter(svc)).toContain('"./apps/api/node_modules/@neat.is/otel-node/register.mjs"')
+    }
+  })
+
+  it('leaves a node command whose script it cannot tell unplaced', async () => {
+    for (const cmd of ['CMD ["node", "-e", "require(\'./apps/api/main.mjs\')"]', 'CMD ["node", "--some-new-flag", "value", "apps/api/main.mjs"]']) {
+      const { svc } = await monorepo({
+        'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+        'apps/api/package.json': api(),
+        'apps/api/main.mjs': 'console.log(1)\n',
+        'apps/api/Dockerfile': ROOT_IMAGE.replace('CMD ["node", "apps/api/main.mjs"]', cmd),
+      })
+      expect(await dockerUnplaced(svc)).toMatch(/cannot tell which argument/)
+    }
+  })
+
+  it('keeps the bare specifier where pnpm dedupes a direct dependency the root also declares', async () => {
+    const { svc } = await monorepo({
+      'package.json': JSON.stringify({ name: 'mono', private: true, dependencies: { '@neat.is/otel-node': '^0.13.9' } }),
+      '.npmrc': 'dedupe-direct-deps=true\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n',
+      'apps/api/package.json': api(),
+      'apps/api/main.mjs': 'console.log(1)\n',
+      'apps/api/Dockerfile': ROOT_IMAGE,
+    })
+    expect(await dockerAfter(svc)).toContain(`"--import", "@neat.is/otel-node/register", "apps/api/main.mjs"`)
+  })
+
+  it('leaves a WORKDIR built from a variable unplaced', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', main: 'server.js' }),
+      'server.js': 'console.log(1)\n',
+      Dockerfile: 'FROM node:22\nARG APP=/app\nWORKDIR $APP\nCOPY . .\nRUN npm ci\nCMD ["node", "server.js"]\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: 'api' })
+    expect(plan.startPath?.unplaced.find((u) => u.file === path.join(dir, 'Dockerfile'))?.reason).toMatch(/WORKDIR from a variable/)
+  })
+})
