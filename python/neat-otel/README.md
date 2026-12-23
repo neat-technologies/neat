@@ -31,8 +31,9 @@ service sets its endpoint and token in its environment. Set
 
 When nothing names the service (`OTEL_SERVICE_NAME`, a `service.name` in
 `OTEL_RESOURCE_ATTRIBUTES`), the name comes from the nearest
-`.neat/services.json`, which `neat init` writes with the name NEAT gave each
-service directory, so the spans land on that service.
+`.neat/services.json`, which `neat init` writes as
+`{"<service dir>": {"name": "<name>"}}` with the name NEAT gave each service
+directory, so the spans land on that service.
 
 ## If you configure OpenTelemetry yourself
 

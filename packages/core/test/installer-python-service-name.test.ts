@@ -143,8 +143,8 @@ describe('end to end with the extractor\'s own names', () => {
 
     for (const p of planned) await pythonInstaller.apply(p.plan)
     expect(JSON.parse(await fs.readFile(path.join(root, '.neat', 'services.json'), 'utf8'))).toEqual({
-      'services/api': 'app',
-      'services/flask': 'flask',
+      'services/api': { name: 'app' },
+      'services/flask': { name: 'flask' },
     })
     // A second run plans nothing for either service.
     for (const p of await planAll(root)) {
@@ -153,19 +153,30 @@ describe('end to end with the extractor\'s own names', () => {
     }
   })
 
-  it('a root service maps `.`, and an existing key is never changed', async () => {
+  it('a root service maps `.`; other services and other installers\' fields are kept', async () => {
     const root = await tmpCopy({ '.': 'makefile' })
     await fs.mkdir(path.join(root, '.neat'))
-    await fs.writeFile(path.join(root, '.neat', 'services.json'), '{"tools": "t"}\n')
+    await fs.writeFile(
+      path.join(root, '.neat', 'services.json'),
+      '{".": {"nxProject": "api"}, "tools": {"name": "t", "instrumentations": ["@prisma/instrumentation#PrismaInstrumentation"]}}\n',
+    )
     const [only] = await planAll(root)
     expect(only!.plan.serviceNameEntry?.key).toBe('.')
     await pythonInstaller.apply(only!.plan)
-    expect(await fs.readFile(path.join(root, '.neat', 'services.json'), 'utf8')).toBe(
-      `{\n  ".": "${only!.svc.node.name}",\n  "tools": "t"\n}\n`,
-    )
-    await fs.writeFile(path.join(root, '.neat', 'services.json'), '{".": "renamed"}\n')
-    const [again] = await planAll(root)
-    expect(again!.plan.serviceNameEntry).toBeUndefined()
+    expect(JSON.parse(await fs.readFile(path.join(root, '.neat', 'services.json'), 'utf8'))).toEqual({
+      '.': { nxProject: 'api', name: only!.svc.node.name },
+      tools: { name: 't', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] },
+    })
+  })
+
+  it('a name already there is never changed, in the object or the older string form', async () => {
+    for (const existing of ['{".": {"name": "renamed"}}\n', '{".": "renamed"}\n']) {
+      const root = await tmpCopy({ '.': 'makefile' })
+      await fs.mkdir(path.join(root, '.neat'))
+      await fs.writeFile(path.join(root, '.neat', 'services.json'), existing)
+      const [again] = await planAll(root)
+      expect(again!.plan.serviceNameEntry).toBeUndefined()
+    }
   })
 
   it('a services.json that is not a JSON object is listed, not rewritten', async () => {

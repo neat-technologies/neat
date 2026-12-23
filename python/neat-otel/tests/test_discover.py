@@ -160,7 +160,14 @@ def _names(root, mapping):
 
 
 def test_service_name_comes_from_the_deepest_key_containing_cwd(tmp_path):
-    _names(tmp_path, {".": "monorepo", "services/api": "api", "services/api/worker": "api-worker"})
+    _names(
+        tmp_path,
+        {
+            ".": {"name": "monorepo"},
+            "services/api": {"name": "api", "instrumentations": ["x#Y"], "nxProject": "api"},
+            "services/api/worker": {"name": "api-worker"},
+        },
+    )
     (tmp_path / "services" / "api" / "worker" / "jobs").mkdir(parents=True)
     (tmp_path / "services" / "web").mkdir(parents=True)
     assert service_name_from_map(str(tmp_path / "services" / "api")) == "api"
@@ -169,15 +176,27 @@ def test_service_name_comes_from_the_deepest_key_containing_cwd(tmp_path):
     assert service_name_from_map(str(tmp_path)) == "monorepo"
 
 
+def test_the_older_string_form_still_reads(tmp_path):
+    _names(tmp_path, {".": "monorepo", "services/api": "api"})
+    (tmp_path / "services" / "api").mkdir(parents=True)
+    assert service_name_from_map(str(tmp_path / "services" / "api")) == "api"
+
+
+def test_an_entry_without_a_name_is_skipped(tmp_path):
+    _names(tmp_path, {".": {"name": "monorepo"}, "services/api": {"nxProject": "api"}})
+    (tmp_path / "services" / "api").mkdir(parents=True)
+    assert service_name_from_map(str(tmp_path / "services" / "api")) == "monorepo"
+
+
 def test_service_name_needs_a_containing_key(tmp_path):
-    _names(tmp_path, {"services/api": "api"})
+    _names(tmp_path, {"services/api": {"name": "api"}})
     (tmp_path / "services" / "apiv2").mkdir(parents=True)
     assert service_name_from_map(str(tmp_path / "services" / "apiv2")) is None
     assert service_name_from_map(str(tmp_path / "elsewhere")) is None
 
 
 def test_service_name_is_set_only_when_nothing_names_the_service(tmp_path):
-    _names(tmp_path, {".": "shop"})
+    _names(tmp_path, {".": {"name": "shop"}})
     env = {}
     apply_neat_env(env, str(tmp_path), [])
     assert env["OTEL_SERVICE_NAME"] == "shop"
@@ -236,7 +255,7 @@ def test_opentelemetry_instrument_sends_to_the_discovered_daemon(tmp_path):
     thread.start()
     try:
         _record(tmp_path, port=server.server_address[1], project="shop")
-        _names(tmp_path, {".": "root-svc", "services/api": "api-svc"})
+        _names(tmp_path, {".": {"name": "root-svc"}, "services/api": {"name": "api-svc"}})
         app_dir = tmp_path / "services" / "api"
         app_dir.mkdir(parents=True)
         (app_dir / "app.py").write_text(

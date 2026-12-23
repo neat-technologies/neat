@@ -299,7 +299,8 @@ async function planProcfileEdits(serviceDir: string): Promise<EntrypointEdit[]> 
 
 const ATTACHMENT_PACKAGES = [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES] as const
 
-// ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": "<name>" }`.
+// ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": { "name": "<name>" } }`,
+// shared with the other installers, which add their own fields.
 const SERVICE_NAMES_FILE = 'services.json'
 
 const NO_MANIFEST_REASON =
@@ -446,16 +447,26 @@ async function planServiceNameEntry(
   if (typeof current !== 'object' || current === null || Array.isArray(current)) {
     return { unplaced: { file, start: key, reason: `${SERVICE_NAMES_FILE} is not a JSON object, and NEAT will not rewrite it` } }
   }
-  if (Object.prototype.hasOwnProperty.call(current, key)) return {}
+  if (hasName((current as Record<string, unknown>)[key])) return {}
   return { entry: { file, key, name: service.name } }
 }
 
-// Adds the entry to the file (creating it), keys sorted, an existing key kept.
+// A directory's entry already names its service: `{ "name": "..." }`, or the
+// bare string an earlier draft of the file used.
+function hasName(entry: unknown): boolean {
+  if (typeof entry === 'string') return entry.length > 0
+  return typeof entry === 'object' && entry !== null && typeof (entry as { name?: unknown }).name === 'string'
+}
+
+// Sets `name` on the directory's entry (creating the file or the entry), keys
+// sorted, every other field another installer wrote kept, a name never replaced.
 function withServiceName(raw: string | undefined, key: string, name: string): string {
-  const current = raw === undefined ? {} : (JSON.parse(raw) as Record<string, string>)
-  if (Object.prototype.hasOwnProperty.call(current, key)) return raw!
-  const next: Record<string, string> = {}
-  for (const k of [...Object.keys(current), key].sort()) next[k] = k === key ? name : current[k]!
+  const current = raw === undefined ? {} : (JSON.parse(raw) as Record<string, unknown>)
+  if (hasName(current[key])) return raw!
+  const prior = current[key]
+  const entry = typeof prior === 'object' && prior !== null && !Array.isArray(prior) ? { ...(prior as object), name } : { name }
+  const next: Record<string, unknown> = {}
+  for (const k of [...new Set([...Object.keys(current), key])].sort()) next[k] = k === key ? entry : current[k]
   return `${JSON.stringify(next, null, 2)}\n`
 }
 

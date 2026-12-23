@@ -109,7 +109,10 @@ def service_name_from_map(cwd: str) -> Optional[str]:
         if isinstance(mapping, dict):
             rel = os.path.relpath(start, directory).replace(os.sep, "/")
             best = None  # (depth, name)
-            for key, name in mapping.items():
+            for key, entry in mapping.items():
+                # `{"name": ...}` (other installers add their own fields,
+                # ignored here); a bare string is the older form.
+                name = entry.get("name") if isinstance(entry, dict) else entry
                 if not (isinstance(key, str) and isinstance(name, str) and name):
                     continue
                 k = key.strip("/")
