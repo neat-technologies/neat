@@ -52,17 +52,26 @@ export interface GoStartContext {
   blockedBy?: string
 }
 
-const INSTALL_ENV = 'GOOS= GOARCH= GOBIN= GOFLAGS=-mod=mod GOSUMDB=sum.golang.org'
-export const OTELC_INSTALL = `${INSTALL_ENV} go install ${OTELC.pkg}@${OTELC.version}`
-const OTELC_BIN = (dollar: string): string => `"${dollar}(go env GOPATH)/bin/otelc"`
+// otelc installs to, and runs from, the bin directory of the first GOPATH entry. That is
+// where `go install` puts binaries by default and where the module cache lives by
+// default, so it is writable wherever modules already download (/go in the golang
+// images, ~/go on a dev machine). Taking the first entry keeps a list-valued GOPATH
+// (a:b) working, and the same expression on both lines names the same file. `dollar`
+// is `$$` in a Makefile recipe.
+const gobin = (dollar: string): string => `"${dollar}(go env GOPATH | cut -d: -f1)/bin"`
+export const otelcInstall = (dollar = '$'): string =>
+  `GOOS= GOARCH= GOBIN=${gobin(dollar)} GOFLAGS=-mod=mod GOSUMDB=sum.golang.org go install ${OTELC.pkg}@${OTELC.version}`
+export const OTELC_INSTALL = otelcInstall()
+const OTELC_BIN = (dollar: string): string => `"${dollar}(go env GOPATH | cut -d: -f1)/bin/otelc"`
 const SERVICE_MARKER = '# Added by neat (ADR-322): the name this service reports its spans under.'
 
 // `go build` as a command word; a Makefile recipe's @, - or + prefix may sit right before it.
 const GO_BUILD = /(^|[\s@+-])go\s+build(?=\s|$)/
 const EXEC_GO_BUILD = /"go"\s*,\s*"build"/
 const VAR_GO_BUILD = /\$[({]?\w*GO\w*[)}]?\s+build(?=\s|$)/i
-const OTELC_BUILD = /"\$\$?\(go env GOPATH\)\/bin\/otelc"\s+go\s+build/
-const INSTALL_LINE = /go install go\.opentelemetry\.io\/otelc\/tool\/cmd\/otelc@v\S+\s*$/
+const OTELC_PATH = String.raw`"\$\$?\(go env GOPATH \| cut -d: -f1\)\/bin\/otelc"`
+const OTELC_BUILD = new RegExp(`${OTELC_PATH}\\s+go\\s+build`)
+const INSTALL_LINE = /GOOS= GOARCH= GOBIN="\$\$?\(go env GOPATH \| cut -d: -f1\)\/bin" GOFLAGS=-mod=mod GOSUMDB=sum\.golang\.org go install go\.opentelemetry\.io\/otelc\/tool\/cmd\/otelc@v\S+\s*$/
 
 export function goVersionAtLeast(v: readonly [number, number] | undefined, min: readonly [number, number]): boolean {
   if (!v) return false
@@ -314,7 +323,7 @@ function planLines(text: string, ctx: GoStartContext): GoStartFileResult {
     }
     const at = buildLineIn(lines, l)
     if (at < 0) { res.unplaced.push({ ...where, reason: 'go and build are split across lines' }); continue }
-    const install = `${lead}${OTELC_INSTALL}`
+    const install = `${lead}${otelcInstall(dollar)}`
     const original = lines[at] ?? ''
     const rewritten = rewriteBuild(original, dollar)
     changes.push({ at: l.start, insertBefore: [install] }, { at, replace: rewritten })
@@ -339,12 +348,14 @@ export function restoreGoStartPath(text: string): string {
   const out: string[] = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
-    if (INSTALL_LINE.test(line) && line.includes(INSTALL_ENV)) continue
+    if (INSTALL_LINE.test(line)) continue
     if (line === SERVICE_MARKER && /^ENV OTEL_SERVICE_NAME=\S+$/.test(lines[i + 1] ?? '')) { i++; continue }
-    out.push(line.replace(/"\$\$?\(go env GOPATH\)\/bin\/otelc"\s+(go\s+build)/, '$1'))
+    out.push(line.replace(new RegExp(`${OTELC_PATH}\\s+(go\\s+build)`), '$1'))
   }
-  return out.join('\n')
+  return out.join('\n').replace(IGNORE_BLOCK, '')
 }
+
+const IGNORE_BLOCK = /(^|\n)# otelc build scratch \(added by neat, ADR-322\)\n\.otelc-build\/\n/
 
 export function goStartFileKind(name: string): GoStartFileKind | undefined {
   if (name === 'Dockerfile' || name.startsWith('Dockerfile.') || name.endsWith('.Dockerfile') || name.endsWith('.dockerfile')) return 'dockerfile'
@@ -373,7 +384,8 @@ export async function goStartFiles(moduleDir: string, binaryDirs: readonly strin
 }
 
 export interface GoStartPathPlan {
-  files: { file: string; kind: GoStartFileKind; text: string }[]
+  // `created`: the file doesn't exist yet (only ever the .gitignore).
+  files: { file: string; kind: GoStartFileKind | 'gitignore'; text: string; created?: boolean }[]
   edits: EntrypointEdit[]
   unplaced: GoUnplaced[]
   placed: number
@@ -415,7 +427,37 @@ export async function planGoStartPath(
     plan.carried += res.carried
     if (res.text !== null) plan.files.push({ file, kind, text: res.text })
   }
+  // otelc leaves its scratch directory, .otelc-build/, in the module directory after a
+  // build; keep it out of commits the way init keeps neat-out/ out (gitignore.ts).
+  if (plan.placed > 0 || plan.carried > 0) {
+    const file = path.join(moduleDir, '.gitignore')
+    const existing = await fs.readFile(file, 'utf8').catch(() => null)
+    const text = withOtelcBuildIgnored(existing)
+    if (text !== null) {
+      plan.files.push({ file, kind: 'gitignore', text, ...(existing === null ? { created: true } : {}) })
+      const line = text.split('\n').lastIndexOf(OTELC_BUILD_IGNORE) + 1
+      plan.edits.push({ file, before: `line ${line}: (new line)`, after: `line ${line}: ${OTELC_BUILD_IGNORE}` })
+    }
+  }
   return plan
+}
+
+export const OTELC_BUILD_IGNORE = '.otelc-build/'
+const IGNORE_HEADER = '# otelc build scratch (added by neat, ADR-322)'
+const IGNORE_SPELLINGS = ['.otelc-build/', '.otelc-build', '/.otelc-build/', '/.otelc-build']
+
+/**
+ * The .gitignore text with `.otelc-build/` appended under NEAT's comment, or null when
+ * an existing line already covers it. `null` in means the file doesn't exist yet. The
+ * block always starts on a fresh line with exactly one newline before it, so
+ * restoreGoStartPath can take it back out byte for byte.
+ */
+export function withOtelcBuildIgnored(existing: string | null): string | null {
+  const block = `${IGNORE_HEADER}\n${OTELC_BUILD_IGNORE}\n`
+  if (existing === null || existing === '') return block
+  const present = new Set(existing.split(/\r?\n/).map((l) => l.trim()))
+  if (IGNORE_SPELLINGS.some((l) => present.has(l))) return null
+  return `${existing}\n${block}`
 }
 
 // The service a Dockerfile's final stage runs: the only one, the one whose

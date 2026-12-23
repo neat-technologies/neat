@@ -1,12 +1,16 @@
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { goInstaller } from '../src/installers/go.js'
 import {
   OTELC,
   OTELC_INSTALL,
+  otelcInstall,
+  withOtelcBuildIgnored,
   goStartPathReport,
   moduleGoVersion,
   planGoStartFile,
@@ -23,7 +27,7 @@ import {
 //   go-rest-api        qiangxue/go-rest-api @ c310133       (Makefile build with make variables)
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'go-start-path')
-const BIN = '"$(go env GOPATH)/bin/otelc"'
+const BIN = '"$(go env GOPATH | cut -d: -f1)/bin/otelc"'
 
 let dir: string
 beforeEach(async () => {
@@ -43,7 +47,7 @@ describe('the pinned otelc', () => {
   it('is installed by exact version, checked by the Go checksum database, for the build host', () => {
     expect(OTELC.version).toBe('v1.3.0')
     expect(OTELC_INSTALL).toBe(
-      'GOOS= GOARCH= GOBIN= GOFLAGS=-mod=mod GOSUMDB=sum.golang.org go install go.opentelemetry.io/otelc/tool/cmd/otelc@v1.3.0',
+      'GOOS= GOARCH= GOBIN="$(go env GOPATH | cut -d: -f1)/bin" GOFLAGS=-mod=mod GOSUMDB=sum.golang.org go install go.opentelemetry.io/otelc/tool/cmd/otelc@v1.3.0',
     )
     expect(OTELC.moduleSum).toMatch(/^h1:[A-Za-z0-9+/]{43}=$/)
   })
@@ -192,8 +196,8 @@ describe('Makefile and script builds', () => {
     const lines = res.text!.split('\n')
     const at = lines.findIndex((l) => l.includes('go install go.opentelemetry.io/otelc'))
     expect(lines[at - 1]).toBe('build:  ## build the API server binary')
-    expect(lines[at]).toBe(`\t${OTELC_INSTALL}`)
-    expect(lines[at + 1]).toBe('\tCGO_ENABLED=0 "$$(go env GOPATH)/bin/otelc" go build ${LDFLAGS} -a -o server $(MODULE)/cmd/server')
+    expect(lines[at]).toBe(`\t${otelcInstall('$$')}`)
+    expect(lines[at + 1]).toBe('\tCGO_ENABLED=0 "$$(go env GOPATH | cut -d: -f1)/bin/otelc" go build ${LDFLAGS} -a -o server $(MODULE)/cmd/server')
     expect(restoreGoStartPath(res.text!)).toBe(before)
     expect(planGoStartFile(res.text!, { file, kind: 'makefile', moduleGo: [1, 26] }).text).toBeNull()
   })
@@ -211,7 +215,7 @@ describe('Makefile and script builds', () => {
       ['GOBUILD = go build -o bin/x', 'build:', '\t@go build -o bin/app ./cmd/app', 'other:', '\t$(GO) build ./...', ''].join('\n'),
       { file: '/m/Makefile', kind: 'makefile', moduleGo: [1, 26] },
     )
-    expect(res.text!.split('\n').slice(2, 4)).toEqual([`\t@${OTELC_INSTALL}`, '\t@"$$(go env GOPATH)/bin/otelc" go build -o bin/app ./cmd/app'])
+    expect(res.text!.split('\n').slice(2, 4)).toEqual([`\t@${otelcInstall('$$')}`, '\t@"$$(go env GOPATH | cut -d: -f1)/bin/otelc" go build -o bin/app ./cmd/app'])
     expect(res.unplaced.map((u) => [u.line, u.reason])).toEqual([
       [1, 'go build sits in a make variable, not a recipe'],
       [5, 'the go command comes from a variable'],
@@ -267,13 +271,13 @@ describe('the Go installer', () => {
     const plan = await goInstaller.plan(root, { project: 'proj' })
     expect(plan.attach).toBeUndefined()
     expect(plan.dependencyEdits).toEqual([])
-    expect(plan.entrypointEdits).toHaveLength(3)
+    expect(plan.entrypointEdits).toHaveLength(4)
     expect(plan.warnings).toBeUndefined()
 
     const result = await goInstaller.apply(plan)
     expect(result.outcome).toBe('instrumented')
     expect(result.followUpInstall).toBeUndefined()
-    expect(result.writtenFiles.map((f) => path.basename(f)).sort()).toEqual(['.env.neat', 'Dockerfile'])
+    expect(result.writtenFiles.map((f) => path.basename(f)).sort()).toEqual(['.env.neat', '.gitignore', 'Dockerfile'])
     const written = await fs.readFile(path.join(root, 'Dockerfile'), 'utf8')
     expect(written).toContain(`${BIN} go build -tags migrate`)
     expect(await fs.readFile(path.join(root, 'go.mod'), 'utf8')).toBe(goMod)
@@ -285,7 +289,10 @@ describe('the Go installer', () => {
       '  - line 19: go build -tags migrate -o /bin/app ./cmd/app',
       `  + line 19: ${BIN} go build -tags migrate -o /bin/app ./cmd/app`,
       '  + line 23: ENV OTEL_SERVICE_NAME=go-clean-template',
+      `neat: start path written to ${path.join(root, '.gitignore')} (build with otelc v1.3.0):`,
+      '  + line 2: .otelc-build/',
     ])
+    expect(await fs.readFile(path.join(root, '.gitignore'), 'utf8')).toBe('# otelc build scratch (added by neat, ADR-322)\n.otelc-build/\n')
 
     const replan = await goInstaller.plan(root, { project: 'proj' })
     expect(replan.attach).toBeUndefined()
@@ -299,7 +306,7 @@ describe('the Go installer', () => {
     const root = await copyFixture('go-gin-example')
     const plan = await goInstaller.plan(root, { project: 'proj' })
     expect(plan.attach).toBeUndefined()
-    expect(new Set(plan.entrypointEdits.map((e) => path.basename(e.file)))).toEqual(new Set(['Dockerfile']))
+    expect(new Set(plan.entrypointEdits.map((e) => path.basename(e.file)))).toEqual(new Set(['Dockerfile', '.gitignore']))
     expect(plan.warnings).toEqual(['neat: Go start path unplaced: Makefile:6: go.mod is on Go 1.13; otelc v1.3.0 needs Go 1.26 or later'])
   })
 
@@ -318,5 +325,76 @@ describe('the Go installer', () => {
     const root = await copyFixture('go-clean-template')
     const plan = await goInstaller.plan(root, { project: 'proj', sourceEdit: true })
     expect(plan.entrypointEdits.some((e) => path.basename(e.file) === 'Dockerfile')).toBe(false)
+  })
+})
+
+describe('.otelc-build/ stays out of git', () => {
+  it('appends under a NEAT comment, leaves an existing spelling alone, and restores byte for byte', () => {
+    const block = '# otelc build scratch (added by neat, ADR-322)\n.otelc-build/\n'
+    expect(withOtelcBuildIgnored(null)).toBe(block)
+    expect(withOtelcBuildIgnored('bin/\n')).toBe(`bin/\n\n${block}`)
+    expect(withOtelcBuildIgnored('bin/')).toBe(`bin/\n${block}`)
+    expect(withOtelcBuildIgnored('bin/\n/.otelc-build\n')).toBeNull()
+    for (const before of ['bin/\n', 'bin/', '']) {
+      expect(restoreGoStartPath(withOtelcBuildIgnored(before)!)).toBe(before)
+    }
+  })
+
+  it('is planned with the start path, once', async () => {
+    const root = await copyFixture('go-clean-template')
+    await fs.writeFile(path.join(root, '.gitignore'), 'bin/\n')
+    const plan = await goInstaller.plan(root, { project: 'proj' })
+    expect(plan.entrypointEdits.filter((e) => path.basename(e.file) === '.gitignore')).toEqual([
+      { file: path.join(root, '.gitignore'), before: 'line 4: (new line)', after: 'line 4: .otelc-build/' },
+    ])
+    await goInstaller.apply(plan)
+    expect(await fs.readFile(path.join(root, '.gitignore'), 'utf8')).toBe(
+      'bin/\n\n# otelc build scratch (added by neat, ADR-322)\n.otelc-build/\n',
+    )
+    const replan = await goInstaller.plan(root, { project: 'proj' })
+    expect(replan.entrypointEdits).toEqual([])
+  })
+})
+
+describe('a list-valued GOPATH', () => {
+  // A stand-in `go` that answers `go env GOPATH` and, for `go install`, writes an otelc
+  // into $GOBIN that logs its arguments, so a real shell and make run the rewritten lines.
+  const FAKE_GO = [
+    '#!/bin/sh',
+    'if [ "$1" = env ] && [ "$2" = GOPATH ]; then echo "$GOPATH"; exit 0; fi',
+    'if [ "$1" = install ]; then',
+    '  mkdir -p "$GOBIN"',
+    '  echo "#!/bin/sh" > "$GOBIN/otelc"',
+    '  echo "echo \\"otelc \\$*\\" >> \\"$LOG\\"" >> "$GOBIN/otelc"',
+    '  chmod +x "$GOBIN/otelc"',
+    '  exit 0',
+    'fi',
+    'exit 1',
+    '',
+  ].join('\n')
+
+  const run = promisify(execFile)
+  async function fakeEnv(): Promise<NodeJS.ProcessEnv> {
+    const bin = path.join(dir, 'fakebin')
+    await fs.mkdir(bin, { recursive: true })
+    await fs.writeFile(path.join(bin, 'go'), FAKE_GO, { mode: 0o755 })
+    return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, GOPATH: `${dir}/first:${dir}/second`, LOG: path.join(dir, 'log') }
+  }
+
+  it('installs into and runs otelc from the first entry, in a shell script', async () => {
+    const res = planGoStartFile('#!/bin/sh\nCGO_ENABLED=0 go build -o app .\n', { file: '/m/build.sh', kind: 'script', moduleGo: [1, 26] })
+    await fs.writeFile(path.join(dir, 'build.sh'), res.text!)
+    await run('sh', [path.join(dir, 'build.sh')], { env: await fakeEnv(), cwd: dir })
+    expect(await fs.readFile(path.join(dir, 'log'), 'utf8')).toBe('otelc go build -o app .\n')
+    expect(await fs.stat(path.join(dir, 'first', 'bin', 'otelc')).then(() => true)).toBe(true)
+  })
+
+  it('does the same from a Makefile recipe, with $$ for make', async () => {
+    const hasMake = await run('make', ['--version']).then(() => true, () => false)
+    if (!hasMake) return
+    const res = planGoStartFile('build:\n\t@go build -o app .\n', { file: '/m/Makefile', kind: 'makefile', moduleGo: [1, 26] })
+    await fs.writeFile(path.join(dir, 'Makefile'), res.text!)
+    await run('make', ['-s', 'build'], { env: await fakeEnv(), cwd: dir })
+    expect(await fs.readFile(path.join(dir, 'log'), 'utf8')).toBe('otelc go build -o app .\n')
   })
 })

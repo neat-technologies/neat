@@ -306,7 +306,11 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     ...installPlan.entrypointEdits.map((e) => e.file),
   ])
   const originals = new Map<string, string>()
-  for (const file of touched) originals.set(file, await fs.readFile(file, 'utf8'))
+  // A start-path file may not exist yet (the .gitignore): it is created, and removed on failure.
+  for (const file of touched) {
+    const raw = await fs.readFile(file, 'utf8').catch(() => undefined)
+    if (raw !== undefined) originals.set(file, raw)
+  }
   const writtenFiles: string[] = []
   const createdFiles: string[] = []
   try {
@@ -337,6 +341,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
         if (!startFiles.has(f.file)) continue
         await fs.writeFile(f.file, f.text, 'utf8')
         writtenFiles.push(f.file)
+        if (f.created) createdFiles.push(f.file)
       }
     }
     for (const file of new Set(installPlan.entrypointEdits.map((e) => e.file).filter((f) => f.endsWith('.go')))) {
