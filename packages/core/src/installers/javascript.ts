@@ -580,6 +580,8 @@ const SCRIPT_LAUNCHERS = new Set([
   '--',
 ])
 
+const PRELOAD_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader'])
+
 // True when the token resembles a path inside the package — contains a `/` or
 // ends in one of the JS/TS extensions we instrument.
 function looksLikeEntryPath(token: string): boolean {
@@ -603,9 +605,16 @@ export function entryFromScript(script: string | undefined): string | undefined 
   if (!script) return undefined
   if (scriptHasShellChain(script)) return undefined
   const tokens = script.split(/\s+/).filter((t) => t.length > 0)
-  for (const token of tokens) {
+  for (let k = 0; k < tokens.length; k++) {
+    const token = tokens[k]!
     const lower = token.toLowerCase()
     if (SCRIPT_LAUNCHERS.has(lower)) continue
+    // A preload's module (`--require x`, `--import x`, the ADR-322 start-path
+    // edit among them) is not the entry; skip it with its flag.
+    if (PRELOAD_FLAGS.has(lower)) {
+      k++
+      continue
+    }
     // Strip a leading `./` so the existence check resolves cleanly.
     const cleaned = token.startsWith('./') ? token.slice(2) : token
     if (looksLikeEntryPath(cleaned)) return cleaned
@@ -1418,7 +1427,7 @@ async function planAttachment(
   // ADR-322: put the preload on the command that starts the app. When every
   // start the service has carries it, .env.neat leaves NODE_OPTIONS out, so
   // loading it no longer preloads the SDK into npm or a task runner.
-  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape, svcName)
+  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape, svcName, extraInstrumentations)
   const carriedBy = [
     ...startPath.edits.map((e) => `${path.relative(serviceDir, e.file) || e.file} ${e.where}`),
     ...startPath.carried.map((c) => `${path.relative(serviceDir, c.file) || c.file} ${c.where}`),
@@ -1432,7 +1441,7 @@ async function planAttachment(
   // with cmd.exe on Windows), and Nx's node executor takes no env option.
   if (startPath.edits.length + startPath.carried.length > 0) {
     const serviceFile = path.join(serviceDir, '.neat', 'service.json')
-    const contents = renderServiceJson(svcName)
+    const contents = renderServiceJson(svcName, extraInstrumentations)
     if ((await readFileMaybe(serviceFile)) !== contents) generatedFiles.push({ file: serviceFile, contents })
   }
   const existingEnv = await readFileMaybe(envNeatFile)
@@ -1707,8 +1716,8 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
 
 // ADR-322: `.neat/service.json`, which the preload reads its service.name from
 // when no env names it. One key, the extracted ServiceNode name.
-export function renderServiceJson(name: string): string {
-  return `${JSON.stringify({ name }, null, 2)}\n`
+export function renderServiceJson(name: string, instrumentations: readonly string[] = []): string {
+  return `${JSON.stringify({ name, instrumentations: [...instrumentations].sort() }, null, 2)}\n`
 }
 
 // ADR-322: the files a start-path edit may write: a package.json script, an

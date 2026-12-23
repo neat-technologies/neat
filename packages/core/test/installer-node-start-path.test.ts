@@ -359,6 +359,40 @@ describe('Node start path: Dockerfile', () => {
     expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
   })
 
+  it('adds the non-bundled instrumentations as an ENV beside the service name, sorted', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify(
+        {
+          name: 'api',
+          scripts: { start: 'node dist/main.js' },
+          dependencies: { '@prisma/client': '^6.1.0', '@nestjs/core': '^11.0.0' },
+        },
+        null,
+        2,
+      ),
+      'dist/main.js': "require('@nestjs/core')\n",
+      Dockerfile: 'FROM node:20-alpine\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci\nCOPY . .\nCMD ["npm", "start"]\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: 'api' })
+    expect(edits(plan).find((e) => e.file === 'Dockerfile')?.after).toBe(
+      [
+        'ENV OTEL_SERVICE_NAME="api"',
+        'ENV NEAT_OTEL_INSTRUMENTATIONS="@opentelemetry/instrumentation-nestjs-core#NestInstrumentation,@prisma/instrumentation#PrismaInstrumentation"',
+        'CMD ["npm", "start"]',
+      ].join('\n'),
+    )
+    const serviceJson = JSON.parse(plan.generatedFiles!.find((f) => f.file.endsWith('service.json'))!.contents)
+    expect(serviceJson.instrumentations).toEqual([
+      '@opentelemetry/instrumentation-nestjs-core#NestInstrumentation',
+      '@prisma/instrumentation#PrismaInstrumentation',
+    ])
+    await javascriptInstaller.apply(plan)
+    const again = await javascriptInstaller.plan(dir, { project: 'shop', serviceName: 'api' })
+    // The start script now names the preload module; it is not taken for the entry.
+    expect(again.libOnly).toBeUndefined()
+    expect(again.startPath?.edits).toEqual([])
+  })
+
   it('leaves the preload in CMD ["npm","start"] to the script edit, and names the service with an ENV', async () => {
     const dir = await copyFixture('compose-redis-web')
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
@@ -470,13 +504,13 @@ describe('Node start path: determinism, idempotency, restore', () => {
 describe('Node start path: the running app names itself as extraction does', () => {
   const OTEL_NODE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../otel-node')
 
-  it('an Nx app started with nothing sourced reports the extracted service name, not its build manifest', async () => {
+  it('an Nx app started with nothing sourced reports the extracted service name and loads its Prisma instrumentation', async () => {
     const dir = await copyFixture('nx-realworld')
     const [svc] = await discoverServices(dir)
     expect(svc!.node.name).toBe('@api/source')
     const plan = await javascriptInstaller.plan(dir, { project: 'realworld', serviceName: svc!.node.name })
     expect(plan.generatedFiles?.find((f) => f.file.endsWith(path.join('.neat', 'service.json')))?.contents).toBe(
-      '{\n  "name": "@api/source"\n}\n',
+      '{\n  "name": "@api/source",\n  "instrumentations": [\n    "@prisma/instrumentation#PrismaInstrumentation"\n  ]\n}\n',
     )
     await javascriptInstaller.apply(plan)
 
@@ -485,10 +519,39 @@ describe('Node start path: the running app names itself as extraction does', () 
     await fs.mkdir(path.join(dir, 'dist/api'), { recursive: true })
     await fs.writeFile(path.join(dir, 'dist/api/package.json'), JSON.stringify({ name: 'api' }))
     await fs.copyFile(path.join(OTEL_NODE, 'test/fixtures/app.cjs'), path.join(dir, 'dist/api/main.js'))
+    // A stand-in @prisma/instrumentation in the app's node_modules that records
+    // being constructed, so the test sees the preload load it from the file.
+    const marker = path.join(dir, 'prisma-loaded')
+    await fs.mkdir(path.join(dir, 'node_modules/@prisma/instrumentation'), { recursive: true })
+    await fs.writeFile(
+      path.join(dir, 'node_modules/@prisma/instrumentation/package.json'),
+      JSON.stringify({ name: '@prisma/instrumentation', version: '5.0.0', main: 'index.js' }),
+    )
+    await fs.writeFile(
+      path.join(dir, 'node_modules/@prisma/instrumentation/index.js'),
+      [
+        "const fs = require('node:fs')",
+        'class PrismaInstrumentation {',
+        `  constructor() { fs.writeFileSync(${JSON.stringify(marker)}, 'yes') }`,
+        "  get instrumentationName() { return '@prisma/instrumentation' }",
+        "  get instrumentationVersion() { return '5.0.0' }",
+        '  setTracerProvider() {}',
+        '  setMeterProvider() {}',
+        '  setLoggerProvider() {}',
+        '  setConfig() {}',
+        '  getConfig() { return {} }',
+        '  enable() {}',
+        '  disable() {}',
+        '}',
+        'module.exports = { PrismaInstrumentation }',
+        '',
+      ].join('\n'),
+    )
     const env: Record<string, string | undefined> = { ...process.env, OTEL_TRACES_EXPORTER: 'console', OTEL_LOG_LEVEL: 'error' }
     delete env.OTEL_SERVICE_NAME
     delete env.OTEL_RESOURCE_ATTRIBUTES
     delete env.NODE_OPTIONS
+    delete env.NEAT_OTEL_INSTRUMENTATIONS
     const res = spawnSync(process.execPath, ['--require', path.join(OTEL_NODE, 'register.cjs'), 'dist/api/main.js'], {
       cwd: dir,
       encoding: 'utf8',
@@ -497,5 +560,7 @@ describe('Node start path: the running app names itself as extraction does', () 
     const out = `${res.stdout}${res.stderr}`
     expect(out).toContain("'service.name': '@api/source'")
     expect(out).not.toContain('unknown_service')
+    expect(out).not.toContain('skipping instrumentation')
+    expect(await read(dir, 'prisma-loaded')).toBe('yes')
   }, 30000)
 })

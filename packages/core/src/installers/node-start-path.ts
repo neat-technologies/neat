@@ -206,6 +206,8 @@ export function classifyCommand(command: string, scripts: Record<string, string>
 interface Ctx {
   // The name static extraction gives the service (the ServiceNode name).
   serviceName: string
+  // The non-bundled instrumentations, `<package>#<export>`, sorted.
+  instrumentations: string[]
   serviceDir: string
   manifestPath: string
   pkg: PackageShape
@@ -578,14 +580,20 @@ async function planDockerfile(
   if (!target) return unplaced(undefined, 'the final stage has no CMD or ENTRYPOINT')
   const where = `${target.keyword} (line ${target.line})`
   if (target.multiline) return unplaced(target, 'the start instruction spans several lines')
-  // ADR-322: the image's process gets the extracted service name as an ENV
-  // in the stage that runs it, unless the stage chain already sets one.
-  const namesItself = stage.some(
-    (x) => x.keyword === 'ENV' && /\bOTEL_SERVICE_NAME\b|service\.name\s*=/.test(x.args),
-  )
+  // ADR-322: the image's process gets the extracted service name, and the
+  // non-bundled instrumentations when there are any, as ENV lines in the stage
+  // that runs it, unless the stage chain already sets them.
+  const stageSets = (re: RegExp): boolean => stage.some((x) => x.keyword === 'ENV' && re.test(x.args))
   const indent = /^\s*/.exec(target.text)![0]
-  const envLine = `${indent}ENV OTEL_SERVICE_NAME=${JSON.stringify(ctx.serviceName)}`
-  const withName = (line: string): string => (namesItself ? line : `${envLine}\n${line}`)
+  const envLines: string[] = []
+  if (!stageSets(/\bOTEL_SERVICE_NAME\b|service\.name\s*=/)) {
+    envLines.push(`${indent}ENV OTEL_SERVICE_NAME=${JSON.stringify(ctx.serviceName)}`)
+  }
+  if (ctx.instrumentations.length > 0 && !stageSets(/\bNEAT_OTEL_INSTRUMENTATIONS\b/)) {
+    envLines.push(`${indent}ENV NEAT_OTEL_INSTRUMENTATIONS=${JSON.stringify(ctx.instrumentations.join(','))}`)
+  }
+  const namesItself = envLines.length === 0
+  const withName = (line: string): string => [...envLines, line].join('\n')
   const carriedOrNamed = () =>
     namesItself
       ? { ...empty, carried: [{ file, where }] }
@@ -694,13 +702,14 @@ export async function planNodeStartPath(
   serviceDir: string,
   pkg: PackageShape,
   serviceName: string,
+  instrumentations: readonly string[] = [],
 ): Promise<StartPathPlan & { envCarries: boolean }> {
   const manifestPath = path.join(serviceDir, 'package.json')
   const nodemonRaw = await readText(path.join(serviceDir, 'nodemon.json'))
   const nodemonHasExec =
     (nodemonRaw !== null && /"exec"\s*:/.test(nodemonRaw)) ||
     (typeof pkg.nodemonConfig === 'object' && pkg.nodemonConfig !== null && 'exec' in pkg.nodemonConfig)
-  const ctx: Ctx = { serviceName, serviceDir, manifestPath, pkg, nodemonHasExec }
+  const ctx: Ctx = { serviceName, instrumentations: [...instrumentations].sort(), serviceDir, manifestPath, pkg, nodemonHasExec }
   const edits: StartPathEdit[] = []
   const carried: StartPathRef[] = []
   const unplaced: UnplacedStart[] = []

@@ -81,15 +81,32 @@ export function nearestPackage(start: string, fs: FsLike = realFs): PackageFile 
   return undefined
 }
 
-// The extracted service name the installer wrote to `.neat/service.json` in the
-// service's directory, nearest at or above `start`, outside node_modules.
-export function serviceNameFromNeatFile(start: string, fs: FsLike = realFs): string | undefined {
+export interface NeatServiceRecord {
+  name?: string
+  instrumentations?: string[]
+}
+
+// What the installer wrote to `.neat/service.json` in the service's directory:
+// the extracted service name and the non-bundled instrumentations. The nearest
+// file at or above `start`, outside node_modules.
+export function readNeatServiceFile(start: string, fs: FsLike = realFs): NeatServiceRecord | undefined {
   let dir = path.resolve(start)
   for (let i = 0; i < 64; i++) {
     if (!dir.split(path.sep).includes('node_modules')) {
       try {
-        const rec = JSON.parse(fs.readFile(path.join(dir, '.neat', 'service.json'), 'utf8')) as { name?: unknown }
-        if (rec && typeof rec.name === 'string' && rec.name.trim()) return rec.name.trim()
+        const rec = JSON.parse(fs.readFile(path.join(dir, '.neat', 'service.json'), 'utf8')) as {
+          name?: unknown
+          instrumentations?: unknown
+        }
+        if (rec && typeof rec === 'object') {
+          const out: NeatServiceRecord = {}
+          if (typeof rec.name === 'string' && rec.name.trim()) out.name = rec.name.trim()
+          if (Array.isArray(rec.instrumentations)) {
+            const list = rec.instrumentations.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            if (list.length > 0) out.instrumentations = list.map((x) => x.trim())
+          }
+          return out
+        }
       } catch {
         // None here; keep walking.
       }
@@ -99,6 +116,16 @@ export function serviceNameFromNeatFile(start: string, fs: FsLike = realFs): str
     dir = parent
   }
   return undefined
+}
+
+// The service's own record: nearest the main module first (it sits in the
+// service's code), then the working directory.
+export function neatServiceRecord(cwd: string, mainModule: string | undefined, fs: FsLike = realFs): NeatServiceRecord | undefined {
+  return (mainModule ? readNeatServiceFile(path.dirname(mainModule), fs) : undefined) ?? readNeatServiceFile(cwd, fs)
+}
+
+export function serviceNameFromNeatFile(start: string, fs: FsLike = realFs): string | undefined {
+  return readNeatServiceFile(start, fs)?.name
 }
 
 // ADR-322: a start NEAT placed runs with nothing sourced, so there is no
@@ -118,8 +145,7 @@ export function serviceNameFromPackage(
 ): string | undefined {
   if (env.OTEL_SERVICE_NAME && env.OTEL_SERVICE_NAME.trim()) return undefined
   if (/(?:^|,)\s*service\.name\s*=/.test(env.OTEL_RESOURCE_ATTRIBUTES ?? '')) return undefined
-  const written =
-    (mainModule ? serviceNameFromNeatFile(path.dirname(mainModule), fs) : undefined) ?? serviceNameFromNeatFile(cwd, fs)
+  const written = neatServiceRecord(cwd, mainModule, fs)?.name
   if (written) return written
   const atCwd = nearestPackage(cwd, fs)
   const atMain = mainModule ? nearestPackage(path.dirname(mainModule), fs) : undefined
@@ -140,6 +166,12 @@ export function applyNeatEnv(
   try {
     const name = serviceNameFromPackage(env, cwd, mainModule)
     if (name) env.OTEL_SERVICE_NAME = name
+    // ADR-322: the non-bundled instrumentations (Prisma, Nest 11) the installer
+    // named, for a start with nothing sourced. Explicit env wins.
+    if (!env.NEAT_OTEL_INSTRUMENTATIONS || !env.NEAT_OTEL_INSTRUMENTATIONS.trim()) {
+      const listed = neatServiceRecord(cwd, mainModule)?.instrumentations
+      if (listed && listed.length > 0) env.NEAT_OTEL_INSTRUMENTATIONS = listed.join(',')
+    }
     if (env.NEAT_OTEL_TOKEN && !env.OTEL_EXPORTER_OTLP_HEADERS) {
       // URL-encoded per the OTLP exporter spec, as core's otlpBearerHeader prints it (#1339).
       env.OTEL_EXPORTER_OTLP_HEADERS = 'Authorization=Bearer%20' + encodeURIComponent(env.NEAT_OTEL_TOKEN)

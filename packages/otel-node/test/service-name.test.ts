@@ -134,3 +134,34 @@ describe('service name from package.json (no .neat/service.json)', () => {
     expect(attrs.OTEL_SERVICE_NAME).toBeUndefined()
   })
 })
+
+describe('non-bundled instrumentations from .neat/service.json', () => {
+  it('fills NEAT_OTEL_INSTRUMENTATIONS from the file when env has none, and loads it', async () => {
+    const { loadExtraInstrumentations } = await import('../src/env.js')
+    const root = tree({
+      'package.json': JSON.stringify({ name: '@api/source' }),
+      '.neat/service.json': JSON.stringify({
+        name: '@api/source',
+        instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'],
+      }),
+      'node_modules/@prisma/instrumentation/package.json': JSON.stringify({ name: '@prisma/instrumentation', main: 'index.js' }),
+      'node_modules/@prisma/instrumentation/index.js': 'class PrismaInstrumentation { constructor() { this.kind = "prisma" } }\nmodule.exports = { PrismaInstrumentation }\n',
+    })
+    const env: Record<string, string | undefined> = {}
+    applyNeatEnv(env, root, path.join(root, 'dist/api/main.js'))
+    expect(env.NEAT_OTEL_INSTRUMENTATIONS).toBe('@prisma/instrumentation#PrismaInstrumentation')
+    const warnings: string[] = []
+    const loaded = loadExtraInstrumentations(env.NEAT_OTEL_INSTRUMENTATIONS, root, (m) => warnings.push(m))
+    expect(warnings).toEqual([])
+    expect(loaded).toEqual([{ kind: 'prisma' }])
+  })
+
+  it('leaves an explicit NEAT_OTEL_INSTRUMENTATIONS alone', () => {
+    const root = tree({
+      '.neat/service.json': JSON.stringify({ name: 'api', instrumentations: ['@prisma/instrumentation#PrismaInstrumentation'] }),
+    })
+    const env: Record<string, string | undefined> = { NEAT_OTEL_INSTRUMENTATIONS: 'x#Y' }
+    applyNeatEnv(env, root, undefined)
+    expect(env.NEAT_OTEL_INSTRUMENTATIONS).toBe('x#Y')
+  })
+})
