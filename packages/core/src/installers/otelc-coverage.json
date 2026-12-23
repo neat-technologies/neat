@@ -1,0 +1,308 @@
+{
+  "otelc": "v1.3.0",
+  "contrib": "v0.1.0",
+  "manifest": "https://github.com/open-telemetry/opentelemetry-go-compile-instrumentation/blob/v1.3.0/tool/data/instrumentation-manifest.json",
+  "about": "What the pinned otelc instruments, by imported package. covered: a rule in otelc's manifest targets the package (or, with via, the package calls a covered one). uncovered: common libraries no rule covers, so their traffic goes unseen. Bump with the otelc pin.",
+  "covered": [
+    {
+      "package": "net/http",
+      "role": "http-server",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/net/http/otelchttp/server/otelc.yaml"
+    },
+    {
+      "package": "net/http",
+      "role": "http-client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/net/http/otelchttp/client/otelc.yaml"
+    },
+    {
+      "package": "github.com/gin-gonic/gin",
+      "role": "http-server",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/gin-gonic/gin/otelcgin/otelc.yaml"
+    },
+    {
+      "package": "github.com/gofiber/fiber/v2",
+      "role": "http-server",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/gofiber/fiber/v2/otelcfiber/otelc.yaml"
+    },
+    {
+      "package": "github.com/labstack/echo/v4",
+      "role": "http-server",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/labstack/echo/v4/otelcecho/otelc.yaml",
+      "minVersion": "v4.2.0"
+    },
+    {
+      "package": "google.golang.org/grpc",
+      "role": "rpc-server",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/google.golang.org/grpc/otelcgrpc/server/otelc.yaml"
+    },
+    {
+      "package": "google.golang.org/grpc",
+      "role": "rpc-client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/google.golang.org/grpc/otelcgrpc/client/otelc.yaml"
+    },
+    {
+      "package": "database/sql",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml"
+    },
+    {
+      "package": "gorm.io/gorm",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/jinzhu/gorm",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/jmoiron/sqlx",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "entgo.io/ent",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/uptrace/bun",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/go-ozzo/ozzo-dbx",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/jackc/pgx/v5/stdlib",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/jackc/pgx/v4/stdlib",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/database/sql/otelcsql/otelc.yaml",
+      "via": "database/sql"
+    },
+    {
+      "package": "github.com/ClickHouse/clickhouse-go/v2",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/ClickHouse/clickhouse-go/v2/otelcclickhouse/otelc.yaml",
+      "minVersion": "v2.32.0"
+    },
+    {
+      "package": "github.com/apache/cassandra-gocql-driver/v2",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/apache/cassandra-gocql-driver/v2/otelcgocql/otelc.yaml",
+      "minVersion": "v2.0.0"
+    },
+    {
+      "package": "go.mongodb.org/mongo-driver/mongo",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/go.mongodb.org/mongo-driver/mongo/otelcmongo/otelc.yaml"
+    },
+    {
+      "package": "go.mongodb.org/mongo-driver/v2/mongo",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelcmongo/otelc.yaml"
+    },
+    {
+      "package": "github.com/redis/go-redis/v9",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/redis/go-redis/v9/otelcredis/otelc.yaml"
+    },
+    {
+      "package": "github.com/olivere/elastic/v7",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/olivere/elastic/v7/otelcelastic/otelc.yaml",
+      "minVersion": "v7.0.0"
+    },
+    {
+      "package": "github.com/opensearch-project/opensearch-go/v5",
+      "role": "db",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/opensearch-project/opensearch-go/v5/otelcopensearch/otelc.yaml"
+    },
+    {
+      "package": "github.com/segmentio/kafka-go",
+      "role": "messaging",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/segmentio/kafka-go/otelckafka/producer/otelc.yaml"
+    },
+    {
+      "package": "github.com/rabbitmq/amqp091-go",
+      "role": "messaging",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/rabbitmq/amqp091-go/otelcamqp091/otelc.yaml",
+      "minVersion": "v1.10.0"
+    },
+    {
+      "package": "github.com/aws/aws-sdk-go-v2",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/aws/aws-sdk-go-v2/otelcaws/otelc.yaml"
+    },
+    {
+      "package": "github.com/openai/openai-go",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/openai/openai-go/otelcopenai/otelc.yaml"
+    },
+    {
+      "package": "github.com/openai/openai-go/v2",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/openai/openai-go/v2/otelcopenai/otelc.yaml"
+    },
+    {
+      "package": "github.com/openai/openai-go/v3",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/openai/openai-go/v3/otelcopenai/otelc.yaml"
+    },
+    {
+      "package": "github.com/anthropics/anthropic-sdk-go",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/anthropics/anthropic-sdk-go/otelcanthropic/otelc.yaml",
+      "minVersion": "v1.0.0"
+    },
+    {
+      "package": "google.golang.org/genai",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/google.golang.org/genai/otelcgenai/otelc.yaml",
+      "minVersion": "v1.0.0"
+    },
+    {
+      "package": "github.com/stripe/stripe-go/v81",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/stripe/stripe-go/v81/otelcstripe/otelc.yaml",
+      "minVersion": "v81.0.0"
+    },
+    {
+      "package": "github.com/stripe/stripe-go/v82",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/stripe/stripe-go/v82/otelcstripe/otelc.yaml",
+      "minVersion": "v82.1.0"
+    },
+    {
+      "package": "github.com/linode/linodego/v2",
+      "role": "client",
+      "rule": "https://github.com/open-telemetry/opentelemetry-go-compile-contrib/blob/v0.1.0/instrumentation/github.com/linode/linodego/v2/otelclinodego/otelc.yaml",
+      "minVersion": "v2.4.1"
+    }
+  ],
+  "uncovered": [
+    {
+      "package": "github.com/valyala/fasthttp",
+      "role": "http-server",
+      "why": "serves HTTP on fasthttp, not net/http; otelc v1.3.0 has no fasthttp rule"
+    },
+    {
+      "package": "github.com/gofiber/fiber",
+      "role": "http-server",
+      "why": "serves HTTP on fasthttp, not net/http; otelc v1.3.0 has no fasthttp rule"
+    },
+    {
+      "package": "github.com/gofiber/fiber/v3",
+      "role": "http-server",
+      "why": "serves HTTP on fasthttp, not net/http; otelc v1.3.0 has no fasthttp rule (its Fiber rule targets fiber/v2 only)"
+    },
+    {
+      "package": "github.com/fasthttp/router",
+      "role": "http-server",
+      "why": "serves HTTP on fasthttp, not net/http; otelc v1.3.0 has no fasthttp rule"
+    },
+    {
+      "package": "github.com/savsgio/atreugo/v11",
+      "role": "http-server",
+      "why": "serves HTTP on fasthttp, not net/http; otelc v1.3.0 has no fasthttp rule"
+    },
+    {
+      "package": "github.com/cloudwego/hertz",
+      "role": "http-server",
+      "why": "serves HTTP on its own netpoll server, not net/http"
+    },
+    {
+      "package": "github.com/labstack/echo",
+      "role": "http-server",
+      "why": "echo before v4; otelc v1.3.0's Echo rule targets echo/v4"
+    },
+    {
+      "package": "github.com/jackc/pgx/v5",
+      "role": "db",
+      "why": "native pgx talks to Postgres directly, not through database/sql; otelc v1.3.0 has no pgx rule",
+      "except": [
+        "github.com/jackc/pgx/v5/stdlib"
+      ]
+    },
+    {
+      "package": "github.com/jackc/pgx/v4",
+      "role": "db",
+      "why": "native pgx talks to Postgres directly, not through database/sql; otelc v1.3.0 has no pgx rule",
+      "except": [
+        "github.com/jackc/pgx/v4/stdlib"
+      ]
+    },
+    {
+      "package": "github.com/jackc/pgx",
+      "role": "db",
+      "why": "native pgx talks to Postgres directly, not through database/sql; otelc v1.3.0 has no pgx rule",
+      "except": [
+        "github.com/jackc/pgx/stdlib",
+        "github.com/jackc/pgx/v4",
+        "github.com/jackc/pgx/v5"
+      ]
+    },
+    {
+      "package": "github.com/go-redis/redis/v8",
+      "role": "db",
+      "why": "go-redis before the github.com/redis/go-redis/v9 path; otelc v1.3.0's rule targets v9"
+    },
+    {
+      "package": "github.com/go-redis/redis/v7",
+      "role": "db",
+      "why": "go-redis before the github.com/redis/go-redis/v9 path; otelc v1.3.0's rule targets v9"
+    },
+    {
+      "package": "github.com/go-redis/redis",
+      "role": "db",
+      "why": "go-redis before the github.com/redis/go-redis/v9 path; otelc v1.3.0's rule targets v9",
+      "except": [
+        "github.com/go-redis/redis/v7",
+        "github.com/go-redis/redis/v8"
+      ]
+    },
+    {
+      "package": "github.com/gomodule/redigo",
+      "role": "db",
+      "why": "otelc v1.3.0 has no redigo rule"
+    },
+    {
+      "package": "github.com/gocql/gocql",
+      "role": "db",
+      "why": "the pre-Apache gocql path; otelc v1.3.0's rule targets github.com/apache/cassandra-gocql-driver/v2"
+    },
+    {
+      "package": "github.com/nats-io/nats.go",
+      "role": "messaging",
+      "why": "otelc v1.3.0 has no NATS rule"
+    },
+    {
+      "package": "github.com/IBM/sarama",
+      "role": "messaging",
+      "why": "otelc v1.3.0's Kafka rule targets segmentio/kafka-go"
+    },
+    {
+      "package": "github.com/Shopify/sarama",
+      "role": "messaging",
+      "why": "otelc v1.3.0's Kafka rule targets segmentio/kafka-go"
+    },
+    {
+      "package": "github.com/twmb/franz-go",
+      "role": "messaging",
+      "why": "otelc v1.3.0's Kafka rule targets segmentio/kafka-go"
+    }
+  ]
+}

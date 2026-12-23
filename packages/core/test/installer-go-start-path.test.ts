@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { goInstaller } from '../src/installers/go.js'
+import { otelcCoverage } from '../src/installers/go-otelc-coverage.js'
 import {
   OTELC,
   OTELC_INSTALL,
@@ -19,12 +20,13 @@ import {
 } from '../src/installers/go-start-path.js'
 
 // ADR-322, sdk-install.md "Go": the Go start path is the build. Fixtures are trimmed
-// copies of real repos (build files verbatim, go.mod cut to its module and go lines,
-// main packages stubbed):
-//   go-clean-template  evrone/go-clean-template @ 6ec2e3e  (multi-stage, cross-compiling RUN with a continuation)
+// copies of real repos: build files, go.mod and the source files that import the
+// libraries in question are verbatim; the rest of each repo is left out.
+//   go-clean-template  evrone/go-clean-template @ 6ec2e3e  (Fiber v3 + native pgx: not covered; cross-compiling RUN)
 //   ecom               sikozonpc/ecom @ 6cc2207             (golang:1.22.0 image, go 1.22 module)
-//   go-gin-example     eddycjy/go-gin-example @ 4f5174c     (single-stage golang:latest, go 1.13 module)
-//   go-rest-api        qiangxue/go-rest-api @ c310133       (Makefile build with make variables)
+//   go-gin-example     eddycjy/go-gin-example @ 4f5174c     (golang:latest, gin + gorm + redigo)
+//   go-rest-api        qiangxue/go-rest-api @ c310133       (Makefile with make variables; cmd/server/Dockerfile on golang:alpine)
+//   lunar              dimiro1/lunar @ c395ad3               (net/http + database/sql on golang:1.26-alpine: covered, placed)
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'go-start-path')
 const BIN = '"$(go env GOPATH | cut -d: -f1)/bin/otelc"'
@@ -92,21 +94,24 @@ describe('Dockerfile builds', () => {
     expect(again.carried).toBe(1)
   })
 
-  it('rewrites a single-stage golang:latest build even when go.mod is old (go-gin-example)', async () => {
+  it('leaves a golang:latest build unplaced: the tag pins no Go version (go-gin-example)', async () => {
     const root = await copyFixture('go-gin-example')
     const file = path.join(root, 'Dockerfile')
-    const before = await fs.readFile(file, 'utf8')
-    const res = planGoStartFile(before, { file, kind: 'dockerfile', moduleGo: [1, 13], service: 'go-gin-example' })
-    expect(res.unplaced).toEqual([])
-    const lines = res.text!.split('\n')
-    expect(lines.slice(0, 3)).toEqual([
-      'FROM golang:latest',
-      '# Added by neat (ADR-322): the name this service reports its spans under.',
-      'ENV OTEL_SERVICE_NAME=go-gin-example',
+    const res = planGoStartFile(await fs.readFile(file, 'utf8'), { file, kind: 'dockerfile', moduleGo: [1, 13], service: 'go-gin-example' })
+    expect(res.text).toBeNull()
+    expect(res.unplaced.map((u) => [u.line, u.reason])).toEqual([
+      [6, "the golang image tag doesn't pin a Go version; otelc v1.3.0 needs a Go 1.26 or later toolchain"],
     ])
-    expect(lines).toContain(`RUN ${OTELC_INSTALL}`)
-    expect(lines).toContain(`RUN ${BIN} go build .`)
-    expect(restoreGoStartPath(res.text!)).toBe(before)
+  })
+
+  it('places a pinned golang:1.26 build whatever go.mod says: otelc needs the toolchain, not the go line', () => {
+    const res = planGoStartFile('FROM golang:1.26-alpine AS b\nRUN go build -o /app .\nFROM alpine\n', {
+      file: '/m/Dockerfile',
+      kind: 'dockerfile',
+      moduleGo: [1, 13],
+      service: 'svc',
+    })
+    expect(res.placed).toBe(1)
   })
 
   it('leaves a build on Go below 1.26 unplaced, with the reason (ecom)', async () => {
@@ -119,7 +124,7 @@ describe('Dockerfile builds', () => {
         file,
         line: 12,
         command: 'RUN CGO_ENABLED=0 GOOS=linux go build -o /api ./cmd/main.go',
-        reason: 'the build stage is Go 1.22; otelc v1.3.0 needs Go 1.26 or later',
+        reason: 'the build stage is Go 1.22; otelc v1.3.0 needs a Go 1.26 or later toolchain',
       },
     ])
   })
@@ -169,14 +174,20 @@ describe('Dockerfile builds', () => {
 
   it('reads the Go version from an ARG default, an inherited stage, or else go.mod', () => {
     const argOld = dockerCase('ARG GO_VERSION=1.25\nFROM golang:${GO_VERSION}-alpine\nRUN go build -o /app .\n')
-    expect(argOld.unplaced[0]?.reason).toBe('the build stage is Go 1.25; otelc v1.3.0 needs Go 1.26 or later')
+    expect(argOld.unplaced[0]?.reason).toBe('the build stage is Go 1.25; otelc v1.3.0 needs a Go 1.26 or later toolchain')
     const inherited = dockerCase('FROM golang:1.24 AS base\nFROM base AS build\nRUN go build -o /app .\n')
-    expect(inherited.unplaced[0]?.reason).toBe('the build stage is Go 1.24; otelc v1.3.0 needs Go 1.26 or later')
+    expect(inherited.unplaced[0]?.reason).toBe('the build stage is Go 1.24; otelc v1.3.0 needs a Go 1.26 or later toolchain')
     const unknownImage = dockerCase('FROM debian:12\nRUN go build -o /app .\n', [1, 21])
     expect(unknownImage.unplaced[0]?.reason).toBe(
-      "the build image doesn't name its Go version and go.mod is on Go 1.21; otelc v1.3.0 needs Go 1.26 or later",
+      "the build image doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later; otelc v1.3.0 needs a Go 1.26 or later toolchain",
     )
+    // Outside the golang images GOTOOLCHAIN=auto is Go's default, so go.mod at 1.26 switches to it.
     expect(dockerCase('FROM debian:12\nRUN go build -o /app .\n', [1, 26]).placed).toBe(1)
+    for (const tag of ['golang', 'golang:latest', 'golang:alpine', 'golang:alpine3.17', 'golang:${GO}']) {
+      expect(dockerCase(`FROM ${tag}\nRUN go build -o /app .\n`, [1, 27]).unplaced[0]?.reason).toBe(
+        "the golang image tag doesn't pin a Go version; otelc v1.3.0 needs a Go 1.26 or later toolchain",
+      )
+    }
   })
 
   it('leaves OTEL_SERVICE_NAME alone when the Dockerfile already sets it', () => {
@@ -207,7 +218,9 @@ describe('Makefile and script builds', () => {
     const file = path.join(root, 'Makefile')
     const res = planGoStartFile(await fs.readFile(file, 'utf8'), { file, kind: 'makefile', moduleGo: [1, 13] })
     expect(res.text).toBeNull()
-    expect(res.unplaced.map((u) => [u.line, u.reason])).toEqual([[50, 'go.mod is on Go 1.13; otelc v1.3.0 needs Go 1.26 or later']])
+    expect(res.unplaced.map((u) => [u.line, u.reason])).toEqual([
+      [50, "the machine that runs make doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later; otelc v1.3.0 needs a Go 1.26 or later toolchain"],
+    ])
   })
 
   it('keeps a recipe prefix, and lists variable go commands and make-variable builds', () => {
@@ -231,21 +244,19 @@ describe('Makefile and script builds', () => {
 })
 
 describe('the module plan', () => {
-  it('keeps the Makefile unplaced when an old-Go Dockerfile runs make (so the image build never breaks)', async () => {
-    await fs.writeFile(path.join(dir, 'go.mod'), 'module example.com/m\n\ngo 1.26\n')
-    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM golang:1.20-alpine AS build\nRUN make build\nFROM alpine\n')
-    await fs.writeFile(path.join(dir, 'Makefile'), 'build:\n\tgo build -o app .\n')
-    const plan = await planGoStartPath(dir, 'module example.com/m\n\ngo 1.26\n', [{ dir, service: 'm' }])
+  it('lists cmd/server/Dockerfile and the Makefile it runs (go-rest-api)', async () => {
+    const root = await copyFixture('go-rest-api')
+    const plan = await planGoStartPath(root, await fs.readFile(path.join(root, 'go.mod'), 'utf8'), [{ dir: root, service: 'go-rest-api' }])
     expect(plan.placed).toBe(0)
-    expect(plan.unplaced.map((u) => [path.basename(u.file), u.reason])).toEqual([
-      ['Makefile', "Dockerfile:2 runs it on Go 1.20, below otelc's Go 1.26 floor"],
+    expect(plan.unplaced.map((u) => [path.relative(root, u.file), u.line, u.reason.split(';')[0]])).toEqual([
+      ['Makefile', 50, "the machine that runs make doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later"],
     ])
   })
 
   it('names the binary a root Dockerfile builds in a multi-binary module (ADR-255)', async () => {
     for (const b of ['api', 'worker']) {
       await fs.mkdir(path.join(dir, 'cmd', b), { recursive: true })
-      await fs.writeFile(path.join(dir, 'cmd', b, 'main.go'), 'package main\n\nfunc main() {}\n')
+      await fs.writeFile(path.join(dir, 'cmd', b, 'main.go'), 'package main\n\nimport "net/http"\n\nfunc main() { _ = http.ListenAndServe(":8080", nil) }\n')
     }
     await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM golang:1.26 AS build\nRUN go build -o /app ./cmd/worker\nFROM scratch\n')
     const services = [
@@ -264,8 +275,8 @@ describe('the module plan', () => {
 })
 
 describe('the Go installer', () => {
-  it('writes the start path instead of attaching, and a re-run changes nothing (go-clean-template)', async () => {
-    const root = await copyFixture('go-clean-template')
+  it('writes the start path instead of attaching, and a re-run changes nothing (lunar)', async () => {
+    const root = await copyFixture('lunar')
     const goMod = await fs.readFile(path.join(root, 'go.mod'), 'utf8')
     const original = await fs.readFile(path.join(root, 'Dockerfile'), 'utf8')
     const plan = await goInstaller.plan(root, { project: 'proj' })
@@ -279,16 +290,16 @@ describe('the Go installer', () => {
     expect(result.followUpInstall).toBeUndefined()
     expect(result.writtenFiles.map((f) => path.basename(f)).sort()).toEqual(['.env.neat', '.gitignore', 'Dockerfile'])
     const written = await fs.readFile(path.join(root, 'Dockerfile'), 'utf8')
-    expect(written).toContain(`${BIN} go build -tags migrate`)
+    expect(written).toContain(`RUN CGO_ENABLED=0 GOOS=linux ${BIN} go build -a -ldflags='-w -s' -o lunar ./cmd`)
     expect(await fs.readFile(path.join(root, 'go.mod'), 'utf8')).toBe(goMod)
     expect(restoreGoStartPath(written)).toBe(original)
 
     expect(goStartPathReport(plan.entrypointEdits, result.writtenFiles)).toEqual([
       `neat: start path written to ${path.join(root, 'Dockerfile')} (build with otelc v1.3.0):`,
-      `  + line 18: RUN ${OTELC_INSTALL}`,
-      '  - line 19: go build -tags migrate -o /bin/app ./cmd/app',
-      `  + line 19: ${BIN} go build -tags migrate -o /bin/app ./cmd/app`,
-      '  + line 23: ENV OTEL_SERVICE_NAME=go-clean-template',
+      `  + line 17: RUN ${OTELC_INSTALL}`,
+      "  - line 17: RUN CGO_ENABLED=0 GOOS=linux go build -a -ldflags='-w -s' -o lunar ./cmd",
+      `  + line 17: RUN CGO_ENABLED=0 GOOS=linux ${BIN} go build -a -ldflags='-w -s' -o lunar ./cmd`,
+      '  + line 21: ENV OTEL_SERVICE_NAME=lunar',
       `neat: start path written to ${path.join(root, '.gitignore')} (build with otelc v1.3.0):`,
       '  + line 2: .otelc-build/',
     ])
@@ -302,12 +313,24 @@ describe('the Go installer', () => {
     expect(await fs.readFile(path.join(root, 'Dockerfile'), 'utf8')).toBe(written)
   })
 
-  it('places the Dockerfile and lists the old-module Makefile (go-gin-example)', async () => {
+  it('never instruments a service otelc would not see: Fiber v3 and native pgx stay on eBPF attach (go-clean-template)', async () => {
+    const root = await copyFixture('go-clean-template')
+    const plan = await goInstaller.plan(root, { project: 'proj' })
+    expect(plan.attach).toBe('go-ebpf')
+    expect(plan.entrypointEdits).toEqual([])
+    expect(plan.warnings).toEqual([
+      "neat: Go start path unplaced: Dockerfile:18: otelc v1.3.0 doesn't instrument github.com/gofiber/fiber/v3, so this service's requests through it would go unseen",
+    ])
+  })
+
+  it('lists the unpinned Dockerfile and the old-module Makefile (go-gin-example)', async () => {
     const root = await copyFixture('go-gin-example')
     const plan = await goInstaller.plan(root, { project: 'proj' })
-    expect(plan.attach).toBeUndefined()
-    expect(new Set(plan.entrypointEdits.map((e) => path.basename(e.file)))).toEqual(new Set(['Dockerfile', '.gitignore']))
-    expect(plan.warnings).toEqual(['neat: Go start path unplaced: Makefile:6: go.mod is on Go 1.13; otelc v1.3.0 needs Go 1.26 or later'])
+    expect(plan.attach).toBe('go-ebpf')
+    expect(plan.warnings?.map((w) => w.split(';')[0])).toEqual([
+      "neat: Go start path unplaced: Dockerfile:6: the golang image tag doesn't pin a Go version",
+      "neat: Go start path unplaced: Makefile:6: the machine that runs make doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later",
+    ])
   })
 
   it('falls back to eBPF attach when no build can be placed, listing why (ecom)', async () => {
@@ -315,9 +338,24 @@ describe('the Go installer', () => {
     const plan = await goInstaller.plan(root, { project: 'proj' })
     expect(plan.attach).toBe('go-ebpf')
     expect(plan.entrypointEdits).toEqual([])
+    expect(plan.warnings?.map((w) => w.split(';')[0])).toEqual([
+      'neat: Go start path unplaced: Dockerfile:12: the build stage is Go 1.22',
+      "neat: Go start path unplaced: Makefile:2: the machine that runs make doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later",
+    ])
+  })
+
+  it('places a covered server that also uses an uncovered driver, warning what will not be seen', async () => {
+    await fs.writeFile(path.join(dir, 'go.mod'), 'module example.com/shop\n\ngo 1.26\n\nrequire github.com/jackc/pgx/v5 v5.7.0\n')
+    await fs.writeFile(
+      path.join(dir, 'main.go'),
+      'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/jackc/pgx/v5/pgxpool"\n)\n\nvar _ *pgxpool.Pool\n\nfunc main() { _ = http.ListenAndServe(":8080", nil) }\n',
+    )
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM golang:1.26 AS build\nRUN go build -o /app .\nFROM scratch\n')
+    const plan = await goInstaller.plan(dir, { project: 'proj' })
+    expect(plan.attach).toBeUndefined()
+    expect(plan.entrypointEdits.length).toBeGreaterThan(0)
     expect(plan.warnings).toEqual([
-      'neat: Go start path unplaced: Dockerfile:12: the build stage is Go 1.22; otelc v1.3.0 needs Go 1.26 or later',
-      'neat: Go start path unplaced: Makefile:2: go.mod is on Go 1.22; otelc v1.3.0 needs Go 1.26 or later',
+      "neat: Go start path: otelc v1.3.0 doesn't instrument github.com/jackc/pgx/v5, so this service's calls through it won't be seen",
     ])
   })
 
@@ -341,7 +379,7 @@ describe('.otelc-build/ stays out of git', () => {
   })
 
   it('is planned with the start path, once', async () => {
-    const root = await copyFixture('go-clean-template')
+    const root = await copyFixture('lunar')
     await fs.writeFile(path.join(root, '.gitignore'), 'bin/\n')
     const plan = await goInstaller.plan(root, { project: 'proj' })
     expect(plan.entrypointEdits.filter((e) => path.basename(e.file) === '.gitignore')).toEqual([
@@ -396,5 +434,55 @@ describe('a list-valued GOPATH', () => {
     await fs.writeFile(path.join(dir, 'Makefile'), res.text!)
     await run('make', ['-s', 'build'], { env: await fakeEnv(), cwd: dir })
     expect(await fs.readFile(path.join(dir, 'log'), 'utf8')).toBe('otelc go build -o app .\n')
+  })
+})
+
+describe('what otelc v1.3.0 covers', () => {
+  const imports = (...pkgs: string[]) => pkgs
+  const MOD = 'module example.com/m\n\ngo 1.26\n'
+
+  it('covers net/http with database/sql (lunar) and a gin + gorm service with redigo as a warning (go-gin-example)', async () => {
+    const { goModuleImports } = await import('../src/installers/go-otelc-coverage.js')
+    const lunar = path.join(FIXTURES, 'lunar')
+    expect(otelcCoverage(await goModuleImports(lunar), await fs.readFile(path.join(lunar, 'go.mod'), 'utf8'))).toEqual({ warnings: [] })
+    const gin = path.join(FIXTURES, 'go-gin-example')
+    expect(otelcCoverage(await goModuleImports(gin), await fs.readFile(path.join(gin, 'go.mod'), 'utf8'))).toEqual({
+      warnings: ["otelc v1.3.0 doesn't instrument github.com/gomodule/redigo, so this service's calls through it won't be seen"],
+    })
+  })
+
+  it("says a service that would report nothing, would report nothing", () => {
+    expect(otelcCoverage(imports('github.com/valyala/fasthttp', 'github.com/jackc/pgx/v5/pgxpool'), MOD).unplaced).toBe(
+      "otelc v1.3.0 doesn't instrument github.com/valyala/fasthttp, so this service would build instrumented but report nothing",
+    )
+    expect(otelcCoverage(imports('fmt', 'github.com/nats-io/nats.go'), MOD).unplaced).toBe(
+      'otelc v1.3.0 instruments none of the libraries this module imports, so this service would build instrumented but report nothing',
+    )
+  })
+
+  it('tells pgx through database/sql from native pgx, and Fiber v2 from v3', () => {
+    expect(otelcCoverage(imports('net/http', 'github.com/jackc/pgx/v5/stdlib'), MOD)).toEqual({ warnings: [] })
+    expect(otelcCoverage(imports('net/http', 'github.com/jackc/pgx/v5/pgxpool'), MOD).warnings).toEqual([
+      "otelc v1.3.0 doesn't instrument github.com/jackc/pgx/v5, so this service's calls through it won't be seen",
+    ])
+    expect(otelcCoverage(imports('github.com/gofiber/fiber/v2', 'database/sql'), MOD)).toEqual({ warnings: [] })
+    expect(otelcCoverage(imports('github.com/gofiber/fiber/v3'), MOD).unplaced).toMatch(/fiber\/v3, so this service would build instrumented/)
+  })
+
+  it("checks go.mod's version against a rule's minimum", () => {
+    const old = 'module m\n\ngo 1.26\n\nrequire github.com/labstack/echo/v4 v4.1.17\n'
+    expect(otelcCoverage(imports('github.com/labstack/echo/v4'), old).unplaced).toBe(
+      "otelc v1.3.0 doesn't instrument github.com/labstack/echo/v4@v4.1.17 (its rule starts at v4.2.0), so this service would build instrumented but report nothing",
+    )
+    const ok = 'module m\n\ngo 1.26\n\nrequire (\n\tgithub.com/labstack/echo/v4 v4.13.3\n)\n'
+    expect(otelcCoverage(imports('github.com/labstack/echo/v4'), ok)).toEqual({ warnings: [] })
+  })
+
+  it('links every covered package to the otelc rule that instruments it', async () => {
+    const { OTELC_COVERAGE } = await import('../src/installers/go-otelc-coverage.js')
+    expect(OTELC_COVERAGE.otelc).toBe(OTELC.version)
+    for (const c of OTELC_COVERAGE.covered) {
+      expect(c.rule).toMatch(/^https:\/\/github\.com\/open-telemetry\/opentelemetry-go-compile-contrib\/blob\/v0\.1\.0\/instrumentation\/.+\/otelc\.yaml$/)
+    }
   })
 })

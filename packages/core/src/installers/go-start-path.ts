@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { EntrypointEdit } from './shared.js'
+import { goModuleImports, otelcCoverage } from './go-otelc-coverage.js'
 
 // The Go start path (ADR-322, sdk-install.md "Go"). Go has no preload, so the start
 // path is the build: the `go build` that produces a service's binary is rewritten to
@@ -37,8 +38,6 @@ export interface GoStartFileResult {
   carried: number
   /** Builds placed by this pass. */
   placed: number
-  /** A Dockerfile stage on Go below the floor RUNs make or a script (see planGoStartPath). */
-  oldGoRunsDelegate?: string
 }
 
 export interface GoStartContext {
@@ -48,8 +47,8 @@ export interface GoStartContext {
   moduleGo?: [number, number]
   /** The service name a Dockerfile's final stage gets, when it is unambiguous. */
   service?: string
-  /** Set when a Dockerfile on old Go runs the Makefile or scripts: they stay unplaced. */
-  blockedBy?: string
+  /** Set when otelc wouldn't see the module's traffic (go-otelc-coverage.ts): every build stays unplaced. */
+  uncovered?: string
 }
 
 // otelc installs to, and runs from, the bin directory of the first GOPATH entry. That is
@@ -94,6 +93,12 @@ export function moduleGoVersion(goMod: string): [number, number] | undefined {
 
 const fmtVersion = (v: readonly [number, number]): string => `${v[0]}.${v[1]}`
 const FLOOR = fmtVersion(OTELC.minGo)
+
+// otelc needs the toolchain at 1.26, not go.mod's go line: a go 1.13 module builds under
+// otelc on a Go 1.26 toolchain. Where the toolchain isn't named, a go or toolchain line at
+// 1.26 or later makes Go's default GOTOOLCHAIN=auto switch to it; nothing lower does.
+const UNKNOWN_TOOLCHAIN = (who: string): string =>
+  `${who} doesn't name its Go toolchain and go.mod has no go or toolchain line at ${FLOOR} or later; otelc ${OTELC.version} needs a Go ${FLOOR} or later toolchain`
 
 // Shell control operators outside quotes: the command is chained with another one.
 function chained(cmd: string): boolean {
@@ -179,9 +184,13 @@ function rewriteBuild(line: string, dollar: string): string {
 
 // --- Dockerfile ------------------------------------------------------------------
 
+// What a stage says about the Go toolchain that runs its RUN lines. The official golang
+// images set GOTOOLCHAIN=local, so their tag is the toolchain and go.mod's toolchain
+// line can't raise it. A tag without a version (latest, alpine, bookworm, alpine3.17)
+// names no Go: a cached golang:<tag> can be any release. Any other image says nothing.
 interface Stage {
   name?: string
-  go?: [number, number] | 'latest'
+  go?: [number, number] | 'unpinned'
 }
 
 function dockerStage(from: string, args: Map<string, string>, stages: Stage[]): Stage {
@@ -194,10 +203,8 @@ function dockerStage(from: string, args: Map<string, string>, stages: Stage[]): 
   const colon = ref.lastIndexOf(':')
   const repo = colon > ref.lastIndexOf('/') ? ref.slice(0, colon) : ref
   const tag = colon > ref.lastIndexOf('/') ? ref.slice(colon + 1) : ''
-  if (repo.split('/').pop() !== 'golang' || tag.includes('$')) return { name }
-  const v = parseVersion(tag)
-  // An untagged or version-less tag (latest, alpine, bookworm) is the current release.
-  return { name, go: v ?? (/\d/.test(tag) ? undefined : 'latest') }
+  if (repo.split('/').pop() !== 'golang') return { name }
+  return { name, go: (tag.includes('$') ? undefined : parseVersion(tag)) ?? 'unpinned' }
 }
 
 function planDockerfile(text: string, ctx: GoStartContext): GoStartFileResult {
@@ -236,11 +243,7 @@ function planDockerfile(text: string, ctx: GoStartContext): GoStartFileResult {
     const command = rest.trim()
     const where = { file: ctx.file, line: ins.start + 1, command: ins.text.trim() }
     const stageGo = stage?.go
-    const stageOld = Array.isArray(stageGo) && !goVersionAtLeast(stageGo, OTELC.minGo)
-    if (/(^|\s)(make|\S+\.sh)(\s|$)/.test(command)) {
-      delegates = true
-      if (stageOld && !res.oldGoRunsDelegate) res.oldGoRunsDelegate = `${path.basename(ctx.file)}:${ins.start + 1} runs it on Go ${fmtVersion(stageGo as [number, number])}`
-    }
+    if (/(^|\s)(make|\S+\.sh)(\s|$)/.test(command)) delegates = true
     const heredoc = command.match(/<<-?\s*['"]?(\w+)['"]?/)
     if (heredoc) {
       // The heredoc's body runs as the script: skip past it, and list a build inside.
@@ -258,12 +261,17 @@ function planDockerfile(text: string, ctx: GoStartContext): GoStartFileResult {
     if (!GO_BUILD.test(command)) continue
     if (chained(command)) { res.unplaced.push({ ...where, reason: 'the build is chained with another command' }); continue }
     if (!onlyAssignmentsBefore(command)) { res.unplaced.push({ ...where, reason: 'something other than VAR=value runs before go build' }); continue }
-    if (stageOld) {
-      res.unplaced.push({ ...where, reason: `the build stage is Go ${fmtVersion(stageGo as [number, number])}; otelc ${OTELC.version} needs Go ${FLOOR} or later` })
+    if (ctx.uncovered) { res.unplaced.push({ ...where, reason: ctx.uncovered }); continue }
+    if (Array.isArray(stageGo) && !goVersionAtLeast(stageGo, OTELC.minGo)) {
+      res.unplaced.push({ ...where, reason: `the build stage is Go ${fmtVersion(stageGo)}; otelc ${OTELC.version} needs a Go ${FLOOR} or later toolchain` })
+      continue
+    }
+    if (stageGo === 'unpinned') {
+      res.unplaced.push({ ...where, reason: `the golang image tag doesn't pin a Go version; otelc ${OTELC.version} needs a Go ${FLOOR} or later toolchain` })
       continue
     }
     if (stageGo === undefined && !goVersionAtLeast(ctx.moduleGo, OTELC.minGo)) {
-      res.unplaced.push({ ...where, reason: `the build image doesn't name its Go version and go.mod is on Go ${ctx.moduleGo ? fmtVersion(ctx.moduleGo) : 'unknown'}; otelc ${OTELC.version} needs Go ${FLOOR} or later` })
+      res.unplaced.push({ ...where, reason: UNKNOWN_TOOLCHAIN('the build image')})
       continue
     }
     const at = buildLineIn(lines, ins)
@@ -316,9 +324,9 @@ function planLines(text: string, ctx: GoStartContext): GoStartFileResult {
     if (make && !recipe) { res.unplaced.push({ ...where, reason: 'go build sits in a make variable, not a recipe' }); continue }
     if (chained(command)) { res.unplaced.push({ ...where, reason: 'the build is chained with another command' }); continue }
     if (!onlyAssignmentsBefore(command)) { res.unplaced.push({ ...where, reason: 'something other than VAR=value runs before go build' }); continue }
-    if (ctx.blockedBy) { res.unplaced.push({ ...where, reason: ctx.blockedBy }); continue }
+    if (ctx.uncovered) { res.unplaced.push({ ...where, reason: ctx.uncovered }); continue }
     if (!goVersionAtLeast(ctx.moduleGo, OTELC.minGo)) {
-      res.unplaced.push({ ...where, reason: `go.mod is on Go ${ctx.moduleGo ? fmtVersion(ctx.moduleGo) : 'unknown'}; otelc ${OTELC.version} needs Go ${FLOOR} or later` })
+      res.unplaced.push({ ...where, reason: UNKNOWN_TOOLCHAIN(make ? 'the machine that runs make' : 'the machine that runs the script') })
       continue
     }
     const at = buildLineIn(lines, l)
@@ -366,14 +374,20 @@ export function goStartFileKind(name: string): GoStartFileKind | undefined {
 
 /** The files a Go module's start path may live in, in a stable order. */
 export async function goStartFiles(moduleDir: string, binaryDirs: readonly string[]): Promise<{ file: string; kind: GoStartFileKind }[]> {
-  const dirs = [moduleDir, ...binaryDirs.filter((d) => d !== moduleDir), path.join(moduleDir, 'scripts'), path.join(moduleDir, 'script')]
+  // Every cmd/<name> directory, so a lone cmd/server keeps its Dockerfile in view too.
+  const cmdDirs = (await fs.readdir(path.join(moduleDir, 'cmd'), { withFileTypes: true }).catch(() => []))
+    .filter((e) => e.isDirectory())
+    .map((e) => path.join(moduleDir, 'cmd', e.name))
+    .sort()
+  const dockerDirs = [...new Set([...binaryDirs.filter((d) => d !== moduleDir), ...cmdDirs])]
+  const dirs = [moduleDir, ...dockerDirs, path.join(moduleDir, 'scripts'), path.join(moduleDir, 'script')]
   const out: { file: string; kind: GoStartFileKind }[] = []
   for (const dir of dirs) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
     // The module directory holds all three kinds; a cmd/<name> directory its Dockerfiles;
     // scripts/ and script/ their scripts.
     const want = (kind: GoStartFileKind): boolean =>
-      dir === moduleDir || (binaryDirs.includes(dir) ? kind === 'dockerfile' : kind === 'script')
+      dir === moduleDir || (dockerDirs.includes(dir) ? kind === 'dockerfile' : kind === 'script')
     for (const e of entries.filter((x) => x.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
       const kind = goStartFileKind(e.name)
       if (!kind || !want(kind)) continue
@@ -390,6 +404,8 @@ export interface GoStartPathPlan {
   unplaced: GoUnplaced[]
   placed: number
   carried: number
+  /** What a placed build won't see (an uncovered client, driver or broker). */
+  notes: string[]
 }
 
 /**
@@ -407,18 +423,14 @@ export async function planGoStartPath(
   const texts = new Map<string, string>()
   for (const f of files) texts.set(f.file, await fs.readFile(f.file, 'utf8'))
 
-  // Dockerfiles first: one on Go below the floor that runs make or a script keeps
-  // the Makefile and scripts unplaced, so the image build never breaks.
-  const plan: GoStartPathPlan = { files: [], edits: [], unplaced: [], placed: 0, carried: 0 }
-  let blockedBy: string | undefined
+  // Never instrumented but silent: what otelc covers decides before any build is placed.
+  const coverage = otelcCoverage(await goModuleImports(moduleDir), goMod)
+  const plan: GoStartPathPlan = { files: [], edits: [], unplaced: [], placed: 0, carried: 0, notes: [] }
   const results: { file: string; kind: GoStartFileKind; res: GoStartFileResult }[] = []
-  for (const f of files.filter((x) => x.kind === 'dockerfile')) {
-    const res = planGoStartFile(texts.get(f.file)!, { file: f.file, kind: f.kind, moduleGo, service: dockerService(f.file, texts.get(f.file)!, moduleDir, services) })
-    if (res.oldGoRunsDelegate && !blockedBy) blockedBy = `${res.oldGoRunsDelegate}, below otelc's Go ${FLOOR} floor`
-    results.push({ ...f, res })
-  }
-  for (const f of files.filter((x) => x.kind !== 'dockerfile')) {
-    results.push({ ...f, res: planGoStartFile(texts.get(f.file)!, { file: f.file, kind: f.kind, moduleGo, blockedBy }) })
+  for (const f of files) {
+    const text = texts.get(f.file)!
+    const service = f.kind === 'dockerfile' ? dockerService(f.file, text, moduleDir, services) : undefined
+    results.push({ ...f, res: planGoStartFile(text, { file: f.file, kind: f.kind, moduleGo, service, uncovered: coverage.unplaced }) })
   }
   for (const { file, kind, res } of results) {
     plan.edits.push(...res.edits)
@@ -429,6 +441,7 @@ export async function planGoStartPath(
   }
   // otelc leaves its scratch directory, .otelc-build/, in the module directory after a
   // build; keep it out of commits the way init keeps neat-out/ out (gitignore.ts).
+  if (plan.placed > 0 || plan.carried > 0) plan.notes.push(...coverage.warnings)
   if (plan.placed > 0 || plan.carried > 0) {
     const file = path.join(moduleDir, '.gitignore')
     const existing = await fs.readFile(file, 'utf8').catch(() => null)

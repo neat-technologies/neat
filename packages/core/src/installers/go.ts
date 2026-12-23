@@ -236,7 +236,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // no build placed or already carried, runtime attach by eBPF as before (ADR-290).
   if (!opts?.sourceEdit) {
     const startPath = await planGoStartPath(serviceDir, raw, binaries)
-    const unplaced = goUnplacedLines(startPath.unplaced, serviceDir)
+    const unplaced = [...goUnplacedLines(startPath.unplaced, serviceDir), ...startPath.notes.map((n) => `neat: Go start path: ${n}`)]
     const warnings = unplaced.length > 0 ? { warnings: unplaced } : {}
     if (startPath.placed > 0 || startPath.carried > 0) {
       return { ...empty, entrypointEdits: startPath.edits, generatedFiles: envFiles, ...warnings }
