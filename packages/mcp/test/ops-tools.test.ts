@@ -76,6 +76,11 @@ describe('graph_trust', () => {
   const health = (over: Record<string, unknown>) => ({
     '/projects/default/health': { project: 'shop', nodeCount: 120, edgeCount: 240, lastUpdated: '2026-11-15T10:00:00Z', ...over },
   })
+  it('reports the shared size breakdown when the daemon gives it (#2327)', async () => {
+    const size = { yourCode: 90, dependencyCode: 25, runtime: 5, dependencyCodeReading: true }
+    const text = (await graphTrust(clientFor(health({ size, coverage: { skippedFiles: 0 } })), {})).content[0]!.text
+    expect(text).toContain('Graph for shop: your code 90 nodes · dependency code 25 (still reading) · seen at runtime 5, 240 edges')
+  })
   it('calls a clean pass trustworthy', async () => {
     const text = (await graphTrust(clientFor(health({ coverage: { skippedFiles: 0 } })), {})).content[0]!.text
     expect(text).toContain('120 nodes, 240 edges')
