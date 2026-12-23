@@ -12,12 +12,13 @@
 // backstop for a URL attribute set after start, not the main path.
 import type { Context } from '@opentelemetry/api'
 import { honestServerRoute, MountTemplates } from './route.js'
+import dbErrorTypes from './db-error-types.json' with { type: 'json' }
 
 type Attrs = Record<string, unknown>
 interface MutableSpan {
   kind?: number
   attributes?: Attrs
-  spanContext?: () => { traceId?: string }
+  spanContext?: () => { traceId?: string; spanId?: string }
   status?: { code?: number; message?: string }
   events?: Array<{ name?: string; attributes?: Attrs }>
 }
@@ -273,23 +274,15 @@ function redactStackHeader(stack: string, type: unknown): string {
 }
 
 // An exception type that marks a database error wherever it is recorded: the
-// app's own span, a framework's request-handler span, an ORM span. OTel's
-// recordException uses the error's `code` before its class name, so a driver
-// error carries its code here. Deterministic, read off the event alone:
-//   - a SQLSTATE (five digits or capitals, never starting with E, so Node's
-//     EPIPE and EPERM don't match): postgres.js, pg, knex, TypeORM, and
-//     Prisma's P-codes, which share the shape;
-//   - a MySQL `ER_*` code; a MongoDB numeric code (11000, duplicate key);
-//   - a database error class, for an error recorded without a code.
-const SQLSTATE = /^(?!E)[0-9A-Z]{5}$/
-const MYSQL_CODE = /^ER_[A-Z0-9_]+$/
-const NUMERIC_CODE = /^\d+$/
-const DB_ERROR_CLASS =
-  /^(?:PostgresError|DatabaseError|QueryFailedError|PrismaClient(?:KnownRequest|UnknownRequest|Validation|Initialization|RustPanic)Error|Mongo\w*Error|Sequelize\w*Error|SqliteError)$/
+// app's own span, a framework's request-handler span, an ORM span. The codes
+// and classes are data (db-error-types.json), each captured from a real driver
+// error; code reads them and names no driver.
+const DB_ERROR_CODES = (dbErrorTypes as { codes: Array<{ pattern: string }> }).codes.map((c) => new RegExp(c.pattern))
+const DB_ERROR_CLASSES = new Set((dbErrorTypes as { classes: Array<{ name: string }> }).classes.map((c) => c.name))
 
 export function isDbErrorType(type: unknown): boolean {
-  if (typeof type !== 'string') return false
-  return SQLSTATE.test(type) || MYSQL_CODE.test(type) || NUMERIC_CODE.test(type) || DB_ERROR_CLASS.test(type)
+  if (typeof type !== 'string' || !type) return false
+  return DB_ERROR_CLASSES.has(type) || DB_ERROR_CODES.some((re) => re.test(type))
 }
 
 function redactEvent(a: Attrs): boolean {
@@ -309,40 +302,127 @@ function redactEvent(a: Attrs): boolean {
   return changed
 }
 
-// Mutates the span in place. Returns whether anything changed.
+// A remembered message shorter than this is not matched inside other text:
+// too short a string would redact unrelated messages that happen to hold it.
+const MIN_REMEMBERED = 12
+
+function containsAny(text: string, known: Iterable<string>): boolean {
+  for (const m of known) if (m.length >= MIN_REMEMBERED && text.includes(m)) return true
+  return false
+}
+
+// Mutates the span in place. Returns the original messages it redacted, so
+// the caller can match them on later spans of the same trace.
 //   - On a database CLIENT span, every exception event's text and the status
 //     message go, except a Node network error's (which names the peer).
 //   - On any span, an exception event whose type marks a database error
 //     (isDbErrorType) loses its text, and so does a status message equal to
 //     that event's original message: a framework or the app recorded the
 //     driver's error on its own span.
-export function redactDbErrorText(span: MutableSpan): boolean {
+//   - On any span, an exception message, stack header or status message that
+//     contains a message in `known` (database error text already redacted in
+//     this trace) loses its text: the same error re-recorded, or wrapped
+//     (`load failed: <message>`), with a type that says nothing.
+export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = []): string[] {
   const dbClient = isDbClientSpan(span)
-  let changed = false
+  const knownList = [...known]
   let kept: string | undefined
-  const redactedMessages = new Set<string>()
+  const redacted = new Set<string>()
   for (const ev of span.events ?? []) {
     const a = ev?.attributes
     if (ev?.name !== 'exception' || !a) continue
     const type = a['exception.type']
     const message = a['exception.message']
+    const stack = a['exception.stacktrace']
     if (dbClient && typeof type === 'string' && NODE_SYSTEM_ERROR.test(type)) {
       if (typeof message === 'string') kept = message
       continue
     }
-    if (!dbClient && !isDbErrorType(type)) continue
-    if (typeof message === 'string') redactedMessages.add(message)
-    if (redactEvent(a)) changed = true
+    const seen =
+      (typeof message === 'string' && containsAny(message, knownList)) ||
+      (typeof stack === 'string' && containsAny(stackHeader(stack), knownList))
+    if (!dbClient && !isDbErrorType(type) && !seen) continue
+    if (typeof message === 'string' && message !== DB_ERROR_REDACTED) redacted.add(message)
+    redactEvent(a)
   }
   const status = span.status
   if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED) {
-    const redact = dbClient ? status.message !== kept : redactedMessages.has(status.message)
+    const msg = status.message
+    const redact = dbClient ? msg !== kept : redacted.has(msg) || containsAny(msg, redacted) || containsAny(msg, knownList)
     if (redact) {
+      if (dbClient) redacted.add(msg)
       status.message = DB_ERROR_REDACTED
-      changed = true
     }
   }
-  return changed
+  return [...redacted]
+}
+
+function stackHeader(stack: string): string {
+  const lines = stack.split('\n')
+  const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
+  return (firstFrame === -1 ? lines : lines.slice(0, firstFrame)).join('\n')
+}
+
+// Per trace, the database error messages already redacted, so a later span of
+// the same trace that carries one (an ancestor recording the same error, or
+// wrapping it) loses it too. A database client span ends before the spans
+// that called it. Bounded three ways: at most `traceCap` traces (the oldest
+// goes first) and `perTrace` messages each; a trace's entry goes when the
+// first span this process started in it (its local root) ends; and an entry
+// older than `ttlMs` is dropped on the next look.
+export class DbErrorMessages {
+  private readonly byTrace = new Map<string, { root?: string; messages: Set<string>; at: number }>()
+  constructor(
+    private readonly traceCap = 1024,
+    private readonly perTrace = 16,
+    private readonly ttlMs = 60_000,
+    private readonly now: () => number = Date.now,
+  ) {}
+  private entry(traceId: string, create: boolean) {
+    let e = this.byTrace.get(traceId)
+    if (e && this.now() - e.at > this.ttlMs) {
+      this.byTrace.delete(traceId)
+      e = undefined
+    }
+    if (!e && create) {
+      if (this.byTrace.size >= this.traceCap) {
+        const oldest = this.byTrace.keys().next().value
+        if (oldest !== undefined) this.byTrace.delete(oldest)
+      }
+      e = { messages: new Set(), at: this.now() }
+      this.byTrace.set(traceId, e)
+    }
+    return e
+  }
+  started(traceId: string | undefined, spanId: string | undefined): void {
+    if (!traceId || !spanId) return
+    const e = this.entry(traceId, true)!
+    if (e.root === undefined) e.root = spanId
+  }
+  known(traceId: string | undefined): Iterable<string> {
+    return (traceId && this.entry(traceId, false)?.messages) || []
+  }
+  remember(traceId: string | undefined, messages: string[]): void {
+    if (!traceId || messages.length === 0) return
+    const e = this.entry(traceId, true)!
+    for (const m of messages) if (e.messages.size < this.perTrace) e.messages.add(m)
+  }
+  ended(traceId: string | undefined, spanId: string | undefined): void {
+    if (!traceId) return
+    const e = this.byTrace.get(traceId)
+    if (e && e.root === spanId) this.byTrace.delete(traceId)
+  }
+  get size(): number {
+    return this.byTrace.size
+  }
+}
+
+function spanIdOf(span: MutableSpan): string | undefined {
+  try {
+    return typeof span.spanContext === 'function' ? span.spanContext().spanId : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function traceIdOf(span: MutableSpan): string | undefined {
@@ -367,6 +447,7 @@ export class NeatQueryStripSpanProcessor {
   private readonly redis: boolean
   private readonly dbErrors: boolean
   private readonly mounts = new MountTemplates()
+  private readonly dbMessages = new DbErrorMessages()
   constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean; dbErrors?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
@@ -385,6 +466,7 @@ export class NeatQueryStripSpanProcessor {
     // An Express router span names its mount template in http.route when it
     // starts; the server span reads them at its end.
     if (span.kind !== SPAN_KIND_SERVER) this.mounts.record(traceIdOf(span), span.attributes)
+    if (this.dbErrors) this.dbMessages.started(traceIdOf(span), spanIdOf(span))
     this.strip(span)
   }
   onEnd(span: MutableSpan): void {
@@ -395,7 +477,11 @@ export class NeatQueryStripSpanProcessor {
     this.strip(span)
     // The status and the exception event are set after the span starts, so the
     // database error text comes off here, ahead of the exporter.
-    if (this.dbErrors) redactDbErrorText(span)
+    if (this.dbErrors) {
+      const trace = traceIdOf(span)
+      this.dbMessages.remember(trace, redactDbErrorText(span, this.dbMessages.known(trace)))
+      this.dbMessages.ended(trace, spanIdOf(span))
+    }
   }
   forceFlush(): Promise<void> {
     return Promise.resolve()

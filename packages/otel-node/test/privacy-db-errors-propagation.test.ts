@@ -1,0 +1,196 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { createRequire } from 'node:module'
+import http from 'node:http'
+import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
+import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express'
+import { tracing } from '@opentelemetry/sdk-node'
+import { DB_ERROR_REDACTED, DbErrorMessages, NeatQueryStripSpanProcessor, redactDbErrorText } from '../src/privacy.js'
+import { addSpanProcessorFirst } from '../src/wire.js'
+
+// otel-ingest.md, NEAT's Node preload redacts database error text before
+// export (#2370): a database error the app doesn't catch is recorded again on
+// whatever span it lands on. Two paths, tested apart: the exception type
+// (primary, any span, any trace, any order) and the per-trace memory (extra,
+// for a wrapped message whose type says nothing).
+
+const VALUE = 'user@example.com'
+const MESSAGE = `invalid input syntax for type integer: "${VALUE}"`
+const pgError = () => Object.assign(new Error(MESSAGE), { name: 'PostgresError', code: '22P02' })
+
+// A provider whose exporter serialises each span as it ends (the batch
+// processor's worst case), with the strip placed first as wire() places it.
+function harness() {
+  const seen: Array<{ name: string; kind: number; body: string }> = []
+  const exporter = {
+    export(spans: Array<{ name: string; kind: number; status: unknown; events: unknown; attributes: unknown }>, cb: (r: { code: number }) => void) {
+      for (const sp of spans) seen.push({ name: sp.name, kind: sp.kind, body: JSON.stringify({ s: sp.status, e: sp.events, a: sp.attributes }) })
+      cb({ code: 0 })
+    },
+    shutdown: async () => {},
+  }
+  const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
+  expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+  return { provider, tracer: provider.getTracer('t'), seen }
+}
+
+function fail(span: { recordException: (e: Error) => void; setStatus: (s: { code: number; message?: string }) => void }, err: Error, status = err.message) {
+  span.recordException(err)
+  span.setStatus({ code: SpanStatusCode.ERROR, message: status })
+}
+
+describe('primary: the exception type, with no help from the memory', () => {
+  it('redacts a database error in another trace (a queued job)', () => {
+    const { tracer, seen } = harness()
+    const client = tracer.startSpan('select', { kind: 2, attributes: { 'db.system': 'postgresql' } })
+    fail(client, pgError())
+    client.end()
+    // The job runs later, in a trace of its own.
+    const job = tracer.startSpan('job', {}, ROOT_CONTEXT)
+    expect(job.spanContext().traceId).not.toBe(client.spanContext().traceId)
+    fail(job, pgError(), 'job failed: ' + MESSAGE)
+    job.end()
+    for (const s of seen) expect(s.body).not.toContain(VALUE)
+    expect(seen.find((s) => s.name === 'job')!.body).toContain('22P02')
+  })
+
+  it("redacts a span that ends before the database span does (nothing remembered yet)", () => {
+    const { tracer, seen } = harness()
+    const parent = tracer.startSpan('handler')
+    const ctx = trace.setSpan(context.active(), parent)
+    const client = tracer.startSpan('select', { kind: 2, attributes: { 'db.system': 'postgresql' } }, ctx)
+    const early = tracer.startSpan('early', {}, ctx)
+    fail(early, pgError())
+    early.end()
+    fail(client, pgError())
+    client.end()
+    parent.end()
+    expect(seen.map((s) => s.name)).toEqual(['early', 'select', 'handler'])
+    for (const s of seen) expect(s.body).not.toContain(VALUE)
+  })
+
+  it('works with an empty memory, called directly', () => {
+    const span = { kind: 1, attributes: {}, status: { code: 2, message: 'load failed: ' + MESSAGE }, events: [{ name: 'exception', attributes: { 'exception.type': '22P02', 'exception.message': MESSAGE } as Record<string, unknown> }] }
+    redactDbErrorText(span, [])
+    expect(JSON.stringify(span)).not.toContain(VALUE)
+  })
+})
+
+describe('extra: the per-trace memory, for a wrapped message typed Error', () => {
+  const wrapped = () => new Error('Query failed: ' + MESSAGE)
+
+  it('redacts the wrapped message on a later span of the same trace', () => {
+    const { tracer, seen } = harness()
+    const parent = tracer.startSpan('handler')
+    const ctx = trace.setSpan(context.active(), parent)
+    const client = tracer.startSpan('select', { kind: 2, attributes: { 'db.system': 'postgresql' } }, ctx)
+    fail(client, pgError())
+    client.end()
+    fail(parent, wrapped())
+    parent.end()
+    for (const s of seen) expect(s.body).not.toContain(VALUE)
+    expect(seen.find((s) => s.name === 'handler')!.body).toContain('"exception.type":"Error"')
+  })
+
+  it("can't help in another trace (why the type is the primary rule)", () => {
+    const { tracer, seen } = harness()
+    const client = tracer.startSpan('select', { kind: 2, attributes: { 'db.system': 'postgresql' } })
+    fail(client, pgError())
+    client.end()
+    const job = tracer.startSpan('job', {}, ROOT_CONTEXT)
+    fail(job, wrapped())
+    job.end()
+    expect(seen.find((s) => s.name === 'job')!.body).toContain(VALUE)
+  })
+
+  it('is bounded: per-trace cap, trace cap, local root end and TTL', () => {
+    let now = 0
+    const m = new DbErrorMessages(2, 2, 1000, () => now)
+    m.started('t1', 'root')
+    m.remember('t1', ['a'.repeat(20), 'b'.repeat(20), 'c'.repeat(20)])
+    expect([...m.known('t1')]).toHaveLength(2)
+    m.ended('t1', 'child')
+    expect(m.size).toBe(1)
+    m.ended('t1', 'root')
+    expect(m.size).toBe(0)
+    m.remember('t1', ['x'.repeat(20)])
+    m.remember('t2', ['x'.repeat(20)])
+    m.remember('t3', ['x'.repeat(20)])
+    expect(m.size).toBe(2)
+    expect([...m.known('t1')]).toEqual([])
+    now = 2000
+    expect([...m.known('t3')]).toEqual([])
+  })
+
+  it('ignores remembered text too short to match safely', () => {
+    const span = { kind: 1, attributes: {}, status: { code: 2, message: 'id 42 failed' }, events: [] }
+    redactDbErrorText(span, ['42'])
+    expect(span.status.message).toBe('id 42 failed')
+  })
+})
+
+// c7's repro on #2383: a real express 4 with the real express instrumentation;
+// a middleware hands the driver's error to next(err), and the instrumentation
+// records it on the middleware's INTERNAL span. The aliased package (express-4)
+// isn't hooked by name, so it is patched through the instrumentation's module
+// definition, as in server-route.test.ts.
+const requireCjs = createRequire(import.meta.url)
+/* eslint-disable @typescript-eslint/no-explicit-any */
+describe('a real express 4 middleware passing the error to next()', () => {
+  const express = requireCjs('express-4')
+  const instrumentation = new ExpressInstrumentation()
+  let definition: any
+  beforeAll(() => {
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+    definition = (instrumentation as any).init()[0]
+    definition.patch(express)
+  })
+  afterAll(() => definition.unpatch(express))
+
+  async function serve(handler: (req: any, res: any, next: (e?: unknown) => void) => void, strip: boolean) {
+    const seen: Array<{ name: string; kind: number; body: string }> = []
+    const exporter = {
+      export(spans: any[], cb: (r: { code: number }) => void) {
+        for (const sp of spans) seen.push({ name: sp.name, kind: sp.kind, body: JSON.stringify({ s: sp.status, e: sp.events }) })
+        cb({ code: 0 })
+      },
+      shutdown: async () => {},
+    }
+    const provider = new tracing.BasicTracerProvider({ spanProcessors: [new tracing.SimpleSpanProcessor(exporter as never)] } as never)
+    if (strip) expect(addSpanProcessorFirst(new NeatQueryStripSpanProcessor(), { getTracerProvider: () => provider })).toBe(true)
+    instrumentation.setTracerProvider(provider)
+    const tracer = provider.getTracer('http-stand-in')
+    const app = express()
+    app.use('/orders', handler)
+    const server = http.createServer((rq, rs) => {
+      const span = tracer.startSpan('GET', { kind: 1 })
+      rs.on('finish', () => span.end())
+      context.with(trace.setSpan(context.active(), span), () => app(rq, rs))
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    try {
+      await fetch(`http://127.0.0.1:${(server.address() as any).port}/orders`)
+      await new Promise((r) => setTimeout(r, 50))
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+    return seen
+  }
+
+  it('leaks the value on the middleware span without the strip (the repro)', async () => {
+    const seen = await serve((_q, _r, next) => next(pgError()), false)
+    const mw = seen.find((s) => s.name === 'middleware - <anonymous>')!
+    expect(seen.map((s) => s.name)).toContain('middleware - <anonymous>')
+    expect(mw.kind).toBe(0)
+    expect(mw.body).toContain(VALUE)
+  })
+
+  it('redacts it with the strip placed first, keeping the code', async () => {
+    const seen = await serve((_q, _r, next) => next(pgError()), true)
+    const mw = seen.find((s) => s.name === 'middleware - <anonymous>')!
+    expect(seen.map((s) => s.name)).toContain('middleware - <anonymous>')
+    expect(mw.body).not.toContain(VALUE)
+    expect(mw.body).toContain('22P02')
+    expect(mw.body).toContain(DB_ERROR_REDACTED)
+  })
+})

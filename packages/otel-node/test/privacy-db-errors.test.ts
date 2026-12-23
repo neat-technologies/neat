@@ -32,7 +32,7 @@ function dbSpan(over: Record<string, unknown> = {}) {
 describe('redactDbErrorText', () => {
   it('replaces the message in status, exception.message and the stack header, keeping type, code and frames', () => {
     const span = dbSpan()
-    expect(redactDbErrorText(span)).toBe(true)
+    expect(redactDbErrorText(span).length).toBeGreaterThan(0)
     expect(JSON.stringify(span)).not.toContain(VALUE)
     expect(span.status).toEqual({ code: 2, message: DB_ERROR_REDACTED })
     const a = span.events[0]!.attributes
@@ -51,7 +51,7 @@ describe('redactDbErrorText', () => {
 
   it('reads db.system.name too, and redacts a status-only span (pg, mysql2, mongodb)', () => {
     const span = dbSpan({ attributes: { 'db.system.name': 'mysql' }, events: [] })
-    expect(redactDbErrorText(span)).toBe(true)
+    expect(redactDbErrorText(span).length).toBeGreaterThan(0)
     expect(span.status.message).toBe(DB_ERROR_REDACTED)
   })
 
@@ -61,7 +61,7 @@ describe('redactDbErrorText', () => {
       status: { code: 2, message: msg },
       events: [{ name: 'exception', attributes: { 'exception.type': 'ECONNREFUSED', 'exception.message': msg, 'exception.stacktrace': `Error: ${msg}\n${FRAMES[0]}` } }],
     })
-    expect(redactDbErrorText(span)).toBe(false)
+    expect(redactDbErrorText(span)).toEqual([])
     expect(span.status.message).toBe(msg)
   })
 
@@ -73,7 +73,7 @@ describe('redactDbErrorText', () => {
   ])('leaves an app error on %s alone', (_label, over) => {
     const span = dbSpan(over)
     span.events[0]!.attributes['exception.type'] = 'TypeError'
-    expect(redactDbErrorText(span)).toBe(false)
+    expect(redactDbErrorText(span)).toEqual([])
     expect(span.status.message).toBe(MESSAGE)
   })
 
@@ -94,14 +94,15 @@ describe('a database error recorded on another span', () => {
     ['an HTTP server span', 2, { 'http.route': '/orders' }],
   ])('%s loses the text and keeps type and frames', (_label, kind, attributes) => {
     const span = dbSpan({ kind, attributes })
-    expect(redactDbErrorText(span)).toBe(true)
+    expect(redactDbErrorText(span).length).toBeGreaterThan(0)
     expect(JSON.stringify(span)).not.toContain(VALUE)
     expect(span.status.message).toBe(DB_ERROR_REDACTED)
     expect(span.events[0]!.attributes['exception.type']).toBe('22P02')
     expect(span.events[0]!.attributes['exception.stacktrace']).toBe([`PostgresError: ${DB_ERROR_REDACTED}`, ...FRAMES].join('\n'))
   })
 
-  it.each(['22P02', '23505', 'P2010', 'ER_DUP_ENTRY', '11000', 'PostgresError', 'QueryFailedError', 'PrismaClientKnownRequestError', 'MongoServerError', 'SequelizeUniqueConstraintError'])(
+  // The exception.type values captured from real driver errors (db-error-types.json).
+  it.each(['22P02', '23505', '42601', '42P01', 'P2010', 'P2002', 'PrismaClientValidationError', '11000', '121', 'ER_DUP_ENTRY', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_PARSE_ERROR'])(
     'treats %s as a database error type',
     (t) => expect(isDbErrorType(t)).toBe(true),
   )
@@ -120,7 +121,7 @@ describe('a database error recorded on another span', () => {
         { name: 'exception', attributes: { 'exception.type': '22P02', 'exception.message': MESSAGE } as Record<string, unknown> },
       ],
     }
-    expect(redactDbErrorText(span)).toBe(true)
+    expect(redactDbErrorText(span).length).toBeGreaterThan(0)
     expect(span.status.message).toBe('handler failed')
     expect(span.events[0]!.attributes['exception.message']).toBe('x is undefined')
     expect(span.events[1]!.attributes['exception.message']).toBe(DB_ERROR_REDACTED)
