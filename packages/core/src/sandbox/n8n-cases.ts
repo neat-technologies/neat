@@ -86,22 +86,23 @@ export function executeScript(id: string, withCredentials: boolean): string {
  * an uncovered node, or calls the log can't attribute make it unknown.
  */
 export function judgeWorkflowCase(name: string, run: WorkflowRun | null, covered: ReadonlySet<string>, nodeHosts: ReadonlyMap<string, readonly string[]>, rows: readonly StubLogRow[]): CaseResult | null {
-  if (!run || run.status === 'not-started' || run.status === 'not-startable') return { name, status: 'unknown', detail: "the workflow couldn't be started" }
+  if (!run || run.status === 'not-started') return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the workflow couldn't be started" }
+  if (run.status === 'not-startable') return { name, status: 'unknown', reason: 'no-runtime-plan', detail: "n8n execute can't start this workflow" }
   if (run.status === 'success') return null
   const at = run.erroredAt
-  if (at === undefined) return { name, status: 'unknown', detail: 'the workflow errored, and n8n named no node' }
-  if (!covered.has(at)) return { name, status: 'unknown', detail: `the workflow errored at ${at}, which the stub can't serve` }
+  if (at === undefined) return { name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the workflow errored, and n8n named no node' }
+  if (!covered.has(at)) return { name, status: 'unknown', reason: 'nothing-judged', detail: `the workflow errored at ${at}, which the stub can't serve` }
   // Any call in the case that got the stub's default answer may have fed the error, even at a
   // local node downstream of it (a Code node reading a field `{}` lacks), so it decides nothing.
   if (rows.some((r) => r.template === undefined && r.fault === undefined)) {
-    return { name, status: 'unknown', detail: `the workflow errored at ${at}, after the stub's default answer to a call in the case; a fixture for it would decide` }
+    return { name, status: 'unknown', reason: 'nothing-judged', detail: `the workflow errored at ${at}, after the stub's default answer to a call in the case; a fixture for it would decide` }
   }
   const hosts = nodeHosts.get(at) ?? []
   if (hosts.length === 0) return { name, status: 'fail', detail: `the workflow errored at ${at}` }
   const calls = rows.filter((r) => hosts.includes(r.host))
-  if (calls.length === 0) return { name, status: 'unknown', detail: `the workflow errored at ${at} before any call the stub log shows` }
+  if (calls.length === 0) return { name, status: 'unknown', reason: 'nothing-judged', detail: `the workflow errored at ${at} before any call the stub log shows` }
   if (calls.some((r) => r.template === undefined && r.fault === undefined)) {
-    return { name, status: 'unknown', detail: `the workflow errored at ${at}, after the stub's default answer; a fixture for it would decide` }
+    return { name, status: 'unknown', reason: 'nothing-judged', detail: `the workflow errored at ${at}, after the stub's default answer; a fixture for it would decide` }
   }
   return { name, status: 'fail', detail: `the workflow errored at ${at}` }
 }
@@ -206,8 +207,8 @@ export async function runN8nCases(input: {
     async function runOne(c: QaCase, instance: string): Promise<CaseResult> {
       if (c.workflow !== undefined) {
         const e = exports.find((x) => x.w.key === c.workflow)
-        if (!e) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow the checkout doesn't have` }
-        if (!e.json) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow n8n execute can't start (a webhook or app trigger); give it a webhook case` }
+        if (!e) return { name: c.name, status: 'unknown', reason: 'no-runtime-plan', detail: `case ${c.name} names a workflow the checkout doesn't have` }
+        if (!e.json) return { name: c.name, status: 'unknown', reason: 'no-runtime-plan', detail: `case ${c.name} names a workflow n8n execute can't start (a webhook or app trigger); give it a webhook case` }
         if (!(await stage(instance, executeScript(e.id, credentials.length > 0)))) return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
         const stepHosts = index.get(e.w.key) ?? new Map()
         const covered = new Set(e.nodes.filter((nd) => isCovered(nd, stepHosts.get(nd.name), served, { database: database !== undefined })).map((nd) => nd.name))
@@ -228,7 +229,7 @@ export async function runN8nCases(input: {
       }
       // A webhook case: the server with only the webhook workflows published.
       const publish = webhookWorkflows(exports)
-      if (publish.length === 0) return { name: c.name, status: 'unknown', detail: `case ${c.name} targets n8n, which has no webhook workflow` }
+      if (publish.length === 0) return { name: c.name, status: 'unknown', reason: 'no-runtime-plan', detail: `case ${c.name} targets n8n, which has no webhook workflow` }
       if (!(await stage(instance, serverScript(publish.map((e) => e.id), credentials.length > 0), N8N_SERVICE))) {
         return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance could not be created' }
       }
