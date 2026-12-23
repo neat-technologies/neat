@@ -17,9 +17,15 @@ endpoint. The launcher itself, ``opentelemetry-instrument``'s ``run()``, loads
 every ``opentelemetry_environment_variables`` entry point before it ``execl``s
 the app, and the app inherits the launcher's environment. neat-otel registers
 this module in that group, so importing it sets the variables the app's
-configurator then reads. It runs only under ``opentelemetry-instrument``,
-which is the app's own start command, never in a process that merely inherits
-an environment.
+configurator then reads. Only the launcher loads that group, so discovery
+itself runs once, under ``opentelemetry-instrument``, the app's own start
+command. The variables it sets are inherited by everything the app starts.
+
+That is not the only thing a child inherits: the launcher puts its
+``sitecustomize`` directory on ``PYTHONPATH``, so every Python process the app
+starts runs the SDK too (a reloader or worker, and also a Python tool the app
+shells out to, such as alembic or ``python -m pip``), and exports to the
+endpoint set here.
 
 Nothing here raises: a fault leaves the SDK on its own defaults.
 

@@ -47,7 +47,7 @@ export interface Token {
 }
 
 type Placement =
-  | { kind: 'wrap'; index: number }
+  | { kind: 'wrap'; index: number; wrapper: string }
   | { kind: 'already' }
   | { kind: 'unplaced'; reason: string }
 
@@ -125,15 +125,27 @@ export function placeWrapper(words: readonly string[]): Placement {
   if (word === undefined) return { kind: 'unplaced', reason: 'no command' }
   const base = path.basename(word)
   const rest = words.slice(i + 1)
-  if (PYTHON_RE.test(base) || SERVER_LAUNCHERS.has(base)) return { kind: 'wrap', index: i }
+  const wrap = (): Placement => {
+    // A launcher named by path usually lives in a venv that isn't on PATH, and
+    // `opentelemetry-instrument` is installed beside it, so the wrapper is
+    // taken from the same directory. A bare launcher resolves the bare wrapper
+    // from the same PATH.
+    if (!word.includes('/')) return { kind: 'wrap', index: i, wrapper: WRAPPER }
+    const dir = path.posix.dirname(word)
+    if (/[$~`*?[\]\s'"\\]/.test(dir)) {
+      return { kind: 'unplaced', reason: `the launcher path ${word} is not a plain path, so where \`${WRAPPER}\` lives can't be determined` }
+    }
+    return { kind: 'wrap', index: i, wrapper: `${dir}/${WRAPPER}` }
+  }
+  if (PYTHON_RE.test(base) || SERVER_LAUNCHERS.has(base)) return wrap()
   if (base === 'fastapi') {
     return rest.includes('run') || rest.includes('dev')
-      ? { kind: 'wrap', index: i }
+      ? wrap()
       : { kind: 'unplaced', reason: 'a `fastapi` command other than `run` or `dev` does not start the app' }
   }
   if (base === 'flask') {
     return rest.includes('run')
-      ? { kind: 'wrap', index: i }
+      ? wrap()
       : { kind: 'unplaced', reason: 'a `flask` command other than `run` does not start the app' }
   }
   if (base === 'sh' || base === 'bash' || base === 'zsh') {
@@ -175,7 +187,7 @@ export function planProcfileStartPath(file: string, raw: string): { edits: Entry
       file,
       line: idx + 1,
       before: line,
-      after: `${line.slice(0, at)}${WRAPPER} ${line.slice(at)}`,
+      after: `${line.slice(0, at)}${placed.wrapper} ${line.slice(at)}`,
       startPath: true,
     })
   })
@@ -329,7 +341,7 @@ function placeInInstruction(raw: string, file: string, ins: Instruction): Docker
     const target = exec[placed.index]!
     const next = exec[placed.index + 1]
     const sep = next ? ins.args.slice(target.end, next.start) : ', '
-    return { edit: insertAt(raw, ins, target.start, `"${WRAPPER}"${sep}`, file) }
+    return { edit: insertAt(raw, ins, target.start, `${JSON.stringify(placed.wrapper)}${sep}`, file) }
   }
   const tokens = shellTokens(ins.args)
   if (!tokens) {
@@ -338,7 +350,7 @@ function placeInInstruction(raw: string, file: string, ins: Instruction): Docker
   const placed = placeWrapper(tokens.map((t) => t.text))
   if (placed.kind === 'already') return {}
   if (placed.kind === 'unplaced') return { unplaced: { file, line: ins.line + 1, start: shown, reason: placed.reason } }
-  return { edit: insertAt(raw, ins, tokens[placed.index]!.start, `${WRAPPER} `, file) }
+  return { edit: insertAt(raw, ins, tokens[placed.index]!.start, `${placed.wrapper} `, file) }
 }
 
 function instructionWords(ins: Instruction): string[] | null {
@@ -434,7 +446,7 @@ export function planMakefileStartPath(file: string, raw: string): { edits: Entry
   if (placed.kind === 'unplaced') return unplacedHere(placed.reason)
   const at = pre.length + tokens[placed.index]!.start
   return {
-    edits: [{ file, line: idx + 1, before: line, after: `${line.slice(0, at)}${WRAPPER} ${line.slice(at)}`, startPath: true }],
+    edits: [{ file, line: idx + 1, before: line, after: `${line.slice(0, at)}${placed.wrapper} ${line.slice(at)}`, startPath: true }],
     unplaced: [],
   }
 }

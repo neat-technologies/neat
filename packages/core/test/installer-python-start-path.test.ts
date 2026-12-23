@@ -85,6 +85,36 @@ describe('start-command placement', () => {
   })
 })
 
+describe('a launcher given by path', () => {
+  it('takes the wrapper from the launcher\'s own directory', () => {
+    const exec = planDockerfileStartPath('D', 'FROM python:3.12\nCMD ["/opt/venv/bin/gunicorn", "app:app"]\n')
+    expect(exec.edits.map((e) => e.after)).toEqual([
+      'CMD ["/opt/venv/bin/opentelemetry-instrument", "/opt/venv/bin/gunicorn", "app:app"]',
+    ])
+    const shell = planDockerfileStartPath('D', 'FROM python:3.12\nCMD exec /app/.venv/bin/python -m app\n')
+    expect(shell.edits.map((e) => e.after)).toEqual(['CMD exec /app/.venv/bin/opentelemetry-instrument /app/.venv/bin/python -m app'])
+    const proc = planProcfileStartPath('Procfile', 'web: .venv/bin/uvicorn main:app\n')
+    expect(proc.edits.map((e) => e.after)).toEqual(['web: .venv/bin/opentelemetry-instrument .venv/bin/uvicorn main:app'])
+    const make = planMakefileStartPath('M', 'run:\n\t./venv/bin/python app.py\n')
+    expect(make.edits.map((e) => e.after)).toEqual(['\t./venv/bin/opentelemetry-instrument ./venv/bin/python app.py'])
+    // A bare launcher keeps the bare wrapper, found on the same PATH.
+    expect(planProcfileStartPath('P', 'web: gunicorn app:app\n').edits[0]!.after).toBe('web: opentelemetry-instrument gunicorn app:app')
+  })
+
+  it('lists a launcher path that is not plain as unplaced', () => {
+    for (const cmd of ['web: $VENV/bin/gunicorn app:app', 'web: ~/venv/bin/uvicorn main:app', 'web: "/my venv/bin/python" app.py']) {
+      const r = planProcfileStartPath('Procfile', `${cmd}\n`)
+      expect(r.edits).toEqual([])
+      expect(r.unplaced[0]!.reason).toMatch(/not a plain path/)
+    }
+  })
+
+  it('a path launcher already wrapped from its directory is left alone', () => {
+    const raw = 'FROM python:3.12\nCMD ["/opt/venv/bin/opentelemetry-instrument", "/opt/venv/bin/gunicorn", "app:app"]\n'
+    expect(planDockerfileStartPath('D', raw)).toEqual({ edits: [], unplaced: [] })
+  })
+})
+
 describe('Dockerfile start path (fixtures from real repos)', () => {
   it('awesome-compose flask: ENTRYPOINT ["python3"] in the stage the final stage builds on', async () => {
     const { dir, plan, result, second } = await planApplyReplan('awesome-flask')
