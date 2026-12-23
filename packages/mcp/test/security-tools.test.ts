@@ -248,6 +248,16 @@ describe('scan_diff', () => {
   })
   const at = (v: string) => ({ ...card(), dependency: { ...card().dependency, version: v } })
 
+  it('names a version the head does not pin, so "introduces none" is never the whole answer (#2305)', async () => {
+    const { client } = clientFor({
+      '/graph/security/scan-diff?base=main': diff({
+        unknownVersions: [{ package: 'n8n', reason: 'env-interpolated', side: 'repo', file: 'docker-compose.yml', line: 7, service: 'n8n' }],
+      }),
+    })
+    const text = (await scanDiff(client, { base: 'main' })).content[0]!.text
+    expect(text).toContain("Version unknown, so advisories for it can't be matched: n8n in n8n: its image tag is a variable (docker-compose.yml:7).")
+  })
+
   it('leads with what the change introduced, then lists each bucket with versions on both sides', async () => {
     const { client, paths } = clientFor({
       '/graph/security/scan-diff?base=main': diff({ removed: [e(at('4.17.15'), null)], stillPresent: [e(at('4.17.15'), at('4.17.20'))] }),

@@ -245,5 +245,8 @@ export const SecurityDiffSchema = z.object({
   context: z.object({ introduced: z.array(SecurityDiffEntrySchema), removed: z.array(SecurityDiffEntrySchema) }),
   // How much of the two checkouts the diff covered (coverage.ts), both sides together.
   coverage: ScanCoverageSchema.optional(),
+  // Versions the head checkout doesn't pin: their advisories can't be matched on
+  // either side (dependency-inventory.md §3).
+  unknownVersions: z.array(UnknownVersionSchema.extend({ service: z.string() })).optional(),
 })
 export type SecurityDiff = z.infer<typeof SecurityDiffSchema>

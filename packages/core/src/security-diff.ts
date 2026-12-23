@@ -9,7 +9,7 @@ import type { InventoryItem } from './advisories/index.js'
 import { extractFromDirectory } from './extract.js'
 import { makeGraph, type NeatGraph } from './graph.js'
 import { buildSecurityCards, isImportedDependency, rankSecurityCards, reconcileSecurityCards } from './security-card.js'
-import { loadMatchedCode, type LoadDependencyCode } from './security-scan.js'
+import { loadMatchedCode, unknownVersionsOf, type LoadDependencyCode } from './security-scan.js'
 import { loadMatchedDependencyCode } from './dependency-code-loop.js'
 import { setCheckoutSubdir } from './extract/scan-guard.js'
 
@@ -132,6 +132,11 @@ export async function scanDiffGraphs(
     errors: loaded.errors,
     base: { ref: refs.base, inventory: invB.length },
     head: { ref: refs.head, inventory: invA.length },
+    // What the head doesn't pin can't be matched, so the diff says so (dependency-inventory.md §3).
+    ...((): { unknownVersions?: ReturnType<typeof unknownVersionsOf> } => {
+      const u = unknownVersionsOf(after, opts.service)
+      return u.length > 0 ? { unknownVersions: u } : {}
+    })(),
   }
   if (!loaded.snapshot) {
     return { ...head, asOf: null, introduced: [], removed: [], stillPresent: [], context: { introduced: [], removed: [] } }

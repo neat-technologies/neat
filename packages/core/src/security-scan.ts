@@ -57,7 +57,7 @@ function serviceName(graph: NeatGraph, service: string): string {
 
 // Versions a service runs that the repo doesn't pin (dependency-inventory.md §3): their
 // advisories can't be matched, so an answer carries them instead of reading "none".
-function unknownVersionsOf(graph: NeatGraph, service: string | undefined): NonNullable<SecurityScanResult['unknownVersions']> {
+export function unknownVersionsOf(graph: NeatGraph, service: string | undefined): NonNullable<SecurityScanResult['unknownVersions']> {
   const out: NonNullable<SecurityScanResult['unknownVersions']> = []
   graph.forEachNode((_id, attrs) => {
     const node = attrs as ServiceNode
