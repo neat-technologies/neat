@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { UnknownVersionSchema } from './nodes.js'
 import { ScanCoverageSchema } from './coverage.js'
 
 // The security card (ADR-274, docs/contracts/security-card.md): the work order for
@@ -206,6 +207,9 @@ export const SecurityScanResultSchema = z.object({
   // How much of the repository the scan covered (coverage.ts). Absent on a
   // daemon's live-graph answer, which isn't an extraction run.
   coverage: ScanCoverageSchema.optional(),
+  // Versions the repo doesn't pin, per service: their advisories can't be matched,
+  // so the answer says so rather than "none found" (dependency-inventory.md §3).
+  unknownVersions: z.array(UnknownVersionSchema.extend({ service: z.string() })).optional(),
 })
 export type SecurityScanResult = z.infer<typeof SecurityScanResultSchema>
 

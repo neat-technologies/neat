@@ -1,0 +1,4 @@
+[project]
+name = "mork"
+version = "0.1.0"
+dependencies = ["fastapi[standard]==0.115.11", "pydantic_settings==2.8.1"]

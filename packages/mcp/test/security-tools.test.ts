@@ -144,6 +144,17 @@ describe('get_reachable_cves', () => {
     for (let i = 0; i < 100; i++) expect(seen.has(String(i))).toBe(true)
   })
 
+  it('names an n8n version the repo does not pin, instead of letting "none found" cover it', async () => {
+    const r = {
+      ...scan([]),
+      unknownVersions: [
+        { service: 'flows', package: 'n8n', reason: 'env-interpolated' as const, side: 'repo' as const, file: 'docker-compose.yml', line: 3, image: 'docker.n8n.io/n8nio/n8n:${N8N_VERSION}' },
+      ],
+    }
+    const text = (await getReachableCves(clientFor({ '/graph/security/reachable-cves': r }).client, {})).content[0]!.text
+    expect(text).toContain("Version unknown, so advisories for it can't be matched: n8n in flows: its image tag is a variable (docker-compose.yml:3).")
+  })
+
   it('says when nothing imported is vulnerable, and never calls disabled advisories clean', async () => {
     const none = clientFor({ '/graph/security/reachable-cves': scan([]) })
     expect((await getReachableCves(none.client, {})).content[0]!.text).toContain('No known-vulnerable dependency is imported by first-party code across 120 resolved packages')

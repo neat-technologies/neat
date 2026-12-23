@@ -8,13 +8,13 @@ import { buildApi } from './api.js'
 import { assertBindAuthority, readAuthEnv } from './auth.js'
 import { ensureCompatLoaded } from './compat.js'
 import { discoverServices, addServiceNodes } from './extract/services.js'
-import { isComposeFileName } from './extract/shared.js'
+import { isComposeFileName, isContainerFile } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
 import { addImports } from './extract/imports.js'
 import { extractFromDirectory } from './extract/index.js'
-import { addDependencies } from './extract/dependencies/index.js'
+import { addDependencies, hasN8nVersionEdges } from './extract/dependencies/index.js'
 import { addDependencyImports } from './extract/dependencies/imports-to-deps.js'
 import { addDatabasesAndCompat } from './extract/databases/index.js'
 import { addConfigNodes } from './extract/configs.js'
@@ -114,6 +114,7 @@ const ALL_PHASES: ExtractPhase[] = [
 //   .env / *.env.* / prisma / knex / ormconfig → databases + configs
 //   docker-compose / Dockerfile / *.tf / k8s yaml → infra + aliases
 //     (compose labels and Dockerfile labels feed alias discovery)
+//   docker-compose / Dockerfile → dependencies too (an n8n image tag is a version)
 //   *.js / *.ts / *.tsx / *.py / *.jsx / *.mjs / *.cjs → files + symbols +
 //     imports + routes + calls
 //     (a source edit can shift its IMPORTS, CALLS, SymbolNodes and RouteNodes;
@@ -182,7 +183,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   if (
     base === '.env' ||
     base.startsWith('.env.') ||
-    base === 'schema.prisma' ||
+    base.endsWith('.prisma') ||
+    /^prisma\.config\.(?:ts|mts|cts|js|mjs|cjs)$/.test(base) ||
     /^knexfile\.(?:js|ts|cjs|mjs)$/.test(base) ||
     /^ormconfig\.(?:js|ts|json|ya?ml)$/.test(base)
   ) {
@@ -200,6 +202,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   ) {
     phases.add('infra')
     phases.add('aliases')
+    // An n8n image tag or a package installed in one is a resolved version (dependency-inventory.md §3).
+    if (isContainerFile(posix)) phases.add('dependencies')
   }
 
   if (/\.(?:js|jsx|mjs|cjs|ts|tsx|py)$/.test(base)) {
@@ -325,10 +329,18 @@ export async function runExtractPhases(
   }
   // n8n workflow exports (ADR-293), after routes and before calls as in
   // extractFromDirectory.
+  let n8nVersions = false
   if (phases.has('n8n')) {
     const r = await addN8nWorkflows(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded
+    // An export decides which service runs n8n and which community packages it needs.
+    n8nVersions = r.workflows > 0 || graph.someNode((id) => hasN8nVersionEdges(graph, id))
+    // The edited export's package imports were retired with its other edges. The
+    // dependencies phase below re-matches them itself.
+    if (r.workflows > 0 && !phases.has('dependencies')) {
+      edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    }
   }
   if (phases.has('calls')) {
     const r = await addCallEdges(graph, services)
@@ -343,7 +355,7 @@ export async function runExtractPhases(
   // Dependency inventory (ADR-274), after infra as in extractFromDirectory. The
   // package imports are re-matched against the DependencyNodes it just wrote: a
   // version bump mints a new node, and the imports of that package move to it.
-  if (phases.has('dependencies')) {
+  if (phases.has('dependencies') || n8nVersions) {
     const r = await addDependencies(graph, services, scanPath)
     nodesAdded += r.nodesAdded
     edgesAdded += r.edgesAdded

@@ -87,6 +87,12 @@ describe('classifyChange', () => {
       'configs',
       'databases',
     ])
+    // A multi-file schema's parts and prisma.config.ts locate the schema too (#2271).
+    expect([...classifyChange(`prisma${sep}schema${sep}user.prisma`)].sort()).toEqual([
+      'configs',
+      'databases',
+    ])
+    expect([...classifyChange(`prisma.config.ts`)]).toEqual(expect.arrayContaining(['configs', 'databases']))
     // knexfile.ts also looks like JS source — its imports/calls/symbols/routes
     // rerun is a no-op for the file but cheap, so we accept the overlap.
     expect([...classifyChange(`knexfile.ts`)].sort()).toEqual([
@@ -102,14 +108,16 @@ describe('classifyChange', () => {
     expect([...classifyChange(`ormconfig.json`)].sort()).toEqual(['configs', 'databases'])
   })
 
-  it('routes Dockerfile / compose / Terraform to infra + aliases', () => {
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+  it('routes Dockerfile / compose / Terraform to infra + aliases, a container file to dependencies too', () => {
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
     expect([...classifyChange('docker-compose.yml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange('docker-compose.prod.yaml')].sort()).toEqual([
       'aliases',
+      'dependencies',
       'infra',
     ])
     expect([...classifyChange(`infra${sep}main.tf`)].sort()).toEqual(['aliases', 'infra'])
@@ -130,8 +138,8 @@ describe('classifyChange', () => {
   })
 
   it('case-insensitive for Dockerfile and friends', () => {
-    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'infra'])
-    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'infra'])
+    expect([...classifyChange('dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
+    expect([...classifyChange('Dockerfile')].sort()).toEqual(['aliases', 'dependencies', 'infra'])
   })
 
   it('re-enumerates files so a source edit rebuilds its FileNode', () => {

@@ -3,7 +3,7 @@
 // they do not inflate the default surface; an agent opts in with
 // NEAT_MCP_TOOLS=...,ops. Every answer is compact and capped.
 
-import type { GraphEdge, IncidentLead } from '@neat.is/types'
+import { formatGraphSize, type GraphEdge, type GraphSize, type IncidentLead } from '@neat.is/types'
 import { Provenance } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import {
@@ -172,6 +172,8 @@ interface Coverage {
 }
 interface HealthResponse {
   project?: string
+  // The shared size breakdown (#2327), from a daemon that reports it.
+  size?: GraphSize
   nodeCount?: number
   edgeCount?: number
   lastUpdated?: string
@@ -192,7 +194,7 @@ export async function graphTrust(client: HttpClient, input: GraphTrustInput): Pr
         : `${cov.skippedFiles} file${cov.skippedFiles === 1 ? '' : 's'} failed to parse in the last pass`
     const trust = !cov ? 'not ready' : cov.skippedFiles === 0 ? 'trustworthy' : 'partial'
     const summary =
-      `Graph for ${r.project ?? named}: ${r.nodeCount ?? '?'} nodes, ${r.edgeCount ?? '?'} edges; ${coverageLine}. ` +
+      `Graph for ${r.project ?? named}: ${r.size ? formatGraphSize(r.size) : `${r.nodeCount ?? '?'} nodes`}, ${r.edgeCount ?? '?'} edges; ${coverageLine}. ` +
       `Trust: ${trust}.${r.lastUpdated ? ` Last updated ${r.lastUpdated}.` : ''}`
     const block =
       cov?.files && cov.files.length > 0
@@ -252,6 +254,17 @@ export interface EdgesInput {
   project?: string
 }
 
+// An edge's type and provenance, and what ingest says it could not confirm. A
+// service's CONTAINS edge to a route carries `routeUnverified` when the traffic
+// on it was joined by the request path because the span's own route template
+// could not produce that path (otel-ingest.md, #2286): the route is the one the
+// path matches, not one the instrumentation named.
+function edgeTags(e: GraphEdge): string {
+  const tags: string[] = [e.type, e.provenance]
+  if (e.routeUnverified) tags.push('route unverified: joined by the request path, not the span\'s route')
+  return tags.join(', ')
+}
+
 interface EdgesResponse {
   inbound: GraphEdge[]
   outbound: GraphEdge[]
@@ -269,12 +282,12 @@ export async function getEdges(client: HttpClient, input: EdgesInput): Promise<T
         return formatEmptyResponse(`${input.nodeId} has no edges in the graph.`)
       }
       const outbound = cap(
-        r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${e.type}, ${e.provenance})`),
+        r.outbound.slice(0, MAX_LINES).map((e) => `  → ${e.target} (${edgeTags(e)})`),
         r.outbound.length,
         'Use get_dependencies for a deeper walk.',
       )
       const inbound = cap(
-        r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${e.type}, ${e.provenance})`),
+        r.inbound.slice(0, MAX_LINES).map((e) => `  ← ${e.source} (${edgeTags(e)})`),
         r.inbound.length,
         'Use get_blast_radius for dependents.',
       )
