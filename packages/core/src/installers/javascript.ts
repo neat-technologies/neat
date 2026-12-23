@@ -22,7 +22,7 @@
  * are preserved (never overwritten).
  */
 
-import { existsSync, promises as fs } from 'node:fs'
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import semver from 'semver'
 import { readPackageVersion } from '../package-version.js'
