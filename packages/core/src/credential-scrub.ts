@@ -290,7 +290,7 @@ function redactAttrValue(v: AttrValue): AttrValue {
 
 /**
  * An incident record with its credential-bearing attributes dropped and any
- * credential-shaped value in its message, stack trace, or remaining attributes
+ * credential-shaped value in its message, detail, stack trace, or remaining attributes
  * redacted. Returns the record itself when there is nothing to change, so a
  * clean record costs no copy.
  */
@@ -316,6 +316,13 @@ export function scrubIncidentEvent<T extends ErrorEvent>(ev: T): T {
     const msg = redactSecretValues(ev.errorMessage)
     if (msg !== ev.errorMessage) {
       out.errorMessage = msg
+      changed = true
+    }
+  }
+  if (typeof ev.errorDetail === 'string') {
+    const detail = redactSecretValues(ev.errorDetail)
+    if (detail !== ev.errorDetail) {
+      out.errorDetail = detail
       changed = true
     }
   }

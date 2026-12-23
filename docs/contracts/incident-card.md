@@ -40,7 +40,7 @@ The card's trust model is the graph's: every claim is stamped, nothing is invent
 
   On main, `composeCard` sets `node`, `grain` and `provenance` on each hop and never sets `carriesSignal` (`packages/core/src/goodybag.ts:376-382`).
 - **`rootCause` is `null` when no cause is reachable** (e.g. a STALE-only upstream); the incident still ships, the diagnosis is absent, not fabricated.
-- **A card composed without an incident invents no failure (ADR-244).** `id`, `at`, `incidentKind` and `message` are `null`, `noIncident.reason` says why, and the event-only optional fields (`exceptionType`, `httpStatusCode`, `count`, `window`, `traceId`, `spanId`, `deployContext` while it is read off the event) are absent. `service` is the node's owning service, or `null` when the graph records none. The locus is the root cause's promoted locus or `null`, never the node's own file posed as a failure site. The grade's `kind` and `recur` factors are `null` with a reason, so with no locus the card grades `out` rather than fix-ready.
+- **A card composed without an incident invents no failure (ADR-244).** `id`, `at`, `incidentKind` and `message` are `null`, `noIncident.reason` says why, and the event-only optional fields (`detail`, `exceptionType`, `httpStatusCode`, `count`, `window`, `traceId`, `spanId`, `deployContext` while it is read off the event) are absent. `service` is the node's owning service, or `null` when the graph records none. The locus is the root cause's promoted locus or `null`, never the node's own file posed as a failure site. The grade's `kind` and `recur` factors are `null` with a reason, so with no locus the card grades `out` rather than fix-ready.
 
   On main, a card composed without an incident carries `deployContext` whenever the node has an `observedDeployContext`, because `deployContextOf` skips the incident match when there is no incident id (`packages/core/src/goodybag.ts:53-66`, called at `:457`).
 - **A saturated downstream victim is classified `symptom-only`,** not dressed as a cause (ADR-189). The card degrades honestly: a recall bound, never a false claim.
@@ -100,6 +100,7 @@ IncidentCard = {
   service: string | null        // null only when composed without an incident and no service owns the node
   affectedNode: string
   message: string | null        // null as id
+  detail?: string               // what the failing system itself said, when `message` is a connector's generic one (ErrorEvent.errorDetail)
   noIncident?: { reason: string }     // present iff composed for a node with no recorded incident
   exceptionType?: string
   httpStatusCode?: number
@@ -194,6 +195,8 @@ IncidentCard.policies[].onViolation?: 'log' | 'alert' | 'block'
 Every factor names the card fields it read. A factor the card can't support is `null` with a `reason` and drops out of `C`; it is never estimated. The grade rides on the card's REST read, the MCP tool and the monitor line, never on the lean `incident` SSE payload. It informs; Sniper's gates and Jev decide (SNIPER-ADR-003).
 
 **Staged proposals (ADR-310).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
+
+**Unverified routes (#2286).** The card carries an optional `unverifiedRoutes` list: the route nodes among its subject and its root-cause chain whose service CONTAINS edge is marked `routeUnverified` ([`otel-ingest.md`](./otel-ingest.md)), meaning their traffic was joined by the request path because the span's own route template could not produce that path. The MCP card names each one in a plain line, so an agent knows the route is the one the path matched, not one the instrumentation named, before it fixes that route's handler. Like `staged`, it is read from the same graph and computes nothing. Absent when no such route is on the card.
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 

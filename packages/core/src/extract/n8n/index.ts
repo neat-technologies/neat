@@ -22,6 +22,10 @@ import { findWorkflowCandidates, withinSizeCap, type WorkflowCandidate } from '.
 import { communityPackageOf, parseN8nWorkflow, type N8nWorkflow } from './parse.js'
 import { crmAccessOf, linkN8nCrmSteps } from './crm.js'
 import { stepHosts, webhookRoute } from './hosts.js'
+import { codeBody, codeSymbols } from './code.js'
+import { disambiguate } from '../symbols.js'
+import { triggerOf } from './triggers.js'
+import { EXECUTE_WORKFLOW_TRIGGER, subWorkflowRef, subWorkflowTrigger, type SubWorkflowUnknown } from './subworkflow.js'
 import { upsertRouteNode } from '../route-node.js'
 
 // n8n workflow extraction, piece 1 (ADR-293, static-extraction.md "n8n workflow
@@ -33,12 +37,18 @@ import { upsertRouteNode } from '../route-node.js'
 //                          step ──CALLS──▶ step         (main, with outputIndex)
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
+//                          step ──CONTAINS──▶ symbol    (defined in its code, code.ts)
+//                          step ──CALLS──▶ callee's trigger step, or the callee workflow
+//                                          (a sub-workflow call, subworkflow.ts)
 //
-// Triggers, sub-workflow calls, credentials and code-node bodies are later pieces. The
-// versions n8n and its community packages run at are read in the dependency phase
-// (versions.ts). pinData and every parameter outside the
-// allowlist are never read: the parse schema drops them before they reach this
-// module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
+// A trigger step also records what starts it (`trigger`, triggers.ts), and adds no edge.
+// What a code step's body imports is drawn with the service's other package imports
+// (dependencies/imports-to-deps.ts). The versions n8n and its community packages run
+// at are read in the dependency phase (versions.ts). Outbound hosts are a later piece.
+// pinData, every parameter outside the allowlist and a credential's display name are
+// never read: the parse schema drops them before they reach this module. A step's
+// credentials are `{ type, id }` only (ADR-293 decision 7). A HubSpot step's resource,
+// operation and trigger events are read (ADR-304).
 
 const PLATFORM = 'n8n'
 
@@ -86,6 +96,11 @@ export async function addN8nWorkflows(
   }
   if (parsed.length === 0) return { nodesAdded, edgesAdded, workflows: 0, rootOwned: false }
 
+  // The pass's exports by platform id, before any call is drawn, so a sub-workflow call
+  // resolves whatever order the files were walked in (static-extraction.md, n8n,
+  // "Sub-workflow calls"). An id two exports carry resolves to neither.
+  const byPlatformId = new Map<string, ParsedWorkflow>()
+
   // A platform id keys a workflow only when exactly one export in the scan carries
   // it (ADR-293 decision 2). Two files sharing an id are both keyed by path.
   const idCounts = new Map<string, number>()
@@ -93,13 +108,23 @@ export async function addN8nWorkflows(
     const id = platformId(p.workflow)
     if (id !== null) idCounts.set(id, (idCounts.get(id) ?? 0) + 1)
   }
+  for (const p of parsed) {
+    const id = platformId(p.workflow)
+    if (id !== null && idCounts.get(id) === 1) byPlatformId.set(id, p)
+  }
 
   // ── Pass 2: mint.
   let rootOwned = false
   // Each export's file node and the workflow it holds this pass, for the reconcile below.
   const minted: Array<{ fileNodeId: string; wid: string; service: string; relPath: string }> = []
   const written = new Set<string>()
-  for (const { candidate, workflow, text } of parsed) {
+  // Where each export's sub-workflow calls land once it is minted, the calls waiting on
+  // them, and every step this pass minted, for the stale-edge drop after.
+  const callTargets = new Map<ParsedWorkflow, { wid: string; trigger: string | null; triggerDisabled: boolean }>()
+  const subCalls: Array<{ from: string; callee: ParsedWorkflow; relPath: string; line: number; disabled: boolean }> = []
+  const mintedSteps = new Set<string>()
+  for (const entry of parsed) {
+    const { candidate, workflow, text } = entry
     // One export failing to mint is that file's error, never the pass's
     // (ADR-055): what it already wrote stays, and the next export goes on.
     try {
@@ -148,9 +173,20 @@ export async function addN8nWorkflows(
         stepIds.set(step.name, sid)
         if (step.disabled === true) disabled.add(step.name)
         const line = lines.get(step.name) ?? 1
+        const trigger = triggerOf(step)
         const crmAccess = crmAccessOf(step)
         const calls = stepHosts(step)
         const outbound = calls && 'unknown' in calls ? { target: 'unknown' as const, reason: calls.unknown } : undefined
+        // A sub-workflow call: the export it resolves to is drawn once every export is
+        // minted; one that doesn't resolve records why on the step, never the value.
+        const ref = subWorkflowRef(step)
+        let subWorkflowUnknown: SubWorkflowUnknown | undefined
+        if (ref?.kind === 'unknown') subWorkflowUnknown = ref.reason
+        else if (ref) {
+          const callee = ref.kind === 'self' ? entry : byPlatformId.get(ref.id)
+          if (callee) subCalls.push({ from: sid, callee, relPath, line, disabled: step.disabled === true })
+          else subWorkflowUnknown = ref.kind === 'id' && (idCounts.get(ref.id) ?? 0) > 1 ? 'ambiguous' : 'not-in-scan'
+        }
         declared(graph, 'node', sid)
         const stepNode: SymbolNode = {
           id: sid,
@@ -163,11 +199,16 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          ...(trigger ? { trigger } : {}),
+          // `{ type, id }` only: the parse schema already dropped every display name.
+          ...(step.credentials ? { credentials: step.credentials.map(({ type, id }) => ({ type, id })) } : {}),
           ...(crmAccess ? { crmAccess } : {}),
+          ...(subWorkflowUnknown ? { subWorkflow: { target: 'unknown' as const, reason: subWorkflowUnknown } } : {}),
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'trigger', 'credentials', 'crmAccess', 'subWorkflow', 'outbound', 'step'])
+        mintedSteps.add(sid)
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}
@@ -210,6 +251,46 @@ export async function addN8nWorkflows(
         }
       }
 
+      // What each code step's body defines, under the step. After the steps, so a symbol
+      // never takes an id one of them holds.
+      const taken = new Set(stepIds.values())
+      const coded = new Set<string>()
+      for (const step of workflow.nodes) {
+        const sid = stepIds.get(step.name)
+        if (!sid || coded.has(sid)) continue
+        coded.add(sid)
+        const line = lines.get(step.name) ?? 1
+        const mark = step.disabled === true ? { disabled: true } : {}
+        const kept = new Set<string>()
+        const body = codeBody(step)
+        for (const { def, disambiguator } of body ? disambiguate(codeSymbols(body)) : []) {
+          const id = symbolId(owner.name, relPath, `${stepQualname(step.name)}/${stepQualname(def.qualname)}`, disambiguator)
+          if (taken.has(id)) continue
+          kept.add(id)
+          declared(graph, 'node', id)
+          const symbol: SymbolNode = {
+            id,
+            type: NodeType.SymbolNode,
+            kind: def.kind,
+            qualname: `${step.name}/${def.qualname}`,
+            span: { startLine: def.startLine, endLine: def.endLine },
+            service: owner.name,
+            relPath,
+            step: sid,
+            discoveredVia: 'static',
+          }
+          nodesAdded += putNode(graph, id, symbol, [])
+          edgesAdded += addEdge(written, graph, sid, id, EdgeType.CONTAINS, relPath, line, mark)
+        }
+        dropStaleCodeSymbols(graph, sid, kept, extractionSource())
+      }
+
+      // Where a call into this workflow lands: the step n8n starts a sub-workflow at, or
+      // the workflow itself when it has none.
+      const triggerName = subWorkflowTrigger(workflow)
+      const trigger = triggerName === null ? null : (stepIds.get(triggerName) ?? null)
+      callTargets.set(entry, { wid, trigger, triggerDisabled: triggerName !== null && disabled.has(triggerName) })
+
       // Connections. A target that names no step in this workflow gets no edge.
       for (const [sourceName, byType] of Object.entries(workflow.connections)) {
         const sourceId = stepIds.get(sourceName)
@@ -247,9 +328,25 @@ export async function addN8nWorkflows(
     }
   }
 
+  // ── Pass 3: sub-workflow calls, now that every callee is minted. A callee whose export
+  // failed to mint gets no edge.
+  const drawn = new Set<string>()
+  for (const call of subCalls) {
+    const target = callTargets.get(call.callee)
+    if (!target) continue
+    const to = target.trigger ?? target.wid
+    if (to === call.from) continue
+    const mark = call.disabled || (target.trigger !== null && target.triggerDisabled) ? { disabled: true } : {}
+    edgesAdded += addEdge(written, graph, call.from, to, EdgeType.CALLS, call.relPath, call.line, mark)
+    drawn.add(extractedEdgeId(call.from, to, EdgeType.CALLS))
+  }
+
   // The pass's source (a repo), when it names one: stale workflow edges are withdrawn
-  // only when it is their only declarer (ADR-233, #1729).
-  reconcileWorkflowKeys(graph, minted, extractionSource())
+  // only when it is their only declarer (ADR-233, #1729). A sub-workflow edge goes first,
+  // so a workflow only a stale edge held is dropped with the key reconcile.
+  const source = extractionSource()
+  dropStaleSubWorkflowEdges(graph, mintedSteps, drawn, source)
+  reconcileWorkflowKeys(graph, minted, source)
   // HubSpot steps to the object nodes a HubSpot read already put in the graph
   // (ADR-304). It mints no node and counts what doesn't resolve.
   edgesAdded += linkN8nCrmSteps(graph).linked
@@ -269,12 +366,7 @@ function reconcileWorkflowKeys(
   source: string | undefined,
 ): void {
   const current = new Set(minted.map((m) => m.wid))
-  const ours = (edgeId: string): boolean => {
-    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
-    if (e.provenance !== Provenance.EXTRACTED) return false
-    const by = e.declaredBy ?? []
-    return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
-  }
+  const ours = (edgeId: string): boolean => ownedByPass(graph, edgeId, source)
   const stale = new Set<string>()
   for (const m of minted) {
     if (!graph.hasNode(m.fileNodeId)) continue
@@ -300,6 +392,53 @@ function reconcileWorkflowKeys(
   }
 }
 
+// An EXTRACTED edge this pass may withdraw: no one declared it, or only this pass's
+// source did. An edge another source also declares is that source's claim (ADR-233).
+function ownedByPass(graph: NeatGraph, edgeId: string, source: string | undefined): boolean {
+  const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+  if (e.provenance !== Provenance.EXTRACTED) return false
+  const by = e.declaredBy ?? []
+  return by.length === 0 || (source !== undefined && by.length === 1 && by[0] === source)
+}
+
+// A symbol the step's code no longer defines: the step lets go of it, and it goes once
+// nothing else holds it.
+function dropStaleCodeSymbols(graph: NeatGraph, stepId: string, kept: ReadonlySet<string>, source: string | undefined): void {
+  for (const edgeId of graph.outboundEdges(stepId)) {
+    const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+    if (e.type !== EdgeType.CONTAINS || kept.has(e.target) || !ownedByPass(graph, edgeId, source)) continue
+    if ((graph.getNodeAttributes(e.target) as Partial<SymbolNode>).step !== stepId) continue
+    graph.dropEdge(edgeId)
+    if (graph.inboundEdges(e.target).length === 0 && graph.outboundEdges(e.target).length === 0) graph.dropNode(e.target)
+  }
+}
+
+// A sub-workflow edge's evidence is the caller's file, so a callee that changes id, loses
+// its trigger or goes away retires nothing by file (static-extraction.md, n8n,
+// "Sub-workflow calls"). From each step this pass minted, an EXTRACTED sub-workflow edge
+// (no output index or connection type, into a WorkflowNode or an Execute Workflow
+// Trigger step) the pass didn't draw again is dropped.
+function dropStaleSubWorkflowEdges(
+  graph: NeatGraph,
+  mintedSteps: ReadonlySet<string>,
+  drawn: ReadonlySet<string>,
+  source: string | undefined,
+): void {
+  for (const sid of mintedSteps) {
+    if (!graph.hasNode(sid)) continue
+    for (const edgeId of graph.outboundEdges(sid)) {
+      if (drawn.has(edgeId)) continue
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      if (e.type !== EdgeType.CALLS || e.outputIndex !== undefined || e.connectionType !== undefined) continue
+      const target = graph.getNodeAttributes(e.target) as { type?: string; kind?: string; stepType?: string }
+      const callee =
+        target.type === NodeType.WorkflowNode ||
+        (target.type === NodeType.SymbolNode && target.kind === 'workflow-step' && target.stepType === EXECUTE_WORKFLOW_TRIGGER)
+      if (callee && ownedByPass(graph, edgeId, source)) graph.dropEdge(edgeId)
+    }
+  }
+}
+
 function platformId(workflow: N8nWorkflow): string | null {
   if (workflow.id === undefined) return null
   const id = String(workflow.id)
@@ -315,7 +454,7 @@ export function stepQualname(name: string): string {
 
 // The line each step's `"name"` sits on, searched after the `"nodes"` key so the
 // workflow's own name can't match. A step whose line can't be found gets line 1.
-function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
+export function stepLines(text: string, workflow: N8nWorkflow): Map<string, number> {
   const out = new Map<string, number>()
   const nodesAt = text.indexOf('"nodes"')
   const from = nodesAt === -1 ? 0 : nodesAt

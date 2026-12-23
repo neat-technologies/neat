@@ -78,6 +78,8 @@ When a first-party file imports a package, extraction records an EXTRACTED `IMPO
 - `bindings`: the names bound locally (`{ template }`, `_`, `Template`)
 - `line`
 
+The code steps of an n8n export import the same way, from the export's file and with no snippet, when the service's lockfile resolves `n8n` (static-extraction.md, "Code nodes").
+
 Test files are excluded under the existing test-scope precision filter (static-extraction.md). The edge is what makes a finding `imported` (security-card.md §2). It also lets the symbol-grain resolver (§5) turn a call on a binding into a call into the package.
 
 ## 5. Dependency code is extracted only where it matters

@@ -194,11 +194,17 @@ export const IncidentCardSchema = z.object({
   service: z.string().nullable(),
   affectedNode: z.string(),
   message: z.string().nullable(),
+  // ErrorEvent.errorDetail: what the failing system itself said.
+  detail: z.string().optional(),
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
   // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
   // (ADR-310), listed apart from it. Absent when nothing is staged.
   staged: z.array(StagedItemSchema).optional(),
+  // Route nodes among the card's subject and root-cause chain whose service
+  // CONTAINS edge is routeUnverified: their traffic was joined by the request path
+  // because the span's route template could not produce it (#2286). Absent when none.
+  unverifiedRoutes: z.array(z.string()).optional(),
   exceptionType: z.string().optional(),
   httpStatusCode: z.number().int().optional(),
   // Coalesced burst size (ErrorEvent.incidentCount).

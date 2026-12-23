@@ -37,6 +37,12 @@ export interface SpecCoverage {
   spec: OpenApiSpec
   service?: string
   checks: readonly OpenApiCheck[]
+  /**
+   * The bound repo whose rule names the spec, on a hosted project's merged set. Coverage
+   * of different repos is judged apart, so a spec path only ever means a file in its own
+   * repo (policy-evaluation.md, "A hosted project's policy set"). Absent locally.
+   */
+  repo?: string
 }
 
 /** A finding with the named spec it came from and the service it is about. */
@@ -194,26 +200,32 @@ function operationField(op: OpenApiOperation): { method: string; template: strin
  * is about. Coverage whose service can't be resolved (no rule service, no owning
  * ServiceNode) gives nothing. A spec named by several rules for one service is
  * checked once, for the union of their checks; whether a route is declared is
- * judged against every spec covering its service.
+ * judged against every spec covering its service, of the same repo when the
+ * coverage names one.
  */
 export function specFindings(graph: NeatGraph, coverage: readonly SpecCoverage[]): SpecFinding[] {
-  const byService = new Map<string, Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }>>()
+  // One group per service, and per repo when the coverage names one: a repo's specs never
+  // decide whether a route is declared against another repo's.
+  type Group = { service: string; specs: Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }> }
+  const groups = new Map<string, Group>()
   for (const c of coverage) {
     const service = c.service ?? specOwner(graph, c.spec.file)
     if (service === undefined) continue
-    const specs = byService.get(service) ?? new Map<string, { spec: OpenApiSpec; checks: Set<OpenApiCheck> }>()
-    const entry = specs.get(c.spec.file) ?? { spec: c.spec, checks: new Set<OpenApiCheck>() }
+    const key = c.repo === undefined ? service : `${service}\0${c.repo}`
+    const group = groups.get(key) ?? { service, specs: new Map() }
+    const entry = group.specs.get(c.spec.file) ?? { spec: c.spec, checks: new Set<OpenApiCheck>() }
     for (const check of c.checks) entry.checks.add(check)
-    specs.set(c.spec.file, entry)
-    byService.set(service, specs)
+    group.specs.set(c.spec.file, entry)
+    groups.set(key, group)
   }
-  if (byService.size === 0) return []
+  if (groups.size === 0) return []
 
   const routes = routesByService(graph)
   const out: SpecFinding[] = []
-  for (const service of [...byService.keys()].sort()) {
+  for (const key of [...groups.keys()].sort()) {
+    const { service, specs } = groups.get(key)!
     const svcId = serviceId(service)
-    const covers = [...byService.get(service)!.values()].sort((a, b) => a.spec.file.localeCompare(b.spec.file))
+    const covers = [...specs.values()].sort((a, b) => a.spec.file.localeCompare(b.spec.file))
     const serviceRoutes = serviceRoutesOf(graph, service, routes)
     const allOps = covers.flatMap((c) => c.spec.operations.map((op) => ({ op, cover: c })))
     const reached = serviceRoutes.some((r) => r.extracted)

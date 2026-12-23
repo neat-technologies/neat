@@ -87,6 +87,12 @@ describe('classifyChange', () => {
       'configs',
       'databases',
     ])
+    // A multi-file schema's parts and prisma.config.ts locate the schema too (#2271).
+    expect([...classifyChange(`prisma${sep}schema${sep}user.prisma`)].sort()).toEqual([
+      'configs',
+      'databases',
+    ])
+    expect([...classifyChange(`prisma.config.ts`)]).toEqual(expect.arrayContaining(['configs', 'databases']))
     // knexfile.ts also looks like JS source — its imports/calls/symbols/routes
     // rerun is a no-op for the file but cheap, so we accept the overlap.
     expect([...classifyChange(`knexfile.ts`)].sort()).toEqual([
