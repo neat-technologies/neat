@@ -38,7 +38,7 @@ import type { ParsedSpan } from './otel.js'
 import { emitNeatEvent } from './events.js'
 import { scrubIncidentEvent } from './credential-scrub.js'
 import { type IngestContext, nowIso, type SpanIngest } from './ingest/context.js'
-import { ingestDatabaseSpan } from './ingest/database.js'
+import { ingestDatabaseSpan, ingestPrismaQuerySpan } from './ingest/database.js'
 import { ingestMessagingSpan } from './ingest/messaging.js'
 import {
   ingestGraphqlOperationSpan,
@@ -92,6 +92,7 @@ export {
   serviceIdForObservedAddress,
 } from './ingest/service.js'
 export { mergeDeclaredColumns, mergeObservedColumns } from './ingest/table-column.js'
+export { collapseNestedDbSpan, dbStatementKey, resetDbSpanPairs } from './ingest/db-span-pair.js'
 export { markNeatWrite, type NeatWriteRecordLike } from './ingest/connector-write.js'
 export {
   appendConnectorIncident,
@@ -436,6 +437,8 @@ export async function handleSpan(ctx: IngestContext, span: ParsedSpan): Promise<
 
   if (span.dbSystem) {
     ingestDatabaseSpan(s)
+  } else if (span.prismaQuery) {
+    ingestPrismaQuerySpan(s)
   } else if (
     span.messagingSystem &&
     span.messagingDestination &&

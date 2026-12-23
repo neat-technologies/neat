@@ -410,6 +410,13 @@ export const RouteNodeSchema = z.object({
   line: z.number().int().nonnegative().optional(),
   framework: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // Set when part of the declared path's mount prefix is a pydantic settings
+  // field's default, which an environment variable can override at runtime
+  // (static-extraction.md, Python mount prefixes). `prefixSettings` names the
+  // `<SettingsClass>.<field>` values the prefix read. Absent for a literal or
+  // module-constant prefix.
+  prefixSource: z.literal('settings-default').optional(),
+  prefixSettings: z.array(z.string()).optional(),
 })
 export type RouteNode = z.infer<typeof RouteNodeSchema>
 
