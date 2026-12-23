@@ -370,6 +370,12 @@ export const FileNodeSchema = z.object({
   // this exact FileNode (ADR-133, docs/contracts/static-extraction.md /
   // docs/contracts/connectors.md).
   platformName: z.string().optional(),
+  // The mobile screens this file holds (neat#2337, static-extraction.md): the
+  // Expo Router route template (`/orders/[id]`) or the React Navigation name
+  // (`Orders`). Extracted; a file React Navigation registers twice carries both.
+  screens: z
+    .array(z.object({ name: z.string(), router: z.enum(['expo-router', 'react-navigation']) }))
+    .optional(),
   // Where this file was extracted FROM, as a token that outlives the directory
   // it was read from (ADR-233). A hosted daemon clones each bound repo into a
   // fresh temp dir every pass and deletes it afterwards, so the path an edge

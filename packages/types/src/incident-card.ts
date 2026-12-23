@@ -4,7 +4,7 @@ import { DeployContextSchema } from './nodes.js'
 import { ChangesSinceHealthySchema } from './results.js'
 import { RefBlockSchema } from './ref-view.js'
 import { EnvFieldsSchema } from './evidence-line.js'
-import type { ErrorEvent } from './events.js'
+import { IncidentScreenSchema, type ErrorEvent } from './events.js'
 
 // The incident card (ADR-221) — one self-sufficient work order composed on every
 // incident, so an agent reads its context instead of grepping for it. Every field
@@ -88,15 +88,19 @@ export type IncidentRankedCandidate = z.infer<typeof IncidentRankedCandidateSche
 
 // A trimmed blast-radius reading: the total plus the nearest affected nodes, so
 // an agent sees what a fix at the locus would reach before it edits.
+const IncidentReachNodeSchema = z.object({
+  node: z.string(),
+  distance: z.number().int().nonnegative(),
+  provenance: ProvenanceSchema,
+})
 export const IncidentBlastRadiusSchema = z.object({
   totalAffected: z.number().int().nonnegative(),
-  nearest: z.array(
-    z.object({
-      node: z.string(),
-      distance: z.number().int().nonnegative(),
-      provenance: ProvenanceSchema,
-    }),
-  ),
+  nearest: z.array(IncidentReachNodeSchema),
+  // What the screen a mobile error happened on calls (neat#2337). Outbound, so it
+  // is kept apart from the dependents above and not counted in totalAffected.
+  backendCalls: z
+    .object({ total: z.number().int().positive(), nearest: z.array(IncidentReachNodeSchema) })
+    .optional(),
 })
 export type IncidentBlastRadius = z.infer<typeof IncidentBlastRadiusSchema>
 
@@ -213,6 +217,8 @@ export const IncidentCardSchema = z.object({
   locus: IncidentLocusSchema.nullable(),
   rootCause: IncidentRootCauseSchema.nullable(),
   rankedCandidates: z.array(IncidentRankedCandidateSchema).optional(),
+  // Where a mobile error happened, or why that is unknown (neat#2337).
+  screen: IncidentScreenSchema.optional(),
   blastRadius: IncidentBlastRadiusSchema.optional(),
   policies: z.array(IncidentPolicySchema).optional(),
   divergence: z.array(IncidentDivergenceSchema).optional(),

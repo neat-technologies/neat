@@ -12,6 +12,7 @@ import { isComposeFileName } from './extract/shared.js'
 import { addServiceAliases } from './extract/aliases.js'
 import { addFiles } from './extract/files.js'
 import { addSymbols } from './extract/symbols.js'
+import { addScreens } from './extract/screens.js'
 import { addImports } from './extract/imports.js'
 import { extractFromDirectory } from './extract/index.js'
 import { addDependencies } from './extract/dependencies/index.js'
@@ -297,6 +298,7 @@ export async function runExtractPhases(
     edgesAdded += r.edgesAdded
     // The edited file's package imports were retired with its other edges.
     edgesAdded += (await addDependencyImports(graph, services, scanPath)).edgesAdded
+    await addScreens(graph, services)
   }
   if (phases.has('databases')) {
     const r = await addDatabasesAndCompat(graph, services, scanPath)

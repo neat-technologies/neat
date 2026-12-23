@@ -5511,6 +5511,48 @@
           ]
         }
       },
+      "screen": {
+        "_optional": {
+          "_discriminated": {
+            "discriminator": "status",
+            "options": {
+              "placed": {
+                "_object": {
+                  "by": {
+                    "_enum": [
+                      "screen-attribute",
+                      "stack-frame"
+                    ]
+                  },
+                  "name": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "status": {
+                    "_literal": "placed"
+                  }
+                }
+              },
+              "unknown": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "no-screen-reported",
+                      "screen-ambiguous",
+                      "screen-not-in-graph",
+                      "stack-not-on-a-screen",
+                      "stack-not-symbolicated"
+                    ]
+                  },
+                  "status": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "service": "_string",
       "spanId": "_string",
       "timestamp": {
@@ -6445,6 +6487,21 @@
             "platformName": {
               "_optional": "_string"
             },
+            "screens": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "name": "_string",
+                    "router": {
+                      "_enum": [
+                        "expo-router",
+                        "react-navigation"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
             "service": "_string",
             "source": {
               "_optional": "_string"
@@ -6957,6 +7014,40 @@
       "blastRadius": {
         "_optional": {
           "_object": {
+            "backendCalls": {
+              "_optional": {
+                "_object": {
+                  "nearest": {
+                    "_array": {
+                      "_object": {
+                        "distance": {
+                          "_number": [
+                            "int",
+                            "min"
+                          ]
+                        },
+                        "node": "_string",
+                        "provenance": {
+                          "_enum": [
+                            "EXTRACTED",
+                            "FRONTIER",
+                            "INFERRED",
+                            "OBSERVED",
+                            "STALE"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "total": {
+                    "_number": [
+                      "int",
+                      "min"
+                    ]
+                  }
+                }
+              }
+            },
             "nearest": {
               "_array": {
                 "_object": {
@@ -7603,6 +7694,48 @@
             },
             "node": "_string",
             "reason": "_string"
+          }
+        }
+      },
+      "screen": {
+        "_optional": {
+          "_discriminated": {
+            "discriminator": "status",
+            "options": {
+              "placed": {
+                "_object": {
+                  "by": {
+                    "_enum": [
+                      "screen-attribute",
+                      "stack-frame"
+                    ]
+                  },
+                  "name": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "status": {
+                    "_literal": "placed"
+                  }
+                }
+              },
+              "unknown": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "no-screen-reported",
+                      "screen-ambiguous",
+                      "screen-not-in-graph",
+                      "stack-not-on-a-screen",
+                      "stack-not-symbolicated"
+                    ]
+                  },
+                  "status": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            }
           }
         }
       },

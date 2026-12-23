@@ -12,6 +12,30 @@ export const SpanAttributesSchema = z.record(
 )
 export type SpanAttributes = z.infer<typeof SpanAttributesSchema>
 
+// Where a mobile error happened (neat#2337, otel-ingest.md): the screen's
+// FileNode and what placed it there, or the reason it could not be placed. An
+// unknown never quotes the screen the SDK reported, which can be a concrete path.
+export const IncidentScreenUnknownReasonSchema = z.enum([
+  'no-screen-reported',
+  'stack-not-symbolicated',
+  'stack-not-on-a-screen',
+  'screen-not-in-graph',
+  'screen-ambiguous',
+])
+export type IncidentScreenUnknownReason = z.infer<typeof IncidentScreenUnknownReasonSchema>
+
+export const IncidentScreenSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('placed'),
+    node: z.string(),
+    // Absent when the stack placed it on a file that holds several screens.
+    name: z.string().optional(),
+    by: z.enum(['screen-attribute', 'stack-frame']),
+  }),
+  z.object({ status: z.literal('unknown'), reason: IncidentScreenUnknownReasonSchema }),
+])
+export type IncidentScreen = z.infer<typeof IncidentScreenSchema>
+
 export const ErrorEventSchema = z.object({
   id: z.string(),
   timestamp: z.string().datetime(),
@@ -53,6 +77,8 @@ export const ErrorEventSchema = z.object({
   incidentCount: z.number().int().positive().optional(),
   firstTimestamp: z.string().datetime().optional(),
   lastTimestamp: z.string().datetime().optional(),
+  // Set on a mobile error only (neat#2337).
+  screen: IncidentScreenSchema.optional(),
 })
 export type ErrorEvent = z.infer<typeof ErrorEventSchema>
 
