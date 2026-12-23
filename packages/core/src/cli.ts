@@ -365,7 +365,7 @@ export function usage(): void {
   console.log(`                                   example: ${neat} divergences --min-confidence 0.7`)
   console.log('')
   console.log('flags:')
-  console.log('  --project <name>   Name the project this command targets. Default: "default".')
+  console.log('  --project <name>   Name the project this command targets. Default: the project the current directory belongs to.')
   console.log('  --json             Emit machine-readable JSON instead of human text. Query verbs only.')
   console.log('')
   console.log('exit codes:')
