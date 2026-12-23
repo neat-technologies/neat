@@ -308,13 +308,75 @@ describe('instrumentation packages (opentelemetry-bootstrap\'s table)', () => {
   })
 })
 
+describe('rows left out, ranges and the self-trigger guard', () => {
+  const instrNames = (plan: InstallPlan) =>
+    plan.dependencyEdits.map((e) => e.name).filter((n) => n.startsWith('opentelemetry-instrumentation-'))
+
+  it('a pydantic-only project gets no Tortoise instrumentation, and psutil adds no system metrics', () => {
+    const names = instrumentationPackages(new Set(['pydantic', 'psutil']), new Set()).map((p) => p.name)
+    expect(names).not.toContain('opentelemetry-instrumentation-tortoiseorm')
+    expect(names).not.toContain('opentelemetry-instrumentation-system-metrics')
+    expect(instrumentationPackages(new Set(['tortoise-orm']), new Set()).map((p) => p.name)).toContain(
+      'opentelemetry-instrumentation-tortoiseorm',
+    )
+  })
+
+  it('skips a library whose known version is outside the range, and lists it; no version keeps it', () => {
+    const skipped: string[] = []
+    const pick = (libs: Array<[string, string[]]>) =>
+      instrumentationPackages(new Map(libs), new Set(), skipped)
+        .map((p) => p.name.replace('opentelemetry-instrumentation-', ''))
+        .filter((n) => ['flask', 'sqlalchemy', 'requests', 'openai-v2'].includes(n))
+    expect(pick([['flask', ['0.12.5']], ['sqlalchemy', ['2.2.1']], ['requests', ['2.31.0']], ['openai', []]])).toEqual([
+      'openai-v2',
+      'requests',
+    ])
+    expect(skipped).toEqual([
+      "flask 0.12.5 is outside opentelemetry-instrumentation-flask's supported range >= 1.0",
+      "sqlalchemy 2.2.1 is outside opentelemetry-instrumentation-sqlalchemy's supported range >= 1.4.3, < 2.2.0",
+    ])
+    expect(pick([['flask', ['3.0.3']], ['sqlalchemy', ['2.0.36']]])).toEqual(['flask', 'sqlalchemy'])
+  })
+
+  it('an exact pin in requirements.txt outside the range is skipped and listed in the plan', async () => {
+    const dir = await copyFixture('awesome-flask')
+    await fs.writeFile(path.join(dir, 'requirements.txt'), 'flask==0.12.5\nredis\n')
+    const plan = await pythonInstaller.plan(dir)
+    expect(instrNames(plan)).not.toContain('opentelemetry-instrumentation-flask')
+    expect(instrNames(plan)).toContain('opentelemetry-instrumentation-redis')
+    expect(plan.warnings).toEqual(["flask 0.12.5 is outside opentelemetry-instrumentation-flask's supported range >= 1.0"])
+  })
+
+  it('a second run over a lock where grpcio and asgiref arrive only through NEAT\'s packages adds nothing', async () => {
+    const neatSide = [
+      '',
+      '[[package]]\nname = "neat-otel"\nversion = "0.1.0"\ndependencies = [{ name = "opentelemetry-distro" }]',
+      '[[package]]\nname = "opentelemetry-exporter-otlp-proto-grpc"\nversion = "1.46.2"\ndependencies = [{ name = "grpcio" }]',
+      '[[package]]\nname = "grpcio"\nversion = "1.86.1"',
+      '[[package]]\nname = "opentelemetry-instrumentation-asgi"\nversion = "0.67b2"\ndependencies = [{ name = "asgiref" }]',
+      '[[package]]\nname = "asgiref"\nversion = "3.14.0"',
+      '',
+    ].join('\n\n')
+    setPythonLockRunner(fakeLockTools({ append: neatSide }).run)
+    const dir = await copyFixture('fastapi-template')
+    const first = await pythonInstaller.plan(dir)
+    expect(instrNames(first)).not.toContain('opentelemetry-instrumentation-grpc')
+    await pythonInstaller.apply(first)
+    expect(await read(dir, 'uv.lock')).toContain('name = "grpcio"')
+    const second = await pythonInstaller.plan(dir)
+    expect(second.dependencyEdits).toEqual([])
+    expect(second.lockCommand).toBeUndefined()
+  })
+})
+
 describe('pyproject.toml dependencies', () => {
   it('full-stack-fastapi-template (uv, PEP 621): sorted position in an unsorted list, uv.lock untouched', async () => {
     const { dir, plan, result, second } = await planApplyReplan('fastapi-template')
     // The instrumentation packages come from opentelemetry-bootstrap's table,
-    // matched against what the service declares and what uv.lock resolved
-    // (sqlmodel brings sqlalchemy; pydantic maps to tortoiseorm upstream).
-    const instr = ['asyncio', 'click', 'dbapi', 'exceptions', 'fastapi', 'httpx', 'jinja2', 'logging', 'psycopg', 'requests', 'sqlalchemy', 'sqlite3', 'starlette', 'threading', 'tortoiseorm', 'urllib', 'urllib3', 'wsgi']
+    // matched against what the service declares and what uv.lock resolves them
+    // to (sqlmodel brings sqlalchemy, fastapi brings starlette). pydantic's
+    // Tortoise row is left out, so no tortoiseorm.
+    const instr = ['asyncio', 'click', 'dbapi', 'exceptions', 'fastapi', 'httpx', 'jinja2', 'logging', 'psycopg', 'sqlalchemy', 'sqlite3', 'starlette', 'threading', 'urllib', 'urllib3', 'wsgi']
     expect(plan.dependencyEdits.every((e) => path.basename(e.file) === 'pyproject.toml')).toBe(true)
     expect(plan.dependencyEdits.map((e) => e.name + e.version)).toEqual([
       'neat-otel>=0.1.0',

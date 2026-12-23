@@ -44,8 +44,10 @@ import {
   planProcfileStartPath,
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
-import { diffLocks, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
+import { appPackages, diffLocks, lockDependencies, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
 import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES } from './python-instrumentations.js'
+import { satisfies } from './python-version-spec.js'
+import { parse as parseToml } from 'smol-toml'
 import {
   findPythonLock,
   lockfileHasPackage,
@@ -313,20 +315,88 @@ function splitRequirement(spec: string): { name: string; version: string } {
 // (python-instrumentations.ts): each library the service declares or locks
 // maps to its package, plus the packages bootstrap always installs. Sorted,
 // deduplicated, and without those already declared or locked.
+//
+// `libraries` maps each library to its known versions (locked, or an exact pin;
+// empty when unknown). Like bootstrap, a library whose every known version is
+// outside the row's range is skipped, with a line in `skipped`.
 export function instrumentationPackages(
-  libraries: ReadonlySet<string>,
+  libraries: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
   present: ReadonlySet<string>,
+  skipped: string[] = [],
 ): { name: string; version: string }[] {
+  const known = (lib: string): readonly string[] | undefined =>
+    libraries instanceof Map ? libraries.get(lib) : (libraries as ReadonlySet<string>).has(lib) ? [] : undefined
   const out = new Map<string, string>()
   const add = (spec: string) => {
     const { name, version } = splitRequirement(spec)
     if (!present.has(normaliseName(name)) && !out.has(name)) out.set(name, version)
   }
   for (const { library, instrumentation } of BOOTSTRAP_LIBRARIES) {
-    if (libraries.has(normaliseName(splitRequirement(library).name))) add(instrumentation)
+    const lib = splitRequirement(library)
+    const versions = known(normaliseName(lib.name))
+    if (versions === undefined) continue
+    const range = library.trim().slice(lib.name.length).trim()
+    const verdicts = versions.map((v) => satisfies(v, range))
+    if (versions.length > 0 && range && verdicts.every((r) => r === false)) {
+      const pkg = splitRequirement(instrumentation).name
+      if (!present.has(normaliseName(pkg))) {
+        skipped.push(`${lib.name} ${versions.join(', ')} is outside ${pkg}'s supported range ${range}`)
+      }
+      continue
+    }
+    add(instrumentation)
   }
   for (const spec of BOOTSTRAP_DEFAULTS) add(spec)
   return [...out].map(([name, version]) => ({ name, version })).sort((a, b) => (a.name < b.name ? -1 : 1))
+}
+
+// Exact pins a manifest declares: `name==1.2` in a requirement line or a PEP 621
+// list, and a plain version (or `==`) in a Poetry table.
+function exactPins(raw: string, kind: 'requirements' | 'pyproject'): Map<string, string> {
+  const out = new Map<string, string>()
+  const fromRequirement = (line: string) => {
+    const m = line.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([0-9][^\s;,#]*)\s*(?:[;#].*)?$/)
+    if (m) out.set(normaliseName(m[1]!), m[2]!)
+  }
+  if (kind === 'requirements') {
+    for (const line of raw.split(/\r?\n/)) fromRequirement(line)
+    return out
+  }
+  let doc: Record<string, unknown>
+  try {
+    doc = parseToml(raw) as Record<string, unknown>
+  } catch {
+    return out
+  }
+  const project = doc.project as { dependencies?: unknown } | undefined
+  if (Array.isArray(project?.dependencies)) {
+    for (const d of project!.dependencies) if (typeof d === 'string') fromRequirement(d)
+  }
+  const poetry = ((doc.tool as Record<string, unknown> | undefined)?.poetry as { dependencies?: unknown } | undefined)?.dependencies
+  if (poetry && typeof poetry === 'object') {
+    for (const [name, value] of Object.entries(poetry as Record<string, unknown>)) {
+      const v = typeof value === 'string' ? value : (value as { version?: unknown } | null)?.version
+      if (typeof v !== 'string') continue
+      const m = v.trim().match(/^(?:==)?\s*([0-9][0-9A-Za-z.]*)$/)
+      if (m) out.set(normaliseName(name), m[1]!)
+    }
+  }
+  return out
+}
+
+// Library -> known versions: the manifest's exact pins, then the lockfile's.
+function librariesWithVersions(
+  names: Iterable<string>,
+  pins: ReadonlyMap<string, string>,
+  locked: ReadonlyMap<string, ReadonlySet<string>> | null,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const n of names) {
+    const lockedVersions = [...(locked?.get(n) ?? [])].filter(Boolean)
+    const pin = pins.get(n)
+    out.set(n, lockedVersions.length > 0 ? lockedVersions : pin ? [pin] : [])
+  }
+  return out
 }
 
 // ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": { "name": "<name>" } }`,
@@ -340,6 +410,9 @@ const NO_MANIFEST_REASON =
 // requirements.txt when there is one (as before), else pyproject.toml.
 // `ready` means the manifest will carry them after the apply.
 interface AttachmentDeps {
+  // Libraries left without an instrumentation because their version is
+  // outside its range; listed with the plan.
+  skipped?: string[]
   edits: DependencyEdit[]
   unplaced: UnplacedStart[]
   // The image or launcher will carry the packages after the apply.
@@ -356,18 +429,18 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
   const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
     missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
   const reqsFile = path.join(serviceDir, 'requirements.txt')
-  const declared = (await exists(reqsFile))
-    ? new Set(
-        (await fs.readFile(reqsFile, 'utf8'))
-          .split(/\r?\n/)
-          .map(reqPackageName)
-          .filter((n) => n.length > 0)
-          .map(normaliseName),
-      )
-    : new Set<string>()
+  const reqsRaw = (await exists(reqsFile)) ? await fs.readFile(reqsFile, 'utf8') : ''
+  const declared = new Set(
+    reqsRaw
+      .split(/\r?\n/)
+      .map(reqPackageName)
+      .filter((n) => n.length > 0)
+      .map(normaliseName),
+  )
+  const reqSkipped: string[] = []
   const reqs = await planRequirementsTxtEdits(serviceDir, [
     ...ATTACHMENT_PACKAGES,
-    ...instrumentationPackages(declared, declared),
+    ...instrumentationPackages(librariesWithVersions(declared, exactPins(reqsRaw, 'requirements'), null), declared, reqSkipped),
   ])
   if (reqs) {
     // A hashed file, or one a Dockerfile installs with --require-hashes,
@@ -385,7 +458,7 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
         blockReason: `its dependencies install from the hashed ${path.basename(reqs.manifest)}, which doesn't have the OTel packages yet`,
       }
     }
-    return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true }
+    return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true, skipped: reqSkipped }
   }
   const pyproject = path.join(serviceDir, 'pyproject.toml')
   if (await exists(pyproject)) {
@@ -398,13 +471,23 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
     // The libraries the service uses: what it declares, and what its lockfile
     // resolved them to (sqlmodel brings sqlalchemy), as bootstrap would find
     // installed.
+    // Only the app's side of the lock counts: the walk from its declared
+    // dependencies never goes through NEAT's own packages, so a second run
+    // over the new lock doesn't read grpcio or asgiref as the app's.
     const lockForLibs = await findPythonLock(serviceDir)
-    const locked = lockForLibs ? lockedPackages(await fs.readFile(lockForLibs.lockfile, 'utf8').catch(() => '')) : null
+    const lockRaw = lockForLibs ? await fs.readFile(lockForLibs.lockfile, 'utf8').catch(() => '') : ''
+    const locked = lockForLibs ? lockedPackages(lockRaw) : null
+    const graph = lockForLibs ? lockDependencies(lockRaw) : null
     const lockedNames = new Set(locked ? [...locked.keys()] : [])
-    const libraries = new Set([...present, ...lockedNames])
+    const libraries = new Set([...present, ...(graph ? appPackages(graph, present) : [])])
+    const skipped: string[] = []
     const missing = [
       ...ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name))),
-      ...instrumentationPackages(libraries, libraries),
+      ...instrumentationPackages(
+        librariesWithVersions(libraries, exactPins(raw, 'pyproject'), locked),
+        new Set([...present, ...lockedNames]),
+        skipped,
+      ),
     ]
     const trial = addPyprojectDeps(raw, missing)
     if ('reason' in trial) {
@@ -423,11 +506,12 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
           unplaced: [],
           ready: false,
           blockReason: `its dependencies install from ${lock.lockfile}, which doesn't have the OTel packages yet: run \`${PYTHON_LOCK_DISPLAY[lock.tool]}\` in ${lock.dir} and re-run neat (${inv.missing})`,
+          skipped,
         }
       }
-      return { edits, unplaced: [], ready: true, lock: { cwd: lock.dir, argv: inv.argv, lockfile: lock.lockfile, tool: lock.tool } }
+      return { edits, unplaced: [], ready: true, skipped, lock: { cwd: lock.dir, argv: inv.argv, lockfile: lock.lockfile, tool: lock.tool } }
     }
-    return { edits, unplaced: [], ready: true }
+    return { edits, unplaced: [], ready: true, skipped }
   }
   const setupPy = path.join(serviceDir, 'setup.py')
   if (await exists(setupPy)) {
@@ -567,8 +651,10 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
     }
     if (nameEntry.unplaced) unplaced.push(nameEntry.unplaced)
     const serviceNameEntry = deps.ready ? nameEntry.entry : undefined
+    // Libraries whose version is outside their instrumentation's range.
+    const warnings = deps.skipped ?? []
     if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0 && !serviceNameEntry && !deps.lock) {
-      return empty
+      return warnings.length > 0 ? { ...empty, warnings } : empty
     }
     return {
       language: 'python',
@@ -579,6 +665,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
       ...(unplaced.length > 0 ? { unplaced } : {}),
       ...(serviceNameEntry ? { serviceNameEntry } : {}),
       ...(deps.lock ? { lockCommand: deps.lock } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     }
   }
 

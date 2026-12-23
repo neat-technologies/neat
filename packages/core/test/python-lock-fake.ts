@@ -10,7 +10,9 @@ export interface FakeLock {
   run: (argv: readonly string[], cwd: string) => Promise<CommandResult>
 }
 
-export function fakeLockTools(opts: { missing?: string[]; poetryVersion?: string; lockExit?: number } = {}): FakeLock {
+export function fakeLockTools(
+  opts: { missing?: string[]; poetryVersion?: string; lockExit?: number; append?: string } = {},
+): FakeLock {
   const calls: FakeLock['calls'] = []
   return {
     calls,
@@ -24,7 +26,7 @@ export function fakeLockTools(opts: { missing?: string[]; poetryVersion?: string
       if (argv[1] === 'lock') {
         if (opts.lockExit) return { exitCode: opts.lockExit, stdout: '', stderr: 'error: resolution failed' }
         const lockfile = path.join(cwd, tool === 'uv' ? 'uv.lock' : 'poetry.lock')
-        await fs.appendFile(lockfile, '\n[[package]]\nname = "neat-otel"\n')
+        await fs.appendFile(lockfile, opts.append ?? '\n[[package]]\nname = "neat-otel"\n')
         return { exitCode: 0, stdout: '', stderr: '' }
       }
       return { exitCode: 1, stdout: '', stderr: 'unexpected command' }

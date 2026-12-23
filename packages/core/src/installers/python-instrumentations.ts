@@ -2,7 +2,8 @@
 // (ADR-322). This is the table `opentelemetry-bootstrap` reads, copied from
 // opentelemetry-instrumentation 0.67b2, `opentelemetry/instrumentation/bootstrap_gen.py`:
 // https://github.com/open-telemetry/opentelemetry-python-contrib/blob/v0.67b2/opentelemetry-instrumentation/src/opentelemetry/instrumentation/bootstrap_gen.py
-// Regenerate it from that file for a new release; don't edit entries by hand.
+// Regenerate it from that file for a new release; don't edit entries by hand,
+// except the rows left out on purpose, each marked where it would be.
 // `opentelemetry-bootstrap -a install` resolves the same table against what is
 // installed at runtime; NEAT applies it to the manifest and lockfile instead,
 // so the patch is the same every time.
@@ -54,10 +55,16 @@ export const BOOTSTRAP_LIBRARIES: ReadonlyArray<{ library: string; instrumentati
   { library: "sqlalchemy >= 1.4.3, < 2.2.0", instrumentation: "opentelemetry-instrumentation-sqlalchemy==0.67b2" },
   { library: "starlette >= 0.13", instrumentation: "opentelemetry-instrumentation-starlette==0.67b2" },
   { library: "structlog >= 21.1", instrumentation: "opentelemetry-instrumentation-structlog==0.67b2" },
-  { library: "psutil >= 5", instrumentation: "opentelemetry-instrumentation-system-metrics==0.67b2" },
+  // Left out on purpose: upstream's `psutil >= 5` row maps to the system
+  // metrics instrumentation. psutil is a common transitive dependency, and
+  // system metrics add nothing to the trace graph NEAT reads.
   { library: "tornado >= 5.1.1", instrumentation: "opentelemetry-instrumentation-tornado==0.67b2" },
   { library: "tortoise-orm >= 0.17.0", instrumentation: "opentelemetry-instrumentation-tortoiseorm==0.67b2" },
-  { library: "pydantic >= 1.10.2", instrumentation: "opentelemetry-instrumentation-tortoiseorm==0.67b2" },
+  // Left out on purpose: upstream's `pydantic >= 1.10.2` row also maps to the
+  // Tortoise ORM instrumentation (Tortoise models are pydantic models), but
+  // pydantic is in nearly every FastAPI app, so it would add Tortoise's
+  // instrumentation to apps with no Tortoise. The `tortoise-orm` row above
+  // covers the apps that use it.
   { library: "urllib3 >= 1.0.0, < 3.0.0", instrumentation: "opentelemetry-instrumentation-urllib3==0.67b2" },
 ]
 

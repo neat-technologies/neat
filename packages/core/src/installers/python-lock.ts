@@ -46,6 +46,57 @@ export function lockedPackages(raw: string): Map<string, Set<string>> | null {
   return out
 }
 
+// Each locked package's dependencies, by name: uv writes `dependencies = [{
+// name = ... }]` and `[package.optional-dependencies]`; Poetry writes a
+// `[package.dependencies]` table. Null when the lockfile doesn't parse.
+export function lockDependencies(raw: string): Map<string, Set<string>> | null {
+  let doc: unknown
+  try {
+    doc = parseToml(raw)
+  } catch {
+    return null
+  }
+  const out = new Map<string, Set<string>>()
+  const pkgs = (doc as { package?: unknown }).package
+  if (!Array.isArray(pkgs)) return out
+  for (const p of pkgs) {
+    const name = (p as { name?: unknown }).name
+    if (typeof name !== 'string') continue
+    const deps = out.get(normalise(name)) ?? new Set<string>()
+    const take = (list: unknown) => {
+      if (Array.isArray(list)) {
+        for (const d of list) {
+          const n = typeof d === 'string' ? d : (d as { name?: unknown } | null)?.name
+          if (typeof n === 'string') deps.add(normalise(n))
+        }
+      } else if (list && typeof list === 'object') {
+        for (const n of Object.keys(list)) deps.add(normalise(n))
+      }
+    }
+    const pkg = p as { dependencies?: unknown; 'optional-dependencies'?: unknown }
+    take(pkg.dependencies)
+    const optional = pkg['optional-dependencies']
+    if (optional && typeof optional === 'object') for (const list of Object.values(optional)) take(list)
+    out.set(normalise(name), deps)
+  }
+  return out
+}
+
+// The packages reachable from `roots` through the lock's dependency graph,
+// never through NEAT's own packages (`neat-otel`, `opentelemetry-*`): what
+// those pull in, such as grpcio for the gRPC exporter, is not the app's.
+export function appPackages(graph: ReadonlyMap<string, ReadonlySet<string>>, roots: Iterable<string>): Set<string> {
+  const seen = new Set<string>()
+  const queue = [...roots].map(normalise).filter((n) => !isOtelPackage(n))
+  while (queue.length > 0) {
+    const n = queue.shift()!
+    if (seen.has(n)) continue
+    seen.add(n)
+    for (const d of graph.get(n) ?? []) if (!seen.has(d) && !isOtelPackage(d)) queue.push(d)
+  }
+  return seen
+}
+
 export function diffLocks(before: Map<string, Set<string>>, after: Map<string, Set<string>>): LockChange[] {
   const names = [...new Set([...before.keys(), ...after.keys()])].sort()
   const out: LockChange[] = []
