@@ -4774,7 +4774,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
       {
         name: 'todos',
         main: 'index.js',
-        scripts: {},
+        scripts: { start: 'node server.js' },
         dependencies: { fastify: '^4.0.0', sqlite3: '^5.1.0' },
       },
       { 'server.js': "console.log('hi')\n" },
@@ -4809,10 +4809,10 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
   it('a bare node server.js engages — instruments, no false won\'t-engage warning (#570)', async () => {
     const { discoverServices } = await import('../../src/extract/services.js')
     const { applyInstallersOver } = await import('../../src/orchestrator.js')
-    // Stale main, empty scripts, entry at root server.js — the #545 shape, but
-    // here with no DB so the only honest outcome is a clean instrument.
+    // Stale main, entry at root server.js — the #545 shape, but here with no
+    // DB so the only honest outcome is a clean instrument.
     const { dir, cleanup } = await makeService(
-      { name: 'bare-server', main: 'dist/index.js', scripts: {} },
+      { name: 'bare-server', main: 'dist/index.js', scripts: { start: 'node server.js' } },
       { 'server.js': "require('http').createServer().listen(0)\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -4829,6 +4829,27 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     }
   })
 
+  it('a bare server.js with no start script is named as not attached, never silent (#2373)', async () => {
+    const { discoverServices } = await import('../../src/extract/services.js')
+    const { applyInstallersOver } = await import('../../src/orchestrator.js')
+    const { dir, cleanup } = await makeService(
+      { name: 'bare-server', main: 'dist/index.js', scripts: {} },
+      { 'server.js': "require('http').createServer().listen(0)\n" },
+    )
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const services = await discoverServices(dir)
+      const tally = await applyInstallersOver(services, 'proj', stubInstall)
+      expect(tally.instrumented).toBe(0)
+      expect(tally.startUnplaced).toBe(1)
+      const joined = log.mock.calls.map((c) => String(c[0])).join('\n')
+      expect(joined).toContain('no start command carries the preload')
+    } finally {
+      log.mockRestore()
+      await cleanup()
+    }
+  })
+
   it('a bare node + sqlite3 leaf server engages and names sqlite3 (#570 / #546)', async () => {
     const { discoverServices } = await import('../../src/extract/services.js')
     const { applyInstallersOver } = await import('../../src/orchestrator.js')
@@ -4836,7 +4857,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     // bundled) but its only I/O is the in-process sqlite3 driver, so the
     // OBSERVED layer would be empty. That must be named, never silent.
     const { dir, cleanup } = await makeService(
-      { name: 'sqlite-leaf', main: 'dist/index.js', scripts: {}, dependencies: { sqlite3: '^5.1.0' } },
+      { name: 'sqlite-leaf', main: 'dist/index.js', scripts: { start: 'node server.js' }, dependencies: { sqlite3: '^5.1.0' } },
       { 'server.js': "require('http').createServer().listen(0)\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -4861,7 +4882,7 @@ describe('Runtime layer fails loud, never silent (#545 #546 #570)', () => {
     // redis traffic is observable — but bullmq's own job spans are a gap, so
     // the user is told.
     const { dir, cleanup } = await makeService(
-      { name: 'jobs', main: 'dist/index.js', scripts: {}, dependencies: { bullmq: '^5.0.0' } },
+      { name: 'jobs', main: 'dist/index.js', scripts: { start: 'node worker.js' }, dependencies: { bullmq: '^5.0.0' } },
       { 'worker.js': "console.log('working')\n" },
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -12179,12 +12200,12 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
 
     // ── ADR-232 — attachment is the default delivery ──────────────────────
     describe('ADR-232 — attachment is the default delivery', () => {
-      it('a default plan attaches @neat.is/otel-node via NODE_OPTIONS and edits no source', async () => {
+      it('a default plan attaches @neat.is/otel-node on the start command and edits no source', async () => {
         const fs2 = await import('node:fs/promises')
         const os2 = await import('node:os')
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const root = await fs2.mkdtemp(join(os2.tmpdir(), 'attach-cjs-'))
-        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', main: 'index.js' }))
+        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', main: 'index.js', scripts: { start: 'node index.js' } }))
         await fs2.writeFile(join(root, 'index.js'), "console.log('hi')\n")
         const plan = await javascriptInstaller.plan(root, { project: 'demo' })
         // Adds only the attachment package.
@@ -12193,9 +12214,8 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         // is .env.neat (no otel-init).
         expect(plan.entrypointEdits).toEqual([])
         expect(plan.generatedFiles ?? []).toHaveLength(1)
-        const envNeat = plan.generatedFiles?.[0]
-        expect(envNeat?.file.endsWith('.env.neat')).toBe(true)
-        expect(envNeat?.contents).toContain('NODE_OPTIONS="--require @neat.is/otel-node/register"')
+        expect(plan.generatedFiles?.[0]?.file.endsWith('.env.neat')).toBe(true)
+        expect(plan.startPath?.edits[0]?.after).toBe('node --require @neat.is/otel-node/register index.js')
       })
 
       it('an ESM service (type:module) attaches with --import', async () => {
@@ -12203,18 +12223,18 @@ describe('ADR-074 — neat sync + env-dimension + framework installers', () => {
         const os2 = await import('node:os')
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const root = await fs2.mkdtemp(join(os2.tmpdir(), 'attach-esm-'))
-        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', type: 'module', main: 'index.js' }))
+        await fs2.writeFile(join(root, 'package.json'), JSON.stringify({ name: 'svc', type: 'module', main: 'index.js', scripts: { start: 'node index.js' } }))
         await fs2.writeFile(join(root, 'index.js'), "console.log('hi')\n")
         const plan = await javascriptInstaller.plan(root, { project: 'demo' })
-        expect(plan.generatedFiles?.[0]?.contents).toContain('NODE_OPTIONS="--import @neat.is/otel-node/register"')
+        expect(plan.startPath?.edits[0]?.after).toBe('node --import @neat.is/otel-node/register index.js')
       })
 
-      it('a framework (Next) service also defaults to attachment — no instrumentation files', async () => {
+      it('a framework (Next) service also defaults to attachment, and with its start unplaced it gets no dependency (#2373)', async () => {
         const { javascriptInstaller } = await import('../../src/installers/javascript.js')
         const plan = await javascriptInstaller.plan(join(__dirname, '../fixtures/next-baseline'), { project: 'demo' })
-        expect(plan.dependencyEdits.map((e) => e.name)).toContain('@neat.is/otel-node')
-        expect(plan.generatedFiles ?? []).toHaveLength(1)
-        expect(plan.generatedFiles?.[0]?.file.endsWith('.env.neat')).toBe(true)
+        expect(plan.dependencyEdits).toEqual([])
+        expect(plan.generatedFiles ?? []).toEqual([])
+        expect(plan.startUnplaced?.packages).toContain('@neat.is/otel-node')
         expect(plan.framework).toBeUndefined()
       })
     })
@@ -13418,7 +13438,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       expect(cmd.cwd).toBe(root)
     })
 
-    it('pnpm-lock.yaml → pnpm install --no-summary', async () => {
+    it('pnpm-lock.yaml → pnpm install (pnpm has no --no-summary; #2373)', async () => {
       const fs2 = await import('node:fs/promises')
       const os2 = await import('node:os')
       const { detectPackageManager } = await import('../../src/installers/package-manager.js')
@@ -13426,7 +13446,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       await fs2.writeFile(join(root, 'pnpm-lock.yaml'), '')
       const cmd = await detectPackageManager(root)
       expect(cmd.pm).toBe('pnpm')
-      expect(cmd.args).toEqual(['install', '--no-summary'])
+      expect(cmd.args).toEqual(['install'])
     })
 
     it('yarn.lock → yarn install --silent', async () => {
@@ -13487,7 +13507,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
       const root = await fs2.realpath(await fs2.mkdtemp(join(os2.tmpdir(), 'pm-apply-')))
       await fs2.writeFile(
         join(root, 'package.json'),
-        JSON.stringify({ name: 'svc', main: 'index.js' }, null, 2),
+        JSON.stringify({ name: 'svc', main: 'index.js', scripts: { start: 'node index.js' } }, null, 2),
       )
       await fs2.writeFile(join(root, 'index.js'), 'console.log("hi")\n')
       await fs2.writeFile(join(root, 'package-lock.json'), '{}')
@@ -13576,7 +13596,7 @@ describe('v0.4.5.1 substrate — installer runs package manager + Prisma 6 instr
         await fs2.mkdir(dir, { recursive: true })
         await fs2.writeFile(
           join(dir, 'package.json'),
-          JSON.stringify({ name: pathMod.basename(dir), main: 'index.js' }, null, 2),
+          JSON.stringify({ name: pathMod.basename(dir), main: 'index.js', scripts: { start: 'node index.js' } }, null, 2),
         )
         await fs2.writeFile(join(dir, 'index.js'), 'console.log("hi")\n')
       }

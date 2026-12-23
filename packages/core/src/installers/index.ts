@@ -4,12 +4,13 @@
  */
 
 import type { Installer, InstallPlan } from './shared.js'
+import { startUnplacedLines } from './shared.js'
 import { javascriptInstaller } from './javascript.js'
 import { pythonInstaller } from './python.js'
 import { goInstaller } from './go.js'
 import { rubyInstaller } from './ruby.js'
 import { phpInstaller } from './php.js'
-export { applyReport, isEmptyPlan, planService, planWarnings, startPathReport } from './shared.js'
+export { applyReport, isEmptyPlan, planService, planWarnings, startPathReport, startUnplacedLines } from './shared.js'
 export { javascriptInstaller } from './javascript.js'
 export { pythonInstaller } from './python.js'
 export { goInstaller } from './go.js'
@@ -241,6 +242,7 @@ export function renderPatch(sections: PatchSection[]): string {
         lines.push(`unplaced: ${u.file} ${u.where}: ${u.reason}`)
         if (u.command.length > 0) lines.push(`  command: ${oneLine(u.command)}`)
       }
+      lines.push(...startUnplacedLines(plan))
       lines.push('')
     }
 

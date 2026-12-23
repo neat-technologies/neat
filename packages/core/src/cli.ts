@@ -14,6 +14,7 @@ import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRo
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError, readProjectIdentity } from './project-identity.js'
 import { ensureReconSuiteStarter } from './sandbox/recon-suite.js'
 import path from 'node:path'
+import { detectPackageManager, installFollowUpLines, type PackageManagerCommand } from './installers/package-manager.js'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import {
@@ -872,6 +873,9 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       let browserBundle = 0
       let reactNative = 0
       let goAttach = 0
+      let startUnplaced = 0
+      // #2373: one install command per install root that got a package.json edit.
+      const installRoots = new Map<string, PackageManagerCommand>()
       const goAttachPrinted = new Set<string>()
       // Install commands left for the operator, per service (ADR-186, ADR-322).
       const followUps: Array<{ dir: string; command: string }> = []
@@ -895,11 +899,18 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)
+          if (section.plan.dependencyEdits.some((d) => path.basename(d.file) === 'package.json')) {
+            const cmd = await detectPackageManager(section.plan.serviceDir)
+            const key = `${cmd.pm}:${cmd.cwd}`
+            if (!installRoots.has(key)) installRoots.set(key, cmd)
+          }
           for (const e of section.plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
         } else if (outcome.outcome === 'already-instrumented') {
           alreadyInstrumented++
         } else if (outcome.outcome === 'lib-only') {
           libOnly++
+        } else if (outcome.outcome === 'start-unplaced') {
+          startUnplaced++
         } else if (outcome.outcome === 'browser-bundle') {
           browserBundle++
           console.log(`skipping ${section.plan.serviceDir}: browser bundle; browser-OTel support lands in a future release.`)
@@ -926,15 +937,26 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (browserBundle > 0) parts.push(`browser-bundle ${browserBundle}`)
         if (reactNative > 0) parts.push(`react-native ${reactNative}`)
         if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
+        if (startUnplaced > 0) parts.push(`start-unplaced ${startUnplaced}`)
         if (failed > 0) parts.push(`failed ${failed}`)
         console.log(`apply: ${parts.join(', ')}`)
         for (const f of followUps) console.log(`neat: dependencies staged in ${f.dir}; run \`${f.command}\` to install them.`)
-        if (sections.some((s) => s.plan.language === 'javascript' && s.plan.dependencyEdits.length > 0)) {
-          console.log('Run `npm install` (or your package manager) to install the new packages.')
+        // #2373: `neat init --apply` runs no install, so name the repo's own
+        // command per install root, and say the lockfile is stale until it runs.
+        for (const cmd of installRoots.values()) {
+          for (const line of installFollowUpLines(cmd)) console.log(line)
         }
         // ADR-322: which starts now carry the preload, and which are unplaced.
         const startPaths = sections.flatMap((sec) =>
-          sec.plan.startPath ? [{ serviceDir: sec.plan.serviceDir, ...sec.plan.startPath }] : [],
+          sec.plan.startPath
+            ? [
+                {
+                  serviceDir: sec.plan.serviceDir,
+                  ...sec.plan.startPath,
+                  ...(sec.plan.startUnplaced ? { notAttached: sec.plan.startUnplaced.packages } : {}),
+                },
+              ]
+            : [],
         )
         if (startPaths.length > 0) {
           console.log('next: start your app with NEAT attached.')
