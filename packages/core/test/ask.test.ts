@@ -426,7 +426,8 @@ describe('ask — graph-wide answers when no entity is named', () => {
     // The system-shape section names node/edge counts.
     const shape = result.sections.find((s) => s.heading === 'System shape')
     expect(shape).toBeDefined()
-    expect(shape!.facts.some((f) => /\d+ nodes, \d+ edges/.test(f.text))).toBe(true)
+    // The shared size breakdown (#2327): your code, dependency code, runtime, then edges.
+    expect(shape!.facts.some((f) => /^your code \d+ nodes · dependency code \d+.* · seen at runtime \d+; \d+ edges$/.test(f.text))).toBe(true)
     // Edge-provenance tallies are provenance-tagged, so the answer isn't bare.
     expect(shape!.facts.some((f) => f.provenance === Provenance.OBSERVED)).toBe(true)
     expect(result.provenance).toContain(Provenance.OBSERVED)

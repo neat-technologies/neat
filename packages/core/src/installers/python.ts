@@ -13,6 +13,12 @@
  *  - Procfile lines starting with `python` get prefixed with
  *    `opentelemetry-instrument`.
  *
+ * Attachment (the default) writes the start path instead (ADR-322,
+ * python-start-path.ts): the Procfile, the final Dockerfile stage's
+ * CMD/ENTRYPOINT and a trivial Makefile `run:` target get the
+ * `opentelemetry-instrument` prefix, and a project with no requirements.txt
+ * gets its pyproject.toml dependency list edited (python-pyproject.ts).
+ *
  * Lockfiles (poetry.lock, Pipfile.lock) are never touched. After `--apply`,
  * init's summary tells the user to run `pip install -r requirements.txt`
  * (or `poetry lock && poetry install`) so they own the lockfile commit.
@@ -29,7 +35,35 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
+  PlanUnplaced,
 } from './shared.js'
+import {
+  applyLineEdits,
+  planDockerfileStartPath,
+  planMakefileStartPath,
+  planProcfileStartPath,
+} from './python-start-path.js'
+import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
+import { appPackages, diffLocks, lockDependencies, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
+import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES, DRIVER_LIBRARIES, DRIVER_MODULES, ORM_COVERS } from './python-instrumentations.js'
+import { scanPythonSources, type SourceScan } from './python-imports.js'
+import { satisfies } from './python-version-spec.js'
+import { parse as parseToml } from 'smol-toml'
+import {
+  findPythonLock,
+  lockfileHasPackage,
+  PYTHON_LOCK_DISPLAY,
+  PYTHON_SYNC_COMMAND,
+  pythonLockInvocation,
+  runCommand,
+  type CommandRunner,
+} from './package-manager.js'
+
+// The process runner for lock tools; tests swap it for a fake.
+let lockRunner: CommandRunner = runCommand
+export function setPythonLockRunner(run: CommandRunner | undefined): void {
+  lockRunner = run ?? runCommand
+}
 
 const SDK_PACKAGES = [
   { name: 'opentelemetry-distro', version: '>=0.49b0' },
@@ -242,18 +276,16 @@ async function planRequirementsTxtEdits(
   return { manifest: file, missing: [...missing] }
 }
 
-// Launchers that `opentelemetry-instrument` wraps. Under source-edit the import
-// carries non-`python` launchers, so only `python` is prefixed; under
-// attachment the prefix IS the turn-on, so it covers the common Python web
-// servers too (uvicorn/gunicorn/… for FastAPI/Flask/Django/Celery).
+// Under source-edit the import carries non-`python` launchers, so only
+// `python` lines are prefixed. Attachment writes the start path instead
+// (python-start-path.ts).
 const PY_LAUNCHER_PYTHON = /^python3?\b/
-const PY_LAUNCHERS_BROAD = /^(python3?|uvicorn|gunicorn|hypercorn|daphne|granian|celery|flask|fastapi)\b/
 
-async function planProcfileEdits(serviceDir: string, broad = false): Promise<EntrypointEdit[]> {
+async function planProcfileEdits(serviceDir: string): Promise<EntrypointEdit[]> {
   const procfile = path.join(serviceDir, 'Procfile')
   if (!(await exists(procfile))) return []
   const raw = await fs.readFile(procfile, 'utf8')
-  const launcher = broad ? PY_LAUNCHERS_BROAD : PY_LAUNCHER_PYTHON
+  const launcher = PY_LAUNCHER_PYTHON
   const edits: EntrypointEdit[] = []
   for (const line of raw.split(/\r?\n/)) {
     if (line.length === 0) continue
@@ -270,6 +302,372 @@ async function planProcfileEdits(serviceDir: string, broad = false): Promise<Ent
   return edits
 }
 
+const ATTACHMENT_PACKAGES = [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES] as const
+
+// `name==1.0` -> { name, version: '==1.0' }; a bare name has version ''.
+function splitRequirement(spec: string): { name: string; version: string } {
+  const m = spec.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$/)
+  return m ? { name: m[1]!, version: m[2]!.replace(/\s+/g, '') } : { name: spec.trim(), version: '' }
+}
+
+// ADR-322: `opentelemetry-instrument` activates only the instrumentation
+// packages that are installed, so the manifest has to carry one for each
+// library the service uses. The table is `opentelemetry-bootstrap`'s, vendored
+// (python-instrumentations.ts): each library the service declares or locks
+// maps to its package, plus the packages bootstrap always installs. Sorted,
+// deduplicated, and without those already declared or locked.
+//
+// `libraries` maps each library to its known versions (locked, or an exact pin;
+// empty when unknown). Like bootstrap, a library whose every known version is
+// outside the row's range is skipped, with a line in `skipped`.
+export function instrumentationPackages(
+  libraries: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
+  present: ReadonlySet<string>,
+  skipped: string[] = [],
+  // What the service's own code does with its drivers: the driver modules it
+  // imports (`file:line`), and its first raw DBAPI connection use.
+  scan: ReadonlyMap<string, string> | SourceScan = new Map(),
+): { name: string; version: string }[] {
+  const imports = scan instanceof Map ? scan : (scan as SourceScan).imports
+  const raw = scan instanceof Map ? undefined : (scan as SourceScan).raw
+  // Packages added with no known version to check the range against.
+  const unchecked = new Map<string, string>()
+  const known = (lib: string): readonly string[] | undefined =>
+    libraries instanceof Map ? libraries.get(lib) : (libraries as ReadonlySet<string>).has(lib) ? [] : undefined
+  const out = new Map<string, string>()
+  const add = (spec: string) => {
+    const { name, version } = splitRequirement(spec)
+    if (!present.has(normaliseName(name)) && !out.has(name)) out.set(name, version)
+  }
+  for (const { library, instrumentation } of BOOTSTRAP_LIBRARIES) {
+    const lib = splitRequirement(library)
+    const versions = known(normaliseName(lib.name))
+    if (versions === undefined) continue
+    const range = library.trim().slice(lib.name.length).trim()
+    const verdicts = versions.map((v) => satisfies(v, range))
+    if (versions.length > 0 && range && verdicts.every((r) => r === false)) {
+      const pkg = splitRequirement(instrumentation).name
+      if (!present.has(normaliseName(pkg))) {
+        skipped.push(`${lib.name} ${versions.join(', ')} is outside ${pkg}'s supported range ${range}`)
+      }
+      continue
+    }
+    const pkg = splitRequirement(instrumentation).name
+    if (versions.length === 0 && range && !unchecked.has(pkg)) {
+      unchecked.set(pkg, `${lib.name} version unknown: ${pkg} added without a check against its range ${range}`)
+    }
+    add(instrumentation)
+  }
+  for (const spec of BOOTSTRAP_DEFAULTS) add(spec)
+  // An ORM instrumentation added (or already declared) covers its drivers',
+  // unless the service's own code imports the driver.
+  for (const [orm, drivers] of Object.entries(ORM_COVERS)) {
+    if (!out.has(orm) && !present.has(normaliseName(orm))) continue
+    // A raw DBAPI connection runs on whichever driver the service uses; with
+    // none of the networked ones, that's sqlite3.
+    const usesDriver = (d: string) => (DRIVER_LIBRARIES[d] ?? []).some((l) => known(normaliseName(l)) !== undefined)
+    const anyNetworked = drivers.some((d) => (DRIVER_LIBRARIES[d] ?? []).length > 0 && usesDriver(d))
+    for (const driver of drivers) {
+      if (!out.has(driver)) continue
+      const mod = DRIVER_MODULES[driver]
+      const where = mod ? imports.get(mod) : undefined
+      const rawHere = raw && ((DRIVER_LIBRARIES[driver] ?? []).length > 0 ? usesDriver(driver) : !anyNetworked)
+      if (!where && rawHere) {
+        skipped.push(`${driver} kept beside ${orm}: ${raw!.where} calls ${raw!.call}, which bypasses SQLAlchemy's events`)
+      } else if (where) {
+        skipped.push(
+          `${driver} kept beside ${orm}: ${where} imports ${mod} directly, so those queries need the driver's spans (a query through SQLAlchemy is then traced twice)`,
+        )
+      } else {
+        out.delete(driver)
+        skipped.push(`${driver} left out: ${orm} already traces these queries, and the service's code doesn't import ${mod ?? driver}`)
+      }
+    }
+  }
+  for (const [pkg, note] of unchecked) if (out.has(pkg)) skipped.push(note)
+  return [...out].map(([name, version]) => ({ name, version })).sort((a, b) => (a.name < b.name ? -1 : 1))
+}
+
+// Exact pins a manifest declares: `name==1.2` in a requirement line or a PEP 621
+// list, and a plain version (or `==`) in a Poetry table.
+function exactPins(raw: string, kind: 'requirements' | 'pyproject'): Map<string, string> {
+  const out = new Map<string, string>()
+  const fromRequirement = (line: string) => {
+    const m = line.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*===?\s*([0-9][^\s;,#]*)\s*(?:[;#].*)?$/)
+    if (m) out.set(normaliseName(m[1]!), m[2]!)
+  }
+  if (kind === 'requirements') {
+    for (const line of raw.split(/\r?\n/)) fromRequirement(line)
+    return out
+  }
+  let doc: Record<string, unknown>
+  try {
+    doc = parseToml(raw) as Record<string, unknown>
+  } catch {
+    return out
+  }
+  const project = doc.project as { dependencies?: unknown } | undefined
+  if (Array.isArray(project?.dependencies)) {
+    for (const d of project!.dependencies) if (typeof d === 'string') fromRequirement(d)
+  }
+  const poetry = ((doc.tool as Record<string, unknown> | undefined)?.poetry as { dependencies?: unknown } | undefined)?.dependencies
+  if (poetry && typeof poetry === 'object') {
+    for (const [name, value] of Object.entries(poetry as Record<string, unknown>)) {
+      const v = typeof value === 'string' ? value : (value as { version?: unknown } | null)?.version
+      if (typeof v !== 'string') continue
+      const m = v.trim().match(/^(?:==)?\s*([0-9][0-9A-Za-z.]*)$/)
+      if (m) out.set(normaliseName(name), m[1]!)
+    }
+  }
+  return out
+}
+
+// Library -> known versions: the manifest's exact pins, then the lockfile's.
+function librariesWithVersions(
+  names: Iterable<string>,
+  pins: ReadonlyMap<string, string>,
+  locked: ReadonlyMap<string, ReadonlySet<string>> | null,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const n of names) {
+    const lockedVersions = [...(locked?.get(n) ?? [])].filter(Boolean)
+    const pin = pins.get(n)
+    out.set(n, lockedVersions.length > 0 ? lockedVersions : pin ? [pin] : [])
+  }
+  return out
+}
+
+// ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": { "name": "<name>" } }`,
+// shared with the other installers, which add their own fields.
+const SERVICE_NAMES_FILE = 'services.json'
+
+const NO_MANIFEST_REASON =
+  'no requirements.txt or pyproject.toml dependency list NEAT can add opentelemetry-distro to, so `opentelemetry-instrument` would not be installed'
+
+// The manifest attachment adds neat-otel and the OTel packages to:
+// requirements.txt when there is one (as before), else pyproject.toml.
+// `ready` means the manifest will carry them after the apply.
+interface AttachmentDeps {
+  // Libraries left without an instrumentation because their version is
+  // outside its range; listed with the plan.
+  skipped?: string[]
+  edits: DependencyEdit[]
+  unplaced: PlanUnplaced[]
+  // The image or launcher will carry the packages after the apply.
+  ready: boolean
+  // Why the starts can't be wrapped yet, when not ready.
+  blockReason?: string
+  lock?: NonNullable<InstallPlan['lockCommand']>
+}
+
+const HASHED_REASON =
+  'the requirements are installed with hashes, and an entry without a hash would fail the whole install; add neat-otel, opentelemetry-distro and opentelemetry-exporter-otlp where the file is compiled from (pip-compile --generate-hashes, uv pip compile --generate-hashes) and re-run neat'
+
+async function planAttachmentDependencies(serviceDir: string): Promise<AttachmentDeps> {
+  const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
+    missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
+  const reqsFile = path.join(serviceDir, 'requirements.txt')
+  const reqsRaw = (await exists(reqsFile)) ? await fs.readFile(reqsFile, 'utf8') : ''
+  const declared = new Set(
+    reqsRaw
+      .split(/\r?\n/)
+      .map(reqPackageName)
+      .filter((n) => n.length > 0)
+      .map(normaliseName),
+  )
+  const reqSkipped: string[] = []
+  const reqs = await planRequirementsTxtEdits(serviceDir, [
+    ...ATTACHMENT_PACKAGES,
+    ...instrumentationPackages(
+      librariesWithVersions(declared, exactPins(reqsRaw, 'requirements'), null),
+      declared,
+      reqSkipped,
+      await scanPythonSources(serviceDir, Object.values(DRIVER_MODULES)),
+    ),
+  ])
+  if (reqs) {
+    // A hashed file, or one a Dockerfile installs with --require-hashes,
+    // can't take an entry without a hash.
+    const raw = await fs.readFile(reqs.manifest, 'utf8')
+    let hashed = /--hash[=\s]/.test(raw)
+    for (const file of await dockerfilesIn(serviceDir)) {
+      if (/--require-hashes/.test(await fs.readFile(file, 'utf8'))) hashed = true
+    }
+    if (hashed && reqs.missing.length > 0) {
+      return {
+        edits: [],
+        unplaced: [{ file: reqs.manifest, start: 'requirements', reason: HASHED_REASON }],
+        ready: false,
+        blockReason: `its dependencies install from the hashed ${path.basename(reqs.manifest)}, which doesn't have the OTel packages yet`,
+      }
+    }
+    return { edits: toEdits(reqs.manifest, reqs.missing), unplaced: [], ready: true, skipped: reqSkipped }
+  }
+  const pyproject = path.join(serviceDir, 'pyproject.toml')
+  if (await exists(pyproject)) {
+    const raw = await fs.readFile(pyproject, 'utf8')
+    const target = pyprojectTarget(raw)
+    if ('reason' in target) {
+      return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: target.reason }], ready: false }
+    }
+    const present = pyprojectNames(raw)
+    // The libraries the service uses: what it declares, and what its lockfile
+    // resolved them to (sqlmodel brings sqlalchemy), as bootstrap would find
+    // installed.
+    // Only the app's side of the lock counts: the walk from its declared
+    // dependencies never goes through NEAT's own packages, so a second run
+    // over the new lock doesn't read grpcio or asgiref as the app's.
+    const lockForLibs = await findPythonLock(serviceDir)
+    const lockRaw = lockForLibs ? await fs.readFile(lockForLibs.lockfile, 'utf8').catch(() => '') : ''
+    const locked = lockForLibs ? lockedPackages(lockRaw) : null
+    const graph = lockForLibs ? lockDependencies(lockRaw) : null
+    const lockedNames = new Set(locked ? [...locked.keys()] : [])
+    // A name the graph reaches that isn't itself a locked package (a dependency
+    // excluded by a marker, or behind an extra nobody asked for) won't be
+    // installed, so it isn't a library the app uses.
+    const reached = graph ? [...appPackages(graph, present)].filter((n) => lockedNames.has(n)) : []
+    const libraries = new Set([...present, ...reached])
+    const skipped: string[] = []
+    const missing = [
+      ...ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name))),
+      ...instrumentationPackages(
+        librariesWithVersions(libraries, exactPins(raw, 'pyproject'), locked),
+        new Set([...present, ...lockedNames]),
+        skipped,
+        await scanPythonSources(serviceDir, Object.values(DRIVER_MODULES)),
+      ),
+    ]
+    const trial = addPyprojectDeps(raw, missing)
+    if ('reason' in trial) {
+      return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: trial.reason }], ready: false }
+    }
+    const edits = toEdits(pyproject, missing)
+    // A locked project installs from its lockfile (`uv sync --frozen`,
+    // `poetry install`), so the packages reach the image only after its own
+    // lock tool runs. Without the tool, nothing is wrapped yet.
+    const lock = await findPythonLock(serviceDir)
+    if (lock && (missing.length > 0 || !(await lockfileHasPackage(lock.lockfile, NEAT_OTEL_PACKAGE.name)))) {
+      const inv = await pythonLockInvocation(lock, lockRunner)
+      if ('missing' in inv) {
+        return {
+          edits,
+          unplaced: [],
+          ready: false,
+          blockReason: `its dependencies install from ${lock.lockfile}, which doesn't have the OTel packages yet: run \`${PYTHON_LOCK_DISPLAY[lock.tool]}\` in ${lock.dir} and re-run neat (${inv.missing})`,
+          skipped,
+        }
+      }
+      return { edits, unplaced: [], ready: true, skipped, lock: { cwd: lock.dir, argv: inv.argv, lockfile: lock.lockfile, tool: lock.tool } }
+    }
+    return { edits, unplaced: [], ready: true, skipped }
+  }
+  const setupPy = path.join(serviceDir, 'setup.py')
+  if (await exists(setupPy)) {
+    return {
+      edits: [],
+      unplaced: [
+        {
+          file: setupPy,
+          start: 'install_requires',
+          reason:
+            'setup.py is Python code, which NEAT does not rewrite; add neat-otel, opentelemetry-distro and opentelemetry-exporter-otlp to install_requires by hand',
+        },
+      ],
+      ready: false,
+    }
+  }
+  return { edits: [], unplaced: [], ready: false }
+}
+
+// Dockerfiles in the service directory: `Dockerfile`, `Dockerfile.<x>`, `<x>.Dockerfile`.
+async function dockerfilesIn(serviceDir: string): Promise<string[]> {
+  const names = await fs.readdir(serviceDir).catch(() => [] as string[])
+  return names
+    .filter((n) => /^Dockerfile(\..+)?$/.test(n) || /\.Dockerfile$/.test(n))
+    .sort()
+    .map((n) => path.join(serviceDir, n))
+}
+
+// ADR-322: every start command the service declares, in a fixed order
+// (Procfile, Dockerfiles by name, Makefile), so the same repo gives the same patch.
+async function planStartPaths(
+  serviceDir: string,
+  serviceName?: string,
+): Promise<{ edits: EntrypointEdit[]; unplaced: PlanUnplaced[] }> {
+  const edits: EntrypointEdit[] = []
+  const unplaced: PlanUnplaced[] = []
+  const take = (r: { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] }) => {
+    edits.push(...r.edits)
+    unplaced.push(...r.unplaced)
+  }
+  const procfile = path.join(serviceDir, 'Procfile')
+  if (await exists(procfile)) take(planProcfileStartPath(procfile, await fs.readFile(procfile, 'utf8'), serviceName))
+  for (const file of await dockerfilesIn(serviceDir)) {
+    take(planDockerfileStartPath(file, await fs.readFile(file, 'utf8'), serviceName))
+  }
+  const makefile = path.join(serviceDir, 'Makefile')
+  if (await exists(makefile)) take(planMakefileStartPath(makefile, await fs.readFile(makefile, 'utf8'), serviceName))
+  return { edits, unplaced }
+}
+
+// ADR-322: the `.neat/services.json` entry for this service, when the file
+// lacks it. The project root is the service directory with its repo-relative
+// path taken off. An existing key is never changed.
+async function planServiceNameEntry(
+  serviceDir: string,
+  service: { name: string; repoPath: string },
+): Promise<{ entry?: { file: string; key: string; name: string }; unplaced?: PlanUnplaced }> {
+  const rel = service.repoPath.split(path.sep).filter((p) => p !== '' && p !== '.')
+  const root = rel.length > 0 ? path.resolve(serviceDir, ...rel.map(() => '..')) : serviceDir
+  const file = path.join(root, '.neat', SERVICE_NAMES_FILE)
+  const key = rel.length > 0 ? rel.join('/') : '.'
+  let current: unknown = {}
+  try {
+    current = JSON.parse(await fs.readFile(file, 'utf8'))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return { unplaced: { file, start: key, reason: `${SERVICE_NAMES_FILE} is not valid JSON, and NEAT will not rewrite it` } }
+    }
+  }
+  if (typeof current !== 'object' || current === null || Array.isArray(current)) {
+    return { unplaced: { file, start: key, reason: `${SERVICE_NAMES_FILE} is not a JSON object, and NEAT will not rewrite it` } }
+  }
+  if (hasName((current as Record<string, unknown>)[key])) return {}
+  return { entry: { file, key, name: service.name } }
+}
+
+// A directory's entry already names its service: `{ "name": "..." }`, or the
+// bare string an earlier draft of the file used.
+function hasName(entry: unknown): boolean {
+  if (typeof entry === 'string') return entry.length > 0
+  return typeof entry === 'object' && entry !== null && typeof (entry as { name?: unknown }).name === 'string'
+}
+
+// Sets `name` on the directory's entry (creating the file or the entry), keys
+// sorted, every other field another installer wrote kept, a name never replaced.
+function withServiceName(raw: string | undefined, key: string, name: string): string {
+  const current = raw === undefined ? {} : (JSON.parse(raw) as Record<string, unknown>)
+  if (hasName(current[key])) return raw!
+  const prior = current[key]
+  // `name` first, as the Node installer orders the shared entry, then every
+  // field another installer wrote, as it was.
+  const entry = typeof prior === 'object' && prior !== null && !Array.isArray(prior) ? { name, ...Object.fromEntries(Object.entries(prior as object).filter(([k]) => k !== 'name')) }
+      : { name }
+  const next: Record<string, unknown> = {}
+  for (const k of [...new Set([...Object.keys(current), key])].sort()) next[k] = k === key ? entry : current[k]
+  return `${JSON.stringify(next, null, 2)}\n`
+}
+
+// The command that resolves the staged manifest edit; NEAT does not run it (ADR-186).
+async function followUpInstallFor(installPlan: InstallPlan): Promise<string | undefined> {
+  const manifest = installPlan.dependencyEdits[0]?.file
+  if (!manifest) return undefined
+  if (installPlan.lockCommand) return PYTHON_SYNC_COMMAND[installPlan.lockCommand.tool]
+  if (!manifest) return undefined
+  if (path.basename(manifest) === 'requirements.txt') return 'pip install -r requirements.txt'
+  return 'pip install -e .'
+}
+
 async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan> {
   const empty: InstallPlan = {
     language: 'python',
@@ -282,28 +680,43 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // ADR-232 — attachment is the default: add the published neat-otel package
   // (its post_instrument hook loads under opentelemetry-instrument), edit no
   // source, generate no neat_otel.py. Source-edit (--source-edit) inlines the
-  // processor and injects the import instead. The Procfile prefix is the
-  // attachment turn-on, so it matches the broad launcher set (uvicorn/gunicorn/…);
-  // the source-edit path keeps the narrow python-only match (the import carries
-  // the rest).
+  // processor and injects the import instead. The `opentelemetry-instrument`
+  // prefix on the start path is the attachment turn-on (ADR-322); the
+  // source-edit path keeps the narrow python-only Procfile match (the import
+  // carries the rest).
   if (!opts?.sourceEdit) {
-    const entrypointEdits = await planProcfileEdits(serviceDir, true)
-    const reqs = await planRequirementsTxtEdits(serviceDir, [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES])
-    const dependencyEdits: DependencyEdit[] = reqs
-      ? reqs.missing.map((sdk) => ({
-          file: reqs.manifest,
-          kind: 'add' as const,
-          name: sdk.name,
-          version: sdk.version,
-        }))
-      : []
-    if (dependencyEdits.length === 0 && entrypointEdits.length === 0) return empty
+    const deps = await planAttachmentDependencies(serviceDir)
+    const serviceName = opts?.service?.name
+    const starts = await planStartPaths(serviceDir, serviceName)
+    const nameEntry = opts?.service ? await planServiceNameEntry(serviceDir, opts.service) : {}
+    const unplaced: PlanUnplaced[] = [...deps.unplaced, ...starts.unplaced]
+    // ADR-322: a start path is rewritten only when the manifest will carry
+    // opentelemetry-distro (which installs `opentelemetry-instrument`); a
+    // prefixed command the image can't find would stop the app from starting.
+    let entrypointEdits: EntrypointEdit[] = starts.edits
+    if (!deps.ready) {
+      for (const e of entrypointEdits) {
+        unplaced.push({ file: e.file, line: e.line, start: e.before.trim(), reason: deps.blockReason ?? NO_MANIFEST_REASON })
+      }
+      entrypointEdits = []
+    }
+    if (nameEntry.unplaced) unplaced.push(nameEntry.unplaced)
+    const serviceNameEntry = deps.ready ? nameEntry.entry : undefined
+    // Libraries whose version is outside their instrumentation's range.
+    const warnings = deps.skipped ?? []
+    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0 && !serviceNameEntry && !deps.lock) {
+      return warnings.length > 0 ? { ...empty, warnings } : empty
+    }
     return {
       language: 'python',
       serviceDir,
-      dependencyEdits,
+      dependencyEdits: deps.edits,
       entrypointEdits,
       envEdits: [OTEL_ENV],
+      ...(unplaced.length > 0 ? { unplaced } : {}),
+      ...(serviceNameEntry ? { serviceNameEntry } : {}),
+      ...(deps.lock ? { lockCommand: deps.lock } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     }
   }
 
@@ -364,21 +777,6 @@ async function applyRequirementsTxt(
   await fs.rename(tmp, manifest)
 }
 
-async function applyProcfile(
-  procfile: string,
-  edits: EntrypointEdit[],
-  original: string,
-): Promise<void> {
-  let next = original
-  for (const e of edits) {
-    if (!next.includes(e.before)) continue
-    next = next.replace(e.before, e.after)
-  }
-  const tmp = `${procfile}.${process.pid}.${Date.now()}.tmp`
-  await fs.writeFile(tmp, next, 'utf8')
-  await fs.rename(tmp, procfile)
-}
-
 async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   const { serviceDir, entryFile } = installPlan
   const generatedFiles = installPlan.generatedFiles ?? []
@@ -386,7 +784,10 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   for (const e of installPlan.dependencyEdits) touched.add(e.file)
   for (const e of installPlan.entrypointEdits) touched.add(e.file)
   if (entryFile) touched.add(entryFile)
-  if (touched.size === 0 && generatedFiles.length === 0) {
+  const nameEntry = installPlan.serviceNameEntry
+  const lock = installPlan.lockCommand
+  let lockChanges: LockChange[] | undefined
+  if (touched.size === 0 && generatedFiles.length === 0 && !nameEntry && !lock) {
     return { serviceDir, outcome: 'already-instrumented', writtenFiles: [] }
   }
 
@@ -415,7 +816,22 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       if (!already) createdFiles.push(gf.file)
     }
 
+    // Every start-path line is checked before anything is written or locked,
+    // so a moved line can't leave a lockfile updated for nothing.
     for (const file of touched) {
+      const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
+      if (edits.length > 0 && file !== entryFile) applyLineEdits(originals.get(file) ?? '', edits)
+    }
+    // Manifests first, then the lock tool, then the starts: a start is wrapped
+    // only once the packages it needs will be installed.
+    const isManifest = (f: string) => installPlan.dependencyEdits.some((e) => e.file === f)
+    const ordered = [...touched].sort((a, b) => Number(isManifest(b)) - Number(isManifest(a)))
+    let locked = !lock
+    for (const file of ordered) {
+      if (!locked && !isManifest(file)) {
+        lockChanges = await runLock(lock!)
+        locked = true
+      }
       const raw = originals.get(file)
       if (raw === undefined) {
         throw new Error(`python installer: cannot read ${file} during apply`)
@@ -427,13 +843,24 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
           await applyRequirementsTxt(file, edits, raw)
           writtenFiles.push(file)
         }
-      } else if (base === 'Procfile') {
-        const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
-        if (edits.length > 0) {
-          await applyProcfile(file, edits, raw)
+      } else if (base === 'pyproject.toml' && installPlan.dependencyEdits.some((e) => e.file === file)) {
+        const added = addPyprojectDeps(
+          raw,
+          installPlan.dependencyEdits.filter((e) => e.file === file && e.kind === 'add'),
+        )
+        if ('reason' in added) throw new Error(`python installer: ${file}: ${added.reason}`)
+        if (added.text !== raw) {
+          await writeFileAtomic(file, added.text)
           writtenFiles.push(file)
         }
-      } else if (file === entryFile) {
+      } else if (file !== entryFile) {
+        // Procfile, Dockerfile, Makefile: each edit names its line (ADR-322).
+        const edits = installPlan.entrypointEdits.filter((e) => e.file === file)
+        if (edits.length > 0) {
+          await writeFileAtomic(file, applyLineEdits(raw, edits))
+          writtenFiles.push(file)
+        }
+      } else {
         // Inject `import neat_otel` so the call-site processor registers at
         // startup. Idempotent — a re-run leaves an already-injected entry alone.
         const injected = injectNeatImport(raw)
@@ -444,13 +871,104 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
       }
       // pyproject.toml / setup.py: MVP no-op as planned above.
     }
+    if (!locked) lockChanges = await runLock(lock!)
+    // Last, so a failure above never leaves it behind: the service-name map.
+    if (nameEntry) {
+      let raw: string | undefined
+      try {
+        raw = await fs.readFile(nameEntry.file, 'utf8')
+        originals.set(nameEntry.file, raw)
+      } catch {
+        raw = undefined
+      }
+      const next = withServiceName(raw, nameEntry.key, nameEntry.name)
+      if (next !== raw) {
+        await fs.mkdir(path.dirname(nameEntry.file), { recursive: true })
+        await writeFileAtomic(nameEntry.file, next)
+        writtenFiles.push(nameEntry.file)
+        if (raw === undefined) createdFiles.push(nameEntry.file)
+      }
+    }
   } catch (err) {
     await rollback(installPlan, originals, createdFiles)
+    if (err instanceof LockFailed) {
+      // Every start stays as it was, listed with what to run by hand.
+      const command = manualLockCommand(installPlan, lock!)
+      const unplaced: PlanUnplaced[] = installPlan.entrypointEdits
+        .filter((e) => e.startPath)
+        .map((e) => ({
+          file: e.file,
+          ...(e.line ? { line: e.line } : {}),
+          start: e.before.trim(),
+          reason: `${err.refused.length > 0 ? `the lock was refused (${err.refused.join('; ')})` : 'the lock failed'}; run \`${command}\`, review the lockfile change, and re-run neat`,
+        }))
+      return { serviceDir, outcome: 'failed', reason: err.message, writtenFiles: [], ...(unplaced.length > 0 ? { unplaced } : {}) }
+    }
     throw err
   }
 
-  const outcome = writtenFiles.length > 0 ? 'instrumented' : 'already-instrumented'
-  return { serviceDir, outcome, writtenFiles }
+  const outcome = writtenFiles.length > 0 || lock ? 'instrumented' : 'already-instrumented'
+  const followUpInstall = outcome === 'instrumented' ? await followUpInstallFor(installPlan) : undefined
+  return {
+    serviceDir,
+    outcome,
+    writtenFiles,
+    ...(followUpInstall ? { followUpInstall } : {}),
+    ...(lockChanges ? { lockChanges } : {}),
+  }
+}
+
+class LockFailed extends Error {
+  constructor(
+    message: string,
+    readonly refused: string[] = [],
+  ) {
+    super(message)
+  }
+}
+
+// Runs the project's lock tool, then checks its work: the lockfile is parsed
+// before and after, and anything beyond added packages and a one-minor step
+// for an OTel package is refused. A refused or failed lock puts the lockfile
+// back byte for byte (the only lockfile bytes NEAT ever writes are the ones
+// that were there before) and stops the apply before any start is wrapped.
+async function runLock(lock: NonNullable<InstallPlan['lockCommand']>): Promise<LockChange[]> {
+  const before = await fs.readFile(lock.lockfile)
+  const restore = () => fs.writeFile(lock.lockfile, before)
+  const r = await lockRunner(lock.argv, lock.cwd)
+  if (r.exitCode !== 0) {
+    await restore()
+    const detail = r.stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')
+    throw new LockFailed(
+      `\`${lock.argv.join(' ')}\` failed in ${lock.cwd} (exit ${r.exitCode})${detail ? `: ${detail}` : ''}; nothing was changed`,
+    )
+  }
+  const after = await fs.readFile(lock.lockfile)
+  const oldPkgs = lockedPackages(before.toString('utf8'))
+  const newPkgs = lockedPackages(after.toString('utf8'))
+  if (!oldPkgs || !newPkgs) {
+    await restore()
+    throw new LockFailed(`${lock.lockfile} could not be parsed to check the lock, so it was put back; nothing was changed`)
+  }
+  const changes = diffLocks(oldPkgs, newPkgs)
+  const refused = refusedChanges(changes)
+  if (refused.length > 0) {
+    await restore()
+    throw new LockFailed(
+      `\`${lock.argv.join(' ')}\` changed packages NEAT may not change (${refused.join('; ')}), so the lockfile and manifest were put back`,
+      refused,
+    )
+  }
+  return changes
+}
+
+// The command a person runs instead, when NEAT refused the lock.
+function manualLockCommand(installPlan: InstallPlan, lock: NonNullable<InstallPlan['lockCommand']>): string {
+  const pkgs = (installPlan.dependencyEdits.length > 0 ? installPlan.dependencyEdits : [...ATTACHMENT_PACKAGES]).map(
+    (p) => `'${p.name}${p.version}'`,
+  )
+  const tool = lock.tool === 'poetry' ? 'poetry add' : 'uv add'
+  return `cd ${installPlan.serviceDir} && ${tool} ${pkgs.join(' ')}`
 }
 
 async function rollback(
