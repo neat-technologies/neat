@@ -10,7 +10,7 @@ import { classifyCommand, startPathNextSteps } from '../src/installers/node-star
 // ADR-322: the Node installer puts the preload on the command that starts the
 // app. The fixtures are trimmed from real repositories, config files kept as
 // they are and entry files cut to a stub:
-//   heroku-node              heroku/node-js-getting-started @ 8225dc9
+//   heroku-node              heroku/node-js-getting-started @ 8225dc9 (with its Procfile)
 //   compose-redis-web        docker/awesome-compose @ 2fee7d3, nginx-nodejs-redis/web
 //   compose-mongodb-backend  docker/awesome-compose @ 2fee7d3, react-express-mongodb/backend
 //   compose-mysql-backend    docker/awesome-compose @ 2fee7d3, react-express-mysql/backend
@@ -65,11 +65,12 @@ async function read(dir: string, rel: string): Promise<string> {
 }
 
 describe('Node start path: package.json scripts', () => {
-  it('puts --require after node in a plain start script, and drops NODE_OPTIONS from .env.neat', async () => {
+  it('puts --require after node in a plain start script and its Procfile line, and drops NODE_OPTIONS from .env.neat', async () => {
     const dir = await copyFixture('heroku-node')
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(edits(plan)).toEqual([
       { file: 'package.json', where: 'scripts.start', before: 'node index.js', after: `node ${REQ} index.js` },
+      { file: 'Procfile', where: 'web (line 1)', before: 'web: node index.js', after: `web: node ${REQ} index.js` },
     ])
     expect(plan.startPath?.unplaced).toEqual([])
     expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
@@ -79,6 +80,7 @@ describe('Node start path: package.json scripts', () => {
     await javascriptInstaller.apply(plan)
     const pkg = JSON.parse(await read(dir, 'package.json')) as { scripts: Record<string, string> }
     expect(pkg.scripts.start).toBe(`node ${REQ} index.js`)
+    expect(await read(dir, 'Procfile')).toBe(`web: node ${REQ} index.js\n`)
   })
 
   it('uses --import for an ESM service', async () => {
@@ -136,7 +138,7 @@ describe('Node start path: package.json scripts', () => {
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(plan.startPath?.edits).toEqual([])
     expect(plan.startPath?.unplaced).toEqual([
-      expect.objectContaining({ where: 'scripts.start', reason: expect.stringContaining('chains or pipes') }),
+      expect.objectContaining({ where: 'scripts.start', reason: expect.stringContaining('chains, pipes or backgrounds') }),
     ])
     expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
   })
@@ -148,6 +150,26 @@ describe('Node start path: package.json scripts', () => {
     })
     const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
     expect(plan.startPath?.unplaced[0]?.reason).toMatch(/ts-node takes no --import/)
+  })
+
+  it('treats a bare & as a chain, but not a 2>&1 redirect', () => {
+    expect(classifyCommand('node api.js & node worker.js', {})).toEqual({
+      kind: 'unplaced',
+      reason: expect.stringContaining('backgrounds'),
+    })
+    expect(classifyCommand('node server.js &', {}).kind).toBe('unplaced')
+    expect(classifyCommand('node server.js 2>&1', {}).kind).toBe('launcher')
+  })
+
+  it('lists a backgrounded start as unplaced and keeps NODE_OPTIONS', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', scripts: { start: 'node api.js & node worker.js' } }, null, 2),
+      'api.js': "require('http').createServer().listen(3000)\n",
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(plan.startPath?.edits).toEqual([])
+    expect(plan.startPath?.unplaced[0]?.where).toBe('scripts.start')
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
   })
 
   it('lists framework-owned server starts as unplaced, with the reason', () => {
@@ -197,7 +219,8 @@ describe('Node start path: Nx', () => {
     expect(plan.startPath?.unplaced).toEqual([
       expect.objectContaining({ file: path.join(dir, 'Dockerfile'), reason: expect.stringContaining('copies in no package.json') }),
     ])
-    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+    // An unplaced start (the image) keeps the .env.neat fallback.
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
 
     await javascriptInstaller.apply(plan)
     const after = await read(dir, 'project.json')
@@ -237,6 +260,37 @@ describe('Node start path: Nx', () => {
     })
     const plan2 = await javascriptInstaller.plan(other, { project: 'shop' })
     expect(plan2.startPath?.unplaced[0]?.reason).toMatch(/nx:run-commands takes no runtimeArgs/)
+  })
+})
+
+describe('Node start path: Procfile', () => {
+  it('carries an npm start line through the script edit and skips the release process', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }, null, 2),
+      'server.js': "require('http').createServer().listen(3000)\n",
+      Procfile: 'release: npx prisma migrate deploy\nweb: npm start\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan)).toEqual([
+      { file: 'package.json', where: 'scripts.start', before: 'node server.js', after: `node ${REQ} server.js` },
+    ])
+    expect(plan.startPath?.carried).toEqual([{ file: path.join(dir, 'Procfile'), where: 'web (line 2)' }])
+    expect(plan.startPath?.unplaced).toEqual([])
+    expect(envNeat(plan)).not.toMatch(/^NODE_OPTIONS=/m)
+  })
+
+  it('lists an unplaced Procfile line and keeps NODE_OPTIONS even when the script is placed', async () => {
+    const dir = await service({
+      'package.json': JSON.stringify({ name: 'api', scripts: { start: 'node server.js' } }, null, 2),
+      'server.js': "require('http').createServer().listen(3000)\n",
+      Procfile: 'web: node server.js\nworker: bin/run-worker.sh\n',
+    })
+    const plan = await javascriptInstaller.plan(dir, { project: 'shop' })
+    expect(edits(plan).map((e) => e.where)).toEqual(['scripts.start', 'web (line 1)'])
+    expect(plan.startPath?.unplaced).toEqual([
+      expect.objectContaining({ file: path.join(dir, 'Procfile'), where: 'worker (line 2)', command: 'bin/run-worker.sh' }),
+    ])
+    expect(envNeat(plan)).toContain(`NODE_OPTIONS="${REQ}"`)
   })
 })
 

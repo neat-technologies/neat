@@ -66,8 +66,10 @@ export function preloadFlag(pkg: PackageShape, entryHint?: string): PreloadFlag 
   return pkg.type === 'module' ? '--import' : '--require'
 }
 
+// `&&`, `||`, `;`, a pipe, or a bare `&` that backgrounds a command. A
+// redirect such as `2>&1` is not a chain.
 function hasShellChain(script: string): boolean {
-  return /(?:&&|\|\||;|\|)/.test(script)
+  return /(?:&&|\|\||;|\||(?<![<>&])&(?![>&]))/.test(script)
 }
 
 function carriesPreload(text: string): boolean {
@@ -109,7 +111,10 @@ const PM_RUN = new Set(['npm', 'pnpm', 'yarn'])
  */
 export function classifyCommand(command: string, scripts: Record<string, string>): CommandShape {
   if (hasShellChain(command)) {
-    return { kind: 'unplaced', reason: 'the command chains or pipes several commands, so NEAT cannot tell which one is the app' }
+    return {
+      kind: 'unplaced',
+      reason: 'the command chains, pipes or backgrounds several commands, so NEAT cannot tell which one is the app',
+    }
   }
   const tokens = tokenize(command)
   let i = 0
@@ -205,6 +210,28 @@ interface Ctx {
   nodemonHasExec: boolean
 }
 
+// Where a command lives, and how an edit to it is written.
+interface Dest {
+  file: string
+  where: string
+  edit(before: string, after: string): StartPathEdit
+}
+
+function scriptDest(ctx: Ctx, scriptName: string): Dest {
+  return {
+    file: ctx.manifestPath,
+    where: `scripts.${scriptName}`,
+    edit: (before, after) => ({
+      kind: 'package-script',
+      file: ctx.manifestPath,
+      where: `scripts.${scriptName}`,
+      jsonPath: ['scripts', scriptName],
+      before,
+      after,
+    }),
+  }
+}
+
 type ScriptOutcome =
   | { status: 'edit'; edit: StartPathEdit }
   | { status: 'carried'; ref: StartPathRef }
@@ -222,14 +249,13 @@ function entryToken(tokens: Token[], from: number): string | undefined {
 
 function launcherEdit(
   ctx: Ctx,
-  scriptName: string,
+  dest: Dest,
   command: string,
   shape: Extract<CommandShape, { kind: 'launcher' }>,
 ): ScriptOutcome {
-  const where = `scripts.${scriptName}`
   const unplaced = (reason: string): ScriptOutcome => ({
     status: 'unplaced',
-    unplaced: { file: ctx.manifestPath, where, command, reason },
+    unplaced: { file: dest.file, where: dest.where, command, reason },
   })
   const entry = entryToken(shape.tokens, shape.index)
   const flag = preloadFlag(ctx.pkg, entry)
@@ -247,31 +273,23 @@ function launcherEdit(
   }
   let at = shape.at
   if (shape.launcher === 'tsx' && shape.tokens[shape.index + 1]?.text === 'watch') at = shape.tokens[shape.index + 1]!
-  const after = insertAfter(command, at, `${flag} ${NODE_PRELOAD}`)
-  return {
-    status: 'edit',
-    edit: { kind: 'package-script', file: ctx.manifestPath, where, jsonPath: ['scripts', scriptName], before: command, after },
-  }
+  return { status: 'edit', edit: dest.edit(command, insertAfter(command, at, `${flag} ${NODE_PRELOAD}`)) }
 }
 
-function nestEdit(ctx: Ctx, scriptName: string, command: string, shape: Extract<CommandShape, { kind: 'nest' }>): ScriptOutcome {
-  const where = `scripts.${scriptName}`
+function nestEdit(ctx: Ctx, dest: Dest, command: string, shape: Extract<CommandShape, { kind: 'nest' }>): ScriptOutcome {
+  const { file, where } = dest
   const texts = shape.tokens.map((t) => t.text)
   if (texts.some((t) => t === '--exec' || t === '-e' || t.startsWith('--exec='))) {
-    return { status: 'unplaced', unplaced: { file: ctx.manifestPath, where, command, reason: '`nest start` already sets its own --exec' } }
+    return { status: 'unplaced', unplaced: { file, where, command, reason: '`nest start` already sets its own --exec' } }
   }
   if (texts.includes('--no-shell')) {
     return {
       status: 'unplaced',
-      unplaced: { file: ctx.manifestPath, where, command, reason: '`nest start --no-shell` cannot run an --exec with arguments' },
+      unplaced: { file, where, command, reason: '`nest start --no-shell` cannot run an --exec with arguments' },
     }
   }
   const flag = preloadFlag(ctx.pkg)
-  const after = insertAfter(command, shape.tokens[shape.index]!, `--exec "node ${flag} ${NODE_PRELOAD}"`)
-  return {
-    status: 'edit',
-    edit: { kind: 'package-script', file: ctx.manifestPath, where, jsonPath: ['scripts', scriptName], before: command, after },
-  }
+  return { status: 'edit', edit: dest.edit(command, insertAfter(command, shape.tokens[shape.index]!, `--exec "node ${flag} ${NODE_PRELOAD}"`)) }
 }
 
 async function planScript(ctx: Ctx, scriptName: string, depth: number): Promise<ScriptOutcome> {
@@ -295,11 +313,11 @@ async function planScript(ctx: Ctx, scriptName: string, depth: number): Promise<
       }
       return planScript(ctx, shape.script, depth + 1)
     case 'launcher':
-      return launcherEdit(ctx, scriptName, command, shape)
+      return launcherEdit(ctx, scriptDest(ctx, scriptName), command, shape)
     case 'nest':
-      return nestEdit(ctx, scriptName, command, shape)
+      return nestEdit(ctx, scriptDest(ctx, scriptName), command, shape)
     case 'nx':
-      return planNx(ctx, scriptName, command, shape)
+      return planNx(ctx, { file: ctx.manifestPath, where }, command, shape)
   }
 }
 
@@ -393,9 +411,8 @@ async function locateNxTarget(ctx: Ctx, target: string, project: string | undefi
   return { file: chosen.file, raw: chosen.raw, root: chosen.root, targetPath }
 }
 
-async function planNx(ctx: Ctx, scriptName: string, command: string, shape: Extract<CommandShape, { kind: 'nx' }>): Promise<ScriptOutcome> {
-  const scriptRef = `scripts.${scriptName}`
-  const unplaced = (reason: string, file = ctx.manifestPath, where = scriptRef): ScriptOutcome => ({
+async function planNx(ctx: Ctx, from: StartPathRef, command: string, shape: Extract<CommandShape, { kind: 'nx' }>): Promise<ScriptOutcome> {
+  const unplaced = (reason: string, file = from.file, where = from.where): ScriptOutcome => ({
     status: 'unplaced',
     unplaced: { file, where, command, reason },
   })
@@ -602,17 +619,64 @@ async function planDockerfile(
   }
 }
 
+// ── Procfile rule ────────────────────────────────────────────────────────
+
+// Each process line (`web: node x`) gets the same rewrite as a script. The
+// `release` process runs a one-off step before deploy, not the app, so it is
+// left alone.
+async function planProcfile(
+  ctx: Ctx,
+  planScriptByName: (name: string) => Promise<ScriptOutcome>,
+): Promise<ScriptOutcome[]> {
+  const file = path.join(ctx.serviceDir, 'Procfile')
+  const raw = await readText(file)
+  if (raw === null) return []
+  const out: ScriptOutcome[] = []
+  const lines = raw.split(/\r?\n/)
+  for (let k = 0; k < lines.length; k++) {
+    const text = lines[k]!
+    const m = /^(\s*([A-Za-z0-9_-]+)\s*:\s*)(.*?)\s*$/.exec(text)
+    if (!m || m[2] === 'release' || m[3]!.length === 0) continue
+    const prefix = m[1]!
+    const command = text.slice(prefix.length)
+    const where = `${m[2]} (line ${k + 1})`
+    const dest: Dest = {
+      file,
+      where,
+      edit: (before, after) => ({ kind: 'procfile-line', file, where, line: k + 1, before: prefix + before, after: prefix + after }),
+    }
+    const unplaced = (reason: string): ScriptOutcome => ({ status: 'unplaced', unplaced: { file, where, command, reason } })
+    if (carriesPreload(command)) {
+      out.push({ status: 'carried', ref: { file, where } })
+      continue
+    }
+    const shape = classifyCommand(command, ctx.pkg.scripts ?? {})
+    if (shape.kind === 'unplaced') out.push(unplaced(shape.reason))
+    else if (shape.kind === 'launcher') out.push(launcherEdit(ctx, dest, command, shape))
+    else if (shape.kind === 'nest') out.push(nestEdit(ctx, dest, command, shape))
+    else if (shape.kind === 'nx') out.push(await planNx(ctx, { file, where }, command, shape))
+    else {
+      const o = await planScriptByName(shape.script)
+      // The script edit carries the preload into this process.
+      out.push(o.status === 'unplaced' ? unplaced(`it runs scripts.${shape.script}, which is unplaced: ${o.unplaced.reason}`) : { status: 'carried', ref: { file, where } })
+    }
+  }
+  return out
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────
 
 /**
- * Plan the start-path edits for one Node service. `scriptCarries` on the
- * result says whether the package script start (`start`, else `dev`) carries
- * the preload after these edits: the signal `.env.neat` drops NODE_OPTIONS on.
+ * Plan the start-path edits for one Node service. `envCarries` on the result
+ * says whether every start the service has carries the preload after these
+ * edits: the package script start (`start`, else `dev`) is placed or carried,
+ * and no Procfile or Dockerfile start is unplaced. Only then does `.env.neat`
+ * drop NODE_OPTIONS.
  */
 export async function planNodeStartPath(
   serviceDir: string,
   pkg: PackageShape,
-): Promise<StartPathPlan & { scriptCarries: boolean }> {
+): Promise<StartPathPlan & { envCarries: boolean }> {
   const manifestPath = path.join(serviceDir, 'package.json')
   const nodemonRaw = await readText(path.join(serviceDir, 'nodemon.json'))
   const nodemonHasExec =
@@ -649,6 +713,7 @@ export async function planNodeStartPath(
     unplaced.push({ file: manifestPath, where: 'scripts', command: '', reason: 'package.json has no start or dev script' })
   }
 
+  for (const o of await planProcfile(ctx, planByName)) take(o)
   const docker = await planDockerfile(ctx, outcomes, planByName)
   // A Dockerfile that runs a script the start rule didn't cover plans it here;
   // its edit joins the list once.
@@ -656,7 +721,7 @@ export async function planNodeStartPath(
   for (const e of docker.edits) edits.push(e)
   for (const c of docker.carried) carried.push(c)
   for (const u of docker.unplaced) unplaced.push(u)
-  return { edits, carried, unplaced, scriptCarries }
+  return { edits, carried, unplaced, envCarries: scriptCarries && unplaced.length === 0 }
 }
 
 // ── Apply ────────────────────────────────────────────────────────────────
@@ -667,7 +732,7 @@ export async function planNodeStartPath(
  * longer matches what the plan saw (it changed since; nothing is guessed).
  */
 export function applyStartPathEdit(raw: string, edit: StartPathEdit): string {
-  if (edit.kind === 'dockerfile-line') {
+  if (edit.kind === 'dockerfile-line' || edit.kind === 'procfile-line') {
     const eol = raw.includes('\r\n') ? '\r\n' : '\n'
     const lines = raw.split(/\r?\n/)
     const at = (edit.line ?? 0) - 1
@@ -864,9 +929,9 @@ export function startPathNextSteps(services: readonly ServiceStartPath[]): strin
   if (unplaced.length > 0) {
     out.push('      Node, unplaced (NEAT could not put the preload on these starts):')
     for (const u of unplaced) out.push(`            ${u.file} ${u.where}: ${u.reason}`)
-    out.push(`            For those, set NODE_OPTIONS="--require ${NODE_PRELOAD}" (\`--import\` for ESM) on that`)
-    out.push('            process only. Where the package script start is unplaced, the service\'s .env.neat')
-    out.push('            carries it: `set -a; . ./.env.neat; set +a`, then your usual start command.')
+    out.push('            Only for those, load the service\'s .env.neat, which keeps NODE_OPTIONS when any of its')
+    out.push('            starts is unplaced: `set -a; . ./.env.neat; set +a`, then that start command. In a')
+    out.push(`            platform, set NODE_OPTIONS="--require ${NODE_PRELOAD}" (\`--import\` for ESM) on that process.`)
   }
   if (placed.length === 0 && unplaced.length === 0) {
     out.push('      Node: in the service directory, `set -a; . ./.env.neat; set +a`, then your')

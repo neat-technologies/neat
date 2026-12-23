@@ -1413,10 +1413,10 @@ async function planAttachment(
   }
   const extraInstrumentations = nonBundled.map((i) => `${i.pkg}#${i.exportName}`)
 
-  // ADR-322: put the preload on the command that starts the app. When the
-  // package script start carries it, .env.neat leaves NODE_OPTIONS out, so
+  // ADR-322: put the preload on the command that starts the app. When every
+  // start the service has carries it, .env.neat leaves NODE_OPTIONS out, so
   // loading it no longer preloads the SDK into npm or a task runner.
-  const { scriptCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape)
+  const { envCarries, ...startPath } = await planNodeStartPath(serviceDir, pkg as PackageShape)
   const carriedBy = [
     ...startPath.edits.map((e) => `${path.relative(serviceDir, e.file) || e.file} ${e.where}`),
     ...startPath.carried.map((c) => `${path.relative(serviceDir, c.file) || c.file} ${c.where}`),
@@ -1433,11 +1433,11 @@ async function planAttachment(
         projectName,
         nodeOptions,
         extraInstrumentations,
-        scriptCarries ? carriedBy : undefined,
+        envCarries ? carriedBy : undefined,
       ),
       skipIfExists: true,
     })
-  } else if (scriptCarries) {
+  } else if (envCarries) {
     // The file is never overwritten. If it still sets NODE_OPTIONS, loading it
     // preloads the SDK into npm and task runners again; say so.
     if (inspectEnvNeat(existingEnv).hasNodeOptions) {
@@ -1693,12 +1693,13 @@ function isAllowedWritePath(serviceDir: string, target: string): boolean {
 }
 
 // ADR-322: the files a start-path edit may write: a package.json script, an
-// Nx project.json target, a Dockerfile, each inside the service directory.
+// Nx project.json target, a Procfile line, a Dockerfile, each inside the
+// service directory.
 function isAllowedStartPathFile(serviceDir: string, target: string): boolean {
   const rel = path.relative(serviceDir, target)
   if (rel.startsWith('..') || path.isAbsolute(rel)) return false
   const base = path.basename(target)
-  return base === 'package.json' || base === 'project.json' || base === 'Dockerfile'
+  return base === 'package.json' || base === 'project.json' || base === 'Dockerfile' || base === 'Procfile'
 }
 
 async function writeAtomic(file: string, contents: string): Promise<void> {

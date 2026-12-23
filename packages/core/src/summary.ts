@@ -72,7 +72,8 @@ export function renderOtelEnvBlock(binding?: SummaryInput['binding']): string {
     ].join('\n')
   }
   return [
-    'deploying: locally, load each service\'s .env.neat and spans reach this project\'s daemon.',
+    'deploying: locally, spans reach this project\'s daemon from a start NEAT placed the preload on;',
+    '  load a service\'s .env.neat only for the starts NEAT listed as unplaced.',
     ...DEPLOY_EVERY_SERVICE,
     '  and, for a hosted NEAT project (also after `neat project set-hosted`):',
     ...HOSTED_ROUTE,

@@ -32,7 +32,7 @@ export interface EntrypointEdit {
 // process. `before` and `after` are what the patch shows; `jsonPath` and `line`
 // say where apply splices, so the file keeps its own layout.
 export interface StartPathEdit {
-  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line'
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line'
   file: string
   // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
   where: string
@@ -40,7 +40,7 @@ export interface StartPathEdit {
   after: string
   // package-script: the key path to the script; nx-runtime-args: to the target.
   jsonPath?: string[]
-  // dockerfile-line: 1-based line number.
+  // dockerfile-line, procfile-line: 1-based line number.
   line?: number
 }
 
