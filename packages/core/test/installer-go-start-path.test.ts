@@ -248,8 +248,9 @@ describe('the module plan', () => {
     const root = await copyFixture('go-rest-api')
     const plan = await planGoStartPath(root, await fs.readFile(path.join(root, 'go.mod'), 'utf8'), [{ dir: root, service: 'go-rest-api' }])
     expect(plan.placed).toBe(0)
+    // Its cmd/server/Dockerfile runs make on golang:alpine, which pins no Go version.
     expect(plan.unplaced.map((u) => [path.relative(root, u.file), u.line, u.reason.split(';')[0]])).toEqual([
-      ['Makefile', 50, "the machine that runs make doesn't name its Go toolchain and go.mod has no go or toolchain line at 1.26 or later"],
+      ['Makefile', 50, 'Dockerfile:24 runs make on a golang image tag that pins no Go version'],
     ])
   })
 
@@ -484,5 +485,44 @@ describe('what otelc v1.3.0 covers', () => {
     for (const c of OTELC_COVERAGE.covered) {
       expect(c.rule).toMatch(/^https:\/\/github\.com\/open-telemetry\/opentelemetry-go-compile-contrib\/blob\/v0\.1\.0\/instrumentation\/.+\/otelc\.yaml$/)
     }
+  })
+})
+
+describe('a Makefile or script that a golang image runs', () => {
+  async function module(dockerfile: string, goMod: string): Promise<Awaited<ReturnType<typeof planGoStartPath>>> {
+    await fs.writeFile(path.join(dir, 'go.mod'), goMod)
+    await fs.writeFile(path.join(dir, 'main.go'), 'package main\n\nimport "net/http"\n\nfunc main() { _ = http.ListenAndServe(":8080", nil) }\n')
+    await fs.writeFile(path.join(dir, 'Dockerfile'), dockerfile)
+    await fs.writeFile(path.join(dir, 'Makefile'), 'build:\n\tgo build -o app .\n')
+    await fs.mkdir(path.join(dir, 'scripts'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'scripts', 'build.sh'), '#!/bin/sh\ngo build -o app .\n')
+    return planGoStartPath(dir, goMod, [{ dir, service: 'm' }])
+  }
+  // go.mod's toolchain line raises Go on a dev machine, but the golang images set GOTOOLCHAIN=local.
+  const GO_MOD = 'module example.com/m\n\ngo 1.25\n\ntoolchain go1.26.0\n'
+
+  it('stays unplaced when a pinned golang image below 1.26 runs it', async () => {
+    const plan = await module('FROM golang:1.25 AS build\nCOPY . .\nRUN make build\nRUN ./scripts/build.sh\nFROM scratch\n', GO_MOD)
+    expect(plan.placed).toBe(0)
+    expect(plan.unplaced.map((u) => [path.relative(dir, u.file), u.reason])).toEqual([
+      ['Makefile', 'Dockerfile:3 runs make on Go 1.25; otelc v1.3.0 needs a Go 1.26 or later toolchain'],
+      ['scripts/build.sh', 'Dockerfile:4 runs it on Go 1.25; otelc v1.3.0 needs a Go 1.26 or later toolchain'],
+    ])
+  })
+
+  it('stays unplaced when an unpinned golang image runs it', async () => {
+    for (const from of ['FROM golang:alpine AS build', 'ARG GO\nFROM golang:${GO} AS build', 'FROM golang AS build']) {
+      const plan = await module(`${from}\nRUN make build\nFROM scratch\n`, GO_MOD)
+      // The image runs only make, so the script (built on the dev machine's toolchain) is still placed.
+      expect(plan.files.map((f) => path.basename(f.file))).not.toContain('Makefile')
+      expect(plan.unplaced.find((u) => path.basename(u.file) === 'Makefile')?.reason).toMatch(
+        /^Dockerfile:\d runs make on a golang image tag that pins no Go version; otelc v1\.3\.0 needs a Go 1\.26 or later toolchain$/,
+      )
+    }
+  })
+
+  it('is placed when the image that runs it is golang 1.26', async () => {
+    const plan = await module('FROM golang:1.26 AS build\nRUN make build\nFROM scratch\n', GO_MOD)
+    expect(plan.files.map((f) => path.relative(dir, f.file)).sort()).toEqual(['.gitignore', 'Makefile', 'scripts/build.sh'])
   })
 })

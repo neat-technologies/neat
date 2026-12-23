@@ -38,6 +38,11 @@ export interface GoStartFileResult {
   carried: number
   /** Builds placed by this pass. */
   placed: number
+  /**
+   * A stage whose golang image is below the floor or pins no version RUNs make or a
+   * script: the reason the delegated Makefile or scripts stay unplaced.
+   */
+  delegates?: { make?: string; script?: string }
 }
 
 export interface GoStartContext {
@@ -49,6 +54,8 @@ export interface GoStartContext {
   service?: string
   /** Set when otelc wouldn't see the module's traffic (go-otelc-coverage.ts): every build stays unplaced. */
   uncovered?: string
+  /** Set when a Dockerfile on old or unpinned Go runs this Makefile or script. */
+  delegatedBy?: string
 }
 
 // otelc installs to, and runs from, the bin directory of the first GOPATH entry. That is
@@ -184,6 +191,21 @@ function rewriteBuild(line: string, dollar: string): string {
 
 // --- Dockerfile ------------------------------------------------------------------
 
+// Whether a RUN line runs make or a shell script as a command (not, say, `apk add make`):
+// the first word of each command in it, after any VAR=value, and through sh/bash.
+function delegatedCommands(command: string): { make: boolean; script: boolean } {
+  let make = false
+  let script = false
+  for (const part of command.split(/&&|\|\||;|\|/)) {
+    const words = part.trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
+    let first = words[0] ?? ''
+    if ((first === 'sh' || first === 'bash') && words[1]) first = words[1]
+    if (first === 'make' || first === 'gmake') make = true
+    if (first.endsWith('.sh')) script = true
+  }
+  return { make, script }
+}
+
 // What a stage says about the Go toolchain that runs its RUN lines. The official golang
 // images set GOTOOLCHAIN=local, so their tag is the toolchain and go.mod's toolchain
 // line can't raise it. A tag without a version (latest, alpine, bookworm, alpine3.17)
@@ -243,7 +265,21 @@ function planDockerfile(text: string, ctx: GoStartContext): GoStartFileResult {
     const command = rest.trim()
     const where = { file: ctx.file, line: ins.start + 1, command: ins.text.trim() }
     const stageGo = stage?.go
-    if (/(^|\s)(make|\S+\.sh)(\s|$)/.test(command)) delegates = true
+    const { make: runsMake, script: runsScript } = delegatedCommands(command)
+    if (runsMake || runsScript) {
+      delegates = true
+      // The golang images set GOTOOLCHAIN=local: go.mod's toolchain line can't raise them,
+      // so a Makefile or script they run must not get the otelc lines.
+      const old = Array.isArray(stageGo) && !goVersionAtLeast(stageGo, OTELC.minGo)
+      if (old || stageGo === 'unpinned') {
+        const on = old ? `Go ${fmtVersion(stageGo as [number, number])}` : 'a golang image tag that pins no Go version'
+        const why = (what: string): string =>
+          `${path.basename(ctx.file)}:${ins.start + 1} runs ${what} on ${on}; otelc ${OTELC.version} needs a Go ${FLOOR} or later toolchain`
+        res.delegates ??= {}
+        if (runsMake) res.delegates.make ??= why('make')
+        if (runsScript) res.delegates.script ??= why('it')
+      }
+    }
     const heredoc = command.match(/<<-?\s*['"]?(\w+)['"]?/)
     if (heredoc) {
       // The heredoc's body runs as the script: skip past it, and list a build inside.
@@ -325,6 +361,7 @@ function planLines(text: string, ctx: GoStartContext): GoStartFileResult {
     if (chained(command)) { res.unplaced.push({ ...where, reason: 'the build is chained with another command' }); continue }
     if (!onlyAssignmentsBefore(command)) { res.unplaced.push({ ...where, reason: 'something other than VAR=value runs before go build' }); continue }
     if (ctx.uncovered) { res.unplaced.push({ ...where, reason: ctx.uncovered }); continue }
+    if (ctx.delegatedBy) { res.unplaced.push({ ...where, reason: ctx.delegatedBy }); continue }
     if (!goVersionAtLeast(ctx.moduleGo, OTELC.minGo)) {
       res.unplaced.push({ ...where, reason: UNKNOWN_TOOLCHAIN(make ? 'the machine that runs make' : 'the machine that runs the script') })
       continue
@@ -426,11 +463,20 @@ export async function planGoStartPath(
   // Never instrumented but silent: what otelc covers decides before any build is placed.
   const coverage = otelcCoverage(await goModuleImports(moduleDir), goMod)
   const plan: GoStartPathPlan = { files: [], edits: [], unplaced: [], placed: 0, carried: 0, notes: [] }
+  // Dockerfiles first: a stage on old or unpinned golang that runs make or a script
+  // keeps that Makefile or those scripts unplaced, so the image build never breaks.
   const results: { file: string; kind: GoStartFileKind; res: GoStartFileResult }[] = []
-  for (const f of files) {
+  const delegated: { make?: string; script?: string } = {}
+  for (const f of files.filter((x) => x.kind === 'dockerfile')) {
     const text = texts.get(f.file)!
-    const service = f.kind === 'dockerfile' ? dockerService(f.file, text, moduleDir, services) : undefined
-    results.push({ ...f, res: planGoStartFile(text, { file: f.file, kind: f.kind, moduleGo, service, uncovered: coverage.unplaced }) })
+    const res = planGoStartFile(text, { file: f.file, kind: f.kind, moduleGo, service: dockerService(f.file, text, moduleDir, services), uncovered: coverage.unplaced })
+    delegated.make ??= res.delegates?.make
+    delegated.script ??= res.delegates?.script
+    results.push({ ...f, res })
+  }
+  for (const f of files.filter((x) => x.kind !== 'dockerfile')) {
+    const delegatedBy = f.kind === 'makefile' ? delegated.make : delegated.script
+    results.push({ ...f, res: planGoStartFile(texts.get(f.file)!, { file: f.file, kind: f.kind, moduleGo, uncovered: coverage.unplaced, delegatedBy }) })
   }
   for (const { file, kind, res } of results) {
     plan.edits.push(...res.edits)
