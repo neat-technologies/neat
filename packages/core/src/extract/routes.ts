@@ -18,7 +18,7 @@ import {
 import type { NeatGraph } from '../graph.js'
 import { isTestOrFixturePath, type DiscoveredService } from './shared.js'
 import { noteUnresolvedRoutePrefix, recordExtractionError } from './errors.js'
-import { pyStaticStringText, pythonMountPrefixes } from './python-mounts.js'
+import { pyStaticStringText, pythonMountPrefixes, type MountedPrefix } from './python-mounts.js'
 import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shared.js'
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { upsertRouteNode } from './route-node.js'
@@ -122,6 +122,9 @@ export interface ExtractedRoute {
   // the recogniser tests can assert the module/pluralisation logic the path
   // template alone can't show (a `scope module:` route differs only here).
   controller?: string
+  // The pydantic settings defaults (`Settings.API_V1_STR`) the route's mount
+  // prefix read, when it read any: an assumed prefix (python-mounts.ts).
+  prefixSettings?: string[]
 }
 
 // Gin, Echo, and Fiber all declare their route table the same way — a router
@@ -1142,7 +1145,7 @@ export function pythonRoutesFromSource(
   source: string,
   parser: Parser,
   framework: string,
-  mounted?: ReadonlyMap<string, string>,
+  mounted?: ReadonlyMap<string, MountedPrefix>,
 ): ExtractedRoute[] {
   const tree = parseSource(parser, source)
   const prefixes = collectPythonRouterPrefixes(tree.rootNode)
@@ -1173,19 +1176,20 @@ export function pythonRoutesFromSource(
     const routerPrefix = obj ? (prefixes.get(obj) ?? '') : ''
     const mountPrefix = obj ? (mounts.get(obj) ?? '') : ''
     const pathTemplate = canonicalizeTemplate(
-      composed !== undefined ? composed.replace(/\/+$/, '') + rawPath : mountPrefix + routerPrefix + rawPath,
+      composed !== undefined ? composed.prefix.replace(/\/+$/, '') + rawPath : mountPrefix + routerPrefix + rawPath,
     )
     const line = node.startPosition.row + 1
+    const assumed = composed?.settings?.length ? { prefixSettings: composed.settings } : {}
 
     if (isVerb) {
-      out.push({ method: method.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: method.toUpperCase(), pathTemplate, line, framework, ...assumed })
       return
     }
     // `.route` (Flask, default GET) / `.api_route` (FastAPI) — one route per method.
     const methods = keywordArrayStrings(args!, 'methods')
     const list = methods.length > 0 ? methods : isFlaskRoute ? ['GET'] : ['ALL']
     for (const m of list) {
-      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework })
+      out.push({ method: m === 'ALL' ? 'ALL' : m.toUpperCase(), pathTemplate, line, framework, ...assumed })
     }
   })
   return out
@@ -3001,6 +3005,9 @@ export async function addRoutes(
           line: route.line,
           framework: route.framework,
           discoveredVia: 'static',
+          ...(route.prefixSettings?.length
+            ? { prefixSource: 'settings-default' as const, prefixSettings: route.prefixSettings }
+            : {}),
         }
         if (upsertRouteNode(graph, node)) nodesAdded++
         // `service ──CONTAINS──▶ route` — the service owns its routes the same

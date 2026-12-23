@@ -135,4 +135,75 @@ describe('Python cross-module mount prefixes (#2270)', () => {
     )
     expect(result.unresolvedRoutePrefixes).toEqual([])
   })
+
+  it('marks a prefix read off a settings default as assumed, and a literal prefix as certain', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, fixture('fastapi-template'))
+    const assumed = graph.getNodeAttributes(routeId('app', 'GET', '/api/v1/items/{id}')) as RouteNode
+    expect(assumed.prefixSource).toBe('settings-default')
+    expect(assumed.prefixSettings).toEqual(['Settings.API_V1_STR'])
+
+    resetGraph()
+    const flask = getGraph()
+    await extractFromDirectory(flask, fixture('flask-blueprints'))
+    // url_prefix=API_PREFIX + "/shop", a module constant: what the code serves.
+    const literal = flask.getNodeAttributes(routeId('shop', 'GET', '/api/shop/<int:order_id>')) as RouteNode
+    expect(literal.prefixSource).toBeUndefined()
+    expect(literal.prefixSettings).toBeUndefined()
+  })
+
+  it('records a router mounted at two prefixes and keeps its per-file prefix', async () => {
+    const graph = getGraph()
+    const result = await extractFromDirectory(graph, fixture('fastapi-double-mount'))
+    expect(routeIds('double-api')).toEqual([routeId('double-api', 'GET', '/items/{item_id}')])
+    expect(result.unresolvedRoutePrefixes).toHaveLength(1)
+    const gap = result.unresolvedRoutePrefixes[0]!
+    expect(gap.file).toBe('api/items.py')
+    expect(gap.line).toBe(3)
+    expect(gap.expression).toBe('router')
+    expect(gap.reason).toContain("'/v1/items' (api/main.py:6)")
+    expect(gap.reason).toContain("'/v2/items' (api/main.py:7)")
+  })
+
+  // openfun/mork (MIT), trimmed: the root app includes a health router and mounts
+  // a versioned FastAPI sub-app with `app.mount("/v1", v1)`; the sub-app includes
+  // its own APIRouter(prefix="/tasks") / ("/users"). Starlette serves the sub-app's
+  // routes under the mount path.
+  it('composes an app.mount sub-app with its own include_router chain', async () => {
+    const graph = getGraph()
+    const result = await extractFromDirectory(graph, fixture('fastapi-subapp'))
+    expect(routeIds('mork')).toEqual(
+      [
+        routeId('mork', 'GET', '/__lbheartbeat__'),
+        routeId('mork', 'GET', '/__heartbeat__'),
+        routeId('mork', 'POST', '/v1/tasks'),
+        routeId('mork', 'GET', '/v1/tasks/{task_id}/status'),
+        routeId('mork', 'GET', '/v1/users'),
+        routeId('mork', 'GET', '/v1/users/{user_id}'),
+        routeId('mork', 'PATCH', '/v1/users/{user_id}/status/{service_name}'),
+      ].sort(),
+    )
+    const node = graph.getNodeAttributes(routeId('mork', 'GET', '/v1/tasks/{task_id}/status')) as RouteNode
+    expect(node.path).toBe('mork/api/v1/routers/tasks.py')
+    expect(node.prefixSource).toBeUndefined()
+    expect(result.unresolvedRoutePrefixes).toEqual([])
+  })
+
+  it('composes a Mount(app=...) sub-app, skips StaticFiles and third-party apps, records a factory', async () => {
+    const graph = getGraph()
+    const result = await extractFromDirectory(graph, fixture('starlette-mounts'))
+    expect(routeIds('mounts-api')).toEqual(
+      [
+        // Mount("/internal/", app=admin_app): the trailing slash is stripped.
+        routeId('mounts-api', 'GET', '/internal/stats'),
+        routeId('mounts-api', 'GET', '/items/{item_id}'),
+        // The factory's app is not followed; its route keeps the per-file path.
+        routeId('mounts-api', 'GET', '/daily'),
+      ].sort(),
+    )
+    // StaticFiles (inline and in routes=) and piccolo_admin's create_admin are
+    // third-party ASGI apps: skipped, not recorded. The service's own factory is.
+    expect(result.unresolvedRoutePrefixes.map((g) => g.expression)).toEqual(['build_reports_app()'])
+    expect(result.unresolvedRoutePrefixes[0]!.reason).toMatch(/sub-app built by a call/)
+  })
 })

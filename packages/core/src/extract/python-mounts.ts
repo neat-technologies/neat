@@ -27,9 +27,18 @@ export interface UnresolvedRoutePrefix {
   reason: string
 }
 
+export interface MountedPrefix {
+  // The full prefix a router's routes serve under.
+  prefix: string
+  // `<SettingsClass>.<field>` for each pydantic settings default the prefix
+  // read. An environment variable can override any of them at runtime, so a
+  // non-empty list marks the prefix as assumed rather than certain.
+  settings?: string[]
+}
+
 export interface PythonMountPrefixes {
-  // relFile → router variable → the full prefix its routes serve under.
-  prefixes: Map<string, Map<string, string>>
+  // relFile → router variable → the prefix its routes serve under.
+  prefixes: Map<string, Map<string, MountedPrefix>>
   unresolved: UnresolvedRoutePrefix[]
 }
 
@@ -49,23 +58,39 @@ export function pyStaticStringText(node: Parser.SyntaxNode): string | null {
   return text ?? ''
 }
 
-type RouterKind = 'fastapi-app' | 'fastapi-router' | 'flask-app' | 'blueprint'
+type RouterKind = 'fastapi-app' | 'starlette-app' | 'fastapi-router' | 'flask-app' | 'blueprint'
 
 const ROUTER_CTORS: Record<string, { kind: RouterKind; prefixKey: string | null }> = {
   FastAPI: { kind: 'fastapi-app', prefixKey: null },
+  Starlette: { kind: 'starlette-app', prefixKey: null },
   APIRouter: { kind: 'fastapi-router', prefixKey: 'prefix' },
   Flask: { kind: 'flask-app', prefixKey: null },
   Blueprint: { kind: 'blueprint', prefixKey: 'url_prefix' },
 }
 
+const isAsgiApp = (k: RouterKind): boolean => k === 'fastapi-app' || k === 'starlette-app'
+const isRootKind = (k: RouterKind): boolean => isAsgiApp(k) || k === 'flask-app'
+
 interface RouterDecl {
   kind: RouterKind
   prefixNode: Parser.SyntaxNode | null
+  // The `routes=` argument of a FastAPI(...) / Starlette(...) call, where a
+  // `Mount(path, app=...)` can mount a sub-app.
+  routesNode: Parser.SyntaxNode | null
+  line: number
 }
 
 interface MountDecl {
   target: Parser.SyntaxNode
   prefixNode: Parser.SyntaxNode | null
+  line: number
+}
+
+// A sub-application an ASGI app mounts: `app.mount(path, sub)` or
+// `Mount(path, app=sub)` in its `routes=` list.
+interface SubAppMount {
+  pathNode: Parser.SyntaxNode | null
+  target: Parser.SyntaxNode
   line: number
 }
 
@@ -81,6 +106,10 @@ interface ModuleInfo {
   rel: string
   routers: Map<string, RouterDecl>
   mounts: Map<string, MountDecl[]>
+  appMounts: Map<string, SubAppMount[]>
+  // Module-level function names, so a call can be told apart as the service's
+  // own (a factory) or a third party's (StaticFiles, a WSGI wrapper).
+  funcs: Set<string>
   // Every non-class-body assignment's right-hand side, by bound name.
   assigns: Map<string, Parser.SyntaxNode[]>
   classes: Map<string, ClassDecl>
@@ -88,7 +117,8 @@ interface ModuleInfo {
 }
 
 type Val =
-  | { k: 'str'; v: string }
+  // `assumed` lists the settings defaults (`Settings.API_V1_STR`) the string read.
+  | { k: 'str'; v: string; assumed?: string[] }
   | { k: 'module'; file: string }
   | { k: 'router'; file: string; name: string }
   | { k: 'class'; file: string; name: string }
@@ -113,13 +143,27 @@ function keywordArg(args: Parser.SyntaxNode | null, key: string): Parser.SyntaxN
   return null
 }
 
-function firstPositional(args: Parser.SyntaxNode | null): Parser.SyntaxNode | null {
+function positional(args: Parser.SyntaxNode | null, index: number): Parser.SyntaxNode | null {
   if (!args) return null
+  let seen = 0
   for (let i = 0; i < args.namedChildCount; i++) {
     const a = args.namedChild(i)
-    if (a && a.type !== 'keyword_argument' && a.type !== 'comment') return a
+    if (a && a.type !== 'keyword_argument' && a.type !== 'comment') {
+      if (seen === index) return a
+      seen++
+    }
   }
   return null
+}
+
+function firstPositional(args: Parser.SyntaxNode | null): Parser.SyntaxNode | null {
+  return positional(args, 0)
+}
+
+function mergeAssumed(a: string[] | undefined, b: string[] | undefined): string[] | undefined {
+  if (!a?.length) return b?.length ? b : undefined
+  if (!b?.length) return a
+  return [...new Set([...a, ...b])]
 }
 
 // The leading-dot count and dotted module of a `from`-import's module spec.
@@ -147,6 +191,8 @@ function analyzeModule(
     rel,
     routers: new Map(),
     mounts: new Map(),
+    appMounts: new Map(),
+    funcs: new Set(),
     assigns: new Map(),
     classes: new Map(),
     imports: new Map(),
@@ -177,6 +223,11 @@ function analyzeModule(
       // A class body is the class's own namespace; its methods are not module
       // bindings. Nothing inside it mounts a router at import time.
       return
+    }
+
+    if (node.type === 'function_definition' && node.parent?.type === 'module') {
+      const name = node.childForFieldName('name')?.text
+      if (name) info.funcs.add(name)
     }
 
     if (node.type === 'import_from_statement') {
@@ -237,6 +288,8 @@ function analyzeModule(
             info.routers.set(left.text, {
               kind: spec.kind,
               prefixNode: spec.prefixKey ? keywordArg(args, spec.prefixKey) : null,
+              routesNode: isAsgiApp(spec.kind) ? keywordArg(args, 'routes') : null,
+              line: node.startPosition.row + 1,
             })
           }
         }
@@ -256,6 +309,22 @@ function analyzeModule(
             const list = info.mounts.get(obj.text) ?? []
             list.push({ target, prefixNode: keywordArg(args, key), line: node.startPosition.row + 1 })
             info.mounts.set(obj.text, list)
+          }
+        }
+        // `app.mount(path, app, name=...)`: Starlette's (and FastAPI's) sub-app
+        // mount. Read only for a receiver the walk knows is an app, so a
+        // `requests.Session().mount(...)` never counts.
+        if (method === 'mount' && obj?.type === 'identifier') {
+          const args = node.childForFieldName('arguments')
+          const target = keywordArg(args, 'app') ?? positional(args, 1)
+          if (target) {
+            const list = info.appMounts.get(obj.text) ?? []
+            list.push({
+              pathNode: keywordArg(args, 'path') ?? firstPositional(args),
+              target,
+              line: node.startPosition.row + 1,
+            })
+            info.appMounts.set(obj.text, list)
           }
         }
       }
@@ -392,12 +461,14 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
       }
       case 'concatenated_string': {
         let out = ''
+        let assumed: string[] | undefined
         for (let i = 0; i < node.namedChildCount; i++) {
           const part = resolveExpr(file, node.namedChild(i)!, depth + 1)
           if (part.k !== 'str') return part.k === 'none' ? part : { k: 'none', reason: 'not a string' }
           out += part.v
+          assumed = mergeAssumed(assumed, part.assumed)
         }
-        return { k: 'str', v: out }
+        return { k: 'str', v: out, ...(assumed ? { assumed } : {}) }
       }
       case 'parenthesized_expression': {
         const inner = node.namedChild(0)
@@ -412,7 +483,8 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
         if (lv.k !== 'str') return lv.k === 'none' ? lv : { k: 'none', reason: 'not a string' }
         const rv = resolveExpr(file, r, depth + 1)
         if (rv.k !== 'str') return rv.k === 'none' ? rv : { k: 'none', reason: 'not a string' }
-        return { k: 'str', v: lv.v + rv.v }
+        const assumed = mergeAssumed(lv.assumed, rv.assumed)
+        return { k: 'str', v: lv.v + rv.v, ...(assumed ? { assumed } : {}) }
       }
       case 'identifier':
         return resolveName(file, node.text, depth + 1)
@@ -422,7 +494,12 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
         if (!objNode || !attr) return { k: 'none', reason: 'malformed attribute' }
         const obj = resolveExpr(file, objNode, depth + 1)
         if (obj.k === 'module') return resolveName(obj.file, attr, depth + 1)
-        if (obj.k === 'settings') return settingsField(obj.file, obj.name, attr, depth + 1)
+        if (obj.k === 'settings') {
+          // A settings field's default is what the code declares; the
+          // environment can override it, so the string is marked assumed.
+          const v = settingsField(obj.file, obj.name, attr, depth + 1)
+          return v.k === 'str' ? { ...v, assumed: mergeAssumed(v.assumed, [`${obj.name}.${attr}`]) } : v
+        }
         if (obj.k === 'none') return obj
         return { k: 'none', reason: `'${objNode.text}' is not a module or a settings instance` }
       }
@@ -449,38 +526,182 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
     unresolved.push({ file, line, expression: node.text, reason })
   }
 
-  const prefixStr = (file: string, node: Parser.SyntaxNode | null): string | null => {
-    if (!node) return ''
+  type Prefix = { v: string; assumed?: string[] }
+  const join2 = (a: Prefix, b: Prefix): Prefix => {
+    const assumed = mergeAssumed(a.assumed, b.assumed)
+    return { v: a.v + b.v, ...(assumed ? { assumed } : {}) }
+  }
+
+  const prefixStr = (file: string, node: Parser.SyntaxNode | null): Prefix | null => {
+    if (!node) return { v: '' }
     const v = resolveExpr(file, node, 0)
-    if (v.k === 'str') return v.v
+    if (v.k === 'str') return { v: v.v, ...(v.assumed ? { assumed: v.assumed } : {}) }
     note(file, node, v.k === 'none' ? v.reason : 'not a string')
     return null
   }
 
-  const full = new Map<string, string>() // `${file}|${var}` → prefix
+  // Whether a call's callee is defined in the service (a factory function or
+  // class it declares) rather than imported from outside it.
+  const calleeInService = (file: string, fn: Parser.SyntaxNode, depth: number): boolean => {
+    if (depth > MAX_DEPTH) return false
+    if (fn.type === 'identifier') return nameInService(file, fn.text, depth + 1)
+    if (fn.type === 'attribute') {
+      const objNode = fn.childForFieldName('object')
+      const attr = fn.childForFieldName('attribute')?.text
+      if (!objNode || !attr) return false
+      const obj = resolveExpr(file, objNode, depth + 1)
+      return obj.k === 'module' ? nameInService(obj.file, attr, depth + 1) : false
+    }
+    return false
+  }
+  const nameInService = (file: string, name: string, depth: number): boolean => {
+    if (depth > MAX_DEPTH) return false
+    const info = mods.get(file)
+    if (!info) return false
+    if (info.funcs.has(name) || info.classes.has(name) || info.assigns.has(name)) return true
+    const imp = info.imports.get(name)
+    if (imp?.kind === 'module') return true
+    if (imp?.kind === 'symbol') return nameInService(imp.file, imp.name, depth + 1)
+    return false
+  }
+
+  type SubApp = { k: 'app'; file: string; name: string } | { k: 'skip' } | { k: 'none'; reason: string }
+
+  // Resolve what an app mounts. A FastAPI / Starlette app (or an APIRouter, which
+  // is an ASGI app too) the service declares is composed. A value built by a
+  // call to something outside the service (StaticFiles, a WSGI wrapper, a
+  // third-party admin or metrics app) has no routes this pass reads: skipped.
+  const subAppName = (file: string, name: string, depth: number): SubApp => {
+    if (depth > MAX_DEPTH) return { k: 'none', reason: 'resolution chain too deep' }
+    const info = mods.get(file)
+    if (!info) return { k: 'skip' }
+    const rhs = info.assigns.get(name)
+    if (rhs && rhs.length > 0) {
+      if (new Set(rhs.map((r) => r.text)).size > 1) {
+        return { k: 'none', reason: `'${name}' is assigned more than once in ${file}` }
+      }
+      const decl = info.routers.get(name)
+      if (decl) {
+        return isAsgiApp(decl.kind) || decl.kind === 'fastapi-router'
+          ? { k: 'app', file, name }
+          : { k: 'skip' }
+      }
+      return subAppExpr(file, rhs[0]!, depth + 1)
+    }
+    if (info.funcs.has(name) || info.classes.has(name)) {
+      return { k: 'none', reason: `'${name}' is a function or class, not an app instance` }
+    }
+    const imp = info.imports.get(name)
+    if (imp?.kind === 'symbol') return subAppName(imp.file, imp.name, depth + 1)
+    if (imp?.kind === 'module') return { k: 'none', reason: `'${name}' is a module, not an app` }
+    // Imported from outside the service: no routes the service declares.
+    return { k: 'skip' }
+  }
+  const subAppExpr = (file: string, node: Parser.SyntaxNode, depth: number): SubApp => {
+    if (depth > MAX_DEPTH) return { k: 'none', reason: 'resolution chain too deep' }
+    if (node.type === 'identifier') return subAppName(file, node.text, depth + 1)
+    if (node.type === 'attribute') {
+      const objNode = node.childForFieldName('object')
+      const attr = node.childForFieldName('attribute')?.text
+      if (!objNode || !attr) return { k: 'none', reason: 'malformed attribute' }
+      const obj = resolveExpr(file, objNode, depth + 1)
+      if (obj.k === 'module') return subAppName(obj.file, attr, depth + 1)
+      return { k: 'none', reason: `'${objNode.text}' is not a module` }
+    }
+    if (node.type === 'call') {
+      const fn = node.childForFieldName('function')
+      if (fn && calleeInService(file, fn, depth + 1)) {
+        return { k: 'none', reason: `a sub-app built by a call (${fn.text}) is computed at runtime` }
+      }
+      return { k: 'skip' }
+    }
+    return { k: 'none', reason: `a ${node.type.replace(/_/g, ' ')} is not an app` }
+  }
+
+  // `Mount(path, app=...)` entries in an app's `routes=` list, given inline or as
+  // a same-file name bound once to a list. A Mount with `routes=` and no app
+  // mounts Starlette Route objects, not a sub-app, and is skipped.
+  const routesListMounts = (file: string, routesNode: Parser.SyntaxNode | null): SubAppMount[] => {
+    let list = routesNode
+    if (list?.type === 'identifier') {
+      const rhs = mods.get(file)?.assigns.get(list.text)
+      list = rhs && new Set(rhs.map((r) => r.text)).size === 1 ? rhs[0]! : null
+    }
+    if (list?.type !== 'list') return []
+    const out: SubAppMount[] = []
+    for (let i = 0; i < list.namedChildCount; i++) {
+      const el = list.namedChild(i)
+      if (el?.type !== 'call') continue
+      const fn = el.childForFieldName('function')
+      if (!fn || trailingName(fn) !== 'Mount') continue
+      const args = el.childForFieldName('arguments')
+      const target = keywordArg(args, 'app') ?? positional(args, 1)
+      if (!target) continue
+      out.push({
+        pathNode: keywordArg(args, 'path') ?? firstPositional(args),
+        target,
+        line: el.startPosition.row + 1,
+      })
+    }
+    return out
+  }
+  const subAppMounts = (file: string, name: string): SubAppMount[] => {
+    const info = mods.get(file)
+    const decl = info?.routers.get(name)
+    if (!info || !decl || !isAsgiApp(decl.kind)) return []
+    return [...(info.appMounts.get(name) ?? []), ...routesListMounts(file, decl.routesNode)]
+  }
+
+  const full = new Map<string, Prefix>() // `${file}|${var}` → prefix
+  const firstSite = new Map<string, string>() // `${file}|${var}` → where that prefix came from
   const conflicted = new Set<string>()
   const visited = new Set<string>()
 
-  const record = (key: string, prefix: string): void => {
+  const record = (key: string, prefix: Prefix, site: string): void => {
     if (conflicted.has(key)) return
     const existing = full.get(key)
-    if (existing === undefined) full.set(key, prefix)
-    else if (existing !== prefix) {
+    if (existing === undefined) {
+      full.set(key, prefix)
+      firstSite.set(key, site)
+    } else if (existing.v === prefix.v) {
+      const assumed = mergeAssumed(existing.assumed, prefix.assumed)
+      full.set(key, { v: existing.v, ...(assumed ? { assumed } : {}) })
+    } else {
       // One router reached at two prefixes: no single right answer, so it keeps
-      // the per-file prefix rather than one of the two.
+      // the per-file prefix rather than one of the two, and the fallback is
+      // recorded with both mount points.
       full.delete(key)
       conflicted.add(key)
+      const sep = key.lastIndexOf('|')
+      const file = key.slice(0, sep)
+      const name = key.slice(sep + 1)
+      const decl = mods.get(file)?.routers.get(name)
+      const line = decl?.line ?? 1
+      const k = `${file}|${line}|${name}`
+      if (!noted.has(k)) {
+        noted.add(k)
+        unresolved.push({
+          file,
+          line,
+          expression: name,
+          reason:
+            `'${name}' is mounted at two prefixes, '${existing.v}' (${firstSite.get(key)}) and ` +
+            `'${prefix.v}' (${site}); its routes keep the per-file prefix`,
+        })
+      }
     }
   }
 
-  const walkRouter = (file: string, name: string, prefix: string, depth: number): void => {
+  const walkRouter = (file: string, name: string, prefix: Prefix, site: string, depth: number): void => {
     const key = `${file}|${name}`
-    if (depth > MAX_DEPTH || visited.has(`${key}|${prefix}`)) return
-    visited.add(`${key}|${prefix}`)
-    record(key, prefix)
+    if (depth > MAX_DEPTH || visited.has(`${key}|${prefix.v}`)) return
+    visited.add(`${key}|${prefix.v}`)
+    record(key, prefix, site)
     const info = mods.get(file)
     const parent = info?.routers.get(name)
     if (!info || !parent) return
+    const fastapiParent = parent.kind === 'fastapi-app' || parent.kind === 'fastapi-router'
+    const flaskParent = parent.kind === 'flask-app' || parent.kind === 'blueprint'
     for (const m of info.mounts.get(name) ?? []) {
       const target = resolveExpr(file, m.target, 0)
       if (target.k !== 'router') {
@@ -491,41 +712,80 @@ export function pythonMountPrefixes(files: SourceFile[], serviceDir: string): Py
       if (!child) continue
       const mountPrefix = prefixStr(file, m.prefixNode)
       if (mountPrefix === null) continue
-      let childPrefix: string
-      if (parent.kind.startsWith('fastapi') && child.kind === 'fastapi-router') {
+      let childPrefix: Prefix
+      if (fastapiParent && child.kind === 'fastapi-router') {
         // FastAPI: parent.prefix + include prefix + the router's own prefix.
         const own = prefixStr(target.file, child.prefixNode)
         if (own === null) continue
-        childPrefix = prefix + mountPrefix + own
-      } else if (!parent.kind.startsWith('fastapi') && child.kind === 'blueprint') {
+        childPrefix = join2(join2(prefix, mountPrefix), own)
+      } else if (flaskParent && child.kind === 'blueprint') {
         // Flask: a register_blueprint url_prefix replaces the blueprint's own; a
         // nested blueprint's prefix is appended to its parent's.
         const own = m.prefixNode ? mountPrefix : prefixStr(target.file, child.prefixNode)
         if (own === null) continue
-        childPrefix = prefix && own ? `${prefix.replace(/\/+$/, '')}/${own.replace(/^\/+/, '')}` : prefix || own
+        const v = prefix.v && own.v ? `${prefix.v.replace(/\/+$/, '')}/${own.v.replace(/^\/+/, '')}` : prefix.v || own.v
+        const assumed = mergeAssumed(prefix.assumed, own.assumed)
+        childPrefix = { v, ...(assumed ? { assumed } : {}) }
       } else {
         continue
       }
-      walkRouter(target.file, target.name, childPrefix, depth + 1)
+      walkRouter(target.file, target.name, childPrefix, `${file}:${m.line}`, depth + 1)
+    }
+    // Sub-applications: Starlette serves a mounted app's routes under the mount
+    // path with its trailing slash stripped (`Mount.__init__`: path.rstrip("/")).
+    for (const m of subAppMounts(file, name)) {
+      const sub = subAppExpr(file, m.target, 0)
+      if (sub.k === 'skip') continue
+      if (sub.k === 'none') {
+        note(file, m.target, `mounted sub-app not resolved: ${sub.reason}`)
+        continue
+      }
+      const mountPath = prefixStr(file, m.pathNode)
+      if (mountPath === null) continue
+      const child = mods.get(sub.file)?.routers.get(sub.name)
+      if (!child) continue
+      let childPrefix = join2(prefix, { ...mountPath, v: mountPath.v.replace(/\/+$/, '') })
+      if (child.kind === 'fastapi-router') {
+        // An APIRouter is an ASGI app too; its own prefix is on every route it adds.
+        const own = prefixStr(sub.file, child.prefixNode)
+        if (own === null) continue
+        childPrefix = join2(childPrefix, own)
+      }
+      walkRouter(sub.file, sub.name, childPrefix, `${file}:${m.line}`, depth + 1)
     }
   }
 
-  for (const [rel, info] of [...mods].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+  // An app another app mounts is served under that mount, so it is reached from
+  // its parent rather than walked as a root of its own.
+  const sortedMods = [...mods].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const mountedApps = new Set<string>()
+  for (const [rel, info] of sortedMods) {
     for (const [name, decl] of info.routers) {
-      if (decl.kind === 'fastapi-app' || decl.kind === 'flask-app') walkRouter(rel, name, '', 0)
+      if (!isAsgiApp(decl.kind)) continue
+      for (const m of subAppMounts(rel, name)) {
+        const sub = subAppExpr(rel, m.target, 0)
+        if (sub.k === 'app') mountedApps.add(`${sub.file}|${sub.name}`)
+      }
+    }
+  }
+  for (const [rel, info] of sortedMods) {
+    for (const [name, decl] of info.routers) {
+      if (isRootKind(decl.kind) && !mountedApps.has(`${rel}|${name}`)) {
+        walkRouter(rel, name, { v: '' }, `${rel}:${decl.line}`, 0)
+      }
     }
   }
 
-  const prefixes = new Map<string, Map<string, string>>()
+  const prefixes = new Map<string, Map<string, MountedPrefix>>()
   for (const [key, prefix] of full) {
     const sep = key.lastIndexOf('|')
     const file = key.slice(0, sep)
     const name = key.slice(sep + 1)
-    const forFile = prefixes.get(file) ?? new Map<string, string>()
+    const forFile = prefixes.get(file) ?? new Map<string, MountedPrefix>()
     // A router's own prefix is part of `prefix` already (see walkRouter), so the
     // per-file reader uses this in place of its own composition.
     const own = mods.get(file)?.routers.get(name)
-    if (own) forFile.set(name, prefix)
+    if (own) forFile.set(name, { prefix: prefix.v, ...(prefix.assumed ? { settings: prefix.assumed } : {}) })
     prefixes.set(file, forFile)
   }
   return { prefixes, unresolved }
