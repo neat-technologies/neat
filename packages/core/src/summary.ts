@@ -11,6 +11,7 @@
  * output without spawning the CLI.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import type {
   Divergence,
   FileNode,
@@ -284,6 +285,7 @@ export function renderValueForwardSummary(input: SummaryInput): string {
     for (const e of edges) byEdge.set(e.type, (byEdge.get(e.type) ?? 0) + 1)
     lines.push('=== graph (verbose) ===')
     lines.push(`total: ${graph.order} nodes, ${graph.size} edges`)
+    lines.push(`size: ${formatGraphSize(graphSize(graph))}`)
     lines.push('nodes:')
     for (const [t, c] of [...byNode.entries()].sort()) lines.push(`  ${t}: ${c}`)
     lines.push('edges:')
