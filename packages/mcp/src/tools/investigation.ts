@@ -232,6 +232,11 @@ async function composeCardResponse(
   } else {
     lines.push('  root cause: none reachable')
   }
+  // A route on the card whose traffic ingest could only join by the request path
+  // (#2286): say so before the agent fixes that route's handler.
+  for (const route of card.unverifiedRoutes ?? []) {
+    lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
+  }
   if (card.blastRadius) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,
