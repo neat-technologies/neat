@@ -15,7 +15,7 @@
  */
 
 import path from 'node:path'
-import type { EntrypointEdit, UnplacedStart } from './shared.js'
+import type { EntrypointEdit, PlanUnplaced } from './shared.js'
 
 export const WRAPPER = 'opentelemetry-instrument'
 
@@ -216,9 +216,9 @@ export function planProcfileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
   const edits: EntrypointEdit[] = []
-  const unplaced: UnplacedStart[] = []
+  const unplaced: PlanUnplaced[] = []
   const lines = raw.split('\n')
   lines.forEach((full, idx) => {
     const line = full.endsWith('\r') ? full.slice(0, -1) : full
@@ -385,7 +385,7 @@ function insertAt(raw: string, ins: Instruction, offset: number, text: string, f
   return { file, line: lineNo + 1, before, after: `${before.slice(0, col)}${text}${before.slice(col)}`, startPath: true }
 }
 
-type DockerResult = { edit?: EntrypointEdit; unplaced?: UnplacedStart; already?: boolean }
+type DockerResult = { edit?: EntrypointEdit; unplaced?: PlanUnplaced; already?: boolean }
 
 function placeInInstruction(raw: string, file: string, ins: Instruction): DockerResult {
   const shown = `${ins.keyword} ${ins.args.trim()}`
@@ -423,7 +423,7 @@ export function planDockerfileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
   const stages = dockerStages(raw)
   if (stages.length === 0) return { edits: [], unplaced: [] }
   const chain = stageChain(stages)
@@ -446,7 +446,7 @@ export function planDockerfileStartPath(
   })
   if (entry && cmd && cmdStage > entryStage) cmd = undefined
 
-  const result: { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } = { edits: [], unplaced: [] }
+  const result: { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } = { edits: [], unplaced: [] }
   const take = (r: DockerResult) => {
     if (r.edit) result.edits.push(r.edit)
     if (r.unplaced) result.unplaced.push(r.unplaced)
@@ -503,7 +503,7 @@ export function planMakefileStartPath(
   file: string,
   raw: string,
   serviceName?: string,
-): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } {
   const lines = raw.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l))
   const target = lines.findIndex((l) => /^run\s*:(?!=)/.test(l))
   if (target < 0) return { edits: [], unplaced: [] }
@@ -511,7 +511,7 @@ export function planMakefileStartPath(
   for (let i = target + 1; i < lines.length && lines[i]!.startsWith('\t'); i++) {
     if (lines[i]!.trim() !== '') recipe.push(i)
   }
-  const unplacedHere = (reason: string): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } => ({
+  const unplacedHere = (reason: string): { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] } => ({
     edits: [],
     unplaced: [{ file, line: target + 1, start: lines[target]!, reason }],
   })

@@ -36,13 +36,50 @@ export interface EntrypointEdit {
   startPath?: boolean
 }
 
-// ADR-322: a start command NEAT found but will not rewrite, with the reason.
-// Listed in the patch and printed on apply; never guessed at.
-export interface UnplacedStart {
+// ADR-322: something the Python installer found and left alone (a start
+// command, a manifest, a services.json entry), with the reason. Listed in the
+// patch and printed on apply; never guessed at. (Node's starts use
+// `UnplacedStart` inside `StartPathPlan`.)
+export interface PlanUnplaced {
   file: string
   line?: number
   start: string
   reason: string
+}
+
+// ADR-322: an edit that puts the preload on the command that launches the app
+// process. `before` and `after` are what the patch shows; `jsonPath` and `line`
+// say where apply splices, so the file keeps its own layout.
+export interface StartPathEdit {
+  kind: 'package-script' | 'nx-runtime-args' | 'dockerfile-line' | 'procfile-line' | 'service-map'
+  file: string
+  // Human locator: `scripts.start`, `targets.serve.options.runtimeArgs`, `CMD (line 23)`.
+  where: string
+  before: string
+  after: string
+  // package-script: the key path to the script; nx-runtime-args: to the target;
+  // service-map: [<repo-relative service dir>] in the repo's `.neat/services.json`.
+  jsonPath?: string[]
+  // dockerfile-line, procfile-line: 1-based line number.
+  line?: number
+}
+
+export interface StartPathRef {
+  file: string
+  where: string
+}
+
+// A start NEAT could not put the preload on, with the reason (ADR-322).
+export interface UnplacedStart extends StartPathRef {
+  command: string
+  reason: string
+}
+
+export interface StartPathPlan {
+  edits: StartPathEdit[]
+  // Starts that already carry the preload: no edit.
+  carried: StartPathRef[]
+  unplaced: UnplacedStart[]
 }
 
 export interface EnvEdit {
@@ -103,12 +140,15 @@ export interface InstallPlan {
   attach?: 'go-ebpf'
   // The directories `neat attach go --service` takes, one per binary the module runs as.
   attachDirs?: string[]
+  // ADR-322: the start-path edits, starts already carrying the preload, and
+  // starts left unplaced. Absent for installers that don't write a start path.
+  startPath?: StartPathPlan
   // Things the operator must hear about that the plan will not fix itself —
   // e.g. an existing `.env.neat` from before attachment, which the apply phase
   // never overwrites (#1964). Printed loudly by `neat init` and `neat <path>`.
   warnings?: string[]
   // ADR-322: start commands the installer found and left alone, each with why.
-  unplaced?: UnplacedStart[]
+  unplaced?: PlanUnplaced[]
   // ADR-322: a `.neat/services.json` entry to add (service directory relative
   // to the project root, `.` for the root, mapped to the extracted service
   // name). Read by the preload when the start path carries no name.
@@ -155,7 +195,7 @@ export interface ApplyResult {
   // ADR-322: every package the lock step changed (package, old -> new, or
   // added), and the starts an apply left unwrapped after refusing a lock.
   lockChanges?: Array<{ name: string; from?: string; to?: string }>
-  unplaced?: UnplacedStart[]
+  unplaced?: PlanUnplaced[]
   // Free-form reason string for `lib-only` / `failed` outcomes. Surfaced
   // in the CLI summary so the user knows why a package was skipped.
   reason?: string
@@ -186,9 +226,20 @@ export interface PlanOptions {
   // never automatically and never from the front-door run. Per-installer
   // branches on this flag land the behaviour; the flag is threaded here first.
   sourceEdit?: boolean
+  // The name static extraction gives this service (its ServiceNode name). The
+  // runtime service.name must equal it or the graph splits (#1707). Absent
+  // (ad-hoc / test usage), installers fall back to the manifest's own name.
+  serviceName?: string
+  // Every discovered service's directory (absolute) and extracted name, so a
+  // start that reaches another service's code (an Nx project) can name it.
+  serviceNames?: Record<string, string>
+  // ADR-322: the repository root, where `.neat/project.json` lives and the
+  // shared `.neat/services.json` goes. The caller's scan path.
+  repoRoot?: string
   // ADR-322: the ServiceNode static extraction minted for this directory: its
-  // name, and its directory relative to the project root. The start path
-  // carries the name so OBSERVED spans land on that node.
+  // id name (the same as serviceName) and its directory relative to the
+  // project root. The Python start path carries the name, and keys the shared
+  // `.neat/services.json` entry on the directory.
   service?: { name: string; repoPath: string }
 }
 
@@ -274,6 +325,7 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     (plan.unplaced?.length ?? 0) === 0 &&
     plan.serviceNameEntry === undefined &&
     plan.lockCommand === undefined &&
+    (plan.startPath?.edits.length ?? 0) === 0 &&
     plan.nextConfigEdit === undefined
   )
 }

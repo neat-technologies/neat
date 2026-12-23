@@ -35,7 +35,7 @@ import type {
   Installer,
   InstallPlan,
   PlanOptions,
-  UnplacedStart,
+  PlanUnplaced,
 } from './shared.js'
 import {
   applyLineEdits,
@@ -452,7 +452,7 @@ interface AttachmentDeps {
   // outside its range; listed with the plan.
   skipped?: string[]
   edits: DependencyEdit[]
-  unplaced: UnplacedStart[]
+  unplaced: PlanUnplaced[]
   // The image or launcher will carry the packages after the apply.
   ready: boolean
   // Why the starts can't be wrapped yet, when not ready.
@@ -593,10 +593,10 @@ async function dockerfilesIn(serviceDir: string): Promise<string[]> {
 async function planStartPaths(
   serviceDir: string,
   serviceName?: string,
-): Promise<{ edits: EntrypointEdit[]; unplaced: UnplacedStart[] }> {
+): Promise<{ edits: EntrypointEdit[]; unplaced: PlanUnplaced[] }> {
   const edits: EntrypointEdit[] = []
-  const unplaced: UnplacedStart[] = []
-  const take = (r: { edits: EntrypointEdit[]; unplaced: UnplacedStart[] }) => {
+  const unplaced: PlanUnplaced[] = []
+  const take = (r: { edits: EntrypointEdit[]; unplaced: PlanUnplaced[] }) => {
     edits.push(...r.edits)
     unplaced.push(...r.unplaced)
   }
@@ -616,7 +616,7 @@ async function planStartPaths(
 async function planServiceNameEntry(
   serviceDir: string,
   service: { name: string; repoPath: string },
-): Promise<{ entry?: { file: string; key: string; name: string }; unplaced?: UnplacedStart }> {
+): Promise<{ entry?: { file: string; key: string; name: string }; unplaced?: PlanUnplaced }> {
   const rel = service.repoPath.split(path.sep).filter((p) => p !== '' && p !== '.')
   const root = rel.length > 0 ? path.resolve(serviceDir, ...rel.map(() => '..')) : serviceDir
   const file = path.join(root, '.neat', SERVICE_NAMES_FILE)
@@ -689,7 +689,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
     const serviceName = opts?.service?.name
     const starts = await planStartPaths(serviceDir, serviceName)
     const nameEntry = opts?.service ? await planServiceNameEntry(serviceDir, opts.service) : {}
-    const unplaced: UnplacedStart[] = [...deps.unplaced, ...starts.unplaced]
+    const unplaced: PlanUnplaced[] = [...deps.unplaced, ...starts.unplaced]
     // ADR-322: a start path is rewritten only when the manifest will carry
     // opentelemetry-distro (which installs `opentelemetry-instrument`); a
     // prefixed command the image can't find would stop the app from starting.
@@ -894,7 +894,7 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
     if (err instanceof LockFailed) {
       // Every start stays as it was, listed with what to run by hand.
       const command = manualLockCommand(installPlan, lock!)
-      const unplaced: UnplacedStart[] = installPlan.entrypointEdits
+      const unplaced: PlanUnplaced[] = installPlan.entrypointEdits
         .filter((e) => e.startPath)
         .map((e) => ({
           file: e.file,

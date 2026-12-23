@@ -7,6 +7,7 @@ import type { ObservedEdgeEvidence } from './pr-verdict.js'
 import { runGuarded } from './scan-supervisor.js'
 import { runGoAttach } from './installers/go-attach.js'
 import { goAttachMessage } from './installers/go.js'
+import { startPathEditLine, startPathNextSteps } from './installers/node-start-path.js'
 import { goStartPathReport } from './installers/go-start-path.js'
 import { runProjectCommand } from './project-cli.js'
 import { assertLocalBinding, HostedBindingError, LEGACY_ROUTING_NOTICE, legacyRoutingEnabled, resolveProject, resolveProjectTarget, TargetResolutionError, UnknownProfileError } from './project-resolve.js'
@@ -70,6 +71,7 @@ import {
   renderPatch,
   type InstallPlan,
   type PatchSection,
+  runtimeServiceName,
 } from './installers/index.js'
 import { runOrchestrator } from './orchestrator.js'
 import { runConnectorCommand } from './connector-cli.js'
@@ -701,8 +703,12 @@ async function buildPatchSections(
   services: DiscoveredService[],
   project: string,
   sourceEdit?: boolean,
+  repoRoot?: string,
 ): Promise<PatchSection[]> {
   const sections: PatchSection[] = []
+  // ADR-322: every service's extracted name, for a start that reaches another
+  // service's code (an Nx project).
+  const serviceNames = Object.fromEntries(services.map((s) => [s.dir, runtimeServiceName(s)]))
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
@@ -710,9 +716,14 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
+    // Node names the service by its id name (runtimeServiceName); Python takes
+    // the same name and its repo-relative directory (planService).
     const plan: InstallPlan = await installer.plan(svc.dir, {
       project,
       sourceEdit,
+      serviceName: runtimeServiceName(svc),
+      serviceNames,
+      repoRoot,
       service: planService(svc),
     })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
@@ -740,7 +751,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
   printDiscoveryReport(opts, services)
 
   // ── Step 3: plan SDK install (pure data, no fs writes) ───────────────
-  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit)
+  const sections = opts.noInstall ? [] : await buildPatchSections(services, opts.project, opts.sourceEdit, opts.scanPath)
   // What a plan can't fix itself (an older .env.neat it won't overwrite,
   // #1964), printed before anything is written so it isn't lost under the summary.
   for (const w of planWarnings(sections.map((s) => s.plan))) console.warn(style.warn(w))
@@ -884,6 +895,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)
+          for (const e of section.plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
         } else if (outcome.outcome === 'already-instrumented') {
           alreadyInstrumented++
         } else if (outcome.outcome === 'lib-only') {
@@ -919,6 +931,14 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         for (const f of followUps) console.log(`neat: dependencies staged in ${f.dir}; run \`${f.command}\` to install them.`)
         if (sections.some((s) => s.plan.language === 'javascript' && s.plan.dependencyEdits.length > 0)) {
           console.log('Run `npm install` (or your package manager) to install the new packages.')
+        }
+        // ADR-322: which starts now carry the preload, and which are unplaced.
+        const startPaths = sections.flatMap((sec) =>
+          sec.plan.startPath ? [{ serviceDir: sec.plan.serviceDir, ...sec.plan.startPath }] : [],
+        )
+        if (startPaths.length > 0) {
+          console.log('next: start your app with NEAT attached.')
+          for (const line of startPathNextSteps(startPaths)) console.log(line)
         }
       }
     } else {
