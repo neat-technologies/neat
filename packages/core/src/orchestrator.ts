@@ -51,6 +51,7 @@ import {
 } from './installers/index.js'
 import { appFrameworkDependencies, uninstrumentedLibraries } from './installers/javascript.js'
 import { goAttachMessage } from './installers/go.js'
+import { goStartPathReport } from './installers/go-start-path.js'
 import {
   detectPackageManager,
   runPackageManagerInstall,
@@ -270,6 +271,7 @@ export async function applyInstallersOver(
       continue
     }
     const outcome = await installer.apply(plan)
+    for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
     if (outcome.outcome === 'instrumented') {
       instrumented++
       // Schedule an install whenever apply() actually added deps. The
