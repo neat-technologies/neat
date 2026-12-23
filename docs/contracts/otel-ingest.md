@@ -217,7 +217,9 @@ A template that can produce the path wins, exactly as above. One that can't is s
 
 Every receiver above this point turns a span into a graph mutation. `packages/core/src/otel-logs.ts` is a structurally different receiver: it accepts the OTLP **logs** signal (`ExportLogsServiceRequest`, JSON and protobuf, the same content-type dispatch `otel.ts` already does for traces) and produces `LogEntry` records for the bounded logs store (`logs.md`); it never touches `NeatGraph`, mints no node, mints no edge. The non-blocking-receiver discipline (§Non-blocking ingest) and the bearer-token gate (`NEAT_OTEL_TOKEN`) apply identically; only the destination differs.
 
-On main, this receiver is not built: there is no `otel-logs.ts` and no `/v1/logs` route, and nothing writes the logs store (logs.md, Enforcement).
+On main, the `LogEntry` half is not built: nothing writes the logs store (logs.md, Enforcement). `otel-logs.ts` reads mobile exceptions only, as the next paragraph says.
+
+**Mobile exceptions are the one exception to "logs feed the logs surface" (neat#2337).** OTel's own mobile convention, and Expo's SDK, report a crash as a log record rather than a span. So `otel-logs.ts` serves `/v1/logs` and `/projects/:project/v1/logs` for that one case: a record whose event name is `app.crash`, `exception`, `js.exception` or `native.exception` (`event_name` or the `event.name` attribute), or that carries `exception.*`, when the resource's or the record's `os.name` is a mobile OS. Each one goes to the same incident writer an ERROR span does, before the reply, and is placed on its screen by the same rule. It never reaches the span queue, so it mints no node and no edge. Its incident id is a hash of the record, so a re-delivery is one incident. Every other record is refused in `partialSuccess.rejectedLogRecords` with a message saying so, because nothing stores it yet. The `LogEntry` half below stays unbuilt.
 
 Each `LogRecord` maps to a `LogEntry` (`source: 'native'`): `timeUnixNano` → `timestamp`, `severityNumber`/`severityText` → a normalized `severity`, `body` → `message`, `resource.service.name` → `serviceName`, and (when present) `attributes['code.filepath']`/`code.lineno` → an optional call-site and `trace_id`/`span_id` → a cross-reference back to the trace that produced it. A log record naming a `service.name` NEAT hasn't seen auto-creates nothing on its own: unlike a span, a log entry never mints or resolves a `ServiceNode`; it only attaches to one if a matching `ServiceNode` already exists.
 
@@ -329,7 +331,7 @@ Beyond the message chain, `exception.stacktrace` is itself parsed for the code l
 
 ## One receiver, two doors (refs #1290)
 
-The OTLP HTTP receiver answers in two places: on its own listener (`:4318`, stepping per `daemon.md` §Binding), and at the same paths on the REST listener, `POST /v1/traces` and `POST /projects/:project/v1/traces` on the REST port.
+The OTLP HTTP receiver answers in two places: on its own listener (`:4318`, stepping per `daemon.md` §Binding), and at the same paths on the REST listener, `POST /v1/traces` and `POST /projects/:project/v1/traces` on the REST port, and the two `/v1/logs` paths beside them.
 
 The second door exists because some hosts route exactly one port per service. A hosted tenant on such a platform is reachable on its REST port and nowhere else, so an app told to export to the tenant's URL has to find `/v1/traces` there or its spans never arrive and the OBSERVED layer stays empty. The OTLP listener stays for local setups and collectors that expect the conventional port.
 
