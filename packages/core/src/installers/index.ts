@@ -24,10 +24,23 @@ export type {
   GeneratedFile,
   Installer,
   InstallPlan,
+  StartPathEdit,
+  StartPathPlan,
+  StartPathRef,
+  UnplacedStart,
 } from './shared.js'
 
 // Lockfile basenames installers must never write to (ADR-047 — "lockfiles
 // never touched"). Used by the patch renderer's safety check below.
+/**
+ * The name a service's spans must carry (ADR-322): the name its id is built
+ * from, `pkg.name`. A qualified service (#2318) shows `node.name` as
+ * "web (web/)" but its id, and so its runtime service.name, is `web@web`.
+ */
+export function runtimeServiceName(svc: { pkg?: { name?: string }; node: { name: string } }): string {
+  return svc.pkg?.name ?? svc.node.name
+}
+
 export const FORBIDDEN_LOCKFILES: ReadonlySet<string> = new Set([
   'package-lock.json',
   'pnpm-lock.yaml',
@@ -166,6 +179,27 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('### env (written to <package-dir>/.env.neat)')
       for (const env of plan.envEdits) {
         lines.push(`- ${env.key}=${env.value}`)
+      }
+      lines.push('')
+    }
+
+    // ADR-322: each start-path edit with its file, location, before and
+    // after; each start that already carries the preload; each unplaced start
+    // with its reason.
+    if (plan.startPath && (plan.startPath.edits.length + plan.startPath.carried.length + plan.startPath.unplaced.length) > 0) {
+      const oneLine = (t: string): string => t.replace(/\s*\r?\n\s*/g, ' ')
+      lines.push('### start path (ADR-322)')
+      for (const e of plan.startPath.edits) {
+        lines.push(`--- ${e.file} ${e.where}`)
+        for (const l of e.before.split(/\r?\n/)) lines.push(`- ${l}`)
+        for (const l of e.after.split(/\r?\n/)) lines.push(`+ ${l}`)
+      }
+      for (const c of plan.startPath.carried) {
+        lines.push(`already carries the preload: ${c.file} ${c.where}`)
+      }
+      for (const u of plan.startPath.unplaced) {
+        lines.push(`unplaced: ${u.file} ${u.where}: ${u.reason}`)
+        if (u.command.length > 0) lines.push(`  command: ${oneLine(u.command)}`)
       }
       lines.push('')
     }
