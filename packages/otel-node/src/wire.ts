@@ -12,7 +12,14 @@ import { PostgresJsInstrumentation } from './instrumentations/postgres-js.js'
 import { MongodbCoreInstrumentation } from './instrumentations/mongodb-core.js'
 import { OpenFeatureInstrumentation } from './instrumentations/openfeature.js'
 import { flushOnExit } from './exit.js'
-import { NeatQueryStripSpanProcessor, stripClientEnabled, stripPathEnabled, stripQueryEnabled, stripRedisEnabled } from './privacy.js'
+import {
+  NeatQueryStripSpanProcessor,
+  stripClientEnabled,
+  stripDbErrorsEnabled,
+  stripPathEnabled,
+  stripQueryEnabled,
+  stripRedisEnabled,
+} from './privacy.js'
 import { NeatSessionIdSpanProcessor } from './session.js'
 
 // Shared with the processor's context wraps; keeps a double `--require` +
@@ -155,9 +162,12 @@ export function wire(deps: WireDeps): void {
   // and Redis commands without their arguments (NEAT_OTEL_STRIP_REDIS=0).
   const pathStrip = stripPathEnabled()
   const redis = stripRedisEnabled()
+  // A database server's error text, which can echo a bound value, off database
+  // client spans (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it, #2370).
+  const dbErrors = stripDbErrorsEnabled()
   // Placed even with every strip off: it also checks each server span's route
   // against the request it served (route.ts, #2271).
-  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis }))) {
+  if (!placeFirst(delegate, new NeatQueryStripSpanProcessor({ query, client, path: pathStrip, redis, dbErrors }))) {
     console.warn('[neat] could not place the privacy strip ahead of the exporter; it still strips each span as it starts')
   }
   const processor = new NeatCallSiteSpanProcessor()

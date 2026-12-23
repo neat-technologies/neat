@@ -18,6 +18,8 @@ interface MutableSpan {
   kind?: number
   attributes?: Attrs
   spanContext?: () => { traceId?: string }
+  status?: { code?: number; message?: string }
+  events?: Array<{ name?: string; attributes?: Attrs }>
 }
 
 // Attributes that carry a whole URL or a path-plus-query. `url.query` is the
@@ -233,6 +235,77 @@ export function stripRedisArguments(attrs: Attrs | undefined): boolean {
 
 const SPAN_KIND_CLIENT = 2
 
+// ── Database error text (#2370) ────────────────────────────────────────────
+// A database server that rejects a bound value echoes it in its error message
+// (`invalid input syntax for type integer: "<value>"`), and the instrumentation
+// copies that message into the span's status, the exception event's message
+// and the stack header. Only the text goes: the error class or code
+// (`exception.type`), the stack frames (the code locus, ADR-216) and every
+// attribute stay.
+
+// Off only when explicitly switched off; unset means on.
+export function stripDbErrorsEnabled(env: Env = process.env): boolean {
+  return onUnlessOff(env.NEAT_OTEL_STRIP_DB_ERRORS)
+}
+
+export const DB_ERROR_REDACTED = 'database error text redacted (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it)'
+
+// A Node system error code (`ECONNREFUSED`, `EAI_AGAIN`). Its message is
+// Node's own, names the peer and carries no bound value. No SQLSTATE starts
+// with E, and MySQL's `ER_*` codes don't match.
+const NODE_SYSTEM_ERROR = /^(?:E[A-Z]+|EAI_[A-Z]+)$/
+const STACK_FRAME = /^\s+at\s/
+
+function isDbClientSpan(span: MutableSpan): boolean {
+  const a = span.attributes
+  if (span.kind !== SPAN_KIND_CLIENT || !a) return false
+  const set = (v: unknown) => typeof v === 'string' && v.length > 0
+  return set(a['db.system']) || set(a['db.system.name'])
+}
+
+// Keeps the frames and the error's name; the header's message lines go.
+function redactStackHeader(stack: string, type: unknown): string {
+  const lines = stack.split('\n')
+  const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
+  const head = /^([A-Za-z_$][\w$.]*)(?::|$)/.exec(lines[0] ?? '')?.[1] ?? (typeof type === 'string' && type ? type : 'Error')
+  const header = `${head}: ${DB_ERROR_REDACTED}`
+  return firstFrame === -1 ? header : [header, ...lines.slice(firstFrame)].join('\n')
+}
+
+// Mutates the span in place. Returns whether anything changed.
+export function redactDbErrorText(span: MutableSpan): boolean {
+  if (!isDbClientSpan(span)) return false
+  let changed = false
+  let kept: string | undefined
+  for (const ev of span.events ?? []) {
+    const a = ev?.attributes
+    if (ev?.name !== 'exception' || !a) continue
+    const type = a['exception.type']
+    if (typeof type === 'string' && NODE_SYSTEM_ERROR.test(type)) {
+      if (typeof a['exception.message'] === 'string') kept = a['exception.message'] as string
+      continue
+    }
+    if (typeof a['exception.message'] === 'string' && a['exception.message'] !== DB_ERROR_REDACTED) {
+      a['exception.message'] = DB_ERROR_REDACTED
+      changed = true
+    }
+    const st = a['exception.stacktrace']
+    if (typeof st === 'string') {
+      const next = redactStackHeader(st, type)
+      if (next !== st) {
+        a['exception.stacktrace'] = next
+        changed = true
+      }
+    }
+  }
+  const status = span.status
+  if (status && typeof status.message === 'string' && status.message && status.message !== DB_ERROR_REDACTED && status.message !== kept) {
+    status.message = DB_ERROR_REDACTED
+    changed = true
+  }
+  return changed
+}
+
 function traceIdOf(span: MutableSpan): string | undefined {
   try {
     return typeof span.spanContext === 'function' ? span.spanContext().traceId : undefined
@@ -243,7 +316,8 @@ function traceIdOf(span: MutableSpan): string | undefined {
 
 // Strips query strings from every span; on SERVER spans the end user's address
 // and user agent, and the concrete path once the route is templated; on CLIENT
-// spans the path of a push-service call; and the arguments of Redis commands.
+// spans the path of a push-service call; the arguments of Redis commands; and,
+// at a span's end, a database client span's error text.
 // Each part can be turned off on its own. Before any of that, a SERVER span's
 // route is checked against its own path (route.ts, #2271); that check is not a
 // strip and always runs.
@@ -252,12 +326,14 @@ export class NeatQueryStripSpanProcessor {
   private readonly client: boolean
   private readonly path: boolean
   private readonly redis: boolean
+  private readonly dbErrors: boolean
   private readonly mounts = new MountTemplates()
-  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean } = {}) {
+  constructor(opts: { query?: boolean; client?: boolean; path?: boolean; redis?: boolean; dbErrors?: boolean } = {}) {
     this.query = opts.query ?? true
     this.client = opts.client ?? true
     this.path = opts.path ?? true
     this.redis = opts.redis ?? true
+    this.dbErrors = opts.dbErrors ?? true
   }
   private strip(span: MutableSpan): void {
     if (this.query) stripQueryAttributes(span.attributes)
@@ -278,6 +354,9 @@ export class NeatQueryStripSpanProcessor {
       honestServerRoute(span.attributes, mounts, opaque)
     }
     this.strip(span)
+    // The status and the exception event are set after the span starts, so the
+    // database error text comes off here, ahead of the exporter.
+    if (this.dbErrors) redactDbErrorText(span)
   }
   forceFlush(): Promise<void> {
     return Promise.resolve()
