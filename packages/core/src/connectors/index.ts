@@ -338,6 +338,7 @@ export async function runConnectorPoll(
         service: signal.incident.service,
         errorType: signal.incident.errorType,
         errorMessage: signal.incident.errorMessage,
+        ...(signal.incident.errorDetail ? { errorDetail: signal.incident.errorDetail } : {}),
         ...(signal.incident.attributes ? { attributes: signal.incident.attributes } : {}),
         affectedNode: resolved.targetNodeId,
         ...(ctx.env ? { env: ctx.env } : {}),

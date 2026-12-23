@@ -5471,6 +5471,9 @@
       "env": {
         "_optional": "_string"
       },
+      "errorDetail": {
+        "_optional": "_string"
+      },
       "errorMessage": "_string",
       "errorType": {
         "_optional": "_string"
@@ -7127,6 +7130,9 @@
             }
           }
         }
+      },
+      "detail": {
+        "_optional": "_string"
       },
       "divergence": {
         "_optional": {

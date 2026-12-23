@@ -194,6 +194,8 @@ export const IncidentCardSchema = z.object({
   service: z.string().nullable(),
   affectedNode: z.string(),
   message: z.string().nullable(),
+  // ErrorEvent.errorDetail: what the failing system itself said.
+  detail: z.string().optional(),
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
   // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
