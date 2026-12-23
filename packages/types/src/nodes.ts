@@ -612,6 +612,16 @@ export const SymbolNodeSchema = z.object({
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.
   crmAccess: CrmAccessSchema.optional(),
+  // A `workflow-step` that calls a sub-workflow the export doesn't name resolvably
+  // (static-extraction.md, n8n, "Sub-workflow calls"): an expression, a source other
+  // than the database, no id, an id two exports carry, or one no scanned export
+  // carries. The reason only, never the value. Absent when the call resolves.
+  subWorkflow: z
+    .object({
+      target: z.literal('unknown'),
+      reason: z.enum(['expression', 'source', 'no-id', 'ambiguous', 'not-in-scan']),
+    })
+    .optional(),
   // A `workflow-step` that calls out but whose host the export doesn't say literally
   // (static-extraction.md, n8n): the URL is built by an expression or held by a
   // credential. The reason only, never the value. Absent when the host is literal.
