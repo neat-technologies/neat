@@ -308,6 +308,11 @@ export const GraphEdgeSchema = z.object({
   // failing alike. At most ROUTE_STATUS_CODES_LIMIT distinct codes; any further one
   // is counted under `other`. The runtime side of the `spec-violated` divergence.
   statusCodes: z.record(z.string().regex(/^(?:\d{3}|other)$/), z.number().int().nonnegative()).optional(),
+  // On an OBSERVED service ──CONTAINS──▶ route edge (otel-ingest.md, #2271): true when
+  // the latest serving span named a route template that could not produce its own
+  // request path, so its traffic was placed on this route by the path instead. A
+  // later span whose template produces its path clears it. Absent otherwise.
+  routeUnverified: z.boolean().optional(),
   // The environment runtime evidence came from (ADR-280 decision 2): present on an
   // OBSERVED, INFERRED or STALE edge whose environment is named, absent when it is
   // `unknown`. The edge id carries the same value.

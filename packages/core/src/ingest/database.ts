@@ -252,3 +252,65 @@ export function ingestDatabaseSpan(s: SpanIngest): void {
     }
   }
 }
+
+// A Prisma engine query span with no `db.system` (otel-ingest.md, #2271). Prisma
+// before 6 names neither the engine nor the host on its spans, but static
+// extraction already read both from the service's schema datasource: the
+// DatabaseNode an EXTRACTED CONNECTS_TO from a `.prisma` file targets. Exactly
+// one such database gets the OBSERVED edge; none or several get nothing, and the
+// gap is logged once per service.
+export function findPrismaDatasourceForService(
+  graph: NeatGraph,
+  serviceNodeId: string,
+): { id: string } | { missing: 'none' | 'ambiguous'; count: number } {
+  const matches = new Set<string>()
+  if (graph.hasNode(serviceNodeId)) {
+    for (const src of nodeScope(graph, serviceNodeId)) {
+      if (!graph.hasNode(src)) continue
+      for (const edgeId of graph.outboundEdges(src)) {
+        const edge = graph.getEdgeAttributes(edgeId) as GraphEdge
+        if (edge.type !== EdgeType.CONNECTS_TO || edge.provenance !== Provenance.EXTRACTED) continue
+        if (!edge.evidence?.file?.endsWith('.prisma')) continue
+        if (!graph.hasNode(edge.target)) continue
+        const target = graph.getNodeAttributes(edge.target) as DatabaseNode
+        if (target.type !== NodeType.DatabaseNode) continue
+        matches.add(edge.target)
+      }
+    }
+  }
+  if (matches.size === 1) return { id: [...matches][0]! }
+  return { missing: matches.size === 0 ? 'none' : 'ambiguous', count: matches.size }
+}
+
+export const prismaUnmatchedWarnedServices = new Set<string>()
+
+export function resetPrismaUnmatchedWarnings(): void {
+  prismaUnmatchedWarnedServices.clear()
+}
+
+function warnPrismaUnmatched(service: string, missing: 'none' | 'ambiguous', count: number): void {
+  if (prismaUnmatchedWarnedServices.has(service)) return
+  prismaUnmatchedWarnedServices.add(service)
+  const why =
+    missing === 'none'
+      ? 'no Prisma datasource was extracted for it'
+      : `${count} Prisma datasources were extracted for it and the span names none of them`
+  console.warn(`[neat] ${service}: Prisma query spans carry no db.system and ${why}, so they mint no database edge.`)
+}
+
+export function ingestPrismaQuerySpan(s: SpanIngest): void {
+  const { ctx, span, ts, sourceId, isError, durationMs, errorDetail, callSiteEvidence, observedSource } = s
+  if (!span.prismaQuery || span.dbSystem) return
+  const found = findPrismaDatasourceForService(ctx.graph, sourceId)
+  if (!('id' in found)) {
+    warnPrismaUnmatched(span.service, found.missing, found.count)
+    return
+  }
+  const opts = { evidence: callSiteEvidence, durationMs, errorDetail, env: s.env }
+  upsertObservedEdge(ctx.graph, EdgeType.CONNECTS_TO, observedSource(), found.id, ts, isError, opts)
+  if (span.dbTable) {
+    const tableId = ensureInfraNode(ctx.graph, 'sql-table', span.dbTable, 'self')
+    upsertObservedEdge(ctx.graph, EdgeType.CALLS, observedSource(), tableId, ts, isError, opts)
+    mergeObservedColumns(ctx.graph, tableId, span.dbColumns)
+  }
+}
