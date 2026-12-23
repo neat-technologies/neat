@@ -17,6 +17,25 @@ import { communityPackageOf, parseN8nWorkflow } from './parse.js'
 
 // Only a full x.y.z tag is a pin. `docker.io/` is Docker's own spelling of the default.
 const N8N_IMAGE = /^(?:docker\.io\/|docker\.n8n\.io\/)?n8nio\/n8n:(\d+\.\d+\.\d+)(?:@sha256:[0-9a-f]{64})?$/
+// Any reference to the n8n image, pinned or not: the name, then an optional tag and digest.
+const N8N_IMAGE_ANY = /^(?:docker\.io\/|docker\.n8n\.io\/)?n8nio\/n8n(?::([^@\s]+))?(@sha256:[0-9a-f]{64})?$/
+
+export type UnknownVersionReason = 'unpinned-tag' | 'env-interpolated' | 'digest-only' | 'no-image-found'
+
+/**
+ * Why an n8n image reference pins no version, or null when it pins one (or isn't the n8n
+ * image). A tag that isn't a full x.y.z is not a pin (dependency-inventory.md §3).
+ */
+export function unpinnedReason(image: string): Exclude<UnknownVersionReason, 'no-image-found'> | null {
+  if (N8N_IMAGE.test(image)) return null
+  const m = N8N_IMAGE_ANY.exec(image)
+  if (!m) return null
+  const [, tag, digest] = m
+  if (tag === undefined) return digest ? 'digest-only' : 'unpinned-tag'
+  if (tag.includes('$')) return 'env-interpolated'
+  return 'unpinned-tag'
+}
+
 const NODES_LOCK = /(?:^|\/)\.n8n\/nodes\/package-lock\.json$/
 // One token of an npm install line: a community package at an exact version.
 const PINNED_PACKAGE = /^((?:@[^/@\s]+\/)?n8n-nodes-[^/@\s]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
@@ -37,6 +56,24 @@ interface Pin {
   version: string
 }
 
+// An n8n image a container file names without pinning a version.
+interface Unpinned {
+  owner: DiscoveredService | null
+  file: string
+  line: number
+  image: string
+  reason: Exclude<UnknownVersionReason, 'no-image-found'>
+}
+
+/** Why an export's owner has no n8n version, one entry per unpinned image (or none found). */
+export interface N8nVersionUnknown {
+  reason: UnknownVersionReason
+  // Repo-relative, when an image names it.
+  file?: string
+  line?: number
+  image?: string
+}
+
 interface NodesLock {
   owner: DiscoveredService | null
   file: string
@@ -52,11 +89,27 @@ export async function n8nInventories(
   services: DiscoveredService[],
   scanPath: string,
 ): Promise<Map<DiscoveredService | null, ServiceInventory[]>> {
-  const out = new Map<DiscoveredService | null, ServiceInventory[]>()
-  const { pins, locks } = await readVersionFiles(services, scanPath)
-  if (pins.length === 0 && locks.length === 0) return out
+  return (await n8nVersions(services, scanPath)).inventories
+}
 
-  for (const [owner, packages] of await exportOwners(services, scanPath)) {
+/**
+ * The inventories `n8nInventories` gives, plus, for each export owner that gets no n8n
+ * version from them, why (dependency-inventory.md §3, "Version unknown"). The caller drops
+ * an owner's unknown when its own lockfile resolves n8n.
+ */
+export async function n8nVersions(
+  services: DiscoveredService[],
+  scanPath: string,
+): Promise<{
+  inventories: Map<DiscoveredService | null, ServiceInventory[]>
+  unknown: Map<DiscoveredService | null, N8nVersionUnknown[]>
+}> {
+  const out = new Map<DiscoveredService | null, ServiceInventory[]>()
+  const unknown = new Map<DiscoveredService | null, N8nVersionUnknown[]>()
+  const { pins, locks, unpinned } = await readVersionFiles(services, scanPath)
+  const owners = await exportOwners(services, scanPath)
+
+  for (const [owner, packages] of owners) {
     const wanted = nearest(pins.filter((p) => p.name === 'n8n'), owner)
     const inventories: ServiceInventory[] = []
     const locked = new Set<string>()
@@ -74,8 +127,18 @@ export async function n8nInventories(
       inventories.push({ source: pin.file, resolution: 'partial', dependencies: [toDependency(pin)] })
     }
     if (inventories.length > 0) out.set(owner, inventories)
+    // No version for n8n itself: say why, never stay silent.
+    if (!inventories.some((inv) => inv.dependencies.some((d) => d.name === 'n8n'))) {
+      const refs = nearest(unpinned, owner)
+      unknown.set(
+        owner,
+        refs.length > 0
+          ? refs.map((u) => ({ reason: u.reason, file: path.relative(scanPath, u.file).split(path.sep).join('/'), line: u.line, image: u.image }))
+          : [{ reason: 'no-image-found' }],
+      )
+    }
   }
-  return out
+  return { inventories: out, unknown }
 }
 
 // What the owner's own files say, else what the rest of the repo's do.
@@ -112,9 +175,10 @@ async function exportOwners(
 async function readVersionFiles(
   services: DiscoveredService[],
   scanPath: string,
-): Promise<{ pins: Pin[]; locks: NodesLock[] }> {
+): Promise<{ pins: Pin[]; locks: NodesLock[]; unpinned: Unpinned[] }> {
   const pins: Pin[] = []
   const locks: NodesLock[] = []
+  const unpinned: Unpinned[] = []
   const files = await walkSourceFiles(scanPath, [], (name) => isN8nVersionFile(name) || name === 'package-lock.json')
   // In path order, so the edge of a version two files pin names the same one every pass.
   for (const file of files.sort()) {
@@ -127,14 +191,17 @@ async function readVersionFiles(
     try {
       if (NODES_LOCK.test(rel)) locks.push({ owner, file, lock: JSON.parse(text) })
       else {
-        const read = isDockerfileName(path.basename(file).toLowerCase()) ? dockerfilePins(text) : composePins(text)
+        const isDockerfile = isDockerfileName(path.basename(file).toLowerCase())
+        const read = isDockerfile ? dockerfilePins(text) : composePins(text)
         pins.push(...read.map((p) => ({ ...p, owner, file })))
+        const loose = isDockerfile ? dockerfileUnpinned(text) : composeUnpinned(text)
+        unpinned.push(...loose.map((u) => ({ ...u, owner, file })))
       }
     } catch (err) {
       recordExtractionError('n8n versions', rel, err)
     }
   }
-  return { pins, locks }
+  return { pins, locks, unpinned }
 }
 
 // The deepest service directory that holds the file.
@@ -174,6 +241,34 @@ export function dockerfilePins(text: string): FilePin[] {
     }
   }
   return pins
+}
+
+type FileUnpinned = Pick<Unpinned, 'image' | 'line' | 'reason'>
+
+/** The n8n images a Dockerfile builds from without pinning a version. */
+export function dockerfileUnpinned(text: string): FileUnpinned[] {
+  const out: FileUnpinned[] = []
+  for (const instruction of dockerfileInstructions(text)) {
+    const whole = instruction.map((l) => l.text).join(' ')
+    if (!/^\s*from\s/i.test(whole)) continue
+    const image = whole.trim().split(/\s+/).slice(1).find((word) => !word.startsWith('--'))
+    const reason = image ? unpinnedReason(image) : null
+    if (image && reason) out.push({ image, reason, line: instruction[0]!.line })
+  }
+  return out
+}
+
+/** The n8n images a compose file's services run without pinning a version. */
+export function composeUnpinned(text: string): FileUnpinned[] {
+  const doc = parseYaml(text, { merge: true }) as { services?: Record<string, { image?: unknown } | null> } | null
+  const out = new Map<string, FileUnpinned>()
+  for (const service of Object.values(doc?.services ?? {})) {
+    const image = service?.image
+    if (typeof image !== 'string' || out.has(image)) continue
+    const reason = unpinnedReason(image)
+    if (reason) out.set(image, { image, reason, line: imageLine(text, image) })
+  }
+  return [...out.values()]
 }
 
 // A Dockerfile's instructions, each as its physical lines: a trailing `\` continues one, and

@@ -14,7 +14,7 @@ import {
 } from '@neat.is/types'
 import { getGraph, resetGraph } from '../src/graph.js'
 import { extractFromDirectory } from '../src/extract.js'
-import { composePins, dockerfilePins } from '../src/extract/n8n/versions.js'
+import { composePins, composeUnpinned, dockerfilePins, dockerfileUnpinned, unpinnedReason } from '../src/extract/n8n/versions.js'
 import { retireEdgesByFile } from '../src/extract/retire.js'
 import { classifyChange, runExtractPhases } from '../src/watch.js'
 
@@ -231,6 +231,77 @@ describe('n8n versions in the graph', () => {
     const result = await extract()
     expect(deps(root())).toEqual({ 'n8n@1.100.2': 'Dockerfile:1' })
     expect(result.errorEntries.some((e) => e.producer === 'n8n versions' && e.file === 'compose.yaml')).toBe(true)
+  })
+})
+
+// A version the repo doesn't pin is recorded as unknown with why, never silence, so a
+// security answer can't read it as "no n8n advisories" (dependency-inventory.md §3).
+describe('an n8n version the repo does not pin', () => {
+  const unknownOf = (svc: string) => (getGraph().getNodeAttributes(svc) as ServiceNode).unknownVersions
+
+  it('classifies each unpinned image reference', () => {
+    expect(unpinnedReason('n8nio/n8n:latest')).toBe('unpinned-tag')
+    expect(unpinnedReason('n8nio/n8n')).toBe('unpinned-tag')
+    expect(unpinnedReason('docker.n8n.io/n8nio/n8n')).toBe('unpinned-tag')
+    expect(unpinnedReason('n8nio/n8n:1.2.3-debian')).toBe('unpinned-tag')
+    expect(unpinnedReason('docker.n8n.io/n8nio/n8n:${N8N_VERSION}')).toBe('env-interpolated')
+    expect(unpinnedReason('n8nio/n8n:${N8N_VERSION:-1.80.0}')).toBe('env-interpolated')
+    expect(unpinnedReason(`n8nio/n8n@sha256:${'a'.repeat(64)}`)).toBe('digest-only')
+    // A pin, and a different image, are not unknowns.
+    expect(unpinnedReason('n8nio/n8n:1.80.0')).toBeNull()
+    expect(unpinnedReason('postgres:16')).toBeNull()
+    expect(dockerfileUnpinned('ARG N8N_VERSION\nFROM n8nio/n8n:${N8N_VERSION}\n')).toEqual([
+      { image: 'n8nio/n8n:${N8N_VERSION}', reason: 'env-interpolated', line: 2 },
+    ])
+    expect(composeUnpinned('services:\n  n8n:\n    image: n8nio/n8n:latest\n')).toEqual([
+      { image: 'n8nio/n8n:latest', reason: 'unpinned-tag', line: 3 },
+    ])
+  })
+
+  it.each([
+    ['latest', 'n8nio/n8n:latest', 'unpinned-tag'],
+    ["n8n's hosting templates", 'docker.n8n.io/n8nio/n8n:${N8N_VERSION}', 'env-interpolated'],
+    ['no tag', 'docker.n8n.io/n8nio/n8n', 'unpinned-tag'],
+    ['a digest', `n8nio/n8n@sha256:${'b'.repeat(64)}`, 'digest-only'],
+  ])('records %s as unknown on the owner, at its file and line', async (_label, image, reason) => {
+    await write({ 'flows/flow.json': flow(), 'docker-compose.yml': `services:\n  n8n:\n    image: ${image}\n` })
+    await extract()
+    expect(deps(root())).toEqual({})
+    expect(unknownOf(root())).toEqual([{ package: 'n8n', reason, side: 'repo', file: 'docker-compose.yml', line: 3, image }])
+  })
+
+  it('records an export with no n8n image anywhere as no-image-found', async () => {
+    await write({ 'flows/flow.json': flow() })
+    await extract()
+    expect(unknownOf(root())).toEqual([{ package: 'n8n', reason: 'no-image-found', side: 'repo' }])
+  })
+
+  it('records nothing for a pinned image, and drops the unknown once one is pinned', async () => {
+    await write({ 'flows/flow.json': flow(), 'docker-compose.yml': 'services:\n  n8n:\n    image: n8nio/n8n:latest\n' })
+    await extract()
+    expect(unknownOf(root())).toHaveLength(1)
+    await write({ 'docker-compose.yml': 'services:\n  n8n:\n    image: n8nio/n8n:1.80.0\n' })
+    await extract()
+    expect(deps(root())).toEqual({ 'n8n@1.80.0': 'docker-compose.yml:3' })
+    expect(unknownOf(root())).toBeUndefined()
+  })
+
+  it('leaves a lockfile-resolved n8n known', async () => {
+    await write({
+      'flow.json': flow(),
+      'package.json': pkg('app', { n8n: '^1.0.0' }),
+      'package-lock.json': lockOf({ 'node_modules/n8n': { version: '1.90.0' } }),
+      Dockerfile: 'FROM n8nio/n8n:latest\n',
+    })
+    await extract()
+    expect(deps(serviceId('app'))).toEqual({ 'n8n@1.90.0': 'package-lock.json' })
+    expect(unknownOf(serviceId('app'))).toBeUndefined()
+  })
+
+  it('records nothing for a repo with no export', async () => {
+    await write({ 'package.json': pkg('app'), 'index.js': '', 'docker-compose.yml': 'services:\n  n8n:\n    image: n8nio/n8n:latest\n' })
+    await extract()
+    expect(unknownOf(serviceId('app'))).toBeUndefined()
   })
 })
 

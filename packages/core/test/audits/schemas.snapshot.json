@@ -6103,6 +6103,40 @@
             "type": {
               "_literal": "ServiceNode"
             },
+            "unknownVersions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "file": {
+                      "_optional": "_string"
+                    },
+                    "image": {
+                      "_optional": "_string"
+                    },
+                    "line": {
+                      "_optional": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    },
+                    "package": "_string",
+                    "reason": {
+                      "_enum": [
+                        "digest-only",
+                        "env-interpolated",
+                        "no-image-found",
+                        "unpinned-tag"
+                      ]
+                    },
+                    "side": {
+                      "_literal": "repo"
+                    }
+                  }
+                }
+              }
+            },
             "version": {
               "_optional": "_string"
             }

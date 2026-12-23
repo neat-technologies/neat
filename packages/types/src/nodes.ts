@@ -47,6 +47,17 @@ export type CompatibleDriver = z.infer<typeof CompatibleDriverSchema>
 export const DiscoveredViaSchema = z.enum(['static', 'otel', 'merged'])
 export type DiscoveredVia = z.infer<typeof DiscoveredViaSchema>
 
+// One package version a repo doesn't pin (dependency-inventory.md §3).
+export const UnknownVersionSchema = z.object({
+  package: z.string(),
+  reason: z.enum(['unpinned-tag', 'env-interpolated', 'digest-only', 'no-image-found']),
+  side: z.literal('repo'),
+  file: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  image: z.string().optional(),
+})
+export type UnknownVersion = z.infer<typeof UnknownVersionSchema>
+
 export const ServiceNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -120,6 +131,10 @@ export const ServiceNodeSchema = z.object({
   // surface never presents an incomplete inventory as complete. Absent before the
   // inventory ran, or for an ecosystem it doesn't read yet.
   dependencyResolution: z.enum(['complete', 'partial']).optional(),
+  // A package the service runs whose version the repo doesn't pin, with why
+  // (dependency-inventory.md §3, "n8n versions"), so a surface never reads a
+  // missing version as "no advisories". Absent when every version is known.
+  unknownVersions: z.array(UnknownVersionSchema).optional(),
   // Hostnames OTel spans might mention for this service: compose service
   // names, k8s metadata.name (and the cluster-DNS variants), Dockerfile
   // labels, etc. resolveServiceId in ingest.ts checks these before falling

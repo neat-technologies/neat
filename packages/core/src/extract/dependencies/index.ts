@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parse as parseToml } from 'smol-toml'
 import { parse as parseYaml } from 'yaml'
-import type { DependencyNode, GraphEdge, GraphNode, ServiceNode } from '@neat.is/types'
+import type { DependencyNode, GraphEdge, GraphNode, ServiceNode, UnknownVersion } from '@neat.is/types'
 import {
   EdgeType,
   NodeType,
@@ -16,7 +16,7 @@ import {
 import type { NeatGraph } from '../../graph.js'
 import { exists, makeEdgeId, readJson, type DiscoveredService } from '../shared.js'
 import { ownerFor } from '../n8n/index.js'
-import { isN8nVersionFile, n8nInventories } from '../n8n/versions.js'
+import { isN8nVersionFile, n8nVersions } from '../n8n/versions.js'
 import { recordExtractionError } from '../errors.js'
 import { resolveGoMod } from './go-mod.js'
 import { resolveNpmLock, type ServiceManifest } from './npm-lock.js'
@@ -216,9 +216,9 @@ export async function addDependencies(
 
   // An n8n export's versions belong to the service that owns it, or to the scan root's
   // node (null) when none does (§3, "n8n versions").
-  const n8n = await n8nInventories(services, scanPath)
+  const { inventories: n8n, unknown: n8nUnknown } = await n8nVersions(services, scanPath)
   const rootId = serviceId(path.basename(path.resolve(scanPath)))
-  if (n8n.has(null)) result.nodesAdded += ownerFor(graph, { service: null }, scanPath).nodesAdded
+  if (n8n.has(null) || n8nUnknown.has(null)) result.nodesAdded += ownerFor(graph, { service: null }, scanPath).nodesAdded
   const owners: Array<{ id: string; svc: DiscoveredService | null }> = services.map((svc) => ({ id: svc.node.id, svc }))
   if (!services.some((s) => s.node.id === rootId)) owners.push({ id: rootId, svc: null })
 
@@ -234,6 +234,22 @@ export async function addDependencies(
     // A lockfile that resolves n8n wins over an image tag.
     const locked = invs.some((inv) => inv.resolution === 'complete' && inv.dependencies.some(isN8n))
     for (const inv of n8n.get(svc) ?? []) if (!(locked && inv.dependencies.some(isN8n))) invs.push(inv)
+    // An n8n version the repo doesn't pin is recorded as unknown, with why (§3, "Version
+    // unknown"), unless a lockfile resolved it. A pass that finds a pin drops it.
+    const unknown = locked || invs.some((inv) => inv.dependencies.some(isN8n)) ? undefined : n8nUnknown.get(svc)
+    if (unknown && unknown.length > 0) {
+      const entries: UnknownVersion[] = unknown.map((u) => ({
+        package: 'n8n',
+        reason: u.reason,
+        side: 'repo' as const,
+        ...(u.file !== undefined ? { file: u.file } : {}),
+        ...(u.line !== undefined ? { line: u.line } : {}),
+        ...(u.image !== undefined ? { image: u.image } : {}),
+      }))
+      graph.mergeNodeAttributes(svcId, { unknownVersions: entries } as Partial<ServiceNode>)
+    } else if ((graph.getNodeAttributes(svcId) as ServiceNode).unknownVersions) {
+      graph.removeNodeAttribute(svcId, 'unknownVersions' as never)
+    }
     // With nothing to resolve, only a version a container file no longer pins is dropped:
     // that file is still there, so the missing-file sweep never retires it.
     if (invs.length === 0 && !hasN8nVersionEdges(graph, svcId)) continue

@@ -211,9 +211,10 @@ export async function getReachableCves(client: HttpClient, input: ReachableCvesI
     const context = r.context.length
       ? ` ${r.context.length} more matched advisor${r.context.length === 1 ? 'y is' : 'ies are'} in dependencies nothing imports (context, not findings).`
       : ''
+    const unknown = unknownVersionsLine(r.unknownVersions)
     if (r.findings.length === 0) {
       return formatToolResponse({
-        summary: `No known-vulnerable dependency is imported by first-party code across ${r.inventory} resolved packages.${context} ${source}`,
+        summary: `No known-vulnerable dependency is imported by first-party code across ${r.inventory} resolved packages.${context}${unknown} ${source}`,
       })
     }
 
@@ -230,7 +231,7 @@ export async function getReachableCves(client: HttpClient, input: ReachableCvesI
     const range = deps.length > PAGE ? ` Showing dependencies ${offset + 1} to ${nextOffset} of ${deps.length}.` : ''
     const summary =
       `${r.findings.length} known vulnerabilit${r.findings.length === 1 ? 'y' : 'ies'} across ${deps.length} dependenc${deps.length === 1 ? 'y' : 'ies'} imported by first-party code (${severityCounts(r.findings)}), most exposed first.${range} ` +
-      `Top: ${r.findings[0]!.headline}${context} ${source}`
+      `Top: ${r.findings[0]!.headline}${context}${unknown} ${source}`
     return formatToolResponse({
       summary,
       block: lines.join('\n'),
@@ -598,3 +599,19 @@ export const securityTools = [
     build: (ctx) => async (input) => securityFixPlan(ctx.client, { ...input, project: ctx.projectFor(input) }),
   }),
 ]
+
+// A version the repo doesn't pin can't be matched to advisories (dependency-inventory.md
+// §3), so the answer names it rather than letting "none found" cover it.
+function unknownVersionsLine(unknown: SecurityScanResult['unknownVersions']): string {
+  if (!unknown || unknown.length === 0) return ''
+  const words: Record<string, string> = {
+    'unpinned-tag': 'its image tag pins no version',
+    'env-interpolated': 'its image tag is a variable',
+    'digest-only': 'its image is pinned by digest only',
+    'no-image-found': 'no container file names its image',
+  }
+  const parts = unknown.map(
+    (u) => `${u.package} in ${u.service}: ${words[u.reason] ?? u.reason}${u.file ? ` (${u.file}${u.line ? `:${u.line}` : ''})` : ''}`,
+  )
+  return ` Version unknown, so advisories for it can't be matched: ${parts.join('; ')}.`
+}
