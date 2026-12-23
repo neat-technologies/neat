@@ -34,10 +34,11 @@ import { upsertRouteNode } from '../route-node.js'
 //                         agent ──CALLS──▶ sub-node     (ai_*, with connectionType)
 //                          step ──CALLS──▶ HubSpot object (ADR-304, crm.ts)
 //
-// Triggers, outbound hosts, sub-workflow calls, credentials, code-node bodies and
-// version sources are later pieces. pinData and every parameter outside the
-// allowlist are never read: the parse schema drops them before they reach this
-// module. A HubSpot step's resource, operation and trigger events are read (ADR-304).
+// Triggers, outbound hosts, sub-workflow calls, code-node bodies and version
+// sources are later pieces. pinData, every parameter outside the allowlist and a
+// credential's display name are never read: the parse schema drops them before they
+// reach this module. A step's credentials are `{ type, id }` only (ADR-293 decision
+// 7). A HubSpot step's resource, operation and trigger events are read (ADR-304).
 
 const PLATFORM = 'n8n'
 
@@ -160,11 +161,13 @@ export async function addN8nWorkflows(
           stepType: step.type,
           typeVersion: step.typeVersion,
           ...(step.disabled === true ? { disabled: true } : {}),
+          // `{ type, id }` only: the parse schema already dropped every display name.
+          ...(step.credentials ? { credentials: step.credentials.map(({ type, id }) => ({ type, id })) } : {}),
           ...(crmAccess ? { crmAccess } : {}),
           ...(outbound ? { outbound } : {}),
           discoveredVia: 'static',
         }
-        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'crmAccess', 'outbound'])
+        nodesAdded += putNode(graph, sid, stepNode, ['disabled', 'credentials', 'crmAccess', 'outbound'])
         // A disabled step's edges carry the marker too, the ones it receives
         // included (static-extraction.md "n8n workflow extraction").
         const mark = step.disabled === true ? { disabled: true } : {}

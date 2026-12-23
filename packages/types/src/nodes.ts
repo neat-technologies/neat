@@ -592,6 +592,10 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // The credentials a `workflow-step` uses (ADR-293 decision 7): the credential type
+  // and its id on the platform, `id: 'unknown'` when the export names none. Never the
+  // display name. Sorted by type, then id; absent when the step uses none.
+  credentials: z.array(z.object({ type: z.string(), id: z.string() })).optional(),
   // What a `workflow-step` reads or writes in a CRM (ADR-304): set on an n8n HubSpot
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.

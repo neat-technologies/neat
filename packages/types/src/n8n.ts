@@ -1,9 +1,9 @@
 import { z } from 'zod'
 
 // n8n workflow exports (ADR-293). The schema names only the fields the producer
-// reads. zod strips everything else, so a node's `credentials`, every parameter
-// outside the allowlist below and the workflow's `pinData` never reach the
-// producer, let alone the graph.
+// reads. zod strips everything else, so a credential's display name, every
+// parameter outside the allowlist below and the workflow's `pinData` never reach
+// the producer, let alone the graph.
 
 const N8nEndpointSchema = z.object({
   node: z.string(),
@@ -45,11 +45,43 @@ const N8nStepParametersSchema = z
   .optional()
   .catch(undefined)
 
+// A step's credential references (static-extraction.md, n8n credential references):
+// `{ <credentialType>: { id, name } }`, or, in older exports, `{ <credentialType>:
+// "<name>" }`. Only the key and the `id` are read. The transform builds a fresh
+// `{ type, id }` per entry, so the display name, a plain string's value and any
+// other field of a reference are gone from the parsed step. A reference with no
+// usable id is `id: 'unknown'`. The list is sorted by type, then id, and a step
+// with no reference parses to no list at all.
+const N8N_UNKNOWN_CREDENTIAL_ID = 'unknown'
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+const credentialRefId = (ref: unknown): string => {
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return N8N_UNKNOWN_CREDENTIAL_ID
+  const id = (ref as { id?: unknown }).id
+  if (typeof id === 'string' && id.length > 0) return id
+  if (typeof id === 'number' && Number.isFinite(id)) return String(id)
+  return N8N_UNKNOWN_CREDENTIAL_ID
+}
+const N8nCredentialsSchema = z
+  .record(z.unknown())
+  .optional()
+  .catch(undefined)
+  .transform((refs): Array<{ type: string; id: string }> | undefined => {
+    if (!refs) return undefined
+    // One entry per key, so no two entries share a type and the list has no duplicates.
+    const out: Array<{ type: string; id: string }> = []
+    for (const [type, ref] of Object.entries(refs)) {
+      if (type.length > 0) out.push({ type, id: credentialRefId(ref) })
+    }
+    if (out.length === 0) return undefined
+    return out.sort((a, b) => (a.type === b.type ? cmp(a.id, b.id) : cmp(a.type, b.type)))
+  })
+
 export const N8nStepSchema = z.object({
   name: z.string(),
   type: z.string(),
   typeVersion: z.number(),
   disabled: z.boolean().optional(),
+  credentials: N8nCredentialsSchema,
   parameters: N8nStepParametersSchema,
 })
 
