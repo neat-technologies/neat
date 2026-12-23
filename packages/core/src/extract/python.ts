@@ -32,6 +32,9 @@ interface PyProjectFile {
     dependencies?: string[]
   }
   tool?: {
+    uv?: {
+      workspace?: { members?: string[] }
+    }
     poetry?: {
       name?: string
       version?: string
@@ -86,6 +89,13 @@ export async function discoverPythonService(serviceDir: string): Promise<PythonS
   if (hasPyproject) {
     const raw = await fs.readFile(pyprojectPath, 'utf8')
     const pyproject = parseToml(raw) as PyProjectFile
+    // A uv workspace root with no package of its own is a container: its members
+    // carry their own pyproject.toml and the discovery walk finds each one. Poetry
+    // has no workspace table, so a Poetry manifest always names a service (#2270).
+    const declaredName = pyproject.project?.name ?? pyproject.tool?.poetry?.name
+    if (pyproject.tool?.uv?.workspace && !declaredName && !hasRequirements && !hasSetup) {
+      return null
+    }
     name = pyproject.project?.name ?? pyproject.tool?.poetry?.name ?? name
     version = pyproject.project?.version ?? pyproject.tool?.poetry?.version ?? undefined
     Object.assign(dependencies, depsFromPyProject(pyproject))

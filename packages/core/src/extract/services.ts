@@ -108,6 +108,20 @@ async function hasCsharpManifest(dir: string): Promise<boolean> {
   return hasCsharpProject(dir)
 }
 
+// Every service marker other than a `package.json`, in discovery order.
+async function hasNonJsManifest(dir: string): Promise<boolean> {
+  return (
+    (await hasPythonManifest(dir)) ||
+    (await hasGoManifest(dir)) ||
+    (await hasRubyManifest(dir)) ||
+    (await hasPhpManifest(dir)) ||
+    (await hasCsharpManifest(dir)) ||
+    (await hasJavaManifest(dir)) ||
+    (await hasRustManifest(dir)) ||
+    (await hasCppManifest(dir))
+  )
+}
+
 async function loadGitignore(scanPath: string): Promise<Ignore | null> {
   const gitignorePath = path.join(scanPath, '.gitignore')
   if (!(await exists(gitignorePath))) return null
@@ -118,6 +132,8 @@ async function loadGitignore(scanPath: string): Promise<Ignore | null> {
 interface WalkOptions {
   maxDepth: number
   ig: Ignore | null
+  // Resolved directories the walk neither visits nor descends into.
+  prune?: Set<string>
 }
 
 async function walkDirs(
@@ -146,6 +162,7 @@ async function walkDirs(
       // `venv`, `.tox`); this catches the long-tail ones (`env-3.11`,
       // `.direnv`, ad-hoc names).
       if (await isPythonVenvDir(child)) continue
+      if (options.prune?.has(path.resolve(child))) continue
       await visit(child)
       await recurse(child, depth + 1)
     }
@@ -305,10 +322,12 @@ async function discoverPyService(
 // (ADR-194), so a manifest always takes precedence and nothing double-mints.
 //
 // If the root `package.json` declares `workspaces`, those globs are
-// authoritative — we don't fall back to a free recursive walk. The root is a
-// service too when it runs itself (an entry or a `start` script, #1538). Otherwise we
+// authoritative for JS services: no other `package.json` is read. The root is a
+// service too when it runs itself (an entry or a `start` script, #1538). Either way we
 // walk recursively, depth-bounded by `NEAT_SCAN_DEPTH` (default 5), skipping
-// `IGNORED_DIRS` and anything matched by the root `.gitignore`.
+// `IGNORED_DIRS` and anything matched by the root `.gitignore`; with workspaces the
+// walk looks only for non-JS manifests and Dockerfile-declared services, outside the
+// members' own trees (#2270).
 //
 // Two manifests sharing a `name` collapse to one node per ADR-010; the
 // duplicate logs a warning naming both paths.
@@ -333,20 +352,29 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // The root joins as a service only when it is itself an app; nearest-service
     // ownership (ADR-200, below) keeps its file walk out of the members.
     if (rootPkg && rootRunsItself(rootPkg)) candidateDirs.push(scanPath)
-    candidateDirs.push(...(await expandWorkspaceGlobs(scanPath, wsGlobs)))
+    const members = await expandWorkspaceGlobs(scanPath, wsGlobs)
+    candidateDirs.push(...members)
+    // The workspace globs are authoritative for JS only. A polyglot repo keeps its
+    // Python / Go / Dockerfile services beside the JS members (a `frontend` member
+    // next to a FastAPI `backend/`), so walk for every non-JS marker outside the
+    // members' own trees (#2270). A `package.json` the globs don't name stays out.
+    const ig = await loadGitignore(scanPath)
+    await walkDirs(
+      scanPath,
+      scanPath,
+      { maxDepth: parseScanDepth(), ig, prune: new Set(members.map((m) => path.resolve(m))) },
+      async (dir) => {
+        if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
+        if (await exists(path.join(dir, 'package.json'))) return
+        if ((await hasNonJsManifest(dir)) || (await hasDockerfileDeclaredService(dir))) {
+          candidateDirs.push(dir)
+        }
+      },
+    )
   } else {
     if (rootPkg && (rootPkg.name || unnamedPackageIsApp(rootPkg))) {
       candidateDirs.push(scanPath)
-    } else if (
-      (await hasPythonManifest(scanPath)) ||
-      (await hasGoManifest(scanPath)) ||
-      (await hasRubyManifest(scanPath)) ||
-      (await hasPhpManifest(scanPath)) ||
-      (await hasCsharpManifest(scanPath)) ||
-      (await hasJavaManifest(scanPath)) ||
-      (await hasRustManifest(scanPath)) ||
-      (await hasCppManifest(scanPath))
-    ) {
+    } else if (await hasNonJsManifest(scanPath)) {
       // A Python / Go / Rails / Laravel / .NET / Java / Rust / C++ project commonly keeps
       // its manifest at the repo root with the code in a subpackage and no
       // package.json anywhere. The walk only visits descendants, so without this
@@ -366,16 +394,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
         if (isTestOrFixtureDir(path.relative(scanPath, dir))) return
         if (await exists(path.join(dir, 'package.json'))) {
           candidateDirs.push(dir)
-        } else if (
-          (await hasPythonManifest(dir)) ||
-          (await hasGoManifest(dir)) ||
-          (await hasRubyManifest(dir)) ||
-          (await hasPhpManifest(dir)) ||
-          (await hasCsharpManifest(dir)) ||
-          (await hasJavaManifest(dir)) ||
-          (await hasRustManifest(dir)) ||
-          (await hasCppManifest(dir))
-        ) {
+        } else if (await hasNonJsManifest(dir)) {
           candidateDirs.push(dir)
         } else if (await hasDockerfileDeclaredService(dir)) {
           // A manifest-less dir that a Dockerfile plus source declares a service
