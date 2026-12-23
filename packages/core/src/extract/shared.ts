@@ -406,6 +406,17 @@ export function isComposeFileName(base: string): boolean {
   return /^(?:docker-)?compose(?:[.-][^/]*)?\.ya?ml$/.test(base)
 }
 
+// A Dockerfile by lowercased base name: `dockerfile`, `dockerfile.prod`, `n8n.dockerfile`.
+export function isDockerfileName(base: string): boolean {
+  return base === 'dockerfile' || base.startsWith('dockerfile.') || base.endsWith('.dockerfile')
+}
+
+/** Whether a file holds container configuration, where a version is an image tag or an install line. */
+export function isContainerFile(file: string): boolean {
+  const base = path.posix.basename(file).toLowerCase()
+  return isDockerfileName(base) || isComposeFileName(base)
+}
+
 // Thin re-export so existing callers (calls/, configs.ts, databases/, infra/)
 // keep their import path. Wire format lives in @neat.is/types/identity.ts per
 // ADR-029.

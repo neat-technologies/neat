@@ -87,11 +87,15 @@ describe("a workflow case's run against its stub log", () => {
   })
 
   it("is unknown after the stub's default answer, at an uncovered node, or with no call to attribute", () => {
-    expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com')])).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [row('slack.com', { template: '/a' }), row('slack.com')])).toMatchObject({ status: 'unknown' })
-    expect(judgeWorkflowCase('c', err('Notion'), covered, hosts, [])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', err('Notion'), covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'nothing-judged' })
     expect(judgeWorkflowCase('c', err('Post'), covered, hosts, [])).toMatchObject({ status: 'unknown' })
     expect(judgeWorkflowCase('c', { status: 'error', nodes: {} }, covered, hosts, [])).toMatchObject({ status: 'unknown' })
-    expect(judgeWorkflowCase('c', null, covered, hosts, [])).toMatchObject({ status: 'unknown' })
+    expect(judgeWorkflowCase('c', null, covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'sandbox-unavailable' })
+  })
+
+  it("names a workflow n8n execute can't start as the case's plan, not the stub's decision (sandbox-qa.md)", () => {
+    expect(judgeWorkflowCase('c', { status: 'not-startable', nodes: {} } as never, covered, hosts, [])).toMatchObject({ status: 'unknown', reason: 'no-runtime-plan' })
   })
 })

@@ -240,6 +240,17 @@ async function composeCardResponse(
   for (const route of card.unverifiedRoutes ?? []) {
     lines.push(`  route unverified: ${route} was joined by the request path, not the span's route; confirm the handler serves this path before fixing it`)
   }
+  // Failing checks a QA runner outside NEAT posted (#2336). Its words are quoted and
+  // its name leads, so they never read as something NEAT saw.
+  for (const c of card.externalChecks?.failing ?? []) {
+    const links = [c.log ? `log ${c.log}` : '', c.screenshot ? `screenshot ${c.screenshot}` : ''].filter(Boolean).join(', ')
+    lines.push(
+      `  outside QA: ${JSON.stringify(c.source)} reports ${JSON.stringify(c.check)} failing on ${c.node}, build ${JSON.stringify(c.build.id)}, ran ${c.ranAt} (the runner's claim, not seen by NEAT)`,
+    )
+    if (c.note) lines.push(`    it says: ${JSON.stringify(c.note)}`)
+    if (links) lines.push(`    ${links}`)
+  }
+  if (card.externalChecks?.more) lines.push(`  outside QA: ${card.externalChecks.more} more failing check(s)`)
   if (card.blastRadius) {
     lines.push(
       `  blast radius: ${card.blastRadius.totalAffected} node(s); nearest ${card.blastRadius.nearest.map((n) => n.node).join(', ')}`,

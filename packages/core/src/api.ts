@@ -44,7 +44,8 @@ import { NotAGitCheckoutError, readSubject } from './recon-subject.js'
 import { mineFlows, proposeFlows, readSessionSteps } from './recon-flows.js'
 import { refusedSessions } from './ingest/session-sequence.js'
 import type { DivergenceType, GateRunRecord } from '@neat.is/types'
-import { ConditionsCheckRequestSchema, EdgeType, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
+import { ExternalQaTooLargeError, parseExternalQaRun, placeExternalChecks, readExternalQaRuns, storeExternalQaRun, viewExternalQaRuns } from './recon-external.js'
+import { ConditionsCheckRequestSchema, EXTERNAL_QA_RUN_MAX_BYTES, EdgeType, type ExternalQaPostAnswer, type ExternalQaRunRow, type ExternalQaRunsAnswer, GateRunRecordSchema, SubmittedSessionSchema, isAgentSessionNodeId } from '@neat.is/types'
 import { checkConditions, dirInProject } from './formal/conditions-check.js'
 import {
   applyExtension,
@@ -244,6 +245,9 @@ export interface BuildApiOptions {
   // The gate-runs ledger behind POST /gate/runs and GET /gate/verdict (ADR-282).
   // Absent leaves both unavailable for the legacy single project.
   gateRunsPath?: string
+  // The ledger of QA runs made outside NEAT (recon-external-runs.md). Absent leaves
+  // both of its routes unavailable for the legacy single project.
+  externalQaRunsPath?: string
   searchIndex?: SearchIndex
 
   // ADR-073 §3 — bearer token required on `/api/*` and `/events`. Undefined
@@ -466,6 +470,7 @@ function buildLegacyRegistry(opts: BuildApiOptions): Projects {
       ...(opts.findingsPath !== undefined ? { findingsPath: opts.findingsPath } : {}),
       ...(opts.extractionsPath !== undefined ? { extractionsPath: opts.extractionsPath } : {}),
       ...(opts.gateRunsPath !== undefined ? { gateRunsPath: opts.gateRunsPath } : {}),
+      ...(opts.externalQaRunsPath !== undefined ? { externalQaRunsPath: opts.externalQaRunsPath } : {}),
     },
     searchIndex: opts.searchIndex,
   })
@@ -1511,11 +1516,21 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (epath && onset) {
       changes = await changesSinceHealthy(read.graph, path.dirname(epath), { at: onset, from: nodeId })
     }
+    // Failing checks posted by a QA runner outside NEAT (recon-external-runs.md §5). A
+    // public-read daemon leaves them off, and a ledger that can't be read doesn't fail the card.
+    let externalRuns: ExternalQaRunRow[] = []
+    if (!ctx.publicRead && proj.paths.externalQaRunsPath) {
+      try {
+        externalRuns = (await readExternalQaRuns(proj.paths.externalQaRunsPath)).rows
+      } catch (err) {
+        console.warn(`neat: external QA runs for project "${proj.name}" could not be read for the incident card: ${(err as Error).message}`)
+      }
+    }
     return withRef(
       read,
       errorEvent
-        ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes)
-        : composeNodeCard(read.graph, nodeId, incidents, policies, changes),
+        ? buildIncidentCard(read.graph, errorEvent, incidents, policies, changes, externalRuns)
+        : composeNodeCard(read.graph, nodeId, incidents, policies, changes, externalRuns),
     )
   })
 
@@ -2092,6 +2107,63 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     } catch (err) {
       if (err instanceof NotAGitCheckoutError) return reply.code(409).send({ error: 'the scan path is not inside a git checkout with a commit', project: proj.name })
       throw err
+    }
+  })
+
+  // QA runs made outside NEAT and posted to it (recon-external-runs.md, neat#2336). The post
+  // checks and scrubs the run and appends it to its ledger; it never writes the graph and never
+  // opens a link. On a durable hosted tenant it answers only once the sidecar has committed the
+  // ledger, the same run posted again included, so a retry after a 503 is safe.
+  scope.post<{ Params: { project?: string }; Body: unknown }>(
+    '/recon/external-runs',
+    { bodyLimit: EXTERNAL_QA_RUN_MAX_BYTES },
+    async (req, reply) => {
+      if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+      const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+      if (!proj) return reply
+      const ledger = proj.paths.externalQaRunsPath
+      if (!ledger) return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
+      const parsed = parseExternalQaRun(req.body)
+      if ('refused' in parsed) return reply.code(400).send({ error: parsed.refused, project: proj.name })
+      let outcome: Awaited<ReturnType<typeof storeExternalQaRun>>
+      try {
+        outcome = await storeExternalQaRun(ledger, parsed.run)
+      } catch (err) {
+        if (err instanceof ExternalQaTooLargeError) return reply.code(413).send({ error: 'the QA run is too large', project: proj.name })
+        console.warn(`neat: external QA run for project "${proj.name}" not stored: ${(err as Error).message}`)
+        return reply.code(503).send({ error: 'the QA run could not be stored; send it again', project: proj.name })
+      }
+      if (outcome === 'conflict') {
+        return reply.code(409).send({ error: 'this run id is already stored with different content; a stored run never changes, so post it under a new run id', project: proj.name })
+      }
+      if (!(await committed(ctx, proj, reply))) return reply
+      const placed = placeExternalChecks(proj.graph, parsed.run.checks).filter((p) => p.node !== null).length
+      const answer: ExternalQaPostAnswer = {
+        stored: outcome === 'stored',
+        project: proj.name,
+        runId: parsed.run.runId,
+        placed,
+        unplaced: parsed.run.checks.length - placed,
+      }
+      return reply.code(outcome === 'stored' ? 201 : 200).send(answer)
+    },
+  )
+
+  scope.get<{ Params: { project?: string }; Querystring: { limit?: string } }>('/recon/external-runs', async (req, reply) => {
+    if (ctx.publicRead) return reply.code(403).send({ error: 'a public-read daemon does not serve Recon' })
+    const proj = resolveProject(registry, req, reply, ctx.bootstrap, ctx.singleProject)
+    if (!proj) return reply
+    const limit = req.query.limit === undefined ? 20 : Number(req.query.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) return reply.code(400).send({ error: 'limit must be a whole number from 1 to 50' })
+    const ledger = proj.paths.externalQaRunsPath
+    if (!ledger) return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
+    try {
+      const { rows, unreadable } = await readExternalQaRuns(ledger)
+      const runs = viewExternalQaRuns(proj.graph, rows, limit)
+      const answer: ExternalQaRunsAnswer = { project: proj.name, count: runs.length, total: rows.length, runs, ...(unreadable > 0 ? { unreadable } : {}) }
+      return reply.send(answer)
+    } catch {
+      return reply.code(503).send({ error: 'external QA runs unavailable', project: proj.name })
     }
   })
 

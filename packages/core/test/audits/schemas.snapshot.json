@@ -6155,6 +6155,40 @@
             "type": {
               "_literal": "ServiceNode"
             },
+            "unknownVersions": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "file": {
+                      "_optional": "_string"
+                    },
+                    "image": {
+                      "_optional": "_string"
+                    },
+                    "line": {
+                      "_optional": {
+                        "_number": [
+                          "int",
+                          "min"
+                        ]
+                      }
+                    },
+                    "package": "_string",
+                    "reason": {
+                      "_enum": [
+                        "digest-only",
+                        "env-interpolated",
+                        "no-image-found",
+                        "unpinned-tag"
+                      ]
+                    },
+                    "side": {
+                      "_literal": "repo"
+                    }
+                  }
+                }
+              }
+            },
             "version": {
               "_optional": "_string"
             }
@@ -6892,6 +6926,9 @@
                 }
               }
             },
+            "step": {
+              "_optional": "_string"
+            },
             "stepType": {
               "_optional": "_string"
             },
@@ -6909,6 +6946,72 @@
                   },
                   "target": {
                     "_literal": "unknown"
+                  }
+                }
+              }
+            },
+            "trigger": {
+              "_optional": {
+                "_object": {
+                  "kind": {
+                    "_enum": [
+                      "app",
+                      "chat",
+                      "error",
+                      "form",
+                      "manual",
+                      "schedule",
+                      "sub-workflow",
+                      "webhook"
+                    ]
+                  },
+                  "rules": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "expression": {
+                            "_optional": "_string"
+                          },
+                          "field": {
+                            "_enum": [
+                              "cronExpression",
+                              "days",
+                              "hours",
+                              "minutes",
+                              "months",
+                              "seconds",
+                              "weeks"
+                            ]
+                          },
+                          "interval": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtDay": {
+                            "_optional": {
+                              "_array": "_number"
+                            }
+                          },
+                          "triggerAtDayOfMonth": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtHour": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtMinute": {
+                            "_optional": "_number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unknown": {
+                    "_optional": {
+                      "_enum": [
+                        "expression",
+                        "shape",
+                        "version"
+                      ]
+                    }
                   }
                 }
               }
@@ -7049,6 +7152,11 @@
           "_object": {
             "active": {
               "_optional": "_boolean"
+            },
+            "communityPackages": {
+              "_optional": {
+                "_array": "_string"
+              }
             },
             "declaredBy": {
               "_optional": {
@@ -7295,6 +7403,54 @@
       },
       "exceptionType": {
         "_optional": "_string"
+      },
+      "externalChecks": {
+        "_optional": {
+          "_object": {
+            "failing": {
+              "_array": {
+                "_object": {
+                  "build": {
+                    "_object": {
+                      "app": {
+                        "_optional": "_string"
+                      },
+                      "commit": {
+                        "_optional": "_string"
+                      },
+                      "id": "_string",
+                      "platform": {
+                        "_optional": "_string"
+                      }
+                    }
+                  },
+                  "check": "_string",
+                  "log": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "note": {
+                    "_optional": "_string"
+                  },
+                  "ranAt": "_string",
+                  "runId": "_string",
+                  "screenshot": {
+                    "_optional": "_string"
+                  },
+                  "source": "_string"
+                }
+              }
+            },
+            "more": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
       },
       "grade": {
         "_optional": {
