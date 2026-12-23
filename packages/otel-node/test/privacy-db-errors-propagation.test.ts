@@ -5,7 +5,7 @@ import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express'
 import { tracing } from '@opentelemetry/sdk-node'
-import { DB_ERROR_REDACTED, DbErrorMessages, NeatQueryStripSpanProcessor, redactDbErrorText } from '../src/privacy.js'
+import { DB_ERROR_REDACTED, DbErrorMessages, NeatQueryStripSpanProcessor, redactDbErrorText, redactGrpcErrorText } from '../src/privacy.js'
 import { addSpanProcessorFirst } from '../src/wire.js'
 
 // otel-ingest.md, NEAT's Node preload redacts database error text before
@@ -245,12 +245,23 @@ describe('numeric exception types', () => {
     expect(JSON.stringify(span)).not.toContain(VALUE)
   })
 
-  it("keeps a native gRPC failure's text: rpc.system set and its own status code equals the type", () => {
-    const msg = '14 UNAVAILABLE: No connection established to payments:50051'
-    const span = numeric('14', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 14 }, msg)
-    expect(redactDbErrorText(span)).toEqual([])
-    expect(span.status.message).toBe(msg)
-    expect(span.events[0]!.attributes['exception.message']).toBe(msg)
+  // A native gRPC failure keeps only `<code> <NAME>`: grpc-js passes a server
+  // handler's message to the caller as the details (review of #2383).
+  it("keeps only '<code> <NAME>' of a native gRPC failure: rpc.system set and its own status code equals the type", () => {
+    const msg = `2 UNKNOWN: invalid input syntax for type integer: "${VALUE}"`
+    const span = numeric('2', { 'rpc.system': 'grpc', 'rpc.grpc.status_code': 2, 'grpc.error_message': msg }, msg)
+    redactDbErrorText(span)
+    redactGrpcErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
+    expect(span.status.message).toBe('2 UNKNOWN')
+    expect(span.events[0]!.attributes['exception.message']).toBe('2 UNKNOWN')
+    expect(span.attributes['grpc.error_message']).toBe('2 UNKNOWN')
+  })
+
+  it('redacts a gRPC server span whose status code is the database error code', () => {
+    const span = { kind: 1, attributes: { 'rpc.system': 'grpc', 'rpc.grpc.status_code': '22P02', 'grpc.error_message': MESSAGE } as Record<string, unknown>, status: { code: 2, message: MESSAGE }, events: [] }
+    redactGrpcErrorText(span)
+    expect(JSON.stringify(span)).not.toContain(VALUE)
   })
 
   it('still redacts a numeric type on an RPC span when it is not that span\'s gRPC status', () => {

@@ -13,6 +13,7 @@
 import type { Context } from '@opentelemetry/api'
 import { honestServerRoute, MountTemplates } from './route.js'
 import dbErrorTypes from './db-error-types.json' with { type: 'json' }
+import grpcStatusCodes from './grpc-status-codes.json' with { type: 'json' }
 
 type Attrs = Record<string, unknown>
 interface MutableSpan {
@@ -271,11 +272,11 @@ function isDbClientSpan(span: MutableSpan): boolean {
 }
 
 // Keeps the frames and the error's name; the header's message lines go.
-function redactStackHeader(stack: string, type: unknown): string {
+function redactStackHeader(stack: string, type: unknown, replacement: string = DB_ERROR_REDACTED): string {
   const lines = stack.split('\n')
   const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
   const head = /^([A-Za-z_$][\w$.]*)(?::|$)/.exec(lines[0] ?? '')?.[1] ?? (typeof type === 'string' && type ? type : 'Error')
-  const header = `${head}: ${DB_ERROR_REDACTED}`
+  const header = `${head}: ${replacement}`
   return firstFrame === -1 ? header : [header, ...lines.slice(firstFrame)].join('\n')
 }
 
@@ -286,26 +287,35 @@ function redactStackHeader(stack: string, type: unknown): string {
 const DB_ERROR_CODES = (dbErrorTypes as { codes: Array<{ pattern: string }> }).codes.map((c) => new RegExp(c.pattern))
 const DB_ERROR_CLASSES = new Set((dbErrorTypes as { classes: Array<{ name: string }> }).classes.map((c) => c.name))
 
-export function isDbErrorType(type: unknown, attrs?: Attrs): boolean {
+export function isDbErrorType(type: unknown): boolean {
   if (typeof type !== 'string' || !type) return false
-  // A native gRPC failure: the span is an RPC and the exception's numeric type
-  // is its own gRPC status code (14 UNAVAILABLE). Its text is the RPC
-  // library's, naming the peer, so it keeps it. Any other numeric type on any
-  // span is redacted, a MongoDB code reaching an HTTP server span included;
-  // over-redacting a numeric type is privacy-safe.
-  if (attrs && attrs['rpc.system'] !== undefined && String(attrs['rpc.grpc.status_code']) === type) return false
   return DB_ERROR_CLASSES.has(type) || DB_ERROR_CODES.some((re) => re.test(type))
 }
 
-function redactEvent(a: Attrs): boolean {
+const GRPC_STATUS_NAMES = (grpcStatusCodes as { names: Record<string, string> }).names
+
+// A native gRPC failure: the span is an RPC and the exception's numeric type is
+// its own gRPC status code. Its text is not kept either: grpc-js sends a server
+// handler's error message to the caller as the status details, so the caller's
+// `14 UNAVAILABLE: <details>` can carry a database error's text, in a process
+// that never saw the database span. What stays is `<code> <NAME>`
+// (`2 UNKNOWN`), from the status code table. Undefined for any other span.
+export function grpcStatusLine(type: unknown, attrs: Attrs | undefined): string | undefined {
+  if (typeof type !== 'string' || !attrs || attrs['rpc.system'] === undefined) return undefined
+  if (String(attrs['rpc.grpc.status_code']) !== type) return undefined
+  const name = GRPC_STATUS_NAMES[type]
+  return name ? `${type} ${name}` : DB_ERROR_REDACTED
+}
+
+function redactEvent(a: Attrs, replacement: string = DB_ERROR_REDACTED): boolean {
   let changed = false
-  if (typeof a['exception.message'] === 'string' && a['exception.message'] !== DB_ERROR_REDACTED) {
-    a['exception.message'] = DB_ERROR_REDACTED
+  if (typeof a['exception.message'] === 'string' && a['exception.message'] !== replacement) {
+    a['exception.message'] = replacement
     changed = true
   }
   const st = a['exception.stacktrace']
   if (typeof st === 'string') {
-    const next = redactStackHeader(st, a['exception.type'])
+    const next = redactStackHeader(st, a['exception.type'], replacement)
     if (next !== st) {
       a['exception.stacktrace'] = next
       changed = true
@@ -340,6 +350,7 @@ export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = [
   const knownList = [...known]
   let kept: string | undefined
   let anyRedacted = false
+  let grpcStatus: string | undefined
   const redacted = new Set<string>()
   for (const ev of span.events ?? []) {
     const a = ev?.attributes
@@ -351,10 +362,16 @@ export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = [
       if (typeof message === 'string') kept = message
       continue
     }
+    const grpcLine = grpcStatusLine(type, span.attributes)
+    if (grpcLine !== undefined) {
+      redactEvent(a, grpcLine)
+      grpcStatus = grpcLine
+      continue
+    }
     const seen =
       (typeof message === 'string' && containsAny(message, knownList)) ||
       (typeof stack === 'string' && containsAny(stackHeader(stack), knownList))
-    if (!dbClient && !isDbErrorType(type, span.attributes) && !seen) continue
+    if (!dbClient && !isDbErrorType(type) && !seen) continue
     if (typeof message === 'string' && message !== DB_ERROR_REDACTED) redacted.add(message)
     redactEvent(a)
     anyRedacted = true
@@ -373,6 +390,9 @@ export function redactDbErrorText(span: MutableSpan, known: Iterable<string> = [
     if (redact) {
       if (dbClient) redacted.add(msg)
       status.message = DB_ERROR_REDACTED
+    } else if (grpcStatus !== undefined) {
+      // The gRPC status message carries the same details as the exception.
+      status.message = grpcStatus
     }
   }
   return [...redacted]
@@ -396,6 +416,35 @@ function stackHeader(stack: string): string {
   const lines = stack.split('\n')
   const firstFrame = lines.findIndex((l) => STACK_FRAME.test(l))
   return (firstFrame === -1 ? lines : lines.slice(0, firstFrame)).join('\n')
+}
+
+// A failed gRPC call's text: the instrumentation copies the error message to
+// the `grpc.error_message` attribute and the status message on both sides.
+// On the server it is the handler's own error (a database error's text, with
+// its code as `rpc.grpc.status_code`, `22P02`); grpc-js then sends that
+// message to the caller as the status details, so the client's text carries
+// it too. Both become `<code> <NAME>` from the status code table (`2 UNKNOWN`),
+// or the redaction line when the code is a database error's. Returns whether
+// anything changed.
+export function redactGrpcErrorText(span: MutableSpan): boolean {
+  const a = span.attributes
+  if (!a || a['rpc.system'] === undefined || a['rpc.grpc.status_code'] === undefined) return false
+  const code = String(a['rpc.grpc.status_code'])
+  if (code === '0') return false
+  const name = GRPC_STATUS_NAMES[code]
+  const line = name ? `${code} ${name}` : isDbErrorType(code) ? DB_ERROR_REDACTED : undefined
+  if (line === undefined) return false
+  let changed = false
+  if (typeof a['grpc.error_message'] === 'string' && a['grpc.error_message'] !== line) {
+    a['grpc.error_message'] = line
+    changed = true
+  }
+  const status = span.status
+  if (status && typeof status.message === 'string' && status.message && status.message !== line && status.message !== DB_ERROR_REDACTED) {
+    status.message = line
+    changed = true
+  }
+  return changed
 }
 
 // Per trace, the database error messages already redacted, so a later span of
@@ -515,6 +564,7 @@ export class NeatQueryStripSpanProcessor {
     if (this.dbErrors) {
       const trace = traceIdOf(span)
       this.dbMessages.remember(trace, redactDbErrorText(span, this.dbMessages.known(trace)))
+      redactGrpcErrorText(span)
       this.dbMessages.ended(trace, spanIdOf(span))
     }
   }
