@@ -83,6 +83,13 @@ import {
 import { NodeType, type RegistryEntry, type ServiceNode } from '@neat.is/types'
 import { createSpanMeter, METER_FLUSH_MS } from './span-meter.js'
 import { meterPushFromEnv, SHUTDOWN_PUSH_TIMEOUT_MS } from './meter-push.js'
+import {
+  clearFinalSaveMarker,
+  closeWithin,
+  finalSaveMarkerEnabled,
+  STOP_CLOSE_TIMEOUT_MS,
+  writeFinalSaveMarker,
+} from './final-save.js'
 import { episodesPushFromEnv } from './episodes-push.js'
 
 // ── Per-project daemon self-description (ADR-096 / project-daemon contract) ──
@@ -684,6 +691,8 @@ async function bootstrapProject(
 
   // The agent-session layer comes back from its own local file only when
   // recording is on (agent-sessions.md §4, §6); with it off the layer is not read.
+  // A daemon is starting on this graph file, so a marker left by the last one no longer holds (final-save.ts).
+  if (finalSaveMarkerEnabled()) await clearFinalSaveMarker(outPath).catch(() => {})
   await loadGraphFromDisk(graph, outPath, { agentSessions: sessionRecordingEnabled() })
   // #475 — wire graph mutations into the event bus (ADR-051) before extract
   // begins so the initial pass also produces node/edge events, mirroring
@@ -1788,23 +1797,36 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     // End the daemon's own held request first: the listener below waits for
     // every open response before it closes.
     if (bind) configureCpuHold(null)
-    if (otlpApp) await otlpApp.close().catch(() => {})
-    if (restApp) await restApp.close().catch(() => {})
+    // Both listeners share one bound: a slow read must not hold the shutdown save back (neat-infra#686).
+    const closeBy = Date.now() + STOP_CLOSE_TIMEOUT_MS
+    for (const [label, app] of [['OTLP', otlpApp], ['REST', restApp]] as const) {
+      if (app && !(await closeWithin(app, closeBy))) {
+        console.warn(`neatd: ${label} listener still had open requests after ${STOP_CLOSE_TIMEOUT_MS}ms at shutdown; ended them`)
+      }
+    }
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
     incidentRetry.shutdown()
     clearInterval(spanMeterTimer)
+    // Listeners are down, so the graph is now at its final state. Flush each
+    // active slot once before tearing its persist loop down — the loops run
+    // with `exitOnSignal: false`, so this is where the shutdown save lives now.
+    // It comes before the control-plane pushes below, which can take seconds
+    // and have nothing to add to the graph. Beside a sidecar, each save that
+    // landed is marked final so the sidecar's last backup can wait for it; a
+    // save that failed leaves no marker.
+    const markFinal = finalSaveMarkerEnabled()
+    for (const slot of slots.values()) {
+      if (slot.status === 'active' && slot.outPath) {
+        const outPath = slot.outPath
+        await saveGraphToDisk(slot.graph, outPath)
+          .then(() => (markFinal ? writeFinalSaveMarker(outPath) : undefined))
+          .catch(() => {})
+      }
+    }
     await spanMeter.flush()
     // The last push skips any backoff and gives up quickly, so it never holds shutdown past the grace.
     await meterPush?.push({ timeoutMs: SHUTDOWN_PUSH_TIMEOUT_MS, ignoreBackoff: true }).catch(() => {})
     await episodesPush?.push({ timeoutMs: SHUTDOWN_PUSH_TIMEOUT_MS, ignoreBackoff: true }).catch(() => {})
-    // Listeners are down, so the graph is now at its final state. Flush each
-    // active slot once before tearing its persist loop down — the loops run
-    // with `exitOnSignal: false`, so this is where the shutdown save lives now.
-    for (const slot of slots.values()) {
-      if (slot.status === 'active' && slot.outPath) {
-        await saveGraphToDisk(slot.graph, slot.outPath).catch(() => {})
-      }
-    }
     for (const slot of slots.values()) {
       teardownSlot(slot)
     }

@@ -15,7 +15,7 @@
       "allowedWorkspaceImports": ["@neat.is/types", "@neat.is/instrumentation-registry"],
       "map": {
         "substrate": [
-          "graph.ts", "ref-registry.ts", "runtime-env.ts", "project-environments.ts", "persist.ts", "events.ts", "projects.ts", "registry.ts", "registry-index.ts",
+          "graph.ts", "ref-registry.ts", "runtime-env.ts", "project-environments.ts", "persist.ts", "final-save.ts", "events.ts", "projects.ts", "registry.ts", "registry-index.ts",
           "project-identity.ts", "project-resolve.ts", "ports.ts", "loopback.ts", "daemon-binding.ts", "identity/", "profiles.ts",
           "compat.ts", "invocation.ts", "columns.ts", "spec-diff.ts", "openapi.ts", "spec-sources.ts", "policy-sources.ts", "credential-scrub.ts", "ledger-write.ts", "serial-queue.ts", "keychain.ts",
           "secret-input.ts", "package-version.ts", "search-types.ts", "logs-store.ts", "latency-digest.ts", "otlp-wire.ts", "otlp-headers.ts",
