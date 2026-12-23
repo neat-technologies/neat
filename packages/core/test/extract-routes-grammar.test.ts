@@ -73,6 +73,31 @@ describe('route readers read the same routes under the grammar the extension nam
   })
 })
 
+describe('the Express mount pass composes the same prefixes under either grammar (neat#2368)', () => {
+  // Every fixture directory with a package.json is a service: run the whole-program mount pass over its
+  // JS-family files with the JavaScript grammar pinned, then with the grammar each extension names.
+  const services = (function find(dir: string): string[] {
+    const here = fs.existsSync(path.join(dir, 'package.json')) ? [dir] : []
+    return here.concat(
+      fs.readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name !== 'node_modules')
+        .flatMap((e) => find(path.join(dir, e.name))),
+    )
+  })(FIXTURES)
+  const asObject = (m: Map<string, string>) => Object.fromEntries([...m].sort(([a], [b]) => a.localeCompare(b)))
+
+  it('has services to compare', () => {
+    expect(services.length).toBeGreaterThan(10)
+  })
+
+  it.each(services.map((d) => [path.relative(FIXTURES, d).split(path.sep).join('/'), d]))('%s', async (_rel, dir) => {
+    const files = sourceFiles(dir).map((f) => ({ path: f, content: fs.readFileSync(f, 'utf8') }))
+    const before = await expressMountPrefixes(files, dir, null, () => javascript)
+    const after = await expressMountPrefixes(files, dir, null)
+    expect(asObject(after)).toEqual(asObject(before))
+  })
+})
+
 describe('TypeScript shapes the readers take (neat#2368)', () => {
   const ts = byExtension.get('.ts')!
 
@@ -124,6 +149,75 @@ describe('TypeScript shapes the readers take (neat#2368)', () => {
         ])
       expect((await expressMountPrefixes([app(false), users], dir, null)).get('users.ts')).toBe('/api')
       expect((await expressMountPrefixes([app(true), users], dir, null)).get('users.ts')).toBe('/api')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads a mount through `!`, `as`, `satisfies` and parentheses, on the receiver and on the require (#2382 review)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neat-wrapped-mount-'))
+    try {
+      const write = (name: string, lines: string[]) => {
+        fs.writeFileSync(path.join(dir, name), lines.join('\n'))
+        return { path: path.join(dir, name), content: lines.join('\n') }
+      }
+      const cases: Array<[string, string[], string[]]> = [
+        ['receiver !', ["const r = require('./r')", "app!.use('/api', r)"], ["r.get('/t', h)"]],
+        ['router receiver !', ["const r = require('./r')", "app.use('/api', r)"], ["r!.get('/t', h)"]],
+        ['require as', ["const r = require('./r') as Router", "app.use('/api', r)"], ["r.get('/t', h)"]],
+        ['require !', ["const r = require('./r')!", "app.use('/api', r)"], ["r.get('/t', h)"]],
+        // Semicolons: a line opening with `(` would otherwise continue the one before it.
+        ['parenthesised', ["const r = (require('./r') as unknown) as Router;", "(app as any).use(('/api' as const), (r!));"], [";(r as any).get('/t', h)"]],
+      ]
+      for (const [label, app, router] of cases) {
+        const files = [
+          write('app.ts', ["const express = require('express')", 'const app = express()', ...app]),
+          write('r.ts', ["const express = require('express')", 'const r = express.Router()', ...router, 'module.exports = r']),
+        ]
+        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), label).toBe('/api')
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reads a method or path with parentheses around its type wrappers', () => {
+    const source = [
+      "fastify.route({ method: ('GET' as const)!, url: '/a', handler: h })",
+      "fastify.route({ method: ('PUT' as A) satisfies B, url: ('/b' as const), handler: h })",
+    ].join('\n')
+    expect(serverRoutesFromSource(source, ts, false, true, false).map((r) => `${r.method} ${r.pathTemplate}`)).toEqual(['GET /a', 'PUT /b'])
+  })
+
+  it('reads routes on a decorated abstract controller class, as the JavaScript grammar did', () => {
+    const source = ["import { Controller, Get } from '@nestjs/common'", "@Controller('cats')", 'export abstract class Base {', "  @Get(':id')", '  one() {}', '}'].join('\n')
+    expect(nestjsRoutesFromSource(source, ts).map((r) => `${r.method} ${r.pathTemplate}`)).toEqual(['GET /cats/:id'])
+    expect(nestjsRoutesFromSource(source, javascript).map((r) => `${r.method} ${r.pathTemplate}`)).toEqual(['GET /cats/:id'])
+  })
+
+  it('composes the mounts the JavaScript grammar left bare, the ones whose route ids change (release note)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neat-gained-mount-'))
+    try {
+      const write = (name: string, lines: string[]) => {
+        fs.writeFileSync(path.join(dir, name), lines.join('\n'))
+        return { path: path.join(dir, name), content: lines.join('\n') }
+      }
+      const cases: Array<[string, string[], string[]]> = [
+        ['typed binding', ['const app: express.Express = express()', "app.use('/api', r)"], ['const r = express.Router()', "r.get('/t', h)", 'export default r']],
+        ['express() as Application', ['const app = express() as Application', "app.use('/api', r)"], ['const r = express.Router()', "r.get('/t', h)", 'export default r']],
+        ['router cast as any', ['const app = express()', "app.use('/api', r as any)"], ['const r = express.Router()', "r.get('/t', h)", 'export default r']],
+        ['typed route call', ['const app = express()', "app.use('/api', r)"], ['const r = express.Router()', "r.get<{ id: string }>('/t', h)", 'export default r']],
+        ['export default as Router', ['const app = express()', "app.use('/api', r)"], ['const r = express.Router()', "r.get('/t', h)", 'export default r as Router']],
+        ['export =', ['const app = express()', "app.use('/api', r)"], ['const r = express.Router()', "r.get('/t', h)", 'export = r']],
+      ]
+      for (const [label, app, router] of cases) {
+        const files = [
+          write('app.ts', ["import express from 'express'", "import r from './r'", ...app]),
+          write('r.ts', ["import express from 'express'", ...router]),
+        ]
+        expect((await expressMountPrefixes(files, dir, null)).get('r.ts'), `${label}, TypeScript grammar`).toBe('/api')
+        expect((await expressMountPrefixes(files, dir, null, () => javascript)).get('r.ts'), `${label}, JavaScript grammar`).toBeUndefined()
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

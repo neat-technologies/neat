@@ -640,10 +640,10 @@ function walk(node: Parser.SyntaxNode, visit: (n: Parser.SyntaxNode) => void): v
 }
 
 // The value under TypeScript's type-only wrappers: `'GET' as const`, `{ … } satisfies RouteOptions`,
-// `<RouteOptions>{ … }` and `x!` all read as the expression inside (neat#2368). Every literal,
+// `<RouteOptions>{ … }`, `x!` and any parentheses around them all read as the expression inside (neat#2368). Every literal,
 // options-object and handler read in the JS-family route readers goes through this one helper, so a
 // `.ts` file reads the same routes the JavaScript grammar read before.
-const TS_WRAPPERS = new Set(['as_expression', 'satisfies_expression', 'non_null_expression', 'type_assertion'])
+const TS_WRAPPERS = new Set(['as_expression', 'satisfies_expression', 'non_null_expression', 'type_assertion', 'parenthesized_expression'])
 function tsValue(node: Parser.SyntaxNode): Parser.SyntaxNode
 function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null
 function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null {
@@ -803,7 +803,8 @@ export function nestjsRoutesFromSource(source: string, parser: Parser): Extracte
 
   const out: ExtractedRoute[] = []
   walk(tree.rootNode, (node) => {
-    if (node.type !== 'class_declaration') return
+    // An `abstract class` is its own node type under the TypeScript grammar; the JavaScript grammar read it as a class.
+    if (node.type !== 'class_declaration' && node.type !== 'abstract_class_declaration') return
     const decoratorOwner = node.parent?.type === 'export_statement' ? node.parent : node
     const classDecorators: Parser.SyntaxNode[] = []
     for (let i = 0; i < decoratorOwner.namedChildCount; i++) {
@@ -885,7 +886,7 @@ export function serverRoutesFromSource(
   const framework = hasExpress ? 'express' : hasFastify ? 'fastify' : hasHono ? 'hono' : 'unknown'
   walk(tree.rootNode, (node) => {
     if (node.type !== 'call_expression') return
-    const fn = node.childForFieldName('function')
+    const fn = tsValue(node.childForFieldName('function'))
     if (!fn || fn.type !== 'member_expression') return
     const prop = fn.childForFieldName('property')
     if (!prop) return
@@ -2483,18 +2484,19 @@ function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
 // → base 'app'; a bare `router` identifier → base { alias: 'router' }. Returns
 // null when the expression isn't a router value.
 function unwrapRouterExpr(
-  node: Parser.SyntaxNode,
+  raw: Parser.SyntaxNode,
   expressLocals: Set<string>,
   routerCtors: Set<string>,
 ): { base: 'app' | 'newRouter' | { alias: string }; mounts: Mount[] } | null {
+  const node = tsValue(raw)
   if (node.type === 'identifier') return { base: { alias: node.text }, mounts: [] }
   if (node.type !== 'call_expression') return null
-  const fn = node.childForFieldName('function')
+  const fn = tsValue(node.childForFieldName('function'))
   if (!fn) return null
 
   if (fn.type === 'member_expression') {
     const prop = fn.childForFieldName('property')?.text
-    const obj = fn.childForFieldName('object')
+    const obj = tsValue(fn.childForFieldName('object'))
     if (!prop || !obj) return null
     if (prop === 'use') {
       const inner = unwrapRouterExpr(obj, expressLocals, routerCtors)
@@ -2572,9 +2574,9 @@ function collectExpressImports(root: Parser.SyntaxNode): {
     }
 
     if (node.type === 'variable_declarator') {
-      const value = node.childForFieldName('value')
+      const value = tsValue(node.childForFieldName('value'))
       if (value?.type !== 'call_expression') return
-      const fn = value.childForFieldName('function')
+      const fn = tsValue(value.childForFieldName('function'))
       if (fn?.type !== 'identifier' || fn.text !== 'require') return
       const arg = namedArgs(value.childForFieldName('arguments'))[0]
       const spec = arg ? staticStringText(arg) : null
@@ -2650,7 +2652,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
       const name = node.childForFieldName('name')
       if (name?.type !== 'identifier' || !value) return
       if (value.type === 'call_expression') {
-        const fn = value.childForFieldName('function')
+        const fn = tsValue(value.childForFieldName('function'))
         if (fn?.type === 'identifier' && fn.text === 'require') return // an import, handled above
       }
       const u = unwrapRouterExpr(value, expressLocals, routerCtors)
@@ -2664,9 +2666,9 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
     }
 
     if (node.type === 'call_expression') {
-      const fn = node.childForFieldName('function')
+      const fn = tsValue(node.childForFieldName('function'))
       if (fn?.type !== 'member_expression') return
-      const obj = fn.childForFieldName('object')
+      const obj = tsValue(fn.childForFieldName('object'))
       const prop = fn.childForFieldName('property')?.text
       if (obj?.type !== 'identifier' || !prop) return
       if (prop === 'use') {
@@ -2713,7 +2715,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
     }
 
     if (node.type === 'assignment_expression') {
-      const left = node.childForFieldName('left')
+      const left = tsValue(node.childForFieldName('left'))
       const right = node.childForFieldName('right')
       if (left?.type !== 'member_expression' || !right) return
       const lobj = left.childForFieldName('object')?.text
@@ -2750,8 +2752,9 @@ export async function expressMountPrefixes(
   files: SourceFile[],
   serviceDir: string,
   tsPaths: TsPathConfig | null,
+  // The parser for each file; the grammar its extension names unless a test pins one.
+  jsParserFor: (file: string) => Parser = jsFamilyParsers(),
 ): Promise<Map<string, string>> {
-  const jsParserFor = jsFamilyParsers()
   const fileInfo = new Map<string, FileRouterInfo>()
 
   for (const f of files) {
