@@ -5,9 +5,10 @@ import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
 import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
+import { NOT_INSTALLED, NOT_PLANNED, type Attach } from './attach.js'
 import type { PlannedService } from './compose-plan.js'
 import { STUB_LIMITS, buildTrustLayer } from './stub-container.js'
-import { planImage } from './runtime.js'
+import { planImage, type SandboxRuntime } from './runtime.js'
 
 // Booting a planned compose topology (sandbox-qa.md section 7). Each service is one
 // `docker run` under section 1's rules on one `--internal` network: an alias for its compose
@@ -27,9 +28,11 @@ export interface BootedService {
   /** The port readiness probed: its `expose`, else its image's first `ExposedPorts`. */
   port?: number
   /** The runtime of the image NEAT planned for it (a build context with no Dockerfile), absent for the repo's own image. */
-  planned?: 'node' | 'python'
+  planned?: SandboxRuntime
   /** It ran with the attach layer and the OTLP variables (recon-oracles.md section 2). */
   attached?: boolean
+  /** Why it ran without them, when the boot was asked to attach. */
+  unattached?: string
 }
 
 export interface ComposeBootOptions {
@@ -42,11 +45,11 @@ export interface ComposeBootOptions {
   /** The run's CA (PEM path), when a stub serves external hosts. */
   caPath?: string
   /**
-   * Telemetry for a service whose image NEAT planned for Node (recon-oracles.md section 2): the
-   * attach layer's Dockerfile FROM its built image, and the variables it runs with. Applied to
-   * planned Node services only; every other service runs unattached.
+   * Telemetry for a service whose image NEAT planned (recon-oracles.md section 2), given its built
+   * image and the whole command it would run, entrypoint included (`planAttach`). Every other
+   * service runs unattached.
    */
-  attach?: { dockerfile: (image: string) => string; env: (serviceName: string) => Record<string, string> }
+  attach?: (service: { serviceName: string; runtime: SandboxRuntime; image: string; command: readonly string[] }) => Attach
   readyTimeoutMs?: number
   buildTimeoutMs?: number
   /** Seconds a portless service must run without exiting. Section 7 says 5. */
@@ -97,6 +100,11 @@ export function serviceRunArgs(o: {
     ...epRest,
     ...(s.command ?? []),
   ]
+}
+
+/** A planned service's command: compose's, else the plan's start command when compose gives no entrypoint. */
+function startCommand(s: PlannedService, planned: readonly string[] | null): string[] {
+  return s.command ?? (s.entrypoint ? [] : [...(planned ?? [])])
 }
 
 /** The script a driver container runs to wait for a TCP port. Fixed text; the target goes in argv. */
@@ -175,9 +183,10 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const built = new Map<string, string | null>()
   // Services whose image NEAT planned (sandbox-qa.md section 3, applied per service by section 7's
   // rule): their runtime and the start command the plan found.
-  const plannedFor = new Map<string, { runtime: 'node' | 'python'; startCommand: string[] | null }>()
-  // Services that run with the attach layer, so they get its variables.
-  const attached = new Set<string>()
+  const plannedFor = new Map<string, { runtime: SandboxRuntime; startCommand: string[] | null }>()
+  // Services that run with the attach layer, so they get its variables and its command.
+  const attached = new Map<string, Extract<Attach, { ok: true }>>()
+  const unattached = new Map<string, string>()
   let copied: string | null = null
   for (const s of o.services) {
     let image: string | null = null
@@ -227,15 +236,21 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     // The attach layer, FROM the planned image (the build is the only phase with network).
-    if (image && o.attach && plannedFor.get(s.name)?.runtime === 'node') {
+    const planned = plannedFor.get(s.name)
+    const attach = image && o.attach && planned ? o.attach({ serviceName: s.name, runtime: planned.runtime, image, command: [...(s.entrypoint ?? []), ...startCommand(s, planned.startCommand)] }) : null
+    if (o.attach && !attach?.ok) unattached.set(s.name, attach ? attach.reason : NOT_PLANNED)
+    if (attach?.ok) {
       const layerDir = path.join(scratch, `attach-${slug(s)}`)
       await fs.mkdir(layerDir, { recursive: true })
-      await fs.writeFile(path.join(layerDir, 'Dockerfile'), o.attach.dockerfile(image))
+      await fs.writeFile(path.join(layerDir, 'Dockerfile'), attach.dockerfile)
       const tag = `neat-compose-${id}-${slug(s)}-otel`
       images.push(tag)
       const r = await buildImage(exec, { contextDir: layerDir, dockerfile: path.join(layerDir, 'Dockerfile'), tag, id, timeoutMs: o.buildTimeoutMs ?? 600_000 })
-      if (r.code === 0) attached.add(s.name)
-      image = r.code === 0 ? tag : null
+      if (r.code === 0) {
+        attached.set(s.name, attach)
+        image = tag
+      } else if (attach.optional) unattached.set(s.name, NOT_INSTALLED)
+      else image = null
     }
     if (image && o.caPath) {
       const tag = `neat-compose-${id}-${slug(s)}-trust`
@@ -268,8 +283,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     const plan = plannedFor.get(s.name)
     let run = s
     if (plan) {
-      const command = s.command ?? (s.entrypoint ? undefined : plan.startCommand ?? undefined)
-      if (!command && !s.entrypoint) {
+      const command = startCommand(s, plan.startCommand)
+      if (command.length === 0 && !s.entrypoint) {
         notes.push(
           `${s.name}: its planned ${plan.runtime} image has no start command NEAT can read (a package.json start script for Node); give the compose service a command`,
         )
@@ -281,10 +296,15 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       // Readiness probes the same one, so a service compose moved to another port isn't a timeout.
       const envPort = /^\d{1,5}$/.test(s.env['PORT'] ?? '') ? Number(s.env['PORT']) : undefined
       const port = s.expose[0] ?? envPort ?? PLANNED_PORT
-      run = { ...s, ...(command ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
+      run = { ...s, ...(command.length > 0 ? { command } : {}), expose: [port], env: { PORT: String(port), ...s.env } }
     }
-    if (attached.has(s.name) && o.attach) run = { ...run, env: { ...run.env, ...o.attach.env(s.name) } }
-    const asRoot = await imageRunsAsRoot(exec, image)
+    const telemetry = attached.get(s.name)
+    if (telemetry) {
+      run = { ...run, env: { ...run.env, ...telemetry.env }, ...(telemetry.command ? { entrypoint: undefined, command: telemetry.command } : {}) }
+    }
+    // A planned image's user is NEAT's own, unprivileged and by name, and what pip installed is
+    // that user's: only the repo's own and pulled images are held to section 1's root rule.
+    const asRoot = !plan && (await imageRunsAsRoot(exec, image))
     const { volumes, ports } = await inspectImage(exec, image)
     const args = serviceRunArgs({ service: run, image, name: container, network, ...(asRoot ? { user: UNPRIVILEGED_USER } : {}), tmpfs: asRoot ? volumes : [], id, limits: { pids: 512 } })
     containers.push(container)
@@ -313,7 +333,7 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
       }
     }
     states.set(s.name, state)
-    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(attached.has(s.name) ? { attached: true } : {}) })
+    out.push({ name: s.name, container, state, ...(port !== undefined ? { port } : {}), ...(plan ? { planned: plan.runtime } : {}), ...(telemetry ? { attached: true } : {}), ...(unattached.has(s.name) ? { unattached: unattached.get(s.name) } : {}) })
   }
   return { network, services: out, notes, teardown }
 }

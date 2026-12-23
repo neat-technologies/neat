@@ -23,7 +23,7 @@ import { reportStep } from '../gate-progress.js'
 import { monorepoGlobs } from './test-scope.js'
 import { BuildContextError, copyBuildContext } from './context.js'
 import { readQaConfig } from './qa-config.js'
-import { planImage, type PlanOptions } from './runtime.js'
+import { planImage, type PlanOptions, type SandboxRuntime } from './runtime.js'
 
 // Boots a checkout's app in the sandbox and calls it (#1777). The app runs on a Docker network
 // with no route out and nothing published to the host, so it cannot reach anything and nothing
@@ -140,7 +140,7 @@ export type AppRunResult<T> =
 /**
  * An optional seam before the app starts (sandbox-qa.md sections 8 and 9): given the app's built
  * image and its network, it may start containers beside it (the stub) and hand back an image to
- * run instead (a trust layer FROM the built one) and more environment. Its teardown runs with the
+ * run instead (a trust layer FROM the built one), another command and more environment. Its teardown runs with the
  * app's. Null means it couldn't, and the boot fails. Callers that don't pass it are unchanged.
  */
 export type BeforeStart = (ctx: {
@@ -150,9 +150,13 @@ export type BeforeStart = (ctx: {
   id: string
   scratch: string
   /** The runtime of the image NEAT planned, or null when the image is the repo's own Dockerfile (never edited, sandbox-qa.md section 1). */
-  planned: 'node' | 'python' | null
+  planned: SandboxRuntime | null
+  /** The command the app starts with, or null for the image's own. */
+  command: readonly string[] | null
 }) => Promise<{
   image?: string
+  /** The command to start the app with instead. */
+  command?: string[]
   env?: Record<string, string>
   teardown?: () => Promise<void>
 } | null>
@@ -410,10 +414,11 @@ export async function withSandboxedApp<T>(
     let extraEnv: Record<string, string> = {}
     if (options.beforeStart) {
       const plannedRuntime = !useRepoDockerfile && planned.ok ? planned.plan.runtime : null
-      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime }).catch(() => null)
+      const before = await options.beforeStart({ exec, network, image, id, scratch, planned: plannedRuntime, command }).catch(() => null)
       if (!before) return fail('sandbox-failed', 'the containers beside the app could not be started')
       if (before.teardown) beforeTeardown = before.teardown
       if (before.image) runImage = before.image
+      if (before.command) command = before.command
       extraEnv = before.env ?? {}
     }
     const env = { PORT: String(port), ...(appConfig.env ?? {}), ...extraEnv }

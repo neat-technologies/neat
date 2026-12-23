@@ -6,7 +6,8 @@ import path from 'node:path'
 import { makeGraph } from '../src/graph.js'
 import type { Exec } from '../src/sandbox/docker.js'
 import { readSink, sinkRunArgs, SINK_ALIAS, SINK_SCRIPT } from '../src/sandbox/sink.js'
-import { attachDockerfile, oracleTraffic, otlpEnv, rootServiceName, OTEL_NODE_VERSION } from '../src/sandbox/recon-oracle-run.js'
+import { OTEL_NODE_VERSION, planAttach } from '../src/sandbox/attach.js'
+import { oracleTraffic, rootServiceName } from '../src/sandbox/recon-oracle-run.js'
 import { readSinkBodies } from '../src/sandbox/recon-scratch.js'
 
 // neat-sink (recon-oracles.md section 2): the real script, run with the local Node, and the
@@ -108,14 +109,18 @@ describe('the sink container', () => {
 
 describe('attaching a planned Node image', () => {
   it('installs the pinned otel-node in a layer FROM the planned image, and sets only the section 2 variables', () => {
-    expect(attachDockerfile('img:1')).toBe(`FROM img:1\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`)
-    expect(otlpEnv('shop')).toEqual({
-      NODE_OPTIONS: '--require @neat.is/otel-node/register',
-      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
-      OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
-      OTEL_SERVICE_NAME: 'shop',
-      OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
-      OTEL_BSP_SCHEDULE_DELAY: '200',
+    expect(planAttach({ runtime: 'node', image: 'img:1', serviceName: 'shop', command: ['npm', 'start'] })).toEqual({
+      ok: true,
+      optional: false,
+      dockerfile: `FROM img:1\nRUN npm install --no-save --no-audit --no-fund @neat.is/otel-node@${OTEL_NODE_VERSION}\n`,
+      env: {
+        NODE_OPTIONS: '--require @neat.is/otel-node/register',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://neat-sink:4318',
+        OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+        OTEL_SERVICE_NAME: 'shop',
+        OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=recon',
+        OTEL_BSP_SCHEDULE_DELAY: '200',
+      },
     })
   })
 
