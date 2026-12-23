@@ -192,6 +192,33 @@ function countText(cards) {
   return reachable === n ? `${base}, ${n === 1 ? 'it is' : 'all'} reachable from your code` : `${base}, ${reachable} reachable from your code`
 }
 
+// A version the repo doesn't pin can't be matched to advisories (dependency-inventory.md
+// §3). When nothing was found and the result carries one, the comment leads with that
+// rather than "no known vulnerabilities", which would read as a clean bill.
+const UNKNOWN_WORDS = {
+  'unpinned-tag': 'its image tag pins no version',
+  'env-interpolated': 'its image tag is a variable',
+  'digest-only': 'its image is pinned by digest only',
+  'no-image-found': 'no container file names its image',
+}
+function unknownHeadline(result) {
+  const unknown = Array.isArray(result?.unknownVersions) ? result.unknownVersions : []
+  if (!unknown.length) return null
+  const pkgs = [...new Set(unknown.map((u) => u.package))]
+  return `### NEAT security: ${pkgs.join(', ')} version unknown, so advisories can't be matched`
+}
+function unknownSection(L, result) {
+  const unknown = Array.isArray(result?.unknownVersions) ? result.unknownVersions : []
+  if (!unknown.length) return
+  L.push('NEAT could not tell which version of these runs, so their known vulnerabilities were not checked:')
+  for (const u of unknown) {
+    const where = u.file ? ` (\`${u.file}${u.line ? `:${u.line}` : ''}\`)` : ''
+    L.push(`- \`${u.package}\` in ${u.service}: ${UNKNOWN_WORDS[u.reason] || u.reason}${where}`)
+  }
+  L.push('Pin a full version (`x.y.z`) to have it checked.')
+  L.push('')
+}
+
 const isDiff = (r) => Array.isArray(r?.introduced) && Array.isArray(r?.stillPresent)
 
 /**
@@ -218,9 +245,10 @@ export function renderSecurity(result) {
     } else if (still.length) {
       L.push('### NEAT security: no new known vulnerabilities in imported dependencies')
     } else {
-      L.push('### NEAT security: no known vulnerabilities in imported dependencies')
+      L.push(unknownHeadline(result) ?? '### NEAT security: no known vulnerabilities in imported dependencies')
     }
     L.push('')
+    unknownSection(L, result)
     // One upgrade per package for everything still open at head, introduced or not.
     const covered = fixSection(L, [...introduced, ...still])
     if (introduced.length) {
@@ -259,9 +287,10 @@ export function renderSecurity(result) {
   L.push(
     findings.length
       ? `### NEAT security: ${countText(findings)} at this PR's head`
-      : "### NEAT security: no known vulnerabilities in imported dependencies at this PR's head",
+      : (unknownHeadline(result) ?? "### NEAT security: no known vulnerabilities in imported dependencies at this PR's head"),
   )
   L.push('')
+  unknownSection(L, result)
   if (findings.length) {
     const covered = fixSection(L, findings)
     list(L, findings, covered)

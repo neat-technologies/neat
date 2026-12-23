@@ -66,7 +66,7 @@ With no lockfile, only exact pins become nodes, and the service is marked `depen
   - `digest-only`: a digest with no tag;
   - `no-image-found`: no container file names an n8n image.
 
-  One entry is recorded per unpinned image, at its file and line. `side` is `repo`: the repo doesn't pin a version. The entry is dropped when a later pass finds a pin. `GET /graph/security/reachable-cves` carries these as `unknownVersions`, one per service, and the answer says the package's advisories can't be matched there, instead of saying none were found.
+  One entry is recorded per unpinned image, at its file and line. `side` is `repo`: the repo doesn't pin a version. The entry is dropped when a later pass finds a pin. `GET /graph/security/reachable-cves` carries these as `unknownVersions`, one per service, and the answer says the package's advisories can't be matched there, instead of saying none were found. So does every other surface that reports a security result. `GET /graph/security/scan-diff` carries the head checkout's `unknownVersions`, and `scan_diff` names them. The GitHub Action's security comment leads with `<package> version unknown, so advisories can't be matched` instead of `no known vulnerabilities`, whenever the result carries one and nothing was found.
 - **Fixing one.** The version lives in the container file, not in `package.json`, so the remediation path never applies it: `neat security fix` lists it as not auto-fixable and names the file, the line and the version to move to.
 
 ## 4. First-party imports are edges

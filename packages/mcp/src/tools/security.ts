@@ -393,7 +393,8 @@ export async function scanDiff(client: HttpClient, input: ScanDiffInput): Promis
     const summary =
       `${verdict}, removes ${r.removed.length} and leaves ${r.stillPresent.length} in place, against ${r.base.ref}.` +
       (r.context.introduced.length ? ` ${n(r.context.introduced.length, 'new match is', 'new matches are')} only in the lockfile (context).` : '') +
-      ` ${advisorySourceLine(r as unknown as SecurityScanResult)} Both sides were judged against the same advisories.`
+      ` ${advisorySourceLine(r as unknown as SecurityScanResult)} Both sides were judged against the same advisories.` +
+      unknownVersionsLine(r.unknownVersions)
     const block: string[] = []
     for (const [title, entries, side] of sections) {
       if (!entries.length) continue
