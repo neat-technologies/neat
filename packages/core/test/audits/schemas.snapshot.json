@@ -7296,6 +7296,54 @@
       "exceptionType": {
         "_optional": "_string"
       },
+      "externalChecks": {
+        "_optional": {
+          "_object": {
+            "failing": {
+              "_array": {
+                "_object": {
+                  "build": {
+                    "_object": {
+                      "app": {
+                        "_optional": "_string"
+                      },
+                      "commit": {
+                        "_optional": "_string"
+                      },
+                      "id": "_string",
+                      "platform": {
+                        "_optional": "_string"
+                      }
+                    }
+                  },
+                  "check": "_string",
+                  "log": {
+                    "_optional": "_string"
+                  },
+                  "node": "_string",
+                  "note": {
+                    "_optional": "_string"
+                  },
+                  "ranAt": "_string",
+                  "runId": "_string",
+                  "screenshot": {
+                    "_optional": "_string"
+                  },
+                  "source": "_string"
+                }
+              }
+            },
+            "more": {
+              "_optional": {
+                "_number": [
+                  "int",
+                  "min"
+                ]
+              }
+            }
+          }
+        }
+      },
       "grade": {
         "_optional": {
           "_object": {
