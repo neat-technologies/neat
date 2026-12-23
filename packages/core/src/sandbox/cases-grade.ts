@@ -3,6 +3,7 @@ import type { AppResponse } from './app.js'
 import { templateMatchesPath } from '../ingest/route.js'
 import { gradeStep } from './steps-provider.js'
 import type { StubLogRow } from './stub-server.js'
+import type { RowCount } from './case-rows.js'
 
 // Grading one case (sandbox-qa.md section 9). Pure: the case, the app's answer, the stub log
 // for that case's attempt, and the expected recipients' hashes. Nothing here reads a concrete
@@ -33,6 +34,7 @@ function servedFault(row: StubLogRow, f: NonNullable<QaCase['faults']>[number]):
  * - a fault the log doesn't show served makes it `unknown` (`fault-unproven`), never a pass;
  * - otherwise a failed expectation or side-effect count fails it;
  * - an effect whose recipients couldn't be read is `unknown` (`stub-unread-body`), never `fail`;
+ * - a `rows` entry whose table couldn't be counted is `unknown`, and a wrong count fails it;
  * - else it passes.
  */
 export function gradeCase(input: {
@@ -43,6 +45,8 @@ export function gradeCase(input: {
   expected?: ReadonlyMap<number, readonly string[]>
   /** A workflow case's run, judged (sandbox-qa.md section 10): null when it completed, else its outcome. */
   workflowOutcome?: CaseResult | null
+  /** What each `rows` entry counted, by its index. */
+  written?: readonly RowCount[]
 }): CaseResult {
   const { kase, rows } = input
   const name = kase.name
@@ -88,6 +92,21 @@ export function gradeCase(input: {
       if (missing > 0 || extra > 0) return { name, status: 'fail', detail: `${where}: recipients differ from the expected ones (${missing} missing, ${extra} unexpected)` }
     }
   }
+  let uncounted: CaseResult | null = null
+  for (const [i, r] of (kase.rows ?? []).entries()) {
+    const n = input.written?.[i] ?? 'unreadable'
+    if (n === 'no-table') {
+      uncounted ??= { name, status: 'unknown', reason: 'no-runtime-plan', detail: `the run's database has no table ${r.table}, so its rows can't be counted` }
+      continue
+    }
+    if (n === 'unreadable') {
+      uncounted ??= { name, status: 'unknown', reason: 'sandbox-unavailable', detail: `the rows written to ${r.table} couldn't be counted` }
+      continue
+    }
+    if (r.exactly !== undefined && n !== r.exactly) return { name, status: 'fail', detail: `${n} rows were written to ${r.table}, expected exactly ${r.exactly}` }
+    if (r.atMost !== undefined && n > r.atMost) return { name, status: 'fail', detail: `${n} rows were written to ${r.table}, expected at most ${r.atMost}` }
+  }
+  if (uncounted) return uncounted
   if (unread) return { name, status: 'unknown', reason: 'stub-unread-body', detail: unread }
   return { name, status: 'pass', detail: 'held' }
 }

@@ -6,6 +6,7 @@ import type { AppRequest, AppResponse } from './app.js'
 import type { GateContext } from '../gate-providers.js'
 import { buildImage, createInternalNetwork, removeBuild, removeContainer, removeNetwork, type Exec, type SandboxLimits } from './docker.js'
 import type { CaseResult } from './cases-grade.js'
+import type { CaseDatabase } from './case-rows.js'
 import { driverSend } from './compose-run.js'
 import { isCovered, N8N_IMAGE, n8nStubHosts, placeholderCredentials, reduceExecuteOutput, stepHostsInGraph, type WorkflowRun } from './n8n-plan.js'
 import { n8nEnv, n8nInstanceArgs, readExports, type SideExport } from './n8n-run.js'
@@ -106,7 +107,7 @@ export interface N8nCasesRun {
  */
 export type WorkflowTrigger = () => Promise<(rows: readonly StubLogRow[]) => CaseResult | null>
 
-type RunCaseFn = (stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, workflow?: WorkflowTrigger) => Promise<CaseResult>
+type RunCaseFn = (stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, workflow?: WorkflowTrigger, rowsIn?: CaseDatabase) => Promise<CaseResult>
 
 /** Run the n8n cases on head, with base's fixtures (section 10). */
 export async function runN8nCases(input: {
@@ -158,6 +159,7 @@ export async function runN8nCases(input: {
     for (const [n, c] of input.cases.entries()) {
       const instance = `neat-n8nc-${id}-${n}`
       let dropDatabase: (() => Promise<void>) | null = null
+      let rowsIn: CaseDatabase | undefined
       try {
         // A fresh seeded database per case, ready and seeded before the case runs (section 10).
         if (database) {
@@ -171,8 +173,9 @@ export async function runN8nCases(input: {
             results.push({ name: c.name, status: 'unknown', reason: 'test-data-unavailable', detail: db.detail })
             continue
           }
+          rowsIn = db.database
         }
-        results.push(await runOne(c, instance))
+        results.push(await runOne(c, instance, rowsIn))
       } finally {
         await removeContainer(exec, instance)
         if (dropDatabase) await dropDatabase()
@@ -194,7 +197,7 @@ export async function runN8nCases(input: {
       return (await exec('docker', ['cp', `${input}/.`, `${instance}:/tmp/neat`], { timeoutMs: 60_000 })).code === 0
     }
 
-    async function runOne(c: QaCase, instance: string): Promise<CaseResult> {
+    async function runOne(c: QaCase, instance: string, rowsIn?: CaseDatabase): Promise<CaseResult> {
       if (c.workflow !== undefined) {
         const e = exports.find((x) => x.w.key === c.workflow)
         if (!e) return { name: c.name, status: 'unknown', detail: `case ${c.name} names a workflow the checkout doesn't have` }
@@ -215,7 +218,7 @@ export async function runN8nCases(input: {
             }
           }
           return (rows) => judgeWorkflowCase(c.name, run, covered, nodeHosts, rows)
-        })
+        }, rowsIn)
       }
       // A webhook case: the server with only the webhook workflows published.
       const publish = webhookWorkflows(exports)
@@ -232,7 +235,7 @@ export async function runN8nCases(input: {
       }
       if (ready === 'exited') return { name: c.name, status: 'unknown', reason: 'sandbox-unavailable', detail: 'the n8n instance exited before its webhooks were registered' }
       if (ready === 'timeout') return { name: c.name, status: 'unknown', reason: 'repo-timeout', detail: `the webhook workflows weren't registered within ${READY_TIMEOUT_MS / 1000} s` }
-      return input.runCase(stubName!, c, driverSend(exec, network, `http://${N8N_SERVICE}:${N8N_PORT}`, id))
+      return input.runCase(stubName!, c, driverSend(exec, network, `http://${N8N_SERVICE}:${N8N_PORT}`, id), undefined, rowsIn)
     }
   } finally {
     if (stubName) await removeContainer(exec, stubName)

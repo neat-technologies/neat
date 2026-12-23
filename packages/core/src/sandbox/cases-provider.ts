@@ -12,6 +12,7 @@ import { composeRootService, planComposeBoot } from './compose-plan.js'
 import { driverSend } from './compose-run.js'
 import { caseFlow } from './case-flow.js'
 import { gradeCase, type CaseResult } from './cases-grade.js'
+import { rowsSnapshot, rowsWritten, type CaseDatabase, type RowCount } from './case-rows.js'
 import { buildImage, createInternalNetwork, DEFAULT_LIMITS, removeBuild, removeNetwork, spawnExec, type Exec, type SandboxLimits } from './docker.js'
 import { readQaConfig } from './qa-config.js'
 import { overlappingFaults, planStub } from './stub-plan.js'
@@ -110,24 +111,30 @@ const realClock: CaseClock = { now: () => Date.now(), sleep: (ms) => new Promise
  * were still arriving at the cap.
  */
 export async function quietLog(read: () => Promise<StubLogRow[] | null>, clock: CaseClock = realClock, floorMs = 0): Promise<{ rows: StubLogRow[]; settled: boolean } | null> {
+  const got = await quiet(read, (rows) => rows.length, clock, floorMs)
+  return got && { rows: got.value, settled: got.settled }
+}
+
+/** `quietLog` for any reading: read until `mark` of it has held for `LOG_QUIET_MS`, at most `LOG_CAP_MS`. */
+async function quiet<T>(read: () => Promise<T | null>, mark: (value: T) => string | number, clock: CaseClock, floorMs: number): Promise<{ value: T; settled: boolean } | null> {
   const start = clock.now()
   // The floor (sandbox-qa.md section 9): a case with side effects gives a call the app makes after
   // answering time to start before quiet is judged.
   if (floorMs > 0) await clock.sleep(floorMs)
-  let rows = await read()
-  if (!rows) return null
+  let value = await read()
+  if (value === null) return null
   let changedAt = clock.now()
   while (clock.now() - changedAt < LOG_QUIET_MS) {
-    if (clock.now() - start >= LOG_CAP_MS) return { rows, settled: false }
+    if (clock.now() - start >= LOG_CAP_MS) return { value, settled: false }
     await clock.sleep(LOG_POLL_MS)
     const next = await read()
-    if (!next) return null
-    if (next.length !== rows.length) {
-      rows = next
+    if (next === null) return null
+    if (mark(next) !== mark(value)) {
+      value = next
       changedAt = clock.now()
     }
   }
-  return { rows, settled: true }
+  return { value, settled: true }
 }
 
 /** A case's faults and effects for the stub: expected recipient values are stripped, since the stub never needs them. */
@@ -141,7 +148,17 @@ export function stubCasePayload(kase: QaCase): unknown {
 }
 
 /** Run one case against `send`: start it in the stub, send its request, read the log once quiet, grade. */
-export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock, workflow?: WorkflowTrigger): Promise<CaseResult> {
+export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: AppRequest) => Promise<AppResponse | null>, clock: CaseClock = realClock, workflow?: WorkflowTrigger, rowsIn?: CaseDatabase): Promise<CaseResult> {
+  const tables = kase.rows ?? []
+  let since = ''
+  if (tables.length > 0) {
+    if (!rowsIn) {
+      return { name: kase.name, status: 'unknown', reason: 'no-runtime-plan', detail: "the case counts rows written, and base's .neat/recon.yml asks for no seeded database (testData.database: seeded)" }
+    }
+    const snapshot = await rowsSnapshot(exec, rowsIn)
+    if (snapshot === null) return { name: kase.name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the run's database couldn't be read before the case" }
+    since = snapshot
+  }
   const started = await ctl(exec, stub, 'case', stubCasePayload(kase))
   if (!started) return { name: kase.name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the stub couldn't start the case" }
   let judgeRun: ((rows: readonly StubLogRow[]) => CaseResult | null) | undefined
@@ -156,10 +173,24 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
   }
   // With side effects: at least 2 s, then 500 ms of quiet, at most 5 s. Faults only: at once, since
   // a fault is served before the answer (sandbox-qa.md section 9).
-  const hasEffects = (kase.effects?.length ?? 0) > 0
-  const log = hasEffects
-    ? await quietLog(readLog, clock, LOG_EFFECTS_FLOOR_MS)
-    : await readLog().then((rows) => (rows ? { rows, settled: true } : null))
+  const hasEffects = (kase.effects?.length ?? 0) > 0 || tables.length > 0
+  // The rows written are read with the log, so a write the app makes after answering counts too.
+  let written: RowCount[] = []
+  const readBoth = async () => {
+    const rows = await readLog()
+    if (!rows) return null
+    const counts: RowCount[] = []
+    for (const t of tables) counts.push(await rowsWritten(exec, rowsIn!, since, t.table))
+    return { rows, counts }
+  }
+  let log: { rows: StubLogRow[]; settled: boolean } | null
+  if (hasEffects) {
+    const got = await quiet(readBoth, (v) => JSON.stringify([v.rows.length, v.counts]), clock, LOG_EFFECTS_FLOOR_MS)
+    log = got && { rows: got.value.rows, settled: got.settled }
+    written = got?.value.counts ?? []
+  } else {
+    log = await readLog().then((rows) => (rows ? { rows, settled: true } : null))
+  }
   if (!log) return { name: kase.name, status: 'unknown', reason: 'sandbox-unavailable', detail: "the stub log couldn't be read" }
   // Rows the stub dropped past its cap could hold the fault or the call that decides the case:
   // never a pass or a fail on missing evidence (sandbox-qa.md section 9).
@@ -176,7 +207,7 @@ export async function runCase(exec: Exec, stub: string, kase: QaCase, send: (r: 
     const h = await ctl<{ hashes: string[] }>(exec, stub, 'hash', { values: e.recipients.values })
     if (h) expected.set(i, h.hashes)
   }
-  return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected, ...(judgeRun ? { workflowOutcome: judgeRun(log.rows) } : {}) })
+  return gradeCase({ kase, response: response ?? { status: null, contains: null }, rows: log.rows, expected, ...(judgeRun ? { workflowOutcome: judgeRun(log.rows) } : {}), written })
 }
 
 
@@ -311,7 +342,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             if (!baseFixtures.ok) return stop({ status: 'unknown', detail: `.neat/stubs.json: ${baseFixtures.reason}`, evidence: none('bad-stubs') })
             const ran = await runN8nCases({
               ctx: { ...ctx, headDir: dir, headGraph: graph }, cases: n8nCases, fixtures: baseFixtures.fixtures, exec, limits, scratch,
-              runCase: (stub, k, send, workflow) => runCase(exec, stub, k, send, undefined, workflow),
+              runCase: (stub, k, send, workflow, rowsIn) => runCase(exec, stub, k, send, undefined, workflow, rowsIn),
               ...(database ? { database } : {}),
             })
             if ('unknown' in ran) n8nResults = n8nCases.map((c) => ({ name: c.name, status: 'unknown' as const, ...(ran.reason ? { reason: ran.reason } : {}), detail: ran.unknown }))
@@ -357,6 +388,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
             const byName = new Map(boot.services.map((s) => [s.name, s]))
             const root = composeRootService(plan.services).name
             const composeServices = plan.services.map((s) => ({ name: s.name, aliases: s.aliases }))
+            let rowsIn: CaseDatabase | undefined
             if (dbOf?.ok && database && 'sql' in database) {
               // Seeded before any case runs, as the service's own literal user into its database.
               const db = byName.get(dbOf.service)
@@ -365,6 +397,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
               if (!target.ok || !(await loadSeed(exec, db.container, target.target, database.sql))) {
                 return withN8n(noDatabase(appCases, `the seed didn't load into the run's database ${dbOf.service}`), hosts)
               }
+              rowsIn = { container: db.container, target: target.target }
             }
             const results: CaseResult[] = []
             for (const c of appCases) {
@@ -384,7 +417,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
                 continue
               }
               const alias = plan.services.find((s) => s.name === target.name)!.aliases[0]!
-              results.push(await runCase(exec, stub.name, c, driverSend(exec, network, `http://${alias}:${target.port}`, id)))
+              results.push(await runCase(exec, stub.name, c, driverSend(exec, network, `http://${alias}:${target.port}`, id), undefined, undefined, rowsIn))
             }
             return withN8n(results, hosts)
           } finally {
@@ -403,13 +436,15 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         let stubName: string | null = null
         // Why the run's database couldn't be given, once its boot has been tried.
         let databaseFailed: string | null = null
+        let rowsIn: CaseDatabase | undefined
         const beforeStart: BeforeStart = async ({ exec: x, network, image, id: appId, scratch: appScratch }) => {
           // NEAT's Postgres first, on the app's network, so the app finds it when it starts (section 10).
           let dropDatabase: () => Promise<void> = async () => undefined
           if (database && 'sql' in database) {
             const db = await startSeededPostgres({ exec: x, network, checkout: dir, sql: database.sql })
             dropDatabase = db.teardown
-            if (!db.ok) databaseFailed = db.detail
+            if (db.ok) rowsIn = db.database
+            else databaseFailed = db.detail
           }
           const stub = await startStub(x, network, stubPlan.plan, appId, appScratch)
           if (!stub) {
@@ -432,7 +467,7 @@ export function sandboxCasesProvider(options: SandboxCasesOptions = {}): GateCon
         const ran = await withSandboxedApp(dir, { exec, limits, beforeStart }, async (app) => {
           if (databaseFailed) return noDatabase(appCases, databaseFailed)
           const results: CaseResult[] = []
-          for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null))
+          for (const c of appCases) results.push(await runCase(exec, stubName!, c, async (r) => (await app.send([r]))?.[0] ?? null, undefined, undefined, rowsIn))
           return results
         })
         if (!ran.ok) {

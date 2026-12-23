@@ -1102,7 +1102,7 @@ export const reconTools = [
     description:
       "Propose Recon cases for .neat/qa.json: a request case (a request, the faults the stub injects, the side effects that must hold), an n8n webhook case (service: n8n, request to /webhook/<path>) or a workflow case (workflow: <key>, no request or expect). NEAT checks each (shape, no credentials or headers beyond accept and content-type, no overlapping faults, a workflow key the graph knows), names it for its content, and with apply and dir writes qa.json only if it still matches what was read. Never commits.",
     schema: {
-      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects? }.'),
+      cases: z.array(z.unknown()).min(1).max(20).describe('Cases in .neat/qa.json\'s case shape: { name, request?, workflow?, service?, expect?, faults?, effects?, rows? }. rows counts what the case wrote to a table of the seeded database: { table, exactly | atMost }.'),
       apply: z.boolean().optional().describe('Write the accepted cases. Without dir, or over HTTP, they are returned instead.'),
       dir: z.string().optional().describe('An absolute path inside your git working tree, where .neat/qa.json is written.'),
       project: projectField,

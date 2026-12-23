@@ -53,6 +53,16 @@ describe('a case', () => {
     expect(QaCaseSchema.safeParse({ ...fullCase, expect: { class: [] } }).success).toBe(false)
   })
 
+  it('counts rows per table, exactly or atMost, and takes only a plain table name', () => {
+    const rows = (r: unknown) => QaCaseSchema.safeParse({ ...fullCase, rows: [r] }).success
+    expect(rows({ table: 'orders', exactly: 1 })).toBe(true)
+    expect(rows({ table: 'shop.order_lines', atMost: 0 })).toBe(true)
+    for (const bad of [{ table: 'orders' }, { table: 'orders', exactly: 1, atMost: 1 }, { table: 'orders"; DROP TABLE x', exactly: 1 }, { table: 'a.b.c', exactly: 1 }, { table: 'orders', exactly: -1 }]) {
+      expect(rows(bad)).toBe(false)
+    }
+    expect(QaCaseSchema.safeParse({ ...fullCase, rows: [] }).success).toBe(false)
+  })
+
   it('takes the six faults, optionally narrowed, and nothing else', () => {
     for (const fault of ['429', '500', '401', 'timeout', 'slow-once', 'observed']) {
       expect(QaCaseSchema.safeParse({ ...fullCase, faults: [{ host: 'api.mail.test', fault }] }).success).toBe(true)
