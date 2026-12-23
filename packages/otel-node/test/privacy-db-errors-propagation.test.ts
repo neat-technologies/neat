@@ -258,10 +258,30 @@ describe('numeric exception types', () => {
     expect(span.attributes['grpc.error_message']).toBe('2 UNKNOWN')
   })
 
-  it('redacts a gRPC server span whose status code is the database error code', () => {
-    const span = { kind: 1, attributes: { 'rpc.system': 'grpc', 'rpc.grpc.status_code': '22P02', 'grpc.error_message': MESSAGE } as Record<string, unknown>, status: { code: 2, message: MESSAGE }, events: [] }
+  // A server span's rpc.grpc.status_code is the handler error's raw code. Only
+  // a known gRPC code (0 to 16) keeps anything, and that is its name.
+  it.each(['22P02', 'EREQUEST', 'ERR_SOMETHING'])('redacts a gRPC server span whose status code is %s', (code) => {
+    const msg = `Conversion failed when converting the nvarchar value '${VALUE}' to data type int.`
+    const span = { kind: 1, attributes: { 'rpc.system': 'grpc', 'rpc.grpc.status_code': code, 'grpc.error_message': msg } as Record<string, unknown>, status: { code: 2, message: msg }, events: [] }
     redactGrpcErrorText(span)
     expect(JSON.stringify(span)).not.toContain(VALUE)
+    expect(span.attributes['grpc.error_message']).toBe(DB_ERROR_REDACTED)
+    expect(span.status.message).toBe(DB_ERROR_REDACTED)
+  })
+
+  it('has no keep-the-text result for a non-zero code outside 0 to 16', () => {
+    for (const code of ['17', '99', '11000', 'X', 'ECONNREFUSED', 'ERR_HTTP2', '22P02', '', ' ']) {
+      const span = { kind: 3, attributes: { 'rpc.system': 'grpc', 'rpc.grpc.status_code': code, 'grpc.error_message': VALUE } as Record<string, unknown>, status: { code: 2, message: VALUE }, events: [] }
+      redactGrpcErrorText(span)
+      expect(span.attributes['grpc.error_message'], code).toBe(DB_ERROR_REDACTED)
+      expect(span.status.message, code).toBe(DB_ERROR_REDACTED)
+    }
+    for (let code = 1; code <= 16; code++) {
+      const span = { kind: 3, attributes: { 'rpc.system': 'grpc', 'rpc.grpc.status_code': code, 'grpc.error_message': VALUE } as Record<string, unknown>, status: { code: 2, message: VALUE }, events: [] }
+      redactGrpcErrorText(span)
+      expect(span.attributes['grpc.error_message']).toMatch(new RegExp(`^${code} [A-Z_]+$`))
+      expect(span.status.message).toMatch(new RegExp(`^${code} [A-Z_]+$`))
+    }
   })
 
   it('still redacts a numeric type on an RPC span when it is not that span\'s gRPC status', () => {

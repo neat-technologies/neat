@@ -423,17 +423,18 @@ function stackHeader(stack: string): string {
 // On the server it is the handler's own error (a database error's text, with
 // its code as `rpc.grpc.status_code`, `22P02`); grpc-js then sends that
 // message to the caller as the status details, so the client's text carries
-// it too. Both become `<code> <NAME>` from the status code table (`2 UNKNOWN`),
-// or the redaction line when the code is a database error's. Returns whether
-// anything changed.
+// it too. Both become `<code> <NAME>` from the status code table (`2 UNKNOWN`)
+// for a known code, else the redaction line. Returns whether anything changed.
 export function redactGrpcErrorText(span: MutableSpan): boolean {
   const a = span.attributes
   if (!a || a['rpc.system'] === undefined || a['rpc.grpc.status_code'] === undefined) return false
   const code = String(a['rpc.grpc.status_code'])
   if (code === '0') return false
+  // Fail closed: only a known gRPC status code (0 to 16) keeps anything, and
+  // that is its name. Any other code (a database code, tedious's `EREQUEST`,
+  // an `ERR_*`) is the handler's own error, so its text goes.
   const name = GRPC_STATUS_NAMES[code]
-  const line = name ? `${code} ${name}` : isDbErrorType(code) ? DB_ERROR_REDACTED : undefined
-  if (line === undefined) return false
+  const line = name ? `${code} ${name}` : DB_ERROR_REDACTED
   let changed = false
   if (typeof a['grpc.error_message'] === 'string' && a['grpc.error_message'] !== line) {
     a['grpc.error_message'] = line
