@@ -130,6 +130,28 @@ export const SecurityReachabilitySchema = z.object({
       ),
     })
     .optional(),
+  // The enabled n8n workflow steps of a node type the advisory names (security-card.md
+  // §2f). Absent when the advisory names no node NEAT maps, or no step has one.
+  // `steps` is capped and `more` counts the rest. `disabled` counts the steps of the type
+  // n8n doesn't run, which reach nothing.
+  workflowSteps: z
+    .object({
+      steps: z.array(
+        z.object({
+          workflow: z.string(),
+          step: z.string(),
+          symbol: z.string(),
+          file: z.string(),
+          line: z.number().int().nonnegative(),
+          type: z.string(),
+          typeVersion: z.number().optional(),
+          provenance: z.literal('EXTRACTED'),
+        }),
+      ),
+      more: z.number().int().nonnegative(),
+      disabled: z.number().int().nonnegative(),
+    })
+    .optional(),
   method: z.literal('call-graph, no dataflow'),
   limits: z.array(z.string()),
 })

@@ -40,7 +40,7 @@ import { addCsharpRoutes } from './csharp-routes.js'
 import { addGatewayRoutes } from './java-gateway.js'
 import { addGrpcMethods } from './proto.js'
 import { discoverOpenApiSpecs } from './openapi.js'
-import { addN8nWorkflows } from './n8n/index.js'
+import { addN8nWorkflowSteps, addN8nWorkflows } from './n8n/index.js'
 import { addCallEdges } from './calls/index.js'
 import { addJavaCallEdges } from './java-calls.js'
 import { addCsharpCallEdges } from './csharp-calls.js'
@@ -147,8 +147,8 @@ export interface ExtractOptions {
   announce?: boolean
   // What the pass extracts. 'full' (the default) runs every phase. 'security'
   // runs only what the security engine reads (security-card.md): services, files,
-  // symbols, imports, symbol edges, dependencies and dependency imports. It skips
-  // routes, call edges, data axes, configs, infra and the rest, which a security
+  // symbols, imports, symbol edges, dependencies, dependency imports and n8n workflow
+  // steps. It skips routes, call edges, data axes, configs, infra and the rest, which a security
   // scan never consults and which are most of a large repo's parsing (#1822).
   scope?: 'full' | 'security'
 }
@@ -285,10 +285,10 @@ async function runCountedExtractionPass(
   // methods fuse.
   // n8n workflow exports (ADR-293): workflows, their steps and the CALLS between
   // them. After routes and before calls, so later pieces' webhook routes exist
-  // when the cross-service matcher runs.
-  const n8nPhase = securityOnly
-    ? { ...SKIPPED, workflows: 0, rootOwned: false }
-    : await addN8nWorkflows(graph, services, scanPath)
+  // when the cross-service matcher runs. A security pass reads the workflows and their
+  // steps only, since an n8n advisory's card names the steps that use its node
+  // (security-card.md §2f).
+  const n8nPhase = await (securityOnly ? addN8nWorkflowSteps : addN8nWorkflows)(graph, services, scanPath)
   const grpcPhase = securityOnly ? SKIPPED : await addGrpcMethods(graph, services, scanPath)
   // OpenAPI spec discovery (ADR-297): the repo's 3.0 and 3.1 specs, read as data
   // into the project's policy-source state, keyed on the live graph and this
