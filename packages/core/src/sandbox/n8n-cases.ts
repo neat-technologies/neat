@@ -113,6 +113,8 @@ type RunCaseFn = (stub: string, kase: QaCase, send: (r: AppRequest) => Promise<A
 export async function runN8nCases(input: {
   ctx: GateContext
   cases: readonly QaCase[]
+  /** Hosts the cases' faults and side effects name, served beside the workflows' own (section 8). */
+  caseHosts: readonly string[]
   fixtures: readonly StubFixture[]
   exec: Exec
   limits: SandboxLimits
@@ -127,7 +129,7 @@ export async function runN8nCases(input: {
   const { ctx, exec, limits, scratch } = input
   const exports = await readExports(ctx.headGraph, ctx.headDir)
   const index = new Map(exports.map((e) => [e.w.key, stepHostsInGraph(ctx.headGraph, e.w.wid)]))
-  const stubHosts = n8nStubHosts(...index.values())
+  const stubHosts = [...n8nStubHosts(...index.values()), ...input.caseHosts]
   const database = input.database
   // The database answers under its alias, so the stub never serves that name.
   const plan = planStub(ctx.headGraph, { services: [], aliases: [N8N_SERVICE, ...(database ? [POSTGRES_SERVICE] : [])], fixtures: input.fixtures, extraHosts: stubHosts })

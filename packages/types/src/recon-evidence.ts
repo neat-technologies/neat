@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { GateUnknownReasonSchema } from './gate.js'
+import { CaseFaultSchema } from './sandbox.js'
 
 // What the `n8n-workflows` and `cases` checks keep in a stored gate run's `sandbox` section, for a
 // reader (sandbox-qa.md section 5, "What `n8n-workflows` and `cases` keep for a reader"). Names,
@@ -79,6 +80,8 @@ export const CaseEvidenceSchema = z
     detail: z.string(),
     // Absent on a run stored before targets were kept.
     target: CaseTargetSchema.optional(),
+    // The case's faults, and whether the stub log shows each one served. The path is a template.
+    faults: z.array(CaseFaultSchema.extend({ served: z.boolean() })).optional(),
     // What the same case did on base, only when it failed on head (sandbox-qa.md section 9).
     base: z.object({ status: z.enum(['pass', 'fail', 'unknown']), reason: GateUnknownReasonSchema.optional() }).strict().optional(),
   })
