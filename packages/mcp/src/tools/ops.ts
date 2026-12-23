@@ -3,7 +3,7 @@
 // they do not inflate the default surface; an agent opts in with
 // NEAT_MCP_TOOLS=...,ops. Every answer is compact and capped.
 
-import type { GraphEdge, IncidentLead } from '@neat.is/types'
+import { formatGraphSize, type GraphEdge, type GraphSize, type IncidentLead } from '@neat.is/types'
 import { Provenance } from '@neat.is/types'
 import type { HttpClient } from '../client.js'
 import {
@@ -172,6 +172,8 @@ interface Coverage {
 }
 interface HealthResponse {
   project?: string
+  // The shared size breakdown (#2327), from a daemon that reports it.
+  size?: GraphSize
   nodeCount?: number
   edgeCount?: number
   lastUpdated?: string
@@ -192,7 +194,7 @@ export async function graphTrust(client: HttpClient, input: GraphTrustInput): Pr
         : `${cov.skippedFiles} file${cov.skippedFiles === 1 ? '' : 's'} failed to parse in the last pass`
     const trust = !cov ? 'not ready' : cov.skippedFiles === 0 ? 'trustworthy' : 'partial'
     const summary =
-      `Graph for ${r.project ?? named}: ${r.nodeCount ?? '?'} nodes, ${r.edgeCount ?? '?'} edges; ${coverageLine}. ` +
+      `Graph for ${r.project ?? named}: ${r.size ? formatGraphSize(r.size) : `${r.nodeCount ?? '?'} nodes`}, ${r.edgeCount ?? '?'} edges; ${coverageLine}. ` +
       `Trust: ${trust}.${r.lastUpdated ? ` Last updated ${r.lastUpdated}.` : ''}`
     const block =
       cov?.files && cov.files.length > 0

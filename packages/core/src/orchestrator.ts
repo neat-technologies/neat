@@ -22,6 +22,7 @@
  * the front-door run can never reach.
  */
 
+import { formatGraphSize, graphSize } from './graph-size.js'
 import { ensureProjectIdentity, identityReportLine, ProjectIdentityError } from './project-identity.js'
 import { assertLocalBinding, HostedBindingError } from './project-resolve.js'
 import { promises as fs } from 'node:fs'
@@ -1428,7 +1429,9 @@ export function printSummary(
   // What NEAT found, in words, then the graph's size; the per-type node and edge
   // counts were jargon on a first run (#2271).
   console.log(foundLine(byNode))
-  console.log(`graph: ${graph.order} nodes, ${graph.size} edges`)
+  // The shared breakdown (#2327). The daemon reads dependency code in the background
+  // after this run, so that part is still to come here, and the summary says so.
+  console.log(`graph: ${formatGraphSize(graphSize(graph, { dependencyCodeReading: true }))}; ${graph.size} edges`)
   const changed = changedInRepo(result)
   if (changed.length > 0) console.log(`changed in your repo: ${changed.join(', ')}`)
   console.log('')
