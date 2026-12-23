@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DRIVER_IMAGE } from './app.js'
+import { holdResources } from './cleanup.js'
 import { copyBuildContext } from './context.js'
 import { buildImage, createInternalNetwork, imageRunsAsRoot, labelStagesIfSafe, removeBuild, removeContainer, removeNetwork, SANDBOX_LABEL, UNPRIVILEGED_USER, type Exec, type SandboxLimits } from './docker.js'
 import type { PlannedService } from './compose-plan.js'
@@ -57,6 +58,8 @@ export interface ComposeBootOptions {
 export interface ComposeBoot {
   network: string
   services: BootedService[]
+  /** Docker couldn't create the network, so nothing was built or started. */
+  networkFailed?: true
   /** Things the report should say whatever the outcome, such as a Dockerfile built without stage labels. Never a value. */
   notes: string[]
   /** Remove every container, image and the network this boot made. */
@@ -151,6 +154,8 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
   const images: string[] = []
   const notes: string[] = []
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-compose-'))
+  // A run stopped by a signal never reaches teardown, so what this boot makes is held (section 1).
+  const release = holdResources({ containers, networks: ownNetwork ? [network] : [], images, labels: [id], dirs: [scratch] })
   const teardown = async () => {
     for (const c of containers) await removeContainer(exec, c)
     // removeBuild also sweeps every container and image carrying this boot's label: a probe left
@@ -159,10 +164,11 @@ export async function bootCompose(o: ComposeBootOptions): Promise<ComposeBoot> {
     if (images.length === 0) await removeBuild(exec, `neat-compose-${id}-none`, id).catch(() => undefined)
     if (ownNetwork) await removeNetwork(exec, network)
     await fs.rm(scratch, { recursive: true, force: true })
+    release()
   }
   if (ownNetwork && !(await createInternalNetwork(exec, network))) {
     await teardown()
-    return { network, services: o.services.map((s) => ({ name: s.name, container: '', state: 'build-failed' as const })), notes, teardown }
+    return { network, services: o.services.map((s) => ({ name: s.name, container: '', state: 'build-failed' as const })), networkFailed: true, notes, teardown }
   }
 
   // Names carry the service's index in the plan, so two services whose names differ only in

@@ -160,6 +160,9 @@ export type QaCase = z.infer<typeof QaCaseSchema>
 export type CaseFault = z.infer<typeof CaseFaultSchema>
 export type CaseEffect = z.infer<typeof CaseEffectSchema>
 
+/** The most services `tests.services` may name. */
+export const TEST_SERVICES_LIMIT = 20
+
 export const QaConfigSchema = z
   .object({
     app: z
@@ -176,6 +179,16 @@ export const QaConfigSchema = z
           .strict()
           .optional(),
         // Literal values for the app's container. The host's environment is never passed in.
+        env: z.record(EnvName, z.string()).optional(),
+      })
+      .strict()
+      .optional(),
+    // What the repo's own tests need beside them (sandbox-qa.md section 5, neat-infra#491).
+    tests: z
+      .object({
+        // Compose service names. They and what they depend on are booted on the tests' network.
+        services: z.array(z.string().min(1).max(100)).min(1).max(TEST_SERVICES_LIMIT),
+        // Literal values for the test container, such as the URL of a service it reaches by name.
         env: z.record(EnvName, z.string()).optional(),
       })
       .strict()
