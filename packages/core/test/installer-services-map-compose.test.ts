@@ -54,9 +54,8 @@ describe('.neat/services.json, shared by the Node and Python installers', () => 
       const root = await repo()
       const planned = await planAll(root)
       expect(planned.map((p) => p.plan.language).sort()).toEqual(['javascript', 'python'])
-      const sorted = [...planned].sort((a, b) =>
-        (a.plan.language === 'python') === (order === 'python-first') ? -1 : 1,
-      )
+      const first = order === 'python-first' ? 'python' : 'javascript'
+      const sorted = [...planned.filter((p) => p.plan.language === first), ...planned.filter((p) => p.plan.language !== first)]
       for (const p of sorted) await p.installer.apply(p.plan)
 
       const map = JSON.parse(await fs.readFile(path.join(root, '.neat', 'services.json'), 'utf8'))
