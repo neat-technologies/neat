@@ -87,6 +87,8 @@ Bare arrays from REST endpoints are a contract violation. Why: an object can gro
 
 On main, the root `/health` returns `{ ok, uptimeMs, project?, projects: [{ name, nodeCount, edgeCount, status?, elapsedMs? }], incidentSink }`, with `project` only on a per-project daemon (packages/core/src/api.ts:2086). The `/projects/:project/health` mount returns `{ ok, project, uptimeMs, uptime, nodeCount, edgeCount, lastUpdated, coverage?, incidentSink }` (packages/core/src/api.ts:545).
 
+**Graph size, one breakdown (#2327).** Every place NEAT reports a graph's size (the first-run summary, `ask`'s overview, `neat doctor`, and both `/health` mounts) reports the same three parts from one helper (`graph-size.ts`), so the same project gives the same numbers on every surface. **Your code** is every node that isn't in the dependency layer (`isDependencyNodeId`), the agent-session layer, or seen only at runtime. **Dependency code** is the dependency layer: the packages from the lockfiles and the code the dependency-code loop reads from the advisory-matched ones, marked *still reading* until that loop's first pass for the project finishes. **Seen at runtime** is a node every edge of which is runtime evidence (OBSERVED, INFERRED or STALE), none of it EXTRACTED. Each `/health` project carries it as an optional `size: { yourCode, dependencyCode, runtime, dependencyCodeReading }` beside the unchanged `nodeCount` and `edgeCount`, which stay the whole graph (ADR-031, additive).
+
 The hosted News page named in the `/feed` row: Superseded by ADR-289.
 
 The web ObservedOverlay named in the `/instrumentation` row: Superseded by ADR-289 (the local web UI was removed in #1838). On main, the route still answers `{ engaged, diagnosis? }` (packages/core/src/api.ts:1770).

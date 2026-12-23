@@ -42,6 +42,9 @@ export interface OtlpSpan {
 }
 
 export interface OtlpScopeSpans {
+  // The instrumentation scope that emitted these spans (`prisma` for Prisma's
+  // own instrumentation). Read only by the recognisers that need it.
+  scope?: { name?: string; version?: string }
   spans?: OtlpSpan[]
 }
 
@@ -101,6 +104,7 @@ interface GrpcSpan {
 }
 
 interface GrpcScopeSpans {
+  scope?: { name?: string; version?: string }
   spans?: GrpcSpan[]
 }
 
@@ -165,6 +169,7 @@ export function reshapeGrpcRequest(req: GrpcExportRequest): OtlpTracesRequest {
     resourceSpans: (req.resource_spans ?? []).map((rs) => ({
       resource: rs.resource ? { attributes: reshapeAttributes(rs.resource.attributes) } : undefined,
       scopeSpans: (rs.scope_spans ?? []).map((ss) => ({
+        ...(ss.scope?.name ? { scope: { name: ss.scope.name } } : {}),
         spans: (ss.spans ?? []).map((s) => ({
           traceId: bytesToHex(s.trace_id),
           spanId: bytesToHex(s.span_id),

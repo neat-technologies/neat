@@ -32,6 +32,15 @@ NEAT_OTEL_DISABLED=1
 OTEL_SDK_DISABLED=true
 ```
 
+## Package managers and task runners start nothing
+
+When the preload comes through an inherited `NODE_OPTIONS`, npm, pnpm, yarn, Nx, turbo, lerna, nodemon's watcher, tsc, eslint, prettier, jest, vitest and Playwright load it too. The preload doesn't start the SDK in those, so they don't report as your app. It recognises them by their entry script, from the list in `src/tooling-processes.json`. `NODE_OPTIONS` is left as it is, so the app they launch still starts. A runner that runs your app in its own process (ts-node, tsx, and the processes Nx runs executors and `@nx/js:node` apps in) is never on the list.
+
+```bash
+NEAT_OTEL_FORCE=1   # start the SDK in a listed process anyway
+NEAT_OTEL_DEBUG=1   # print one line naming the entry that was skipped
+```
+
 ## Query strings are stripped by default
 
 The preload removes the query string (and any fragment) from `url.full`, `http.url` and `http.target`, and drops `url.query`, on every span before it is exported. That covers outbound `http`/`https`, `fetch` and undici calls, and inbound server spans. A PostgREST call such as Supabase's `GET /rest/v1/users?email=eq.someone@example.com` is exported as `/rest/v1/users`, so filter values, search terms and signed-URL tokens never leave the process.

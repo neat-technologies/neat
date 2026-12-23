@@ -13,12 +13,14 @@
 // confidence.
 
 import {
+  EdgeType,
   IncidentCardSchema,
   NodeType,
   Provenance,
   incidentKindOf,
   serviceId,
   type ErrorEvent,
+  type GraphEdge,
   type IncidentCard,
   type IncidentChainHop,
   type IncidentDeployContext,
@@ -522,6 +524,11 @@ function composeCard(
   const staged = stagedTouching(graph, [affected, ...(rootCause?.chain ?? []).map((h) => h.node)])
   if (staged.length > 0) card.staged = staged
 
+  // Routes on the card whose traffic ingest could only join by the request path
+  // (incident-card.md §5, #2286): read from the same graph, computing nothing new.
+  const unverified = unverifiedRoutesOn(graph, [affected, ...(rootCause?.chain ?? []).map((h) => h.node)])
+  if (unverified.length > 0) card.unverifiedRoutes = unverified
+
   // Validate the composed shape before it leaves the assembler (§Enforcement).
   return IncidentCardSchema.parse(card)
 }
@@ -692,4 +699,20 @@ export function gradeIncidentCard(card: Omit<IncidentCard, 'grade'>): IncidentGr
     },
     priorsVersion: GRADE_PRIORS_VERSION,
   }
+}
+
+// The route nodes among `ids` whose service CONTAINS edge carries routeUnverified,
+// in first-seen order, each once.
+function unverifiedRoutesOn(graph: NeatGraph, ids: string[]): string[] {
+  const out: string[] = []
+  for (const id of ids) {
+    if (out.includes(id) || !graph.hasNode(id)) continue
+    if ((graph.getNodeAttributes(id) as { type?: string }).type !== NodeType.RouteNode) continue
+    const flagged = graph.inboundEdges(id).some((edgeId) => {
+      const e = graph.getEdgeAttributes(edgeId) as GraphEdge
+      return e.type === EdgeType.CONTAINS && e.routeUnverified === true
+    })
+    if (flagged) out.push(id)
+  }
+  return out
 }

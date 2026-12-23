@@ -197,6 +197,28 @@ function recoveryAfter(
   return { lastErrorAt: at, okSinceError: Date.parse(ts) > Date.parse(at) ? ok + 1 : ok }
 }
 
+// One failure on an OBSERVED edge whose call was already counted: the second
+// span of a nested database pair (otel-ingest.md, #2270) errored where the
+// counted span did not. errorCount, the last-error exemplar and lastErrorAt move
+// as upsertObservedEdge would move them on a failing span; the call count does not.
+export function addErrorToObservedEdge(
+  graph: NeatGraph,
+  id: string,
+  ts: string,
+  errorDetail?: ReturnType<typeof edgeErrorDetailFromSpan>,
+): void {
+  if (!graph.hasEdge(id)) return
+  const existing = graph.getEdgeAttributes(id) as GraphEdge
+  const lastError = errorDetail ? buildEdgeErrorExemplar(errorDetail, ts) : existing.signal?.lastError
+  const signal = {
+    ...(existing.signal ?? { spanCount: existing.callCount ?? 0, lastObservedAgeMs: 0 }),
+    errorCount: (existing.signal?.errorCount ?? 0) + 1,
+    ...(lastError ? { lastError } : {}),
+    ...recoveryAfter(existing.signal, ts, true),
+  } as EdgeSignal
+  graph.replaceEdgeAttributes(id, { ...existing, signal, confidence: confidenceForObservedSignal(signal) })
+}
+
 export function upsertObservedEdge(
   graph: NeatGraph,
   type: EdgeTypeValue,

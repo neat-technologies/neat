@@ -1,3 +1,4 @@
+import { graphSize } from './graph-size.js'
 import { EnvironmentRequiredError, envField, environmentFor, resolveEnvironment } from './runtime-env.js'
 import { envView } from './env-view.js'
 import { evidenceLine } from './evidence-line.js'
@@ -799,6 +800,8 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         uptime: Math.floor(uptimeMs / 1000),
         nodeCount: proj.graph.order,
         edgeCount: proj.graph.size,
+        // The shared breakdown (#2327): the same parts every surface reports.
+        size: graphSize(proj.graph, { project: proj.name }),
         lastUpdated: new Date().toISOString(),
         ...(coverage ? { coverage } : {}),
         // #1678: incidents the sink refused, held for retry, and those lost.
@@ -1663,6 +1666,7 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     return askGraph(proj.graph, question, {
       ...(proj.searchIndex ? { searchIndex: proj.searchIndex } : {}),
       incidents,
+      project: proj.name,
     })
   })
 
@@ -2861,6 +2865,7 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
         name,
         nodeCount: proj?.graph.order ?? 0,
         edgeCount: proj?.graph.size ?? 0,
+        ...(proj ? { size: graphSize(proj.graph, { project: name }) } : {}),
         ...(tracked ? { status: tracked.status, elapsedMs: tracked.elapsedMs } : {}),
       }
     })

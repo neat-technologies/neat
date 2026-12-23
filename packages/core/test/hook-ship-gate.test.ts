@@ -22,6 +22,7 @@ let fakeCli: string
 const FAKE = `
 const fs = require('node:fs')
 fs.writeFileSync(process.env.FAKE_GATE_LOG, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }))
+fs.appendFileSync(process.env.FAKE_GATE_LOG + '.all', process.argv[2] + '\\n')
 const reconOut = process.argv[2] === 'recon-hook' ? process.env.FAKE_RECON_OUT : undefined
 if (reconOut) process.stdout.write(reconOut)
 else if (process.env.FAKE_GATE_OUT) process.stdout.write(process.env.FAKE_GATE_OUT)
@@ -230,17 +231,88 @@ describe("the ship-gate hook's Recon mode (cli-surface.md, neat#1991)", () => {
     expect(denied?.hookSpecificOutput?.permissionDecisionReason).toContain('no daemon')
   })
 
-  it("runs the plain gate for a hosted project, says why, and never denies for that alone", async () => {
-    const hosted = { NEAT_SHIP_RECON: '1', FAKE_RECON_OUT: JSON.stringify({ decision: 'hosted' }) }
-    const pass = await run('git push', { ...hosted, ...out(0, passingRun) })
-    const note = pass!.hookSpecificOutput!.additionalContext!
-    expect(note.split('\n')[0]).toBe("Hosted Recon verdicts aren't available yet, so this ran the local gate (`neat gate`) instead.")
-    expect(note).toMatch(/NEAT gate passed .*Clear to push/)
-    expect(JSON.parse(await fs.readFile(path.join(home, 'gate-call.json'), 'utf8')).argv).toEqual(['gate', '--json'])
-    expect(pass!.hookSpecificOutput!.permissionDecision).toBeUndefined()
-    const blocked = await run('git push', { ...hosted, NEAT_SHIP_BLOCK: '1', ...out(1, failingRun) })
-    expect(blocked!.hookSpecificOutput!.permissionDecision).toBe('deny')
-    expect(blocked!.hookSpecificOutput!.permissionDecisionReason).toMatch(/^Hosted Recon verdicts aren't available yet[\s\S]*NEAT GATE DID NOT PASS/)
+  // A hosted-bound project (Jed on #2294): only a hosted run on exactly this subject that didn't
+  // pass gets the not-passed note; every other answer lets the command run, block or not, and
+  // `neat gate` never runs in its place. The fake CLI would fail the gate if it ran.
+  describe('on a hosted-bound project', () => {
+    const hosted = (decision: unknown, block = true) => ({
+      NEAT_SHIP_RECON: '1',
+      ...(block ? { NEAT_SHIP_BLOCK: '1' } : {}),
+      FAKE_RECON_OUT: JSON.stringify(decision),
+      ...out(1, failingRun),
+    })
+    const commands = async () => (await fs.readFile(path.join(home, 'gate-call.json.all'), 'utf8')).trim().split('\n')
+    const allowed = async (command: string, decision: unknown): Promise<string> => {
+      const o = await run(command, hosted(decision))
+      expect(o!.hookSpecificOutput!.permissionDecision).toBeUndefined()
+      expect(await commands()).toEqual(['recon-hook'])
+      await fs.rm(path.join(home, 'gate-call.json.all'))
+      return o!.hookSpecificOutput!.additionalContext!
+    }
+
+    it('clears a pass on this subject', async () => {
+      expect(await allowed('git push', { decision: 'passed', where: 'hosted', scope: 'full', runId: 'rcn_1' })).toBe(
+        'NEAT Recon passed on hosted for exactly this commit (scope full), run rcn_1. Clear to push.',
+      )
+    })
+
+    it("lets a run in flight, or no verdict yet, through, and says the pull request's Recon check will judge it", async () => {
+      const flight = await allowed('gh pr merge 3', { decision: 'in-flight', where: 'hosted', scope: 'full', runId: 'rcn_2' })
+      expect(flight).toBe("NEAT Recon is still running on hosted for this commit (scope full), run rcn_2. The merge goes ahead: the pull request's Recon check will judge it.")
+      const none = await allowed('git push', { decision: 'none', where: 'hosted', scope: 'blast-radius' })
+      expect(none).toBe("Hosted NEAT Recon has no verdict for this commit yet (scope blast-radius). The push goes ahead: the pull request's Recon check will judge it.")
+    })
+
+    it('says push first for a dirty or unpushed tree, and lets it through', async () => {
+      const dirty = await allowed('git push', { decision: 'not-on-hosted', where: 'hosted', scope: 'blast-radius', why: 'dirty' })
+      expect(dirty).toMatch(/^Hosted NEAT Recon hasn't seen this change: the working tree has changes that are not committed/)
+      expect(dirty).toContain('Commit and push first')
+      const unpushed = await allowed('git push', { decision: 'not-on-hosted', where: 'hosted', scope: 'blast-radius', why: 'unpushed' })
+      expect(unpushed).toMatch(/^Hosted NEAT Recon hasn't seen this commit: it isn't on the remote yet/)
+      expect(unpushed).toContain('push first')
+    })
+
+    it('lets an error reading hosted through, naming why, never as a verdict', async () => {
+      const login = await allowed('git push', {
+        decision: 'could-not-run',
+        where: 'hosted',
+        why: 'this project is hosted, but no control-plane credentials are set: run `neat login`, or set NEAT_API_KEY (and NEAT_CP_PROJECT_ID)',
+      })
+      expect(login).toMatch(/^NEAT couldn't read hosted Recon's verdict for this change: .*run `neat login`/)
+      expect(login).toContain('This is not a verdict, so the push goes ahead')
+      const down = await allowed('git push', { decision: 'could-not-run', where: 'hosted', why: 'could not reach https://api.neat.is: fetch failed' })
+      expect(down).toContain('could not reach https://api.neat.is')
+      // An answer this hook doesn't know, from a hosted read, still never denies.
+      expect(await allowed('git push', { decision: 'something-new', where: 'hosted' })).toMatch(/^NEAT couldn't read hosted Recon's verdict/)
+    })
+
+    it("denies a failed run on exactly this subject when blocking is on, with that run's conditions and directives", async () => {
+      const view = {
+        where: 'hosted',
+        runId: 'rcn_3',
+        status: 'completed',
+        verdict: 'failed',
+        blocks: true,
+        subject: { scope: 'full' },
+        conditions: [{ name: 'routes', status: 'fail', source: 'oracle' }, { name: 'tests', status: 'pass', source: 'oracle' }],
+        directives: [{ code: 'dns', nodes: ['service:api'], locus: null }],
+      }
+      const decision = { decision: 'not-passed', where: 'hosted', scope: 'full', verdict: 'failed', runId: 'rcn_3', view }
+      const denied = await run('git push origin main', hosted(decision))
+      expect(denied!.hookSpecificOutput!.permissionDecision).toBe('deny')
+      const reason = denied!.hookSpecificOutput!.permissionDecisionReason!
+      expect(reason.split('\n')[0]).toBe('NEAT RECON HAS NOT PASSED for this change. Do not push this change.')
+      expect(reason).toContain("Hosted Recon's verdict for exactly this commit is failed (scope full), run rcn_3.")
+      expect(reason).toContain('  - routes: fail')
+      expect(reason).not.toContain('  - tests')
+      expect(reason).toContain('  - [dns] service:api')
+      expect(reason).toContain('No run was started')
+      expect(await commands()).toEqual(['recon-hook'])
+      // Without blocking it is the strong nudge, as for a local project.
+      const nudged = await run('git push origin main', hosted({ ...decision, verdict: 'unknown', view: { ...view, verdict: 'unknown', reason: 'budget' } }, false))
+      expect(nudged!.hookSpecificOutput!.permissionDecision).toBeUndefined()
+      expect(nudged!.hookSpecificOutput!.additionalContext).toContain("Hosted Recon's verdict for exactly this commit is unknown (budget)")
+    })
   })
 
   it('reads the opt-in flag, and NEAT_SHIP_RECON=0 goes back to `neat gate`', async () => {

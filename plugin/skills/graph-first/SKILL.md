@@ -40,7 +40,10 @@ and confidence; an unseen path is not proof that it never runs.
   left in place.
 
 The server also reports instrumentation gaps and, when hosted control-plane
-access is configured, manages supported provider connections. The table below is
+access is configured, manages supported provider connections. The four connector
+tools register only once `NEAT_CP_URL` and `NEAT_API_KEY` are set (or when
+`NEAT_MCP_TOOLS` names `connectors`), so a session without them won't list them.
+The table below is
 generated from the registered tool descriptions, so its inventory follows the
 shipped server.
 
