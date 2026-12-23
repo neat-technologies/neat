@@ -59,6 +59,17 @@ function errorAttributes(error: N8nNodeError | undefined, attrs: SpanAttributes)
   }
 }
 
+/** The status the call got and what the API answered, or nothing when n8n's message already says it. */
+function errorDetail(error: N8nNodeError | undefined): { errorDetail?: string } {
+  if (!error) return {}
+  const message = String(error.message ?? '')
+  const code = String(error.httpCode ?? '').trim()
+  const status = /^[1-5]\d\d$/.test(code) && !message.includes(code) ? `HTTP ${code}` : ''
+  const said = typeof error.description === 'string' ? error.description.trim() : ''
+  const parts = [status, message.includes(said) ? '' : said].filter((p) => p !== '')
+  return parts.length > 0 ? { errorDetail: scrubN8nText(parts.join(': ')) } : {}
+}
+
 function baseAttributes(execution: N8nExecution, workflowId: string): SpanAttributes {
   const attrs: SpanAttributes = {
     'n8n.workflowId': scrubN8nText(workflowId, 200),
@@ -134,6 +145,7 @@ export function mapExecutionsToSignals(
             service: scrubN8nText(service, 200),
             errorType: 'n8n-step-failure',
             errorMessage: scrubN8nText(`n8n step "${stepName}" failed${detail}`),
+            ...errorDetail(run.error),
             attributes,
           },
         })
@@ -160,6 +172,7 @@ export function mapExecutionsToSignals(
           service: scrubN8nText(service, 200),
           errorType: 'n8n-execution-failure',
           errorMessage: scrubN8nText(`n8n execution ended ${execution.status}${detail}`),
+          ...errorDetail(error),
           attributes,
         },
       })

@@ -202,6 +202,7 @@ export function ensureObservedRouteNode(
     ...(callSite ? { path: callSite.file } : {}),
     ...(callSite?.line !== undefined ? { line: callSite.line } : {}),
     discoveredVia: 'otel',
+    observedVia: ['otel'],
   }
   graph.addNode(id, node)
   return id

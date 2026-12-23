@@ -28,7 +28,7 @@ export interface SandboxStepsOptions {
   // (recon-flows.md section 5). A step named `flow:<id> n/k ...` runs only when its flow is
   // selected; with no selection every accepted flow runs. Absent: no flow is accepted, so a
   // step using the reserved prefix makes the QA file malformed.
-  flows?: { accepted: readonly string[]; selected?: readonly string[] }
+  flows?: { accepted: readonly string[]; selected?: readonly string[]; skip?: readonly string[] }
   // Base's deny words (`suiteDenyWords`), added to core's list. Every GET or HEAD step is judged
   // against the list at run time, committed flow steps included (recon-flows.md section 5).
   denyWords?: readonly string[]
@@ -53,7 +53,7 @@ export interface SandboxStepsEvidence {
   bootMs: number | null
   // The accepted flows this run walked, and those selection left out. Absent with none accepted.
   flows?: { ran: string[]; skipped: string[] }
-  // Flows and steps base's deny list skipped at run time (recon-flows.md section 5). Absent with none.
+  // Flows and steps base's deny list or `flows.skip` left out at run time (recon-flows.md section 5). Absent with none.
   denied?: DeniedStep[]
   // On a compose topology: steps whose target couldn't be judged (a service that isn't in the
   // topology, runs only under a profile, or isn't ready). Absent with none.
@@ -157,11 +157,13 @@ export function sandboxStepsProvider(options: SandboxStepsOptions = {}): GateCon
         }
         const toRun = plan.run
         if (toRun.length === 0 && plan.denied.length > 0 && plan.skippedFlows.length === 0) {
-          // Every step that would run is a destructive GET under base's deny list. Nothing to walk
+          // Every step that would run is a destructive GET under base's deny list, or in its flows.skip. Nothing to walk
           // is not a failure (sandbox-qa.md section 5), so it passes and says so.
           // `total` counts steps, a flow's every step included, so it reads in the same unit as `covered`.
           const total = plan.denied.reduce((n, d) => n + d.steps, 0)
-          const note = `${total} step${total === 1 ? '' : 's'} skipped as destructive GETs under the deny list, none left to run`
+          const bySuite = plan.denied.filter((d) => d.reason === 'suite-skip').length
+          const why = bySuite === 0 ? 'as destructive GETs under the deny list' : bySuite === plan.denied.length ? "by the suite's flows.skip" : "by the deny list or the suite's flows.skip"
+          const note = `${total} step${total === 1 ? '' : 's'} skipped ${why}, none left to run`
           return {
             ...result('pass', note, { ...none, outcome: 'all-denied', ...flowsRun }),
             coverage: { note, covered: 0, total },

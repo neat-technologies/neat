@@ -109,8 +109,10 @@ export interface TableReference {
 export async function walkSourceFiles(
   dir: string,
   excludeDirs: string[] = [],
-  extensions: ReadonlySet<string> = SERVICE_FILE_EXTENSIONS,
+  // The extensions to keep, or a test on the file's name for files known by it.
+  wanted: ReadonlySet<string> | ((name: string) => boolean) = SERVICE_FILE_EXTENSIONS,
 ): Promise<string[]> {
+  const keep = typeof wanted === 'function' ? wanted : (name: string) => wanted.has(path.extname(name))
   const excluded = new Set(excludeDirs.map((d) => path.resolve(d)))
   const out: string[] = []
   // The rules governing `dir` itself: every `.gitignore` from the repo root
@@ -139,7 +141,7 @@ export async function walkSourceFiles(
         await walk(full, verdict.subtree)
       } else if (
         entry.isFile() &&
-        extensions.has(path.extname(entry.name)) &&
+        keep(entry.name) &&
         // Skip NEAT's own generated `otel-init.*` bootstrap — extracting it
         // would attribute our instrumentation imports to the user's service.
         !isNeatAuthoredSourceFile(entry.name) &&

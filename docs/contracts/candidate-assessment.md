@@ -91,7 +91,7 @@ On the promoted copy:
 - **Removed elements** are dropped.
   - If dropping one would leave an OBSERVED, INFERRED or STALE edge without an endpoint, the assessment refuses with `runtime-endpoint-removed`.
   - A static endpoint the patch deleted is never kept alive to preserve a runtime edge.
-- **Changed nodes** take the candidate's declared fields. Runtime-observed attributes of a surviving node are kept: a ServiceNode's `env`, `observedImage`, `observedReadyReplicas` and `discoveredVia: 'merged'`, and an InfraNode's non-EXTRACTED column provenances.
+- **Changed nodes** take the candidate's declared fields. Runtime-observed attributes of a surviving node are kept: a ServiceNode's `env`, `observedImage`, `observedReadyReplicas`, `observedVia` (#2084) and `discoveredVia: 'merged'`, and an InfraNode's non-EXTRACTED column provenances.
 
 Live queries are unaffected. `getBlastRadius`, `getRootCause` and every settled read still skip FRONTIER, because candidate edges reach traversal only on the promoted copy, as EXTRACTED edges. No query over a daemon's graph ever sees either copy.
 

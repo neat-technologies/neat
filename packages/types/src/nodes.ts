@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { NodeType } from './constants.js'
-import { DeclaredBySchema, ProvenanceSchema } from './edges.js'
+import { DeclaredBySchema, ObservedViaSchema, ProvenanceSchema } from './edges.js'
 
 // A faulted k8s workload's deploy/process/config context (ADR-237/239, fused onto
 // the workload node by ADR-243): the fault, the container's waiting/terminated
@@ -47,6 +47,17 @@ export type CompatibleDriver = z.infer<typeof CompatibleDriverSchema>
 export const DiscoveredViaSchema = z.enum(['static', 'otel', 'merged'])
 export type DiscoveredVia = z.infer<typeof DiscoveredViaSchema>
 
+// One package version a repo doesn't pin (dependency-inventory.md §3).
+export const UnknownVersionSchema = z.object({
+  package: z.string(),
+  reason: z.enum(['unpinned-tag', 'env-interpolated', 'digest-only', 'no-image-found']),
+  side: z.literal('repo'),
+  file: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  image: z.string().optional(),
+})
+export type UnknownVersion = z.infer<typeof UnknownVersionSchema>
+
 export const ServiceNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -81,6 +92,11 @@ export const ServiceNodeSchema = z.object({
   iosBundleId: z.string().optional(),
   androidPackage: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  // The planes that minted this runtime node, or reached it while it was still
+  // runtime-only (#2084, otel-ingest.md): `otel` and/or `connector:<provider>`, the
+  // same vocabulary and merge rule as an OBSERVED edge's `observedVia`. Absent on a
+  // static node and on one minted before the field landed (unknown). Optional growth.
+  observedVia: z.array(ObservedViaSchema).max(16).optional(),
   version: z.string().optional(),
   dbConnectionTarget: z.string().optional(),
   // Declared k8s deploy state, read from a workload manifest (the k8s substrate
@@ -120,6 +136,10 @@ export const ServiceNodeSchema = z.object({
   // surface never presents an incomplete inventory as complete. Absent before the
   // inventory ran, or for an ecosystem it doesn't read yet.
   dependencyResolution: z.enum(['complete', 'partial']).optional(),
+  // A package the service runs whose version the repo doesn't pin, with why
+  // (dependency-inventory.md §3, "n8n versions"), so a surface never reads a
+  // missing version as "no advisories". Absent when every version is known.
+  unknownVersions: z.array(UnknownVersionSchema).optional(),
   // Hostnames OTel spans might mention for this service: compose service
   // names, k8s metadata.name (and the cluster-DNS variants), Dockerfile
   // labels, etc. resolveServiceId in ingest.ts checks these before falling
@@ -185,6 +205,7 @@ export const DatabaseNodeSchema = z.object({
   host: z.string().optional(),
   port: z.number().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type DatabaseNode = z.infer<typeof DatabaseNodeSchema>
 
@@ -353,6 +374,7 @@ export const FileNodeSchema = z.object({
   path: z.string(),
   language: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // The raw compiled `dist/...js` frame an OBSERVED call site was captured on,
   // preserved for diagnostic when ingest resolved it through a source map to
   // this original `src/...ts` (file-awareness.md §4 / `code.original_filepath`).
@@ -410,6 +432,7 @@ export const RouteNodeSchema = z.object({
   line: z.number().int().nonnegative().optional(),
   framework: z.string().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // Set when part of the declared path's mount prefix is a pydantic settings
   // field's default, which an environment variable can override at runtime
   // (static-extraction.md, Python mount prefixes). `prefixSettings` names the
@@ -445,6 +468,7 @@ export const GraphQLOperationNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type GraphQLOperationNode = z.infer<typeof GraphQLOperationNodeSchema>
 
@@ -475,6 +499,7 @@ export const GrpcMethodNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // True when the method streams (ADR-272): its `.proto` declares `stream` on the
   // request or the response, or one of its spans showed a stream (more than one
   // message each way, or a lifetime past the stream ceiling). A streaming call's
@@ -510,6 +535,7 @@ export const WebSocketChannelNodeSchema = z.object({
   path: z.string().optional(),
   line: z.number().int().nonnegative().optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
 })
 export type WebSocketChannelNode = z.infer<typeof WebSocketChannelNodeSchema>
 
@@ -554,6 +580,40 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
+// What starts a workflow at a trigger step (ADR-293 decision 12, static-extraction.md
+// "n8n workflow extraction"). `kind` comes from the step's type through a closed
+// table. A schedule also carries its rules, each the literal schedule n8n runs,
+// or no rules and an `unknown` reason when the export doesn't say literally.
+export const StepTriggerKindSchema = z.enum([
+  'webhook',
+  'schedule',
+  'manual',
+  'chat',
+  'form',
+  'app',
+  'error',
+  'sub-workflow',
+])
+export type StepTriggerKind = z.infer<typeof StepTriggerKindSchema>
+
+export const ScheduleRuleSchema = z.object({
+  field: z.enum(['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'cronExpression']),
+  interval: z.number().optional(),
+  expression: z.string().optional(),
+  triggerAtDay: z.array(z.number()).optional(),
+  triggerAtDayOfMonth: z.number().optional(),
+  triggerAtHour: z.number().optional(),
+  triggerAtMinute: z.number().optional(),
+})
+export type ScheduleRule = z.infer<typeof ScheduleRuleSchema>
+
+export const StepTriggerSchema = z.object({
+  kind: StepTriggerKindSchema,
+  rules: z.array(ScheduleRuleSchema).optional(),
+  unknown: z.enum(['expression', 'shape', 'version']).optional(),
+})
+export type StepTrigger = z.infer<typeof StepTriggerSchema>
+
 // NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
 // ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
 // it. No payload and no credential.
@@ -586,16 +646,34 @@ export const SymbolNodeSchema = z.object({
   service: z.string(),
   relPath: z.string(),
   discoveredVia: DiscoveredViaSchema.optional(),
+  observedVia: z.array(ObservedViaSchema).max(16).optional(), // #2084, as on ServiceNode
   // A `workflow-step` symbol's platform node type and its version
   // (`n8n-nodes-base.httpRequest`, 4.2), and whether the step is disabled in the
   // export (ADR-293). Absent on every other kind.
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // What starts the workflow at a trigger `workflow-step` (ADR-293 decision 12):
+  // its kind, and a schedule's rules. Absent on every other step and symbol.
+  trigger: StepTriggerSchema.optional(),
+  // The credentials a `workflow-step` uses (ADR-293 decision 7): the credential type
+  // and its id on the platform, `id: 'unknown'` when the export names none. Never the
+  // display name. Sorted by type, then id; absent when the step uses none.
+  credentials: z.array(z.object({ type: z.string(), id: z.string() })).optional(),
   // What a `workflow-step` reads or writes in a CRM (ADR-304): set on an n8n HubSpot
   // step from its export. `objectTypes` is empty, with an `unknown` reason, when the
   // export doesn't say literally. Absent on every other symbol.
   crmAccess: CrmAccessSchema.optional(),
+  // A `workflow-step` that calls a sub-workflow the export doesn't name resolvably
+  // (static-extraction.md, n8n, "Sub-workflow calls"): an expression, a source other
+  // than the database, no id, an id two exports carry, or one no scanned export
+  // carries. The reason only, never the value. Absent when the call resolves.
+  subWorkflow: z
+    .object({
+      target: z.literal('unknown'),
+      reason: z.enum(['expression', 'source', 'no-id', 'ambiguous', 'not-in-scan']),
+    })
+    .optional(),
   // A `workflow-step` that calls out but whose host the export doesn't say literally
   // (static-extraction.md, n8n): the URL is built by an expression or held by a
   // credential. The reason only, never the value. Absent when the host is literal.
@@ -604,6 +682,9 @@ export const SymbolNodeSchema = z.object({
     .optional(),
   // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
+  // On a symbol defined in a workflow step's code (ADR-293): the id of the step that
+  // holds it. `span` then counts lines within that code, not within the file.
+  step: z.string().optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 
@@ -716,6 +797,8 @@ export const WorkflowNodeSchema = z.object({
   service: z.string().optional(),
   file: z.string().optional(),
   active: z.boolean().optional(),
+  // The npm packages outside n8n's own that its steps come from (ADR-293 decision 10).
+  communityPackages: z.array(z.string()).optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
   observedSpec: z.record(z.unknown()).optional(),
   // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).

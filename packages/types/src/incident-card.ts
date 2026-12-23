@@ -176,6 +176,22 @@ export type IncidentGradeFactor = z.infer<typeof IncidentGradeFactorSchema>
 export const IncidentDeployContextSchema = DeployContextSchema
 export type IncidentDeployContext = z.infer<typeof IncidentDeployContextSchema>
 
+// A check a QA runner outside NEAT posted that is failing now (recon-external-runs.md
+// section 5). It is that runner's claim: it carries the runner's name where a graph
+// claim carries a provenance, and nothing else on the card is derived from it.
+export const IncidentExternalCheckSchema = z.object({
+  source: z.string(),
+  runId: z.string(),
+  check: z.string(),
+  build: z.object({ id: z.string(), commit: z.string().optional(), app: z.string().optional(), platform: z.string().optional() }),
+  ranAt: z.string(),
+  node: z.string(),
+  note: z.string().optional(),
+  log: z.string().optional(),
+  screenshot: z.string().optional(),
+})
+export type IncidentExternalCheck = z.infer<typeof IncidentExternalCheckSchema>
+
 // The incident card — one self-sufficient work order (ADR-221). Additive schema
 // growth (schema.md, ADR-031): a new exported schema, no shape change to any
 // existing one.
@@ -194,6 +210,8 @@ export const IncidentCardSchema = z.object({
   service: z.string().nullable(),
   affectedNode: z.string(),
   message: z.string().nullable(),
+  // ErrorEvent.errorDetail: what the failing system itself said.
+  detail: z.string().optional(),
   // Present only on a card composed for a node with no recorded incident.
   noIncident: z.object({ reason: z.string() }).optional(),
   // Sniper and Recon proposals staged as FRONTIER that touch this answer's nodes
@@ -219,6 +237,11 @@ export const IncidentCardSchema = z.object({
   // The OBSERVED deploy/process/config context for a pre-span failure (ADR-240),
   // present only when the incident carries it (a k8s deploy fault).
   deployContext: IncidentDeployContextSchema.optional(),
+  // Failing checks from QA runs made outside NEAT, on the card's nodes (#2336). At
+  // most five, newest first, with `more` for the rest. Absent when none is failing.
+  externalChecks: z
+    .object({ failing: z.array(IncidentExternalCheckSchema).min(1), more: z.number().int().positive().optional() })
+    .optional(),
   // What changed since the system was last healthy (ADR-270), when a baseline
   // exists before the failure's onset. The card leads with it.
   changedSinceHealthy: ChangesSinceHealthySchema.optional(),
