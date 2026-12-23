@@ -91,6 +91,8 @@ The file in a file-native edge is the file in the **instrumented runtime** — t
 
 Browser/client-tier file attribution — capturing the `.tsx` that issued a request — is a **deferred, demand-gated tier**: OTel-web instrumentation plus source-map resolution, additive on the same call-site model with no rework to the server-side graph. It is out of scope for the v0.5 arc and is built only when a concrete client-tier user story warrants its cost (source-map resolution, sampling the high-volume firehose, the added surface). This is consistent with the installer's runtime-kind detection, which already treats browser-bundle / React-Native packages as cleanly skipped and browser-OTel as a future feature, not a gap.
 
+**Mobile errors are the one part of this tier read today (neat#2337).** A mobile app's own OTel SDK can already report an exception, and the file that holds the screen is already a FileNode. So a mobile error lands on that FileNode ([`otel-ingest.md`](./otel-ingest.md) §Mobile errors land on their screen). It mints no node and no edge. Attributing a mobile client's calls to files, and instrumenting a mobile app from the installer, stay deferred.
+
 ## 10. The service `CONTAINS`-grouping renders as a collapsible compound container (ADR-100)
 
 This clause is **additive**. It blesses one canvas-rendering shape and reaffirms — does not rewrite — §3's hard lines. §3 stands exactly as written; nothing below loosens it.

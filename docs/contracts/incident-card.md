@@ -19,6 +19,7 @@ The card is the agent's work order for one incident: where the cause is, what a 
 
 - `getRootCause(graph, affectedNode, errorEvent, incidents)`: the causal chain (traversal.md, ADR-189/190).
 - `getBlastRadius(graph, affectedNode)`: what a fix reaches (get-blast-radius.md, ADR-038).
+- `getScreenBackendCalls(graph, screenNode)`: what the screen calls, when a mobile error was placed on one (get-blast-radius.md, neat#2337).
 - `selectApplicablePolicies(graph, policies, affectedNode)`: the rules that govern the node (policy overlay, ADR-108). When the node is a file or a symbol, the card also carries the policies of the service that owns it (Deniz, 2026-12-07, #1936), each as a `region` match whose message names the service, with no policy listed twice.
 - `computeDivergences(graph, { node: affectedNode, incidents })`: code↔runtime disagreement at the node (divergence-query.md, ADR-060/215). This includes a `config-mismatch` touching the node (ADR-265, divergence-query.md §5i), such as a caller's address naming a port this service doesn't expose. Its summary is `configMismatchPhrase`, which lists every side with its source and does not say which side is wrong.
 - the recovered locus, read off `errorEvent.attributes['code.filepath']` / `['code.lineno']` (ADR-215/216), never re-derived; and, on a victim-surfaced incident that carries none, promoted from the resolved root cause's own declared file:line (§2, #1111).
@@ -123,7 +124,11 @@ IncidentCard = {
     confidence?: number
     evidence: string[]            // the mechanism lines — deploy-context fault, config/version divergence, STALE/saturation, errors-here vs from-callers, fused log; never empty (a candidate with no mechanism is dropped)
   }[]
-  blastRadius?: { totalAffected: number; nearest: { node: string; distance: number; provenance: Provenance }[] }
+  screen?: IncidentScreen        // where a mobile error happened, or why that is unknown (neat#2337)
+  blastRadius?: {
+    totalAffected: number; nearest: { node: string; distance: number; provenance: Provenance }[]
+    backendCalls?: { total: number; nearest: { node: string; distance: number; provenance: Provenance }[] }   // what the screen calls (neat#2337)
+  }
   policies?: { policyName: string; severity: string; message?: string }[]
   divergence?: { type: string; summary: string }[]
   deployContext?: {              // the OBSERVED deploy/process/config "why" of a pre-span failure (ADR-237/239 ingest, ADR-240 surface), read off the workload node's `observedDeployContext` (ADR-243); present only on the k8s deploy-fault incident it was observed with
@@ -194,6 +199,12 @@ IncidentCard.policies[].onViolation?: 'log' | 'alert' | 'block'
 Every factor names the card fields it read. A factor the card can't support is `null` with a `reason` and drops out of `C`; it is never estimated. The grade rides on the card's REST read, the MCP tool and the monitor line, never on the lean `incident` SSE payload. It informs; Sniper's gates and Jev decide (SNIPER-ADR-003).
 
 **Staged proposals (ADR-310).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
+
+**Screens (neat#2337).** A card from a mobile error carries `screen`, copied from the incident ([`otel-ingest.md`](./otel-ingest.md) §Mobile errors land on their screen).
+
+- **Placed:** the headline names the screen, and `affectedNode` is the screen's file or a symbol in it. `locus` is the stack's `file:line` when it resolved. When it didn't, `locus` is the screen's file with no line, `INFERRED`.
+- **Unknown:** the reason is on the card and every renderer prints it.
+- **`blastRadius.backendCalls`** is what the screen calls, from `getScreenBackendCalls` ([`get-blast-radius.md`](./get-blast-radius.md)). It is present only for a placed screen that reaches at least one backend. `totalAffected` and `nearest` stay the dependents and don't count it, and the grade doesn't read it.
 
 **Unverified routes (#2286).** The card carries an optional `unverifiedRoutes` list: the route nodes among its subject and its root-cause chain whose service CONTAINS edge is marked `routeUnverified` ([`otel-ingest.md`](./otel-ingest.md)), meaning their traffic was joined by the request path because the span's own route template could not produce that path. The MCP card names each one in a plain line, so an agent knows the route is the one the path matched, not one the instrumentation named, before it fixes that route's handler. Like `staged`, it is read from the same graph and computes nothing. Absent when no such route is on the card.
 

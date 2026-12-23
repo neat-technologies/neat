@@ -40,6 +40,12 @@ The origin's own interface nodes are listed, since they break with it. A depende
 
 `BLAST_RADIUS_DEFAULT_DEPTH = 10` is the default; callers pass `maxDepth` explicitly to override. Practical limit: depth past ~10 produces results dominated by graph branching that aren't useful.
 
+## What a screen calls (neat#2337)
+
+A screen has few dependents, so the walk above says little about a crash on one. What matters is which backend calls that screen makes. `getScreenBackendCalls(graph, fileId)` answers that as a separate query, and the direction above doesn't change: blast radius is still inbound (ADR-110).
+
+It walks outbound from the screen's file over `IMPORTS`, `CALLS` and `CONTAINS`, staying on files and symbols of the same service. Where an edge leaves that service for a service, route, GraphQL operation, gRPC method, WebSocket channel, infra or database node, it records that node with its distance and that edge's provenance, and stops there: what the backend does next is not the screen's call. A service is left out when one of its routes or operations is already listed. FRONTIER edges are skipped. The walk is at file grain, so a screen that imports an API client reaches every call that file makes.
+
 ## `affectedNodes` payload
 
 Each entry of `affectedNodes` carries:
