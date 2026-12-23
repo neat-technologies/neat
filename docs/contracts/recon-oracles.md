@@ -194,6 +194,11 @@ Running the stopped-Postgres case twice gave byte-identical outcomes. `recon-div
 | head also calls a host nothing stubs | passes, and the coverage note names the host as not stubbed. `recon-errors` fails on the failing call |
 | compose, `web` calls `mailer`, head's `mailer` calls a second stubbed host | fails, naming `service:mailer` as the caller |
 
+**The Python attach in real containers** (neat#2139, one run each, same box). A Flask app started by `flask run`, and a compose topology with a gunicorn service calling a second Flask service:
+- Both the app and the gunicorn service ran attached, and each side's scratch graph held 4 OBSERVED edges. For the one app they include the call from `main.py`'s `charge` to the vendor host.
+- The second compose service pinned `opentelemetry-api==1.20.0`. Its layer didn't build, it booted without it, and the coverage note named it.
+- A repeated write on head failed `recon-connectors` in both.
+
 **Pending (needs the hosted runner, K3 / neat-infra#499, or Docker; asked for before it runs):**
 1. Attach and sink inside the real sandbox. otel-node in a planned image on the `--internal` network, spans reaching `neat-sink`, and a scratch graph matching the replayed one.
 2. Each oracle firing on a real regression inside the sandbox, three repeats each, with the flake rate recorded.
