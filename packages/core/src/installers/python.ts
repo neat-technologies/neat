@@ -45,6 +45,7 @@ import {
 } from './python-start-path.js'
 import { addPyprojectDeps, normaliseName, pyprojectNames, pyprojectTarget } from './python-pyproject.js'
 import { diffLocks, lockedPackages, refusedChanges, type LockChange } from './python-lock.js'
+import { BOOTSTRAP_DEFAULTS, BOOTSTRAP_LIBRARIES } from './python-instrumentations.js'
 import {
   findPythonLock,
   lockfileHasPackage,
@@ -300,6 +301,34 @@ async function planProcfileEdits(serviceDir: string): Promise<EntrypointEdit[]> 
 
 const ATTACHMENT_PACKAGES = [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES] as const
 
+// `name==1.0` -> { name, version: '==1.0' }; a bare name has version ''.
+function splitRequirement(spec: string): { name: string; version: string } {
+  const m = spec.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$/)
+  return m ? { name: m[1]!, version: m[2]!.replace(/\s+/g, '') } : { name: spec.trim(), version: '' }
+}
+
+// ADR-322: `opentelemetry-instrument` activates only the instrumentation
+// packages that are installed, so the manifest has to carry one for each
+// library the service uses. The table is `opentelemetry-bootstrap`'s, vendored
+// (python-instrumentations.ts): each library the service declares or locks
+// maps to its package, plus the packages bootstrap always installs. Sorted,
+// deduplicated, and without those already declared or locked.
+export function instrumentationPackages(
+  libraries: ReadonlySet<string>,
+  present: ReadonlySet<string>,
+): { name: string; version: string }[] {
+  const out = new Map<string, string>()
+  const add = (spec: string) => {
+    const { name, version } = splitRequirement(spec)
+    if (!present.has(normaliseName(name)) && !out.has(name)) out.set(name, version)
+  }
+  for (const { library, instrumentation } of BOOTSTRAP_LIBRARIES) {
+    if (libraries.has(normaliseName(splitRequirement(library).name))) add(instrumentation)
+  }
+  for (const spec of BOOTSTRAP_DEFAULTS) add(spec)
+  return [...out].map(([name, version]) => ({ name, version })).sort((a, b) => (a.name < b.name ? -1 : 1))
+}
+
 // ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": { "name": "<name>" } }`,
 // shared with the other installers, which add their own fields.
 const SERVICE_NAMES_FILE = 'services.json'
@@ -326,7 +355,20 @@ const HASHED_REASON =
 async function planAttachmentDependencies(serviceDir: string): Promise<AttachmentDeps> {
   const toEdits = (file: string, missing: readonly { name: string; version: string }[]): DependencyEdit[] =>
     missing.map((p) => ({ file, kind: 'add' as const, name: p.name, version: p.version }))
-  const reqs = await planRequirementsTxtEdits(serviceDir, ATTACHMENT_PACKAGES)
+  const reqsFile = path.join(serviceDir, 'requirements.txt')
+  const declared = (await exists(reqsFile))
+    ? new Set(
+        (await fs.readFile(reqsFile, 'utf8'))
+          .split(/\r?\n/)
+          .map(reqPackageName)
+          .filter((n) => n.length > 0)
+          .map(normaliseName),
+      )
+    : new Set<string>()
+  const reqs = await planRequirementsTxtEdits(serviceDir, [
+    ...ATTACHMENT_PACKAGES,
+    ...instrumentationPackages(declared, declared),
+  ])
   if (reqs) {
     // A hashed file, or one a Dockerfile installs with --require-hashes,
     // can't take an entry without a hash.
@@ -353,7 +395,17 @@ async function planAttachmentDependencies(serviceDir: string): Promise<Attachmen
       return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: target.reason }], ready: false }
     }
     const present = pyprojectNames(raw)
-    const missing = ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name)))
+    // The libraries the service uses: what it declares, and what its lockfile
+    // resolved them to (sqlmodel brings sqlalchemy), as bootstrap would find
+    // installed.
+    const lockForLibs = await findPythonLock(serviceDir)
+    const locked = lockForLibs ? lockedPackages(await fs.readFile(lockForLibs.lockfile, 'utf8').catch(() => '')) : null
+    const lockedNames = new Set(locked ? [...locked.keys()] : [])
+    const libraries = new Set([...present, ...lockedNames])
+    const missing = [
+      ...ATTACHMENT_PACKAGES.filter((p) => !present.has(normaliseName(p.name))),
+      ...instrumentationPackages(libraries, libraries),
+    ]
     const trial = addPyprojectDeps(raw, missing)
     if ('reason' in trial) {
       return { edits: [], unplaced: [{ file: pyproject, start: 'dependencies', reason: trial.reason }], ready: false }

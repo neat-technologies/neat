@@ -64,7 +64,8 @@ describe('a locked project', () => {
     setPythonLockRunner(fakeLockTools({ missing: ['uv'] }).run)
     const plan = await pythonInstaller.plan(dir)
     expect(plan.lockCommand).toBeUndefined()
-    expect(plan.dependencyEdits.map((e) => e.name)).toEqual(['neat-otel', 'opentelemetry-distro', 'opentelemetry-exporter-otlp'])
+    expect(plan.dependencyEdits.map((e) => e.name).slice(0, 3)).toEqual(['neat-otel', 'opentelemetry-distro', 'opentelemetry-exporter-otlp'])
+    expect(plan.dependencyEdits.map((e) => e.name)).toContain('opentelemetry-instrumentation-sqlalchemy')
     expect(plan.entrypointEdits).toEqual([])
     expect(plan.unplaced?.map((u) => u.reason)).toEqual([
       `its dependencies install from ${path.join(dir, 'uv.lock')}, which doesn't have the OTel packages yet: run \`uv lock\` in ${dir} and re-run neat (\`uv\` is not on PATH)`,

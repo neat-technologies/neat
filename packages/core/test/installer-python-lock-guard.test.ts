@@ -74,7 +74,7 @@ describe('the lock check', () => {
         file: path.join(dir, 'Dockerfile'),
         line: 65,
         start: 'CMD ["fastapi", "run", "--workers", "4"]',
-        reason: `the lock was refused (fastapi 0.110.0 -> 0.111.0); run \`cd ${dir} && uv add 'neat-otel>=0.1.0' 'opentelemetry-distro>=0.49b0' 'opentelemetry-exporter-otlp>=1.28.0'\`, review the lockfile change, and re-run neat`,
+        reason: `the lock was refused (fastapi 0.110.0 -> 0.111.0); run \`cd ${dir} && uv add ${plan.dependencyEdits.map((e) => `'${e.name}${e.version}'`).join(' ')}\`, review the lockfile change, and re-run neat`,
       },
     ])
     expect(applyReport(result).some((l) => l.startsWith('start path unplaced:'))).toBe(true)

@@ -215,7 +215,8 @@ export function addPyprojectDeps(raw: string, deps: readonly PyDep[]): { text: s
         at = t.end
         while (at > last + 1 && /^\s*(#.*)?$/.test(work[at - 1]!)) at--
       }
-      work.splice(at, 0, `${dep.name} = "${dep.version}"`)
+      // Poetry spells "any version" as `*`.
+      work.splice(at, 0, `${dep.name} = "${dep.version || '*'}"`)
       continue
     }
     const t = all.find((x) => x.name === 'project')!

@@ -14,6 +14,7 @@ import {
   shellTokens,
 } from '../src/installers/python-start-path.js'
 import { addPyprojectDeps, pyprojectTarget } from '../src/installers/python-pyproject.js'
+import { instrumentationPackages } from '../src/installers/python.js'
 
 // ADR-322 step 1 for Python: `opentelemetry-instrument` on the app's own start
 // command, and the OTel packages in a pyproject.toml dependency list. The
@@ -284,13 +285,42 @@ describe('Makefile start path', () => {
   })
 })
 
+describe('instrumentation packages (opentelemetry-bootstrap\'s table)', () => {
+  it('maps each library to its package, adds bootstrap\'s defaults, sorted, and skips what is declared or locked', () => {
+    const names = (libs: string[], present: string[] = libs) =>
+      instrumentationPackages(new Set(libs), new Set(present)).map((p) => p.name + p.version)
+    const defaults = ['asyncio', 'dbapi', 'exceptions', 'logging', 'sqlite3', 'threading', 'urllib', 'wsgi'].map(
+      (n) => `opentelemetry-instrumentation-${n}==0.67b2`,
+    )
+    expect(names([])).toEqual(defaults)
+    expect(names(['flask', 'psycopg2-binary', 'redis'])).toEqual(
+      [...defaults, 'opentelemetry-instrumentation-flask==0.67b2', 'opentelemetry-instrumentation-psycopg2==0.67b2', 'opentelemetry-instrumentation-redis==0.67b2'].sort(),
+    )
+    // After a lock, asgiref arrives with -asgi; -asgi is then locked, so a
+    // second run adds nothing.
+    expect(names(['asgiref'], ['asgiref', 'opentelemetry-instrumentation-asgi'])).toEqual(defaults)
+    // aiohttp maps to two packages; botocore and aiobotocore share one.
+    expect(names(['aiohttp', 'botocore', 'aiobotocore']).filter((n) => !defaults.includes(n))).toEqual([
+      'opentelemetry-instrumentation-aiohttp-client==0.67b2',
+      'opentelemetry-instrumentation-aiohttp-server==0.67b2',
+      'opentelemetry-instrumentation-botocore==0.67b2',
+    ])
+  })
+})
+
 describe('pyproject.toml dependencies', () => {
   it('full-stack-fastapi-template (uv, PEP 621): sorted position in an unsorted list, uv.lock untouched', async () => {
     const { dir, plan, result, second } = await planApplyReplan('fastapi-template')
-    expect(plan.dependencyEdits.map((e) => [path.basename(e.file), e.name])).toEqual([
-      ['pyproject.toml', 'neat-otel'],
-      ['pyproject.toml', 'opentelemetry-distro'],
-      ['pyproject.toml', 'opentelemetry-exporter-otlp'],
+    // The instrumentation packages come from opentelemetry-bootstrap's table,
+    // matched against what the service declares and what uv.lock resolved
+    // (sqlmodel brings sqlalchemy; pydantic maps to tortoiseorm upstream).
+    const instr = ['asyncio', 'click', 'dbapi', 'exceptions', 'fastapi', 'httpx', 'jinja2', 'logging', 'psycopg', 'requests', 'sqlalchemy', 'sqlite3', 'starlette', 'threading', 'tortoiseorm', 'urllib', 'urllib3', 'wsgi']
+    expect(plan.dependencyEdits.every((e) => path.basename(e.file) === 'pyproject.toml')).toBe(true)
+    expect(plan.dependencyEdits.map((e) => e.name + e.version)).toEqual([
+      'neat-otel>=0.1.0',
+      'opentelemetry-distro>=0.49b0',
+      'opentelemetry-exporter-otlp>=1.28.0',
+      ...instr.map((n) => `opentelemetry-instrumentation-${n}==0.67b2`),
     ])
     const text = await read(dir, 'pyproject.toml')
     expect(text).toContain(
@@ -299,6 +329,7 @@ describe('pyproject.toml dependencies', () => {
         '    "neat-otel>=0.1.0",',
         '    "opentelemetry-distro>=0.49b0",',
         '    "opentelemetry-exporter-otlp>=1.28.0",',
+        ...instr.map((n) => `    "opentelemetry-instrumentation-${n}==0.67b2",`),
         '    "python-multipart<1.0.0,>=0.0.27",',
       ].join('\n'),
     )
@@ -312,14 +343,24 @@ describe('pyproject.toml dependencies', () => {
   it('bikeaction.org (uv, PEP 621, sorted list): appended at the end with the list\'s trailing comma', async () => {
     const { dir } = await planApplyReplan('bikeaction')
     expect(await read(dir, 'pyproject.toml')).toContain(
-      '    "discord-py-interactions>=5.14.0",\n    "neat-otel>=0.1.0",\n    "opentelemetry-distro>=0.49b0",\n    "opentelemetry-exporter-otlp>=1.28.0",\n]',
+      '    "discord-py-interactions>=5.14.0",\n    "neat-otel>=0.1.0",\n    "opentelemetry-distro>=0.49b0",\n    "opentelemetry-exporter-otlp>=1.28.0",\n    "opentelemetry-instrumentation-asgi==0.67b2",',
+    )
+    // celery and asgiref are among its declared dependencies.
+    expect(await read(dir, 'pyproject.toml')).toContain(
+      '    "opentelemetry-instrumentation-celery==0.67b2",',
+    )
+    expect(await read(dir, 'pyproject.toml')).toContain(
+      '    "opentelemetry-instrumentation-wsgi==0.67b2",\n]',
     )
   })
 
   it('clarity-reader (Poetry): a key line in sorted position, python kept first', async () => {
     const { dir, result } = await planApplyReplan('poetry-shell')
     const text = await read(dir, 'pyproject.toml')
-    expect(text).toContain('python = "^3.10"\nfastapi = "^0.95.0"\nneat-otel = ">=0.1.0"\nnltk = "^3.8.1"\nopentelemetry-distro = ">=0.49b0"\nopentelemetry-exporter-otlp = ">=1.28.0"\ntiktoken')
+    expect(text).toContain('python = "^3.10"\nfastapi = "^0.95.0"\nneat-otel = ">=0.1.0"\nnltk = "^3.8.1"\nopentelemetry-distro = ">=0.49b0"\nopentelemetry-exporter-otlp = ">=1.28.0"\n')
+    expect(text).toContain('opentelemetry-instrumentation-fastapi = "==0.67b2"\n')
+    // openai maps to a package bootstrap lists without a version: Poetry's `*`.
+    expect(text).toContain('opentelemetry-instrumentation-openai-v2 = "*"\n')
     expect(result.followUpInstall).toBe('poetry install')
     expect(fake.calls.filter((c) => c.argv[1] === 'lock').map((c) => c.argv)).toEqual([['poetry', 'lock']])
   })
@@ -327,7 +368,8 @@ describe('pyproject.toml dependencies', () => {
   it('AbandonTech fastapi-template (Poetry): inline-table values are left as they are', async () => {
     const { dir } = await planApplyReplan('poetry-chained')
     const text = await read(dir, 'pyproject.toml')
-    expect(text).toContain('fastapi = "^0.92.0"\nneat-otel = ">=0.1.0"\nopentelemetry-distro = ">=0.49b0"\nopentelemetry-exporter-otlp = ">=1.28.0"\nuvicorn = "^0.20.0"')
+    expect(text).toContain('fastapi = "^0.92.0"\nneat-otel = ">=0.1.0"\nopentelemetry-distro = ">=0.49b0"\nopentelemetry-exporter-otlp = ">=1.28.0"\nopentelemetry-instrumentation-asyncio = "==0.67b2"\n')
+    expect(text).toContain('opentelemetry-instrumentation-wsgi = "==0.67b2"\nuvicorn = "^0.20.0"')
     expect(text).toContain('pydantic = {extras = ["dotenv"], version = "^1.10.5"}')
   })
 
