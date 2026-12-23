@@ -243,10 +243,11 @@ export function startPathReport(plan: InstallPlan): string[] {
 // discovery qualified by its directory that is `web@web`, while `node.name` is
 // the display form `web (web/)`. So the id's name is the one written.
 export function planService(svc: {
-  pkg: { name?: string }
-  node: { name: string; repoPath?: string }
-}): { name: string; repoPath: string } {
-  return { name: svc.pkg.name || svc.node.name, repoPath: svc.node.repoPath ?? '' }
+  pkg?: { name?: string }
+  node?: { name: string; repoPath?: string }
+}): { name: string; repoPath: string } | undefined {
+  const name = svc.pkg?.name || svc.node?.name
+  return name ? { name, repoPath: svc.node?.repoPath ?? '' } : undefined
 }
 
 // ADR-322: what an apply did beyond the plan: each lock change, and each
