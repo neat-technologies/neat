@@ -7,12 +7,17 @@
 // would fuse onto if the app were OTel-instrumented — rather than a
 // client-SDK call site the way the Supabase connector design does.
 
-import type { RouteNode } from '@neat.is/types'
-import { EdgeType, NodeType, serviceId } from '@neat.is/types'
+import { EdgeType, serviceId } from '@neat.is/types'
 import type { NeatGraph } from '../../graph.js'
-import { normalizePathTemplate } from '../../extract/routes.js'
+import {
+  ROUTE_TARGET_KIND,
+  SignalCounts,
+  countRouteRequest,
+  isHttpErrorStatus,
+  serviceRoutes,
+  type ServiceRoute,
+} from '../route-request-logs.js'
 import type {
-  ConnectorCallSite,
   ConnectorContext,
   ObservedConnector,
   ObservedSignal,
@@ -43,95 +48,12 @@ export { DEFAULT_RAILWAY_API_URL, resolveLatestRailwayDeploymentId } from './cli
 // - 'peer-service'    — a networkFlowLogs record naming another Railway
 //                        service. targetName carries the raw Railway
 //                        peerServiceId, resolved through config.serviceNameById.
-const ROUTE_TARGET_KIND = 'route'
-const UNMATCHED_ROUTE_TARGET_KIND = 'unmatched-route'
 const PEER_SERVICE_TARGET_KIND = 'peer-service'
 
-// ── route index (read-only graph query) ────────────────────────────────────
-//
-// Mirrors extract/calls/route-match.ts's own buildRouteIndex/findRoute — not
-// imported, since neither is exported from that module (only
-// normalizePathTemplate is, which this file reuses directly rather than
-// re-deriving the path-template normalisation rules). This is the
-// connectors-plane side of the same (method, normalised-path) matching
-// route-match.ts already does for a client call site, applied here to
-// Railway's own edge-observed (method, path) pairs instead of a parsed HTTP
-// client call (docs/connectors/railway.md §Fusion).
-
-interface RailwayRouteIndexEntry {
-  method: string
-  normalizedPath: string
-  routeNodeId: string
-  // The RouteNode's source file, when it has one (RouteNode.path is optional).
-  path?: string
-  line?: number
-}
-
-export function buildRailwayRouteIndex(graph: NeatGraph, serviceName: string): RailwayRouteIndexEntry[] {
-  const out: RailwayRouteIndexEntry[] = []
-  graph.forEachNode((_id, attrs) => {
-    const node = attrs as unknown as { type?: string }
-    if (node.type !== NodeType.RouteNode) return
-    const route = attrs as unknown as RouteNode
-    if (route.service !== serviceName) return
-    out.push({
-      method: route.method.toUpperCase(),
-      normalizedPath: normalizePathTemplate(route.pathTemplate),
-      routeNodeId: route.id,
-      // Typed optional on RouteNode; passed on as it was (no runtime change).
-      path: route.path!,
-      line: route.line,
-    })
-  })
-  return out
-}
-
-// httpLogs always carries a concrete method (unlike a statically parsed
-// client call site, which sometimes can't determine one) — so unlike
-// route-match.ts's findRoute, there's no "caller method unknown" passthrough
-// case, only the route's own `ALL` wildcard.
-function findRailwayRoute(
-  entries: RailwayRouteIndexEntry[],
-  method: string,
-  normalizedPath: string,
-): RailwayRouteIndexEntry | undefined {
-  return entries.find(
-    (e) => e.normalizedPath === normalizedPath && (e.method === 'ALL' || e.method === method),
-  )
-}
-
-function bucketKey(method: string, normalizedPath: string): string {
-  return `${method} ${normalizedPath}`
-}
-
-function isHttpErrorStatus(status: number): boolean {
-  return status >= 400
-}
-
-interface SignalBucket {
-  callCount: number
-  errorCount: number
-  lastObservedIso: string
-  targetKind: string
-  targetName: string
-  callSite?: ConnectorCallSite
-}
-
-function upsertBucket(
-  buckets: Map<string, SignalBucket>,
-  key: string,
-  isError: boolean,
-  timestamp: string,
-  build: () => Omit<SignalBucket, 'callCount' | 'errorCount' | 'lastObservedIso'>,
-): void {
-  const existing = buckets.get(key)
-  if (existing) {
-    existing.callCount += 1
-    if (isError) existing.errorCount += 1
-    if (timestamp > existing.lastObservedIso) existing.lastObservedIso = timestamp
-    return
-  }
-  buckets.set(key, { callCount: 1, errorCount: isError ? 1 : 0, lastObservedIso: timestamp, ...build() })
+// The polled service's routes, which its httpLogs are matched against
+// (docs/connectors/railway.md §Fusion).
+export function buildRailwayRouteIndex(graph: NeatGraph, serviceName: string): ServiceRoute[] {
+  return serviceRoutes(graph, serviceName)
 }
 
 // ── httpLogs → ObservedSignal[] ─────────────────────────────────────────────
@@ -146,9 +68,9 @@ function upsertBucket(
 // path a static pass already walked (routes.ts's own file:line).
 export function mapRailwayHttpLogsToSignals(
   entries: RailwayHttpLogEntry[],
-  routeIndex: RailwayRouteIndexEntry[],
+  routeIndex: ServiceRoute[],
 ): ObservedSignal[] {
-  const buckets = new Map<string, SignalBucket>()
+  const counts = new SignalCounts()
   if (!Array.isArray(entries)) return []
 
   for (const entry of entries) {
@@ -159,49 +81,15 @@ export function mapRailwayHttpLogsToSignals(
     if (typeof entry.method !== 'string' || typeof entry.path !== 'string' || typeof entry.timestamp !== 'string') {
       continue
     }
-    const method = entry.method.toUpperCase()
-    const normalizedPath = normalizePathTemplate(entry.path)
-    const match = findRailwayRoute(routeIndex, method, normalizedPath)
-    const isError = isHttpErrorStatus(entry.httpStatus)
-
-    if (match) {
-      upsertBucket(buckets, `route:${match.routeNodeId}`, isError, entry.timestamp, () => ({
-        targetKind: ROUTE_TARGET_KIND,
-        targetName: match.routeNodeId,
-        // RouteNode.line is optional in the schema (packages/types/src/
-        // nodes.ts) even though routes.ts always sets it today — skip the
-        // callSite rather than fabricate a line when it's ever absent
-        // (file-awareness.md §6).
-        // A call site needs both a file and a line: a route with no path gives none (neat#2158).
-        ...(match.path !== undefined && match.line !== undefined ? { callSite: { file: match.path, line: match.line } } : {}),
-      }))
-    } else {
-      // No RouteNode resolves — the app's framework/router isn't one
-      // routes.ts recognises yet, or the path doesn't match any declared
-      // template. See createRailwayResolveTarget below for why this
-      // targetKind always resolves to null (an honest "unresolved" miss)
-      // rather than a fabricated target.
-      upsertBucket(
-        buckets,
-        `unmatched:${bucketKey(method, normalizedPath)}`,
-        isError,
-        entry.timestamp,
-        () => ({
-          targetKind: UNMATCHED_ROUTE_TARGET_KIND,
-          targetName: bucketKey(method, normalizedPath),
-        }),
-      )
-    }
+    countRouteRequest(counts, routeIndex, {
+      method: entry.method,
+      path: entry.path,
+      timestamp: entry.timestamp,
+      isError: isHttpErrorStatus(entry.httpStatus),
+    })
   }
 
-  return [...buckets.values()].map((b) => ({
-    targetKind: b.targetKind,
-    targetName: b.targetName,
-    callCount: b.callCount,
-    errorCount: b.errorCount,
-    lastObservedIso: b.lastObservedIso,
-    ...(b.callSite ? { callSite: b.callSite } : {}),
-  }))
+  return counts.signals()
 }
 
 // ── networkFlowLogs → ObservedSignal[] ──────────────────────────────────────
@@ -214,7 +102,7 @@ export function mapRailwayHttpLogsToSignals(
 export function mapRailwayNetworkFlowLogsToSignals(
   entries: RailwayNetworkFlowLogEntry[],
 ): ObservedSignal[] {
-  const buckets = new Map<string, SignalBucket>()
+  const counts = new SignalCounts()
   if (!Array.isArray(entries)) return []
 
   for (const entry of entries) {
@@ -225,19 +113,13 @@ export function mapRailwayNetworkFlowLogsToSignals(
     if (typeof entry.peerServiceId !== 'string' || entry.peerServiceId.length === 0) continue
     if (typeof entry.timestamp !== 'string') continue
     const isError = entry.dropCause !== null && entry.dropCause !== ''
-    upsertBucket(buckets, entry.peerServiceId, isError, entry.timestamp, () => ({
+    counts.add(entry.peerServiceId, isError, entry.timestamp, {
       targetKind: PEER_SERVICE_TARGET_KIND,
-      targetName: entry.peerServiceId as string,
-    }))
+      targetName: entry.peerServiceId,
+    })
   }
 
-  return [...buckets.values()].map((b) => ({
-    targetKind: b.targetKind,
-    targetName: b.targetName,
-    callCount: b.callCount,
-    errorCount: b.errorCount,
-    lastObservedIso: b.lastObservedIso,
-  }))
+  return counts.signals()
 }
 
 // ── target resolution (README.md pipeline step 2 — provider-specific) ──────
