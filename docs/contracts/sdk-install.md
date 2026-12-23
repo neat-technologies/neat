@@ -5,6 +5,8 @@ governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
   - "packages/otel-node/src/env.ts"
+  - "packages/otel-node/src/wire.ts"
+  - "packages/otel-node/src/exporter.ts"
   - "packages/otel-node/src/tooling.ts"
   - "packages/otel-node/src/tooling-processes.json"
 adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
@@ -75,6 +77,22 @@ When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.en
 - **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
 
 On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
+
+#### Preload span processors
+
+The preload hands every span processor to the `NodeSDK` constructor, in this order, so no span reaches an exporter before NEAT has seen it (#2372, #2376):
+
+1. The privacy strip (`NeatQueryStripSpanProcessor`). It runs on every span, whatever the instrumentation or span kind, and keys on what an attribute holds, not on which instrumentation set it: the query and fragment come off every URL-like attribute (`url.full`, `url.path`, `http.url`, `http.target`, and any other key ending `.url`, `.uri`, `.target` or `.path`, except NEAT's own `code.*`), and `url.query` is dropped; Redis commands keep only the command name (`db.statement` / `db.query.text`); the end user's address and user agent come off server spans; the concrete path gives way to `http.route` on server spans and on an INTERNAL framework request span that carries one (@fastify/otel's `request`); a push-service call loses its path. Each part has its `NEAT_OTEL_STRIP_*` switch, and the route check always runs. A test drives every bundled instrumentation that runs locally (http and fetch clients and servers, express, fastify, pg, postgres.js, ioredis) with a canary in each query string and bound parameter and fails if the canary reaches any exported OTLP body.
+2. The app's own redaction from `NEAT_OTEL_REDACT_MODULE`, when set.
+3. The `session.id` processor, then the call-site processor.
+4. The processors an app adds with `addSpanProcessorFirst` / `addSpanProcessor` (below).
+5. The exporter processor, last.
+
+- **The exporter is rebuilt from the standard environment**, as the SDK itself would build it: `OTEL_TRACES_EXPORTER` (`otlp` by default, `console`, `zipkin`, `none`), the OTLP protocol from `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` / `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/json`, `http/protobuf`, `grpc`), endpoint and headers read by the exporter, and the batch settings from `OTEL_BSP_*`. Only public OpenTelemetry packages are imported for it, never SDK internals.
+- **Fails closed.** The exporter processor exports only spans that passed through NEAT's processors first. If the processors can't be built, the SDK isn't started. If the started SDK turns out not to route spans through them (a recording probe span NEAT's processors never saw), it is shut down. Either way nothing is exported, the app keeps running, and one warning names why.
+- **`addSpanProcessor(p)` / `addSpanProcessorFirst(p)`** add an app's processor to a slot NEAT owns in that list, after NEAT's own processors and before the exporter: `addSpanProcessorFirst` puts it at the front of the slot, `addSpanProcessor` at the back. Both return `true` when the preload is running and `false` (adding nothing) when it isn't. An app's processor never runs ahead of the privacy strip. Neither reads or reorders the SDK's internal processor list.
+- **Fastify** is instrumented by `@fastify/otel` 0.21 (the auto-instrumentations bundle dropped `@opentelemetry/instrumentation-fastify`), created with `registerOnInitialization: true` so it attaches through Fastify's `fastify.initialization` diagnostics channel, with no plugin registered in the app's source. It sets the server span's `http.route`.
+- **OpenTelemetry line.** The preload is built on the OpenTelemetry JS SDK 2.x line that still runs on Node 20 (`@opentelemetry/sdk-node` 0.223, `@opentelemetry/auto-instrumentations-node` 0.81; their engines are `^18.19.0 || >=20.6.0`). The 0.300 line and later need Node 22.15, so moving to it raises `engines` and is decided on its own.
 
 ### Python
 
