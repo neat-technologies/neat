@@ -191,8 +191,9 @@ async function composeCardResponse(
   const lines: string[] = [...prefixLines]
   if (card.noIncident) {
     // Composed for a node with no recorded incident (ADR-244): the same card,
-    // without the fields only an incident supplies.
-    lines.push(`  ${card.affectedNode}: ${card.noIncident.reason}`)
+    // without the fields only an incident supplies. Said plainly; the card's
+    // `noIncident.reason` stays on the JSON for a reader that wants it (#2271).
+    lines.push(`  no failure recorded for ${card.affectedNode} yet; what follows is what the graph says about it`)
   } else {
     lines.push(`  incident ${card.id} [${card.incidentKind}] at ${card.at}`)
     lines.push(`  ${card.message}`)
@@ -205,7 +206,7 @@ async function composeCardResponse(
       `  locus: ${l.symbol ? `${l.symbol} ` : ''}${l.file}${l.lineStart ? `:${l.lineStart}` : ''} [${l.provenance}]`,
     )
   } else if (card.noIncident) {
-    lines.push('  locus: none — no incident, and no root-cause locus resolved')
+    lines.push('  locus: none (no failure to locate)')
   } else {
     lines.push('  locus: none recovered — service grain')
   }
@@ -247,7 +248,12 @@ async function composeCardResponse(
   // The faulted workload's deploy context (ADR-240/241): the wrong host, the bad
   // flag, the boot traceback. The card carries it; this renders it.
   for (const l of deployHintLines(card.deployContext)) lines.push(`  ${l}`)
-  if (card.grade) {
+  if (card.grade && card.noIncident) {
+    // With no failure there is nothing to fix: the grade is `out` by construction
+    // (incident-card.md, ADR-244), and its factors are mostly n/a. One plain line,
+    // not the audit dump (#2271).
+    lines.push('  fix-readiness: nothing to fix — no failure is recorded here')
+  } else if (card.grade) {
     // The grade and every factor, so the number can be audited (ADR-238).
     const g = card.grade
     const failed = Object.entries(g.gates)
