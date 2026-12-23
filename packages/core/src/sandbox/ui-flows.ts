@@ -7,10 +7,14 @@ import {
   type UiCandidate,
   type UiCandidateList,
   type UiDestructiveClass,
+  type UiFlowDraft,
   type UiFlowRecording,
   type UiFlowSideResult,
 } from '@neat.is/types'
 import type { GateProviderResult } from '../gate-providers.js'
+import type { NeatGraph } from '../graph.js'
+import type { SelectionFlow } from '../recon-selection.js'
+import { NodeType, type RouteNode } from '@neat.is/types'
 import { redactSecretValues } from '../credential-scrub.js'
 
 // Recorded UI flows (ADR-320, recon-ui-flows.md). Pure: the candidate list a UI step
@@ -230,3 +234,47 @@ export function notRunReason(reason: string): GateUnknownReason {
 
 /** Platforms a replay can run on today (recon-ui-flows.md §4, ADR-320 decision 6). */
 export const UI_REPLAY_BUILT_PLATFORMS: ReadonlySet<UiFlowRecording['platform']> = new Set(['web', 'mobile-web'])
+
+/** The prefix a recorded UI flow's ref takes in a selection, beside D4's HTTP flows (recon-ui-flows.md §4b). */
+export const UI_FLOW_REF_PREFIX = 'ui:'
+
+/**
+ * Recordings as `selectFlows` input (recon-selection.md §2), so blast radius picks UI flows the way it
+ * picks HTTP flows: a flow's footprint is its start route (as a GET) and every route in its `reach`.
+ * A native flow starting at `app` with no reach has no footprint, so it always runs.
+ */
+export function uiSelectionFlows(recordings: readonly UiFlowRecording[]): SelectionFlow[] {
+  return recordings.map((r) => ({
+    ref: `${UI_FLOW_REF_PREFIX}${r.name}`,
+    steps: [...(r.start === 'app' ? [] : [{ method: 'GET', path: r.start }]), ...r.reach.map((x) => ({ method: x.method, path: x.path }))],
+  }))
+}
+
+/** The recording names a selection picked, from its refs. */
+export function selectedUiFlowNames(selectedRefs: readonly string[]): Set<string> {
+  return new Set(selectedRefs.filter((r) => r.startsWith(UI_FLOW_REF_PREFIX)).map((r) => r.slice(UI_FLOW_REF_PREFIX.length)))
+}
+
+const GET_PAGE = /^GET$/i
+
+/**
+ * Drafts from a graph diff (recon-ui-flows.md §4b): each GET route head has that base hasn't, which no
+ * recording starts at or reaches. A draft is a prompt for the customer's side to record a flow, listed
+ * with the run and never a verdict. Sorted, so a run lists them the same way twice.
+ */
+export function draftUiFlows(baseGraph: NeatGraph, headGraph: NeatGraph, recordings: readonly UiFlowRecording[]): UiFlowDraft[] {
+  const covered = new Set<string>()
+  for (const r of recordings) {
+    if (r.start !== 'app') covered.add(`GET ${r.start}`)
+    for (const x of r.reach) covered.add(`${x.method.toUpperCase()} ${x.path}`)
+  }
+  const drafts: UiFlowDraft[] = []
+  headGraph.forEachNode((id, attrs) => {
+    const route = attrs as RouteNode
+    if (route.type !== NodeType.RouteNode || !GET_PAGE.test(route.method)) return
+    if (baseGraph.hasNode(id)) return
+    if (covered.has(`GET ${route.pathTemplate}`)) return
+    drafts.push({ method: 'GET', path: route.pathTemplate, service: route.service, reason: 'new-route-without-flow' })
+  })
+  return drafts.sort((a, b) => (a.service + a.path < b.service + b.path ? -1 : a.service + a.path > b.service + b.path ? 1 : 0))
+}
