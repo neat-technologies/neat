@@ -137,7 +137,7 @@ export function conditionsOf(record: GateRunRecord): WorkerCondition[] {
     }
   })
   if (mapped.length === all.length && mapped.length <= MAX_CONDITIONS) return mapped
-  return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle' }]
+  return [...mapped.slice(0, MAX_CONDITIONS - 1), { name: CONDITIONS_DROPPED, status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }]
 }
 
 /** A directive's nodes the control plane's `name()` takes: 1 to 256 characters, no control characters. */
@@ -406,7 +406,7 @@ export async function runReconWorker(dispatch: ReconDispatch, token: string, dep
     const subject = await (deps.readSubject ?? readSubjectDefault)(repo).catch(() => null)
     if (!subject || subject.commit !== dispatch.commit || subject.subjectDigest !== dispatch.subjectDigest) {
       err('neat recon worker: the checkout is not the dispatched subject\n')
-      return finish({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle' }] })
+      return finish({ completed: true, conditions: [{ name: 'subject', status: 'unknown', source: 'oracle', reason: 'sandbox-unavailable' }] })
     }
 
     // Test data (recon-test-data): only when the run may have it, and only what base's suite names.

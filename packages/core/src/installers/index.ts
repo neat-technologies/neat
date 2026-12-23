@@ -9,7 +9,7 @@ import { pythonInstaller } from './python.js'
 import { goInstaller } from './go.js'
 import { rubyInstaller } from './ruby.js'
 import { phpInstaller } from './php.js'
-export { isEmptyPlan, planWarnings } from './shared.js'
+export { applyReport, isEmptyPlan, planService, planWarnings, startPathReport } from './shared.js'
 export { javascriptInstaller } from './javascript.js'
 export { pythonInstaller } from './python.js'
 export { goInstaller } from './go.js'
@@ -24,10 +24,24 @@ export type {
   GeneratedFile,
   Installer,
   InstallPlan,
+  StartPathEdit,
+  StartPathPlan,
+  StartPathRef,
+  UnplacedStart,
+  PlanUnplaced,
 } from './shared.js'
 
 // Lockfile basenames installers must never write to (ADR-047 — "lockfiles
 // never touched"). Used by the patch renderer's safety check below.
+/**
+ * The name a service's spans must carry (ADR-322): the name its id is built
+ * from, `pkg.name`. A qualified service (#2318) shows `node.name` as
+ * "web (web/)" but its id, and so its runtime service.name, is `web@web`.
+ */
+export function runtimeServiceName(svc: { pkg?: { name?: string }; node: { name: string } }): string {
+  return svc.pkg?.name ?? svc.node.name
+}
+
 export const FORBIDDEN_LOCKFILES: ReadonlySet<string> = new Set([
   'package-lock.json',
   'pnpm-lock.yaml',
@@ -152,12 +166,51 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('')
     }
 
-    if (plan.entrypointEdits.length > 0) {
+    const injections = plan.entrypointEdits.filter((e) => !e.startPath)
+    if (injections.length > 0) {
       lines.push('### entry-point injection')
-      for (const e of plan.entrypointEdits) {
+      for (const e of injections) {
         lines.push(`--- ${e.file}`)
         lines.push(`+ ${e.after}`)
         lines.push(`  ${e.before}`)
+      }
+      lines.push('')
+    }
+
+    // ADR-322: each start-path edit with its file, line, before and after, and
+    // each start left alone with the reason.
+    const starts = plan.entrypointEdits.filter((e) => e.startPath)
+    if (starts.length > 0) {
+      lines.push('### start path')
+      for (const e of starts) {
+        lines.push(`--- ${e.file}${e.line ? `:${e.line}` : ''}`)
+        lines.push(`- ${e.before}`)
+        lines.push(`+ ${e.after}`)
+      }
+      lines.push('')
+    }
+    if (plan.lockCommand) {
+      lines.push('### lock (the project\'s own tool, run by the apply)')
+      lines.push(`$ cd ${plan.lockCommand.cwd} && ${plan.lockCommand.argv.join(' ')}`)
+      lines.push(`  updates ${plan.lockCommand.lockfile}`)
+      const adds = plan.dependencyEdits.map((e) => e.name)
+      if (adds.length > 0) lines.push(`  adds ${adds.join(', ')} and what they need`)
+      lines.push('  every existing pin must hold; an OpenTelemetry package may move one minor version forward')
+      lines.push('  the apply lists each change, and restores the lockfile and manifest if any other change appears')
+      lines.push('')
+    }
+    if (plan.serviceNameEntry) {
+      lines.push('### service name')
+      lines.push(`--- ${plan.serviceNameEntry.file}`)
+      lines.push(`+ ${JSON.stringify(plan.serviceNameEntry.key)}: ${JSON.stringify(plan.serviceNameEntry.name)}`)
+      lines.push('')
+    }
+    if (plan.unplaced && plan.unplaced.length > 0) {
+      lines.push('### start path: unplaced')
+      for (const u of plan.unplaced) {
+        lines.push(`--- ${u.file}${u.line ? `:${u.line}` : ''}`)
+        lines.push(`  ${u.start}`)
+        lines.push(`  reason: ${u.reason}`)
       }
       lines.push('')
     }
@@ -166,6 +219,27 @@ export function renderPatch(sections: PatchSection[]): string {
       lines.push('### env (written to <package-dir>/.env.neat)')
       for (const env of plan.envEdits) {
         lines.push(`- ${env.key}=${env.value}`)
+      }
+      lines.push('')
+    }
+
+    // ADR-322: each start-path edit with its file, location, before and
+    // after; each start that already carries the preload; each unplaced start
+    // with its reason.
+    if (plan.startPath && (plan.startPath.edits.length + plan.startPath.carried.length + plan.startPath.unplaced.length) > 0) {
+      const oneLine = (t: string): string => t.replace(/\s*\r?\n\s*/g, ' ')
+      lines.push('### start path (ADR-322)')
+      for (const e of plan.startPath.edits) {
+        lines.push(`--- ${e.file} ${e.where}`)
+        for (const l of e.before.split(/\r?\n/)) lines.push(`- ${l}`)
+        for (const l of e.after.split(/\r?\n/)) lines.push(`+ ${l}`)
+      }
+      for (const c of plan.startPath.carried) {
+        lines.push(`already carries the preload: ${c.file} ${c.where}`)
+      }
+      for (const u of plan.startPath.unplaced) {
+        lines.push(`unplaced: ${u.file} ${u.where}: ${u.reason}`)
+        if (u.command.length > 0) lines.push(`  command: ${oneLine(u.command)}`)
       }
       lines.push('')
     }
