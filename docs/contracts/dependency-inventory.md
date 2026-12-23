@@ -20,7 +20,7 @@ A service runs third-party code, so the graph has to say which code. This contra
 
 - `ecosystem` uses OSV's ecosystem names verbatim: `npm`, `PyPI`, `Go`, and later others. It's the key the advisory cache matches on (advisory-cache.md §3), so there's no translation step between the graph and the cache.
 - `version` is the **resolved** version from a lockfile, or an exact pin. A declared range (`^4.17.0`) never becomes a node; guessing a version from a range would let NEAT report a CVE for code that isn't installed.
-- An `n8nio/n8n:<x.y.z>` or `docker.n8n.io/n8nio/n8n:<x.y.z>` image tag in a Dockerfile `FROM` or a compose `image:` is an exact pin for `dep:npm:n8n@x.y.z`, with the image line as its `manifest` (ADR-293). A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin. A lockfile that resolves `n8n` wins over an image tag. n8n community packages get a node only from a lockfile.
+- An `n8nio/n8n:<x.y.z>` or `docker.n8n.io/n8nio/n8n:<x.y.z>` image tag in a Dockerfile `FROM` or a compose `image:` is an exact pin for `dep:npm:n8n@x.y.z`, with the image line as its `manifest` (ADR-293). A floating tag (`latest`, `1`, `1.2`) or a digest alone is not a pin. A lockfile that resolves `n8n` wins over an image tag. An n8n community package gets a node only from a lockfile: `.n8n/nodes/package-lock.json` committed to the repo, or a Dockerfile `npm i pkg@x.y.z`. §3 says which service each belongs to.
 - `id` is `dep:<ecosystem>:<name>@<version>`, built by `dependencyId(ecosystem, name, version)` in `@neat.is/types/identity`. Hand-rolled ids are a violation (identity.md).
 - Provenance is EXTRACTED. The node is shared across every service in the project that resolves the same version.
 
@@ -53,6 +53,22 @@ For Go, `go.mod` since 1.17 is the complete build list and `go.sum` confirms it;
 
 With no lockfile, only exact pins become nodes, and the service is marked `dependencyResolution: 'partial'` so a surface never presents an incomplete inventory as complete. A service whose directory holds more than one ecosystem is `partial` when any of its inventories is `partial`. On the extraction and install paths lockfiles are read and never written (init.md and sdk-install.md forbid writing them, ADR-047). The one exception is the remediation path: applying a proven fix (security-card.md §4, `security-apply.ts`) deliberately edits the manifest and regenerates the lockfile, a user-or-agent-triggered write that extraction and instrumentation never make.
 
+**n8n versions** (ADR-293 decision 10). An n8n export has no manifest, so its version sources are the repo's container files. They are read in this phase, on a full pass and a `scope: 'security'` pass alike.
+
+- **Whose dependency it is.** The service that owns an n8n export (static-extraction.md) runs n8n, so it gets the `DEPENDS_ON` edge, and the scan root's ServiceNode does when no service contains the export. A service with no export gets none, and a repo with no export gets no `n8n` node from its image tags.
+- **Which pin.** A pin in a file the service owns, else the repo's other pins. When that gives more than one version, each is a dependency with its own line: the repo runs them all, and choosing one would hide the other's advisories. The same goes for a community package.
+- **What is read.** Every `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` and compose file (`isComposeFileName`) the source walk reaches, test and fixture paths left out as they are for exports. In a Dockerfile, each `FROM`; in a compose file, each service's `image:`, a merged (`<<`) one included. `docker.io/n8nio/n8n` is the same image as `n8nio/n8n`. A tag with a digest beside it is a pin by its tag. A tag with a suffix (`1.2.3-debian`) or a variable (`${N8N_VERSION}`, a default value included) is not a pin, and `.env` is never read for one.
+- **Community packages.** A package is one an export names: the step type's prefix, when it is `n8n-nodes-<name>` or `@<scope>/n8n-nodes-<name>` and not `n8n-nodes-base` or under `@n8n/`. From the committed lockfile come the package and its whole tree; from a Dockerfile, the package alone. The lockfile wins. A package no export names is not inventoried.
+- **Partial.** An image tag or a Dockerfile install says nothing about what n8n or the package depends on, so the service is `dependencyResolution: 'partial'`.
+- **Version unknown.** A service that owns an export but gets no `n8n` version (no lockfile resolves it, and no container file pins it) records why on its ServiceNode, as `unknownVersions: [{ package: 'n8n', reason, side: 'repo', file?, line?, image? }]`, so no surface reads the missing version as "no n8n advisories". `reason` is one of four values:
+  - `unpinned-tag`: the image names no tag (`n8nio/n8n`, which is `latest`), `latest`, or a tag that isn't a full `x.y.z`, such as `next`, `1.2` or `1.2.3-debian`;
+  - `env-interpolated`: the tag is a variable (`${N8N_VERSION}`), with or without a default;
+  - `digest-only`: a digest with no tag;
+  - `no-image-found`: no container file names an n8n image.
+
+  One entry is recorded per unpinned image, at its file and line. `side` is `repo`: the repo doesn't pin a version. The entry is dropped when a later pass finds a pin. `GET /graph/security/reachable-cves` carries these as `unknownVersions`, one per service, and the answer says the package's advisories can't be matched there, instead of saying none were found.
+- **Fixing one.** The version lives in the container file, not in `package.json`, so the remediation path never applies it: `neat security fix` lists it as not auto-fixable and names the file, the line and the version to move to.
+
 ## 4. First-party imports are edges
 
 When a first-party file imports a package, extraction records an EXTRACTED `IMPORTS` edge `file → dependency`. Its evidence carries:
@@ -61,6 +77,8 @@ When a first-party file imports a package, extraction records an EXTRACTED `IMPO
 - `importSites`: each import of the package in the file, `{ specifier, line, bindings }`, sorted by specifier, when there is more than one. The edge is one per file and package, and `specifier` and `line` are the earliest.
 - `bindings`: the names bound locally (`{ template }`, `_`, `Template`)
 - `line`
+
+The code steps of an n8n export import the same way, from the export's file and with no snippet, when the service's lockfile resolves `n8n` (static-extraction.md, "Code nodes").
 
 Test files are excluded under the existing test-scope precision filter (static-extraction.md). The edge is what makes a finding `imported` (security-card.md §2). It also lets the symbol-grain resolver (§5) turn a call on a binding into a call into the package.
 

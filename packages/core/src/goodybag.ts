@@ -122,11 +122,15 @@ function locusFromNode(graph: NeatGraph, nodeId: string): IncidentLocus | null {
     service?: string
     qualname?: string
     span?: { startLine?: number; endLine?: number }
+    step?: string
   }
   const file = n.relPath ?? n.path
   if (typeof file !== 'string' || file.length === 0) return null
-  const start = n.span?.startLine
-  const end = n.span?.endLine
+  // A symbol in a workflow step's code counts its lines within that code; the line in
+  // the file is its step's (static-extraction.md, "Code nodes").
+  const at = n.step === undefined ? n.span : graph.hasNode(n.step) ? (graph.getNodeAttributes(n.step) as typeof n).span : undefined
+  const start = at?.startLine
+  const end = at?.endLine
   return {
     file,
     ...(typeof start === 'number' ? { lineStart: start } : {}),

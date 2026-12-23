@@ -45,6 +45,18 @@ describe('security fix plan (classify)', () => {
     expect(plan.skipped[0]!.breakingTo).toBeUndefined()
   })
 
+  it('skips a version only a container file pins, and says where to change it', () => {
+    const pinned = (file: string, line?: number) => {
+      const c = card('n8n', '1.100.0', { kind: 'bump-to-fixedIn', to: '1.121.0', via: [] })
+      return { ...c, dependency: { ...c.dependency, manifest: { file, ...(line ? { line } : {}) } } }
+    }
+    const plan = classify([pinned('deploy/docker-compose.yml', 3)])
+    expect(plan.fixable).toEqual([])
+    expect(plan.skipped[0]!.reason).toBe('pinned at deploy/docker-compose.yml:3, not in package.json: change it to 1.121.0 there')
+    // One service has it in a lockfile, so there is a bump to make.
+    expect(classify([pinned('Dockerfile', 1), pinned('package-lock.json')]).fixable).toHaveLength(1)
+  })
+
   it('skips a card with no action', () => {
     const plan = classify([card('old', '1.0.0', null)])
     expect(plan.skipped[0]!.reason).toBe('no fix action on the card')

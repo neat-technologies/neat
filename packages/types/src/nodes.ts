@@ -47,6 +47,17 @@ export type CompatibleDriver = z.infer<typeof CompatibleDriverSchema>
 export const DiscoveredViaSchema = z.enum(['static', 'otel', 'merged'])
 export type DiscoveredVia = z.infer<typeof DiscoveredViaSchema>
 
+// One package version a repo doesn't pin (dependency-inventory.md §3).
+export const UnknownVersionSchema = z.object({
+  package: z.string(),
+  reason: z.enum(['unpinned-tag', 'env-interpolated', 'digest-only', 'no-image-found']),
+  side: z.literal('repo'),
+  file: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  image: z.string().optional(),
+})
+export type UnknownVersion = z.infer<typeof UnknownVersionSchema>
+
 export const ServiceNodeSchema = z.object({
   declaredBy: DeclaredBySchema,
   id: z.string(),
@@ -125,6 +136,10 @@ export const ServiceNodeSchema = z.object({
   // surface never presents an incomplete inventory as complete. Absent before the
   // inventory ran, or for an ecosystem it doesn't read yet.
   dependencyResolution: z.enum(['complete', 'partial']).optional(),
+  // A package the service runs whose version the repo doesn't pin, with why
+  // (dependency-inventory.md §3, "n8n versions"), so a surface never reads a
+  // missing version as "no advisories". Absent when every version is known.
+  unknownVersions: z.array(UnknownVersionSchema).optional(),
   // Hostnames OTel spans might mention for this service: compose service
   // names, k8s metadata.name (and the cluster-DNS variants), Dockerfile
   // labels, etc. resolveServiceId in ingest.ts checks these before falling
@@ -565,6 +580,40 @@ export const SymbolSpanSchema = z
   )
 export type SymbolSpan = z.infer<typeof SymbolSpanSchema>
 
+// What starts a workflow at a trigger step (ADR-293 decision 12, static-extraction.md
+// "n8n workflow extraction"). `kind` comes from the step's type through a closed
+// table. A schedule also carries its rules, each the literal schedule n8n runs,
+// or no rules and an `unknown` reason when the export doesn't say literally.
+export const StepTriggerKindSchema = z.enum([
+  'webhook',
+  'schedule',
+  'manual',
+  'chat',
+  'form',
+  'app',
+  'error',
+  'sub-workflow',
+])
+export type StepTriggerKind = z.infer<typeof StepTriggerKindSchema>
+
+export const ScheduleRuleSchema = z.object({
+  field: z.enum(['seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'cronExpression']),
+  interval: z.number().optional(),
+  expression: z.string().optional(),
+  triggerAtDay: z.array(z.number()).optional(),
+  triggerAtDayOfMonth: z.number().optional(),
+  triggerAtHour: z.number().optional(),
+  triggerAtMinute: z.number().optional(),
+})
+export type ScheduleRule = z.infer<typeof ScheduleRuleSchema>
+
+export const StepTriggerSchema = z.object({
+  kind: StepTriggerKindSchema,
+  rules: z.array(ScheduleRuleSchema).optional(),
+  unknown: z.enum(['expression', 'shape', 'version']).optional(),
+})
+export type StepTrigger = z.infer<typeof StepTriggerSchema>
+
 // NEAT's own connector write, marked on each node it changed (ADR-295 decision 9,
 // ADR-299 decision 9). `writeId` is the write record's id; a later write replaces
 // it. No payload and no credential.
@@ -604,6 +653,9 @@ export const SymbolNodeSchema = z.object({
   stepType: z.string().optional(),
   typeVersion: z.number().optional(),
   disabled: z.boolean().optional(),
+  // What starts the workflow at a trigger `workflow-step` (ADR-293 decision 12):
+  // its kind, and a schedule's rules. Absent on every other step and symbol.
+  trigger: StepTriggerSchema.optional(),
   // The credentials a `workflow-step` uses (ADR-293 decision 7): the credential type
   // and its id on the platform, `id: 'unknown'` when the export names none. Never the
   // display name. Sorted by type, then id; absent when the step uses none.
@@ -630,6 +682,9 @@ export const SymbolNodeSchema = z.object({
     .optional(),
   // Set when a NEAT connector write changed this step (ADR-299).
   neatWrite: NeatWriteMarkSchema.optional(),
+  // On a symbol defined in a workflow step's code (ADR-293): the id of the step that
+  // holds it. `span` then counts lines within that code, not within the file.
+  step: z.string().optional(),
 })
 export type SymbolNode = z.infer<typeof SymbolNodeSchema>
 
@@ -742,6 +797,8 @@ export const WorkflowNodeSchema = z.object({
   service: z.string().optional(),
   file: z.string().optional(),
   active: z.boolean().optional(),
+  // The npm packages outside n8n's own that its steps come from (ADR-293 decision 10).
+  communityPackages: z.array(z.string()).optional(),
   discoveredVia: DiscoveredViaSchema.optional(),
   observedSpec: z.record(z.unknown()).optional(),
   // Set when a NEAT connector write changed this workflow (ADR-295 decision 9, ADR-299).

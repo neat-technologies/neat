@@ -119,6 +119,19 @@ function importersText(card) {
   return ` Imported at ${shown.join(', ')}${more}.`
 }
 
+// Workflow and step names come from the PR's own files: in backticks, with nothing that
+// could close them or start a new line.
+const name = (v) => '`' + String(v).replace(/[`\s]+/g, ' ').trim().slice(0, 80) + '`'
+
+// The n8n workflow steps that use the node an advisory is about (security-card.md §2f).
+function workflowStepsText(card) {
+  const w = card.reachability?.workflowSteps
+  if (!w?.steps?.length) return ''
+  const shown = w.steps.slice(0, MAX_IMPORTERS).map((s) => `${name(s.step)} in workflow ${name(s.workflow)} (${name(`${s.file}:${s.line}`)})`)
+  const more = w.steps.length - shown.length + (w.more || 0)
+  return ` The affected node is used by step ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Its mode and options are not checked.`
+}
+
 /** One finding as a markdown list item: severity, advisory, package, how exposed, the fix, where. */
 export function cardLine(card, covered = false) {
   const sev = card.advisory.severity?.label || 'unknown'
@@ -132,12 +145,13 @@ export function cardLine(card, covered = false) {
       ? `; ${p.goos.join('/')} only, not counted: this service builds for ${p.target.os}`
       : `; ${p.goos.join('/')} only`
     : ''
-  const level = reached + os
+  const byStep = (card.reachability?.workflowSteps?.steps?.length || 0) > 0
+  const level = (byStep ? 'affected node used by a workflow step' : reached) + os
   const text = (card.advisory.summary || '').trim().replace(/\s+/g, ' ').replace(/\.+$/, '')
   const summary = text ? ` ${text}.` : ''
   return (
     `- **${sev}** ${advisoryLabel(card.advisory)} in \`${dep.name}@${dep.version}\` (${scope}, ${level}, service \`${card.service}\`).` +
-    `${summary} ${covered ? fixedFact(card) : `Fix: ${fixText(card)}.`}${importersText(card)}`
+    `${summary} ${covered ? fixedFact(card) : `Fix: ${fixText(card)}.`}${importersText(card)}${workflowStepsText(card)}`
   )
 }
 
@@ -172,7 +186,8 @@ function sourceNote(result) {
 function countText(cards) {
   const n = cards.length
   const reachable = cards.filter((c) => /^reachable-/.test(c.reachability?.level || '')).length
-  const base = `${n} known vulnerabilit${n === 1 ? 'y' : 'ies'} in imported dependencies`
+  const byStep = cards.some((c) => c.reachability?.workflowSteps?.steps?.length)
+  const base = `${n} known vulnerabilit${n === 1 ? 'y' : 'ies'} in imported dependencies${byStep ? ' or n8n nodes a workflow uses' : ''}`
   if (!reachable) return base
   return reachable === n ? `${base}, ${n === 1 ? 'it is' : 'all'} reachable from your code` : `${base}, ${reachable} reachable from your code`
 }
