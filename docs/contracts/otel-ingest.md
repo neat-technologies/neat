@@ -337,6 +337,20 @@ On main, the table and the failure-message chain live in `packages/core/src/inge
 
 Beyond the message chain, `exception.stacktrace` is itself parsed for the code locus it names when the span stamped no `code.*` call site: stacktrace code-locus recovery, ADR-216, detailed in §What records an incident below.
 
+## NEAT's Node preload redacts database error text before export (#2370)
+
+Database client instrumentations keep statements parameterised (`$1`), but when the server rejects a bound value its error message echoes it: `invalid input syntax for type integer: "<value>"`, a duplicate-key message naming the key, a check-constraint message quoting the row. That text lands in the span's `status.message`, the `exception` event's `exception.message`, and the header line(s) of `exception.stacktrace`, so any customer value that trips a cast, check or constraint error would leave the process. `@neat.is/otel-node` therefore redacts it by default, in the same privacy strip that takes query strings off HTTP spans.
+
+- **Which spans.** A span of kind CLIENT with `db.system` or `db.system.name` set.
+- **What is replaced.** `status.message`; the `exception.message` of each `exception` event; and the header of each event's `exception.stacktrace`, every line before the first ` at ` frame line. Each becomes `database error text redacted (NEAT_OTEL_STRIP_DB_ERRORS=0 keeps it)`; the stack header keeps its leading error name (`PostgresError: <that text>`).
+- **What is kept.** `exception.type`, which for an error carrying a `code` is that code (OpenTelemetry's `recordException` prefers `code` over the class name, so a postgres.js server error exports its SQLSTATE, `22P02`, here); every stack frame line, so ADR-216 locus recovery reads the same frames as before; every span attribute (`error.type`, `db.response.status_code`, `db.system`, the statement, the peer); and the status code.
+- **A Node network error keeps its text.** When an event's `exception.type` is a Node system error code (`E` followed by capitals, such as `ECONNREFUSED`, or `EAI_` and capitals), its message and stack header are left as they are: that text is written by Node, names the peer, carries no bound value, and is what the outbound-connection-failure check in traversal reads. No SQLSTATE class begins with `E`, and MySQL's `ER_` codes carry an underscore after `ER`, so neither is mistaken for one. A span with no `exception` event can't be told apart this way, so its `status.message` is always redacted.
+- **When it runs.** In the strip's `onEnd`, which runs ahead of the exporter's batch processor (the strip is placed first in the provider's list), because an instrumentation records the exception and sets the status after the span starts.
+- **The switch.** `NEAT_OTEL_STRIP_DB_ERRORS=0` (or `false`, `off`, `no`) keeps the text, like the other `NEAT_OTEL_STRIP_*` switches; unset means on.
+- **What the incident card loses.** The server's human-readable message, so an incident from a database error reads as the redaction line rather than the server's explanation, and the edge's last-error exemplar (ADR-236) carries the same line. It keeps the error class or code in `exceptionType`, the code locus from the stack frames, and the failing edge itself. `status.message` is not read at the incident surface (§Exception data from span events), so redacting it costs the card nothing more. The pg, mysql2 and mongodb instrumentations record no `exception` event and put the error code nowhere on the span, so for their spans the code is not exported with or without this rule.
+
+On main, the strip is `redactDbErrorText` in `packages/otel-node/src/privacy.ts`, run by `NeatQueryStripSpanProcessor`.
+
 ## One receiver, two doors (refs #1290)
 
 The OTLP HTTP receiver answers in two places: on its own listener (`:4318`, stepping per `daemon.md` §Binding), and at the same paths on the REST listener, `POST /v1/traces` and `POST /projects/:project/v1/traces` on the REST port.
