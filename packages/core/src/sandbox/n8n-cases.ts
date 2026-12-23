@@ -34,6 +34,17 @@ export const PUBLISH_EXIT = 4
 export const PUBLISH_FAILED = '/home/node/neat-publish-failed'
 /** Where a server instance writes its log, inside the instance. */
 export const SERVER_LOG = '/home/node/n8n.log'
+/**
+ * What the webhook server gets on top of `n8nEnv`. It logs at debug to a file inside the instance,
+ * so readiness counts the publication lines there; docker logs is capped and keeps the start, where
+ * a late line is lost. n8n listens on `::` unless told otherwise, and exits on a host with no IPv6.
+ */
+export const SERVER_ENV: Record<string, string> = {
+  N8N_LOG_LEVEL: 'debug',
+  N8N_LOG_OUTPUT: 'file',
+  N8N_LOG_FILE_LOCATION: SERVER_LOG,
+  N8N_LISTEN_ADDRESS: '0.0.0.0',
+}
 
 export function isN8nCase(c: QaCase): boolean {
   return c.workflow !== undefined || c.service === N8N_SERVICE
@@ -186,9 +197,7 @@ export async function runN8nCases(input: {
       for (const e of exports) await fs.writeFile(path.join(input, 'workflows', `${e.id}.json`), JSON.stringify({ ...(e.json ?? e.original), id: e.id }))
       if (credentials.length > 0) await fs.writeFile(path.join(input, 'credentials.json'), JSON.stringify(credentials))
       await fs.writeFile(path.join(input, 'run.sh'), script)
-      // Server mode logs at debug to a file inside the instance, so readiness counts the
-      // publication lines there; docker logs is capped and keeps the start, where a late line is lost.
-      const env = { ...n8nEnv(randomBytes(24).toString('hex')), ...(alias ? { N8N_LOG_LEVEL: 'debug', N8N_LOG_OUTPUT: 'file', N8N_LOG_FILE_LOCATION: SERVER_LOG } : {}) }
+      const env = { ...n8nEnv(randomBytes(24).toString('hex')), ...(alias ? SERVER_ENV : {}) }
       const created = await exec('docker', n8nInstanceArgs({ name: instance, id, network, image, env, limits, ...(alias ? { alias } : {}) }), { timeoutMs: 60_000 })
       if (created.code !== 0) return false
       return (await exec('docker', ['cp', `${input}/.`, `${instance}:/tmp/neat`], { timeoutMs: 60_000 })).code === 0

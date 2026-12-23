@@ -435,6 +435,9 @@
                             "STALE"
                           ]
                         },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
+                        },
                         "signal": {
                           "_optional": {
                             "_object": {
@@ -837,6 +840,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -1276,6 +1282,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -1740,6 +1749,9 @@
                           "OBSERVED",
                           "STALE"
                         ]
+                      },
+                      "routeUnverified": {
+                        "_optional": "_boolean"
                       },
                       "signal": {
                         "_optional": {
@@ -2311,6 +2323,9 @@
                             "OBSERVED",
                             "STALE"
                           ]
+                        },
+                        "routeUnverified": {
+                          "_optional": "_boolean"
                         },
                         "signal": {
                           "_optional": {
@@ -3115,6 +3130,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -3517,6 +3535,9 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
                   },
                   "signal": {
                     "_optional": {
@@ -3956,6 +3977,9 @@
                       "OBSERVED",
                       "STALE"
                     ]
+                  },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
                   },
                   "signal": {
                     "_optional": {
@@ -4420,6 +4444,9 @@
                     "OBSERVED",
                     "STALE"
                   ]
+                },
+                "routeUnverified": {
+                  "_optional": "_boolean"
                 },
                 "signal": {
                   "_optional": {
@@ -4992,6 +5019,9 @@
                       "STALE"
                     ]
                   },
+                  "routeUnverified": {
+                    "_optional": "_boolean"
+                  },
                   "signal": {
                     "_optional": {
                       "_object": {
@@ -5441,6 +5471,9 @@
       "env": {
         "_optional": "_string"
       },
+      "errorDetail": {
+        "_optional": "_string"
+      },
       "errorMessage": "_string",
       "errorType": {
         "_optional": "_string"
@@ -5765,6 +5798,9 @@
           "STALE"
         ]
       },
+      "routeUnverified": {
+        "_optional": "_boolean"
+      },
       "signal": {
         "_optional": {
           "_object": {
@@ -6088,6 +6124,22 @@
             "observedReadyReplicas": {
               "_optional": "_number"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "owner": {
               "_optional": "_string"
             },
@@ -6143,6 +6195,22 @@
             },
             "id": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "port": {
               "_optional": "_number"
             },
@@ -6402,6 +6470,22 @@
             "language": {
               "_optional": "_string"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "originalPath": {
               "_optional": "_string"
             },
@@ -6455,10 +6539,36 @@
             },
             "method": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
             "pathTemplate": "_string",
+            "prefixSettings": {
+              "_optional": {
+                "_array": "_string"
+              }
+            },
+            "prefixSource": {
+              "_optional": {
+                "_literal": "settings-default"
+              }
+            },
             "service": "_string",
             "type": {
               "_literal": "RouteNode"
@@ -6495,6 +6605,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "operationName": "_string",
             "operationType": "_string",
             "path": {
@@ -6536,6 +6662,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6580,6 +6722,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6591,6 +6749,16 @@
         },
         "SymbolNode": {
           "_object": {
+            "credentials": {
+              "_optional": {
+                "_array": {
+                  "_object": {
+                    "id": "_string",
+                    "type": "_string"
+                  }
+                }
+              }
+            },
             "crmAccess": {
               "_optional": {
                 "_object": {
@@ -6656,6 +6824,22 @@
                 }
               }
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "outbound": {
               "_optional": {
                 "_object": {
@@ -6713,6 +6897,90 @@
             },
             "stepType": {
               "_optional": "_string"
+            },
+            "subWorkflow": {
+              "_optional": {
+                "_object": {
+                  "reason": {
+                    "_enum": [
+                      "ambiguous",
+                      "expression",
+                      "no-id",
+                      "not-in-scan",
+                      "source"
+                    ]
+                  },
+                  "target": {
+                    "_literal": "unknown"
+                  }
+                }
+              }
+            },
+            "trigger": {
+              "_optional": {
+                "_object": {
+                  "kind": {
+                    "_enum": [
+                      "app",
+                      "chat",
+                      "error",
+                      "form",
+                      "manual",
+                      "schedule",
+                      "sub-workflow",
+                      "webhook"
+                    ]
+                  },
+                  "rules": {
+                    "_optional": {
+                      "_array": {
+                        "_object": {
+                          "expression": {
+                            "_optional": "_string"
+                          },
+                          "field": {
+                            "_enum": [
+                              "cronExpression",
+                              "days",
+                              "hours",
+                              "minutes",
+                              "months",
+                              "seconds",
+                              "weeks"
+                            ]
+                          },
+                          "interval": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtDay": {
+                            "_optional": {
+                              "_array": "_number"
+                            }
+                          },
+                          "triggerAtDayOfMonth": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtHour": {
+                            "_optional": "_number"
+                          },
+                          "triggerAtMinute": {
+                            "_optional": "_number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "unknown": {
+                    "_optional": {
+                      "_enum": [
+                        "expression",
+                        "shape",
+                        "version"
+                      ]
+                    }
+                  }
+                }
+              }
             },
             "type": {
               "_literal": "SymbolNode"
@@ -7077,6 +7345,9 @@
             }
           }
         }
+      },
+      "detail": {
+        "_optional": "_string"
       },
       "divergence": {
         "_optional": {
@@ -7607,6 +7878,11 @@
       },
       "traceId": {
         "_optional": "_string"
+      },
+      "unverifiedRoutes": {
+        "_optional": {
+          "_array": "_string"
+        }
       },
       "window": {
         "_optional": {

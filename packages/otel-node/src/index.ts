@@ -22,6 +22,7 @@ export {
   stripPushPath,
   stripRedisArguments,
 } from './privacy.js'
+export { honestServerRoute } from './route.js'
 export { installFacades } from './facades/index.js'
 export type { UserFrame } from './processor.js'
 export type { ModuleLoaders } from './facades/kit.js'
@@ -29,3 +30,5 @@ export { PostgresJsInstrumentation, statementOf } from './instrumentations/postg
 export { MongodbCoreInstrumentation, splitNamespace, commandName } from './instrumentations/mongodb-core.js'
 export { OpenFeatureInstrumentation, flagEvaluationHook, flagEventAttributes, FLAG_EVENT } from './instrumentations/openfeature.js'
 export { warnOnFirstExportFailure } from './export-warning.js'
+export { skipToolingProcess, matchToolingEntry, normaliseEntry, TOOLING_PROCESSES } from './tooling.js'
+export type { ToolingProcess } from './tooling.js'
