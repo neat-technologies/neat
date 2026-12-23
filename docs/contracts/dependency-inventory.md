@@ -60,6 +60,13 @@ With no lockfile, only exact pins become nodes, and the service is marked `depen
 - **What is read.** Every `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` and compose file (`isComposeFileName`) the source walk reaches, test and fixture paths left out as they are for exports. In a Dockerfile, each `FROM`; in a compose file, each service's `image:`, a merged (`<<`) one included. `docker.io/n8nio/n8n` is the same image as `n8nio/n8n`. A tag with a digest beside it is a pin by its tag. A tag with a suffix (`1.2.3-debian`) or a variable (`${N8N_VERSION}`, a default value included) is not a pin, and `.env` is never read for one.
 - **Community packages.** A package is one an export names: the step type's prefix, when it is `n8n-nodes-<name>` or `@<scope>/n8n-nodes-<name>` and not `n8n-nodes-base` or under `@n8n/`. From the committed lockfile come the package and its whole tree; from a Dockerfile, the package alone. The lockfile wins. A package no export names is not inventoried.
 - **Partial.** An image tag or a Dockerfile install says nothing about what n8n or the package depends on, so the service is `dependencyResolution: 'partial'`.
+- **Version unknown.** A service that owns an export but gets no `n8n` version (no lockfile resolves it, and no container file pins it) records why on its ServiceNode, as `unknownVersions: [{ package: 'n8n', reason, side: 'repo', file?, line?, image? }]`, so no surface reads the missing version as "no n8n advisories". `reason` is one of four values:
+  - `unpinned-tag`: the image names no tag (`n8nio/n8n`, which is `latest`), `latest`, or a tag that isn't a full `x.y.z`, such as `next`, `1.2` or `1.2.3-debian`;
+  - `env-interpolated`: the tag is a variable (`${N8N_VERSION}`), with or without a default;
+  - `digest-only`: a digest with no tag;
+  - `no-image-found`: no container file names an n8n image.
+
+  One entry is recorded per unpinned image, at its file and line. `side` is `repo`: the repo doesn't pin a version. The entry is dropped when a later pass finds a pin. `GET /graph/security/reachable-cves` carries these as `unknownVersions`, one per service, and the answer says the package's advisories can't be matched there, instead of saying none were found.
 - **Fixing one.** The version lives in the container file, not in `package.json`, so the remediation path never applies it: `neat security fix` lists it as not auto-fixable and names the file, the line and the version to move to.
 
 ## 4. First-party imports are edges
