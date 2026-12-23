@@ -18,6 +18,7 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { installPlacement, preloadSpecifierFor } from './node-preload-layout.js'
 import type { StartPathEdit, StartPathPlan, StartPathRef, UnplacedStart } from './shared.js'
 
 export const NODE_PRELOAD = '@neat.is/otel-node/register'
@@ -538,6 +539,89 @@ function finalStageCopiesPackage(instrs: DockerInstruction[]): boolean {
   return false
 }
 
+// Node options that take their value as the next argument (`--env-file .env`).
+// Their value is never the script. From `node --help`, Node 20 to 26.
+const NODE_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions', '--env-file',
+  '--env-file-if-exists', '--title', '--input-type', '--inspect-port', '--debug-port', '--stack-trace-limit',
+  '--max-old-space-size', '--max-semi-space-size', '--openssl-config', '--icu-data-dir', '--redirect-warnings',
+  '--diagnostic-dir', '--report-dir', '--report-directory', '--report-filename', '--report-signal', '--cpu-prof-dir',
+  '--cpu-prof-name', '--heap-prof-dir', '--heap-prof-name', '--heapsnapshot-signal', '--secure-heap',
+  '--secure-heap-min', '--disable-warning', '--experimental-sea-config', '--watch-path', '--test-reporter',
+  '--test-reporter-destination', '--unhandled-rejections', '--dns-result-order', '--localstorage-file',
+])
+
+// The script a `node` argv runs: the first argument that is not an option or
+// an option's value, and that reads as a script (a JS or TS file, a path, or
+// `.`). Anything else (`-e`, `-p`, a value NEAT doesn't know is a value) is
+// undefined, so the caller leaves the start unplaced rather than guess.
+function nodeEntry(argv: string[]): string | undefined {
+  for (let k = 1; k < argv.length; k++) {
+    const a = argv[k]!
+    if (a === '-e' || a === '--eval' || a === '-p' || a === '--print' || a === '-') return undefined
+    if (a.startsWith('-')) {
+      if (!a.includes('=') && NODE_VALUE_FLAGS.has(a)) k++
+      continue
+    }
+    return /\.[cm]?[jt]sx?$/.test(a) || a.includes('/') || a === '.' ? a : undefined
+  }
+  return undefined
+}
+
+// The final stage chain's working directory, from its WORKDIR lines, oldest
+// stage first. With none, an official `node` image runs in `/`; any other
+// base may set its own, so it is unknown.
+function imageWorkdir(chain: Array<{ base: string; instrs: DockerInstruction[] }>): string | { reason: string } {
+  let dir: string | undefined
+  for (const st of [...chain].reverse()) {
+    for (const ins of st.instrs) {
+      if (ins.keyword !== 'WORKDIR') continue
+      const arg = (parseExecForm(ins.args)?.[0] ?? ins.args.trim()).replace(/^["']|["']$/g, '')
+      if (arg.includes('$')) return { reason: 'the image sets WORKDIR from a variable, so NEAT cannot tell where the preload resolves from' }
+      dir = path.posix.resolve(dir ?? '/', arg)
+    }
+  }
+  if (dir !== undefined) return dir
+  const root = chain[chain.length - 1]?.base ?? ''
+  if (/^(?:(?:docker\.io\/)?(?:library\/)?)node(?:[:@]|$)/.test(root)) return '/'
+  return { reason: `the image sets no WORKDIR and its base \`${root}\` may set its own, so NEAT cannot tell where the preload resolves from` }
+}
+
+// The preload specifier for an image's node command (#2369): one that
+// resolves from the command's working directory to where the repo's install
+// puts @neat.is/otel-node, or the reason it can't be shown.
+async function imageSpecifier(
+  ctx: Ctx,
+  chain: Array<{ base: string; instrs: DockerInstruction[] }>,
+  argv: string[],
+  flag: PreloadFlag,
+): Promise<{ ok: true; specifier: string } | { ok: false; reason: string }> {
+  const cwd = imageWorkdir(chain)
+  if (typeof cwd !== 'string') return { ok: false, reason: cwd.reason }
+  const placement = await installPlacement(ctx.serviceDir)
+  if (placement.kind === 'unplaced') return { ok: false, reason: placement.reason }
+  const entry = nodeEntry(argv)
+  if (entry === undefined) {
+    return { ok: false, reason: 'NEAT cannot tell which argument of the node command is the script it runs' }
+  }
+  const serviceRel = path.relative(placement.root, ctx.serviceDir).split(path.sep).join('/')
+  let serviceDir = cwd
+  // Run from inside the service's directory in a whole-repo image
+  // (WORKDIR /app/apps/api): the install root is that many levels up.
+  let rootDir = serviceRel !== '' && cwd.endsWith(`/${serviceRel}`) ? cwd.slice(0, -serviceRel.length - 1) || '/' : cwd
+  if (serviceRel !== '' && !serviceRel.startsWith('..')) {
+    const abs = path.posix.resolve(cwd, entry)
+    const at = abs.indexOf(`/${serviceRel}/`)
+    if (at >= 0) {
+      rootDir = abs.slice(0, at) || '/'
+      serviceDir = path.posix.join(rootDir, serviceRel)
+    } else if (!abs.startsWith(cwd === '/' ? '/' : `${cwd}/`)) {
+      return { ok: false, reason: `the image runs \`${entry}\`, outside its working directory and under no path NEAT knows as this service` }
+    }
+  }
+  return preloadSpecifierFor({ cwd, serviceDir, rootDir, placement, flag })
+}
+
 async function planDockerfile(
   ctx: Ctx,
   scriptOutcomes: Map<string, ScriptOutcome>,
@@ -613,10 +697,27 @@ async function planDockerfile(
           ...empty,
           edits: [{ kind: 'dockerfile-line' as const, file, where, line: target!.line, before: target!.text, after: withName(target!.text) }],
         }
-  if (carriesPreload(target.args)) return carriedOrNamed()
-
   const exec = parseExecForm(target.args)
   const argv = exec ?? (hasShellChain(target.args) ? null : target.args.split(/\s+/).filter((p) => p.length > 0))
+  if (carriesPreload(target.args)) {
+    // A bare preload an earlier plan wrote may not resolve from this image's
+    // working directory (#2369): rewrite it to the specifier that does.
+    const bare = argv?.findIndex((a) => a === NODE_PRELOAD)
+    if (argv && bare !== undefined && bare > 0) {
+      const flag = argv[bare - 1] === '--import' ? '--import' : '--require'
+      const spec = await imageSpecifier(ctx, chain, argv, flag)
+      if (!spec.ok) return unplaced(target, spec.reason)
+      if (spec.specifier !== NODE_PRELOAD) {
+        const at = target.text.lastIndexOf(NODE_PRELOAD)
+        const fixed = target.text.slice(0, at) + spec.specifier + target.text.slice(at + NODE_PRELOAD.length)
+        return {
+          ...empty,
+          edits: [{ kind: 'dockerfile-line' as const, file, where, line: target.line, before: target.text, after: withName(fixed) }],
+        }
+      }
+    }
+    return carriedOrNamed()
+  }
   if (!argv) return unplaced(target, 'the start command chains or pipes several commands')
   const script = pmScript(argv)
   if (script !== undefined) {
@@ -637,18 +738,21 @@ async function planDockerfile(
       'the final stage copies in no package.json or node_modules, so the image may not carry @neat.is/otel-node and the preload would stop the app',
     )
   }
-  const flag = preloadFlag(ctx.pkg, argv.slice(1).find((a) => !a.startsWith('-')))
+  const flag = preloadFlag(ctx.pkg, nodeEntry(argv))
+  const spec = await imageSpecifier(ctx, chain, argv, flag)
+  if (!spec.ok) return unplaced(target, spec.reason)
+  const preload = spec.specifier
   let afterLine: string
   if (exec) {
     // Insert after the first element, keeping the line's own separator style.
     const m = /^(\s*[A-Za-z]+\s*\[\s*"[^"]*")(\s*,\s*)?/.exec(target.text)
     if (!m) return unplaced(target, 'the exec-form command could not be read')
     const sep = m[2] ?? ', '
-    afterLine = `${m[1]}${sep}"${flag}"${sep}"${NODE_PRELOAD}"${target.text.slice(m[1]!.length)}`
+    afterLine = `${m[1]}${sep}"${flag}"${sep}"${preload}"${target.text.slice(m[1]!.length)}`
   } else {
     const m = /^(\s*[A-Za-z]+\s+(?:\S*\/)?node)(?=\s|$)/.exec(target.text)
     if (!m) return unplaced(target, 'the shell-form command could not be read')
-    afterLine = `${m[1]} ${flag} ${NODE_PRELOAD}${target.text.slice(m[1]!.length)}`
+    afterLine = `${m[1]} ${flag} ${preload}${target.text.slice(m[1]!.length)}`
   }
   return {
     ...empty,
