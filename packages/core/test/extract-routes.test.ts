@@ -186,6 +186,41 @@ describe('route extraction + client↔route matching (ADR-119)', () => {
     expect((graph.getNodeAttributes(legacy) as RouteNode).framework).toBe('next')
   })
 
+  it('reads a Next.js handler through TypeScript syntax, and one exported under method names (neat#2368)', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+
+    // A `.ts` route file is parsed as TypeScript: a return type and an `as` cast no longer hide the handler.
+    const invoice = routeId('next-app', 'GET', '/invoices/:invoiceId')
+    expect(graph.hasNode(invoice)).toBe(true)
+    expect((graph.getNodeAttributes(invoice) as RouteNode).line).toBe(3)
+    // `export { answer as GET, answer as POST }`: the exported names are the methods.
+    expect(graph.hasNode(routeId('next-app', 'GET', '/proxy/:segments'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'POST', '/proxy/:segments'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'DELETE', '/proxy/:segments'))).toBe(false)
+    // A type-only export serves nothing: only the value export is a route.
+    expect(graph.hasNode(routeId('next-app', 'POST', '/webhooks'))).toBe(true)
+    expect(graph.hasNode(routeId('next-app', 'GET', '/webhooks'))).toBe(false)
+    expect(graph.hasNode(routeId('next-app', 'HEAD', '/webhooks'))).toBe(false)
+  })
+
+  it('reads Fastify routes written with TypeScript casts as the literal inside (neat#2368)', async () => {
+    const graph = getGraph()
+    await extractFromDirectory(graph, FIXTURES)
+    for (const [method, template] of [
+      ['GET', '/typed/:id'],
+      ['GET', '/as-const'],
+      ['POST', '/as-options'],
+      ['PUT', '/as-options'],
+      ['DELETE', '/satisfies'],
+      ['POST', '/literal-as-const'],
+    ] as const) {
+      expect(graph.hasNode(routeId('fastify-server', method, template)), `${method} ${template}`).toBe(true)
+    }
+    // `method: 'GET' as const` is GET, never the method-agnostic ALL.
+    expect(graph.hasNode(routeId('fastify-server', 'ALL', '/as-const'))).toBe(false)
+  })
+
   it('extracts FastAPI routes with in-file APIRouter prefix composition (Python)', async () => {
     const graph = getGraph()
     await extractFromDirectory(graph, FIXTURES)

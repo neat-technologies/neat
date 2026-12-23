@@ -23,6 +23,7 @@ import { loadSourceFiles, snippet, toPosix, type SourceFile } from './calls/shar
 import { resolveJsImport, loadTsPathConfig, type TsPathConfig } from './imports.js'
 import { upsertRouteNode } from './route-node.js'
 import { canonicalizeTemplate } from '../identity/route.js'
+import { GRAMMAR_BY_EXT } from './symbols.js'
 import { declared } from './declare.js'
 
 // Server-route extraction (ADR-119). Reads a mainstream router's route table —
@@ -50,6 +51,25 @@ function makeJsParser(): Parser {
   const p = new Parser()
   p.setLanguage(JavaScript)
   return p
+}
+
+// A JS-family file is parsed with the grammar its extension names (`GRAMMAR_BY_EXT`, the one symbols.ts and
+// actions.ts use): `.ts` / `.tsx` through tree-sitter-typescript. Under the JavaScript grammar, TypeScript syntax is
+// a parse error, and tree-sitter's recovery can swallow a whole exported handler into an ERROR node (neat#2368).
+function jsFamilyParsers(): (file: string) => Parser {
+  const byGrammar = new Map<unknown, Parser>()
+  const fallback = makeJsParser()
+  return (file) => {
+    const grammar = GRAMMAR_BY_EXT[path.extname(file)]
+    if (!grammar) return fallback
+    let p = byGrammar.get(grammar)
+    if (!p) {
+      p = new Parser()
+      p.setLanguage(grammar)
+      byGrammar.set(grammar, p)
+    }
+    return p
+  }
 }
 
 function makePyParser(): Parser {
@@ -619,9 +639,28 @@ function walk(node: Parser.SyntaxNode, visit: (n: Parser.SyntaxNode) => void): v
   }
 }
 
+// The value under TypeScript's type-only wrappers: `'GET' as const`, `{ … } satisfies RouteOptions`,
+// `<RouteOptions>{ … }` and `x!` all read as the expression inside (neat#2368). Every literal,
+// options-object and handler read in the JS-family route readers goes through this one helper, so a
+// `.ts` file reads the same routes the JavaScript grammar read before.
+const TS_WRAPPERS = new Set(['as_expression', 'satisfies_expression', 'non_null_expression', 'type_assertion'])
+function tsValue(node: Parser.SyntaxNode): Parser.SyntaxNode
+function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null
+function tsValue(node: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | null {
+  let cur = node ?? null
+  while (cur && TS_WRAPPERS.has(cur.type)) {
+    const inner: Parser.SyntaxNode | null =
+      cur.type === 'type_assertion' ? cur.namedChild(cur.namedChildCount - 1) : cur.namedChild(0)
+    if (!inner) break
+    cur = inner
+  }
+  return cur
+}
+
 // The interior text of a string literal, stripped of quotes. Returns null for a
 // template string carrying interpolation (a route path is a static literal).
-function staticStringText(node: Parser.SyntaxNode): string | null {
+function staticStringText(raw: Parser.SyntaxNode): string | null {
+  const node = tsValue(raw)
   if (node.type === 'string') {
     for (let i = 0; i < node.namedChildCount; i++) {
       const child = node.namedChild(i)
@@ -665,7 +704,7 @@ function fastifyRouteMethods(objNode: Parser.SyntaxNode): string[] {
     const k = pair.childForFieldName('key')
     const kText = k ? (k.type === 'string' ? staticStringText(k) : k.text) : null
     if (kText !== 'method') continue
-    const v = pair.childForFieldName('value')
+    const v = tsValue(pair.childForFieldName('value'))
     if (!v) return []
     if (v.type === 'string' || v.type === 'template_string') {
       const s = staticStringText(v)
@@ -674,7 +713,7 @@ function fastifyRouteMethods(objNode: Parser.SyntaxNode): string[] {
     if (v.type === 'array') {
       const out: string[] = []
       for (let j = 0; j < v.namedChildCount; j++) {
-        const el = v.namedChild(j)
+        const el = tsValue(v.namedChild(j))
         if (el && (el.type === 'string' || el.type === 'template_string')) {
           const s = staticStringText(el)
           if (s) out.push(s.toUpperCase())
@@ -735,10 +774,11 @@ function nestStaticPaths(call: Parser.SyntaxNode): string[] {
   if (!first) return ['']
   const single = staticStringText(first)
   if (single !== null) return [single]
-  if (first.type !== 'array') return []
+  const list = tsValue(first)
+  if (list.type !== 'array') return []
   const paths: string[] = []
-  for (let i = 0; i < first.namedChildCount; i++) {
-    const item = first.namedChild(i)
+  for (let i = 0; i < list.namedChildCount; i++) {
+    const item = list.namedChild(i)
     if (!item) continue
     const value = staticStringText(item)
     if (value !== null) paths.push(value)
@@ -780,12 +820,22 @@ export function nestjsRoutesFromSource(source: string, parser: Parser): Extracte
 
     const body = node.childForFieldName('body')
     if (!body) return
+    // A method's decorators sit inside its `method_definition` under the JavaScript grammar, and just
+    // before it in the class body under the TypeScript one (neat#2368); both are read.
+    let preceding: Parser.SyntaxNode[] = []
     for (let i = 0; i < body.namedChildCount; i++) {
       const methodNode = body.namedChild(i)
+      if (methodNode?.type === 'decorator') {
+        preceding.push(methodNode)
+        continue
+      }
+      // A comment between a decorator and its method is still the method's.
+      if (methodNode?.type === 'comment') continue
+      const before = preceding
+      preceding = []
       if (methodNode?.type !== 'method_definition') continue
-      for (let j = 0; j < methodNode.namedChildCount; j++) {
-        const decorator = methodNode.namedChild(j)
-        if (decorator?.type !== 'decorator') continue
+      const own = methodNode.namedChildren.filter((child) => child.type === 'decorator')
+      for (const decorator of [...before, ...own]) {
         const canonical = decoratorCanonicalName(decorator, imports)
         const method = canonical ? NESTJS_METHODS.get(canonical) : undefined
         const call = decoratorCall(decorator)
@@ -841,7 +891,7 @@ export function serverRoutesFromSource(
     if (!prop) return
     const method = prop.text.toLowerCase()
     const args = node.childForFieldName('arguments')
-    const first = args?.namedChild(0)
+    const first = tsValue(args?.namedChild(0))
     if (!first) return
     const line = node.startPosition.row + 1
 
@@ -949,14 +999,30 @@ function nextPagesApiPathTemplate(relFile: string): string {
 }
 
 // The exported HTTP-method handler names in an app-router `route.*` file:
-// `export async function GET() {}` / `export const POST = …`. Each is one route.
+// `export async function GET() {}` / `export const POST = …`, and a handler
+// exported under method names, `export { handler as GET, handler as POST }`
+// (an exported name, alias or not, is what Next reads). Each is one route.
+// A re-export from another module (`export { GET } from './x'`) counts too:
+// the route is this file's. A type-only export is never a route.
 function nextAppMethods(root: Parser.SyntaxNode): { method: string; line: number }[] {
   const out: { method: string; line: number }[] = []
   walk(root, (node) => {
     if (node.type !== 'export_statement') return
+    const line = node.startPosition.row + 1
+    const clause = node.namedChildren.find((c) => c.type === 'export_clause')
+    if (clause) {
+      // A type-only export (`export type { GET }`, `export { type GET }`) is erased at build and serves nothing.
+      if (node.children.some((c) => c.type === 'type')) return
+      for (const spec of clause.namedChildren) {
+        if (spec.type !== 'export_specifier') continue
+        if (spec.children.some((c) => c.type === 'type')) continue
+        const exported = (spec.childForFieldName('alias') ?? spec.childForFieldName('name'))?.text
+        if (exported && NEXT_APP_METHODS.has(exported)) out.push({ method: exported, line })
+      }
+      return
+    }
     const decl = node.childForFieldName('declaration')
     if (!decl) return
-    const line = node.startPosition.row + 1
     if (decl.type === 'function_declaration') {
       const name = decl.childForFieldName('name')?.text
       if (name && NEXT_APP_METHODS.has(name)) out.push({ method: name, line })
@@ -974,7 +1040,7 @@ function nextAppMethods(root: Parser.SyntaxNode): { method: string; line: number
   return out
 }
 
-function nextRoutesFromFile(
+export function nextRoutesFromFile(
   source: string,
   relFile: string,
   parser: Parser,
@@ -2393,7 +2459,7 @@ function namedArgs(argsNode: Parser.SyntaxNode | null | undefined): Parser.Synta
 // `.use(cors())` / `.use(PREFIX, router)` / `.use(mw, router)` → null. A computed
 // (non-literal) prefix is deliberately dropped — we compose only a literal one.
 function parseUseMount(callNode: Parser.SyntaxNode): Mount | null {
-  const args = namedArgs(callNode.childForFieldName('arguments'))
+  const args = namedArgs(callNode.childForFieldName('arguments')).map((a) => tsValue(a))
   if (args.length === 0) return null
   const first = args[0]!
   const firstStr =
@@ -2562,7 +2628,8 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
   // Resolve an exported expression to a routerVars key. A bare identifier names
   // a var directly; a `Router().use(...)` chain becomes a synthetic entry keyed
   // `key`, so every export is expressible as a var reference.
-  const refFromExpr = (expr: Parser.SyntaxNode, key: string): string | null => {
+  const refFromExpr = (raw: Parser.SyntaxNode, key: string): string | null => {
+    const expr = tsValue(raw)
     if (expr.type === 'identifier') return expr.text
     const u = unwrapRouterExpr(expr, expressLocals, routerCtors)
     if (!u) return null
@@ -2579,7 +2646,7 @@ function analyzeExpressFile(root: Parser.SyntaxNode, dir: string): FileRouterInf
 
   walk(root, (node) => {
     if (node.type === 'variable_declarator') {
-      const value = node.childForFieldName('value')
+      const value = tsValue(node.childForFieldName('value'))
       const name = node.childForFieldName('name')
       if (name?.type !== 'identifier' || !value) return
       if (value.type === 'call_expression') {
@@ -2684,7 +2751,7 @@ export async function expressMountPrefixes(
   serviceDir: string,
   tsPaths: TsPathConfig | null,
 ): Promise<Map<string, string>> {
-  const jsParser = makeJsParser()
+  const jsParserFor = jsFamilyParsers()
   const fileInfo = new Map<string, FileRouterInfo>()
 
   for (const f of files) {
@@ -2693,7 +2760,7 @@ export async function expressMountPrefixes(
     if (isTestOrFixturePath(path.relative(serviceDir, f.path))) continue
     const rel = toPosix(path.relative(serviceDir, f.path))
     try {
-      const tree = parseSource(jsParser, f.content)
+      const tree = parseSource(jsParserFor(f.path), f.content)
       fileInfo.set(rel, analyzeExpressFile(tree.rootNode, path.dirname(f.path)))
     } catch {
       // A file that won't parse contributes no mounts; leave its routes bare.
@@ -2783,7 +2850,7 @@ export async function addRoutes(
   graph: NeatGraph,
   services: DiscoveredService[],
 ): Promise<{ nodesAdded: number; edgesAdded: number }> {
-  const jsParser = makeJsParser()
+  const jsParserFor = jsFamilyParsers()
   const pyParser = makePyParser()
   const goParser = makeGoParser()
   const rubyParser = makeRubyParser()
@@ -2972,11 +3039,11 @@ export async function addRoutes(
           // decorator shape, so a Django service's routes come from here too.
           if (hasDjango) routes = routes.concat(djangoRoutesFromSource(file.content, pyParser))
         } else if (hasNext && (isNextAppRouteFile(relFile) || isNextPagesApiFile(relFile))) {
-          routes = nextRoutesFromFile(file.content, relFile, jsParser)
+          routes = nextRoutesFromFile(file.content, relFile, jsParserFor(relFile))
         } else if (hasNestjs) {
-          routes = nestjsRoutesFromSource(file.content, jsParser)
+          routes = nestjsRoutesFromSource(file.content, jsParserFor(relFile))
         } else if (hasExpress || hasFastify || hasHono) {
-          routes = serverRoutesFromSource(file.content, jsParser, hasExpress, hasFastify, hasHono)
+          routes = serverRoutesFromSource(file.content, jsParserFor(relFile), hasExpress, hasFastify, hasHono)
         } else {
           routes = []
         }
