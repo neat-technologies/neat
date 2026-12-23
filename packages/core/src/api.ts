@@ -2654,6 +2654,8 @@ function otlpOnRest(getReceiver: () => FastifyInstance | undefined) {
     const route = { config: BEARER_DELEGATED, bodyLimit: OTLP_BODY_LIMIT }
     scope.post('/v1/traces', route, relay)
     scope.post('/projects/:project/v1/traces', route, relay)
+    scope.post('/v1/logs', route, relay)
+    scope.post('/projects/:project/v1/logs', route, relay)
   }
 }
 

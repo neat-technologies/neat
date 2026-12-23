@@ -15,6 +15,7 @@ import {
   type OtlpKeyValue,
   type OtlpTracesRequest,
 } from './otlp-wire.js'
+import { LOGS_REFUSED_MESSAGE, mobileErrorsFromLogs, reshapeLogsRequest, type OtlpLogsRequest } from './otel-logs.js'
 import { normalizeEnv } from '@neat.is/types'
 import { tableFromSqlStatement, columnsFromSqlStatement } from './identity/sql-table.js'
 
@@ -808,6 +809,24 @@ async function decodeProtobufBody(buf: Buffer): Promise<OtlpTracesRequest> {
   return reshapeGrpcRequest(decoded as never)
 }
 
+// The logs service's own types, for `/v1/logs`. Loaded on the first protobuf batch.
+let logsProtoRoot: protobuf.Root | null = null
+function logsType(name: string): protobuf.Type {
+  logsProtoRoot ??= loadProtoRoot('opentelemetry/proto/collector/logs/v1/logs_service.proto')
+  return logsProtoRoot.lookupType(`opentelemetry.proto.collector.logs.v1.${name}`)
+}
+
+function decodeProtobufLogs(buf: Buffer): OtlpLogsRequest {
+  const Type = logsType('ExportLogsServiceRequest')
+  return reshapeLogsRequest(Type.toObject(Type.decode(buf), { longs: String }) as never)
+}
+
+function encodeProtobufLogsResponse(rejected: number, message: string | undefined): Buffer {
+  const Type = logsType('ExportLogsServiceResponse')
+  const partial = rejected > 0 ? { partial_success: { rejected_log_records: rejected, error_message: message ?? '' } } : {}
+  return Buffer.from(Type.encode(Type.fromObject(partial)).finish())
+}
+
 // The OTLP/HTTP spec allows a request body to be gzip-compressed, and the
 // standard OpenTelemetry Collector's OTLP exporter does so by default
 // (`Content-Encoding: gzip`). The receiver must undo that before the body ever
@@ -1152,6 +1171,46 @@ export async function buildOtelReceiver(
     else if (opts.onErrorSpanSync) await writeErrorSpans(spans, opts.onErrorSpanSync, project)
     enqueueProject(project, spans)
     return sendOtlpSuccess(reply, result.flavor)
+  })
+
+  // Mobile crashes and handled errors sent as log records (otel-logs.ts, neat#2337).
+  // Each becomes an incident through the writer an ERROR span uses, before the
+  // reply. Nothing is enqueued, so no log ever mutates the graph.
+  const receiveLogs = async (
+    req: import('fastify').FastifyRequest,
+    reply: import('fastify').FastifyReply,
+    write: ((span: ParsedSpan) => Promise<void>) | undefined,
+    project?: string,
+  ): Promise<unknown> => {
+    const result = await readOtlpBody<OtlpLogsRequest>(req, decodeProtobufLogs)
+    if (!result.ok) return reply.code(result.code).send({ error: result.error })
+    const { traces, rejected: refused } = mobileErrorsFromLogs(result.body)
+    const spans = parseOtlpRequest(traces)
+    if (write) await writeErrorSpans(spans, write, project)
+    const unrouted = project === undefined ? opts.classifyBareRoutability?.(spans) : undefined
+    const rejected = refused + (write ? (unrouted?.rejected ?? 0) : spans.length)
+    const message = refused > 0 ? LOGS_REFUSED_MESSAGE : (unrouted?.message ?? 'this receiver records no incidents')
+    if (result.flavor === 'protobuf') {
+      return reply
+        .code(200)
+        .header('content-type', 'application/x-protobuf')
+        .send(encodeProtobufLogsResponse(rejected, message))
+    }
+    return reply
+      .code(200)
+      .header('content-type', 'application/json')
+      .send({ partialSuccess: rejected > 0 ? { rejectedLogRecords: rejected, errorMessage: message } : {} })
+  }
+
+  app.post('/v1/logs', (req, reply) => receiveLogs(req, reply, opts.onErrorSpanSync))
+
+  app.post<{ Params: { project: string } }>('/projects/:project/v1/logs', async (req, reply) => {
+    const project = req.params.project
+    if (opts.isProjectRegistered && !opts.isProjectRegistered(project)) {
+      return reply.code(404).send({ error: 'project not found', project })
+    }
+    const projectWriter = opts.onProjectErrorSpanSync
+    return receiveLogs(req, reply, projectWriter ? (span) => projectWriter(project, span) : opts.onErrorSpanSync, project)
   })
 
   // Attach flushPending so tests can wait for the queue without exporting a

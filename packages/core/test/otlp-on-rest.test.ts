@@ -136,6 +136,19 @@ async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<bo
 }
 
 describe('OTLP on the REST listener (#1290)', () => {
+  it('/v1/logs is on the same door behind the ingest token, not the graph token (neat#2337)', async () => {
+    const t = await startTenant({ auth: AUTH, otel: OTEL })
+    const body = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ body: { stringValue: 'hi' } }] }] }] })
+    for (const url of [`${t.rest}/v1/logs`, `${t.rest}/projects/tenant-app/v1/logs`, `${t.otlp}/v1/logs`]) {
+      expect((await post(url, body)).status).toBe(401)
+      expect((await post(url, body, bearer(AUTH))).status).toBe(401)
+      const ok = await post(url, body, bearer(OTEL))
+      expect(ok.status).toBe(200)
+      expect(await ok.json()).toMatchObject({ partialSuccess: { rejectedLogRecords: 1 } })
+    }
+    expect((await post(`${t.rest}/projects/someone-else/v1/logs`, body, bearer(OTEL))).status).toBe(404)
+  })
+
   it('ingests a span posted to the REST port with the ingest token', async () => {
     const t = await startTenant({ auth: AUTH, otel: OTEL })
     const res = await post(`${t.rest}/v1/traces`, spanBody('payments.example.test', '1111111111111111'), bearer(OTEL))

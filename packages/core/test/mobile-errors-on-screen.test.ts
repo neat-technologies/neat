@@ -3,6 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import { MultiDirectedGraph } from 'graphology'
+import protobuf from 'protobufjs'
 import { SpanStatusCode } from '@opentelemetry/api'
 import { Resource } from '@opentelemetry/resources'
 import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
@@ -241,5 +242,94 @@ describe('mobile errors onto their screen', () => {
 
   it('a screen that calls nothing has no backend calls', () => {
     expect(getScreenBackendCalls(graph, HOME)).toEqual([])
+  })
+
+  describe('/v1/logs', () => {
+    const record = (attrs: Attrs, more: object = {}) => ({
+      timeUnixNano: '1797000000000000000',
+      attributes: kv(attrs),
+      ...more,
+    })
+    const body = (records: object[], os = 'iOS') => ({
+      resourceLogs: [
+        { resource: { attributes: kv({ 'service.name': APP, 'os.name': os }) }, scopeLogs: [{ logRecords: records }] },
+      ],
+    })
+    const js = crash(at('readTotal', 'app/orders/[id].tsx', 7), { 'event.name': 'js.exception', 'expo.error.is_fatal': true })
+
+    it('places an Expo js.exception record, once however often it is delivered, and touches no graph', async () => {
+      const before = JSON.stringify(graph.export())
+      for (let i = 0; i < 2; i++) {
+        const res = await app.inject({ method: 'POST', url: '/v1/logs', payload: body([record(js, { observedTimeUnixNano: String(i) })]) })
+        expect(res.json()).toEqual({ partialSuccess: {} })
+      }
+      await app.flushPending()
+      const events = await readErrorEvents(errorsPath())
+      expect(events).toHaveLength(1)
+      expect(events[0]!.screen).toMatchObject({ status: 'placed', node: ORDER })
+      expect(JSON.stringify(graph.export())).toBe(before)
+    })
+
+    it('keeps two errors logged inside one span apart', async () => {
+      const span = { traceId: '5b8aa5a2d2c872e8321cf37308d69df2', spanId: '1111111111111111' }
+      await app.inject({
+        method: 'POST',
+        url: '/v1/logs',
+        payload: body([record(js, span), record({ ...js, 'exception.message': 'another' }, span)]),
+      })
+      const events = await readErrorEvents(errorsPath())
+      expect(events.map((e) => e.traceId)).toEqual([span.traceId, span.traceId])
+    })
+
+    it('keeps a native app.crash with nothing else on it as an unknown', async () => {
+      await app.inject({ method: 'POST', url: '/v1/logs', payload: body([record({}, { eventName: 'app.crash' })], 'Android') })
+      const [ev] = await readErrorEvents(errorsPath())
+      expect(ev).toMatchObject({ errorMessage: 'app.crash', screen: { status: 'unknown', reason: 'no-screen-reported' } })
+    })
+
+    it('refuses every other record, and says so', async () => {
+      const plain = await app.inject({ method: 'POST', url: '/v1/logs', payload: body([record({ level: 'info' })]) })
+      expect(plain.json().partialSuccess).toMatchObject({ rejectedLogRecords: 1, errorMessage: expect.stringContaining('mobile') })
+      const server = await app.inject({ method: 'POST', url: '/v1/logs', payload: body([record(js)], 'linux') })
+      expect(server.json().partialSuccess.rejectedLogRecords).toBe(1)
+      expect(await readErrorEvents(errorsPath())).toEqual([])
+    })
+
+    it('reads protobuf and answers in protobuf', async () => {
+      const root = new protobuf.Root()
+      const protoRoot = path.resolve(__dirname, '..', 'proto')
+      root.resolvePath = (_origin, target) => path.resolve(protoRoot, target)
+      root.loadSync('opentelemetry/proto/collector/logs/v1/logs_service.proto', { keepCase: true })
+      const type = (t: string) => root.lookupType(`opentelemetry.proto.collector.logs.v1.${t}`)
+      const attrs = (a: Attrs) => Object.entries(a).map(([key, v]) => ({ key, value: { string_value: String(v) } }))
+      const payload = type('ExportLogsServiceRequest').encode(
+        type('ExportLogsServiceRequest').fromObject({
+          resource_logs: [
+            {
+              resource: { attributes: attrs({ 'service.name': APP, 'os.name': 'Android' }) },
+              scope_logs: [
+                {
+                  log_records: [
+                    { time_unix_nano: '1797000000000000000', event_name: 'app.crash', attributes: attrs({ 'app.screen.name': '/orders/7' }) },
+                    { time_unix_nano: '1797000000000000000', body: { string_value: 'hello' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      ).finish()
+      const res = await app.inject({
+        method: 'POST',
+        url: '/projects/shop/v1/logs',
+        headers: { 'content-type': 'application/x-protobuf' },
+        payload: Buffer.from(payload),
+      })
+      expect(res.headers['content-type']).toBe('application/x-protobuf')
+      const reply = type('ExportLogsServiceResponse').toObject(type('ExportLogsServiceResponse').decode(res.rawPayload), { longs: String })
+      expect(reply.partial_success).toMatchObject({ rejected_log_records: '1' })
+      const [ev] = await readErrorEvents(errorsPath())
+      expect(ev).toMatchObject({ affectedNode: ORDER, screen: { status: 'placed' } })
+    })
   })
 })
