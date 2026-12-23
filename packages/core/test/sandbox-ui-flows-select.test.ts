@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { NodeType, UiFlowRecordingSchema, type UiFlowRecording } from '@neat.is/types'
+import { makeGraph, type NeatGraph } from '../src/graph.js'
+import { draftUiFlows, selectedUiFlowNames, uiSelectionFlows } from '../src/sandbox/ui-flows.js'
+import { runUiReplay, UI_FLOWS_DIR } from '../src/sandbox/ui-replay-run.js'
+import type { UiDriver } from '../src/sandbox/ui-run.js'
+
+// ADR-323, recon-ui-flows.md §4b: blast radius picks recorded UI flows through selectFlows, and a
+// new route no recording reaches is a draft, never a verdict.
+
+const recording = (over: Partial<UiFlowRecording> = {}): UiFlowRecording =>
+  UiFlowRecordingSchema.parse({
+    version: 1, name: 'add-todo', platform: 'web', start: '/',
+    steps: [{ op: 'press', role: 'button', label: 'Add' }],
+    anchors: { present: [{ role: 'link', label: 'Active' }], absent: [] },
+    ...over,
+  })
+
+function route(g: NeatGraph, service: string, method: string, pathTemplate: string): void {
+  const id = `route:${service}:${method} ${pathTemplate}`
+  g.addNode(id, { id, type: NodeType.RouteNode, name: `${method} ${pathTemplate}`, service, method, pathTemplate, declaredBy: 'code' } as never)
+}
+
+describe('uiSelectionFlows (ADR-323)', () => {
+  it('gives each recording a ui: ref, its start route as a GET and its reach as steps', () => {
+    const flows = uiSelectionFlows([
+      recording({ reach: [{ method: 'POST', path: '/api/todos' }] }),
+      recording({ name: 'native', platform: 'android', start: 'app' }),
+    ])
+    expect(flows).toEqual([
+      { ref: 'ui:add-todo', steps: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/api/todos' }] },
+      { ref: 'ui:native', steps: [] },
+    ])
+    expect([...selectedUiFlowNames(['ui:add-todo', 'flow:abc'])]).toEqual(['add-todo'])
+  })
+
+  it('refuses a reach that is not a route template', () => {
+    expect(UiFlowRecordingSchema.safeParse({ ...recording(), reach: [{ method: 'post', path: '/x' }] }).success).toBe(false)
+    expect(UiFlowRecordingSchema.safeParse({ ...recording(), reach: [{ method: 'POST', path: 'x' }] }).success).toBe(false)
+  })
+})
+
+describe('draftUiFlows (ADR-323)', () => {
+  it('lists each new GET route no recording starts at or reaches, sorted, and nothing else', () => {
+    const base = makeGraph()
+    const head = makeGraph()
+    for (const g of [base, head]) route(g, 'web', 'GET', '/')
+    route(head, 'web', 'GET', '/settings')
+    route(head, 'web', 'GET', '/about')
+    route(head, 'web', 'POST', '/api/todos')
+    route(head, 'web', 'GET', '/reached')
+    const drafts = draftUiFlows(base, head, [recording({ reach: [{ method: 'GET', path: '/reached' }] })])
+    expect(drafts).toEqual([
+      { method: 'GET', path: '/about', service: 'web', reason: 'new-route-without-flow' },
+      { method: 'GET', path: '/settings', service: 'web', reason: 'new-route-without-flow' },
+    ])
+  })
+})
+
+const dirs: string[] = []
+afterEach(async () => {
+  while (dirs.length > 0) await fs.rm(dirs.pop()!, { recursive: true, force: true })
+})
+async function side(name: 'base' | 'head', recordings: UiFlowRecording[]): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), `neat-ui-select-${name}-`))
+  dirs.push(dir)
+  await fs.mkdir(path.join(dir, UI_FLOWS_DIR), { recursive: true })
+  for (const r of recordings) await fs.writeFile(path.join(dir, UI_FLOWS_DIR, `${r.name}.json`), JSON.stringify(r))
+  return dir
+}
+function fakes() {
+  const replayed: string[] = []
+  const boot = (async (_d: string, _o: unknown, use: (app: never) => Promise<unknown>) => ({ ok: true, value: await use({ url: 'http://x', network: 'n' } as never) })) as never
+  const driver: UiDriver = {
+    visit: async () => ({ detail: 'unused' }),
+    compare: async () => null,
+    replay: async (_app, plan) => {
+      replayed.push(...plan.flows.map((f) => f.name))
+      return plan.flows.map((f) => ({ name: f.name, result: { status: 'passed' as const } }))
+    },
+  }
+  return { boot, driver, replayed }
+}
+
+describe('runUiReplay with a selection and drafts (recon-ui-flows.md §4b)', () => {
+  it('replays only the picked flows and names the rest as not selected', async () => {
+    const recs = [recording(), recording({ name: 'settings' })]
+    const ctx = { baseDir: await side('base', recs), headDir: await side('head', recs) }
+    const f = fakes()
+    const v = await runUiReplay(ctx, { ...f, selected: new Set(['add-todo']) })
+    expect(v).toMatchObject({ status: 'pass' })
+    expect(v!.detail).toMatch(/not selected for this change: settings/)
+    expect([...new Set(f.replayed)]).toEqual(['add-todo'])
+  })
+
+  it('flags a changed expectation even when the selection did not pick the flow', async () => {
+    const changed = recording({ anchors: { present: [{ role: 'link', label: 'Something else' }], absent: [] } })
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [changed]) }
+    const v = await runUiReplay(ctx, { ...fakes(), selected: new Set() })
+    expect(v).toMatchObject({ status: 'unknown', reason: 'expectation-changed' })
+  })
+
+  it('passes with nothing picked, and says so, without booting', async () => {
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [recording()]) }
+    const f = fakes()
+    const v = await runUiReplay(ctx, { ...f, selected: new Set() })
+    expect(v).toMatchObject({ status: 'pass', detail: expect.stringMatching(/no recorded flow is in the change radius/) })
+    expect(f.replayed).toEqual([])
+  })
+
+  it('lists drafts for new routes in the detail and never changes the verdict', async () => {
+    const base = makeGraph()
+    const head = makeGraph()
+    route(head, 'web', 'GET', '/settings')
+    const ctx = { baseDir: await side('base', [recording()]), headDir: await side('head', [recording()]), baseGraph: base, headGraph: head }
+    const v = await runUiReplay(ctx, fakes())
+    expect(v).toMatchObject({ status: 'pass' })
+    expect(v!.detail).toMatch(/1 new route with no recorded flow: GET \/settings \(web\)/)
+  })
+})

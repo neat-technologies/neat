@@ -182,7 +182,8 @@ export function classifyChange(relPath: string, specFiles?: ReadonlySet<string>)
   if (
     base === '.env' ||
     base.startsWith('.env.') ||
-    base === 'schema.prisma' ||
+    base.endsWith('.prisma') ||
+    /^prisma\.config\.(?:ts|mts|cts|js|mjs|cjs)$/.test(base) ||
     /^knexfile\.(?:js|ts|cjs|mjs)$/.test(base) ||
     /^ormconfig\.(?:js|ts|json|ya?ml)$/.test(base)
   ) {

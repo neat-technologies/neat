@@ -5446,7 +5446,7 @@ Measured on the bench, on SREGym `update_incompatible_correlated`: the neat arm'
 
 ## ADR-259 — The MCP server resolves the sole running daemon too, and the installers write the address they resolve
 
-**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. The first decision (MCP takes level 4b) is superseded by ADR-273, which removed the "sole running daemon" guess: in `packages/mcp/src/base-url.ts` it runs only under `NEAT_LEGACY_ROUTING=1`. The installer and error decisions stand. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
+**Status:** Accepted. Ruled by Deniz through the orchestrator on 2026-10-17. Refs #1401, #1397. The first decision (MCP takes level 4b) is superseded by ADR-273, which removed the "sole running daemon" guess: in `packages/mcp/src/base-url.ts` it runs only under `NEAT_LEGACY_ROUTING=1`. The installer decision is superseded by [ADR-321](#adr-321-an-mcp-server-serves-the-project-its-session-starts-in-and-no-installer-pins-a-daemon-address): installers no longer write a daemon address. The error decision stands, with its fix rewritten by ADR-321. Amends [ADR-241](#adr-241--a-bare-cli-verb-resolves-the-sole-running-daemon-before-falling-to-loopback). **Contracts:** amends [`client-profiles.md`](contracts/client-profiles.md) §3 and [`mcp-tools.md`](contracts/mcp-tools.md), the unreachable clause.
 
 ### Context
 
@@ -8230,6 +8230,52 @@ A UI flow that a model found once becomes a free, repeatable check on every PR. 
 
 This PR carries the pure core (candidate list, recording, verdict) that the gate exercises. The driver's replay mode and its wiring into the run follow it, with that e2e.
 
+## ADR-321: An MCP server serves the project its session starts in, and no installer pins a daemon address
+
+### Status
+
+Accepted. Ruled for Deniz by the orchestrator on 2026-12-22, as ADR-259 was, on the reproduction in neat#2278. It supersedes ADR-259's installer decision ("the installers write the address they resolve"). ADR-259's error decision stands, with its fix rewritten here.
+
+### Contracts
+
+[`client-profiles.md`](contracts/client-profiles.md) §3, [`mcp-tools.md`](contracts/mcp-tools.md) (base URL and the per-request error), [`cli-surface.md`](contracts/cli-surface.md) (`neat codex` and the search hook).
+
+### Context
+
+ADR-259 had `neat skill --apply` and `neat claude install` write the installing directory's daemon address into `mcpServers.neat.env.NEAT_CORE_URL`, because an agent harness started the MCP server outside the project and fell to loopback. `neat codex` wrote a fixed `NEAT_CORE_URL = "http://localhost:8080"`. Both configs are user-level, so the address applies to every repository on the machine. Under ADR-273 an env pin is resolution level 1, so the server never looks at where the session is.
+
+The first-hour audit (neat#2271) and neat#2278 reproduced the result with `neat.is` and `@neat.is/mcp` 0.13.6 from npm, on one machine with two projects: `app` (daemon `:8080`) and `boiler` (daemon `:8082`). `skill --apply` was run in `app`, then the MCP server was started from inside `boiler` with the env Claude Code passes from `~/.claude.json`:
+
+```
+semantic_search {"query":"auth"}
+Found 18 matches for "auth"
+  • file:@api/source:src/app/routes/auth/auth.controller.ts   ← app's graph
+project=pinned (no id yet) · binding=pinned · daemon=http://localhost:8080
+```
+
+An agent working in `boiler` read `app`'s graph, and the footer couldn't say so. The same server from the same directories, with no pin:
+
+```
+cwd=boiler → Found 25 matches … file:create-nodejs-express-app:src/controllers/auth.controller.js
+cwd=app    → Found 18 matches … file:@api/source:src/app/routes/auth/auth.controller.ts
+cwd=~      → no NEAT project here — run `neat init`, or pass --project <name>.
+```
+
+Claude Code sets `CLAUDE_PROJECT_DIR` in the environment of every MCP server it spawns ("Claude Code sets [CLAUDE_PROJECT_DIR] in the spawned server's environment", code.claude.com/docs/en/mcp.md), so a server registered once at user scope can still know the session's project. Codex documents a per-server `cwd` key but not the default.
+
+### Decision
+
+1. **The MCP server serves the project its session starts in.** It resolves (ADR-273) from `CLAUDE_PROJECT_DIR` when the client sets it, else from its own working directory. One user-level entry then serves every repository, each with its own graph, and every answer's footer names the real project.
+2. **No installer writes a daemon address.** `neat skill --apply`, `neat claude install` and `neat codex` write `mcpServers.neat` (Codex: `[mcp_servers.neat]`) with no `NEAT_CORE_URL`. A bearer the installing shell carries still rides along as `NEAT_AUTH_TOKEN`, as before. `NEAT_CORE_URL` stays an explicit override the user sets, and NEAT never writes it.
+3. **A marker says the entry is NEAT's.** The installers write `NEAT_MCP_ENV=installer` into the entry's env. A `NEAT_CORE_URL` beside the marker is the user's.
+4. **Migration on re-run.** An installer run over an existing entry keeps every env key the user added. It removes a `NEAT_CORE_URL` (or `NEAT_API_URL`) that an earlier NEAT wrote and keeps one the user set, saying which. An entry without the marker predates this decision; its pin counts as NEAT's only when it is an address an earlier installer could have written: loopback `http`, no path, on `8080` or on a REST port a NEAT daemon has recorded on this machine. Anything else is the user's.
+5. **Outside any project, a named error, never a silent route.** A server that resolves no project answers every tool with ADR-273's error, the projects whose daemons are running, and the fix: start the agent session from the project's directory, or set `NEAT_PROJECT=<name>` in `mcpServers.neat.env`. An unreachable local daemon names the same fix. Neither suggests pinning an address.
+6. **The search hook** keeps mirroring the server: an env `NEAT_CORE_URL`, then one the user set in `mcpServers.neat.env`, then the session's project.
+
+### Consequences
+
+ADR-259's harness case (an MCP server started outside the project) now gets the named error and its fix rather than a pinned daemon that may be another project's. A user who wants one daemon from everywhere sets `NEAT_CORE_URL` themselves, and NEAT leaves it alone. A machine with several projects gives each agent session its own.
+
 ## ADR-322: NEAT writes the start path, so only the app process loads the SDK
 
 **Status:** Accepted. Ruled by Deniz, 2026-12-22 ("make autoinstrumentation / onboarding easy asf ... neat adds them itself deterministically with one final agent pass"; in session: NEAT may write the start path). Amends ADR-232 §1. Refs #2270, #2271. §1-2 amended 2026-12-23 (Deniz, in session, relayed by the orchestrator): for a compiled language with no preload, the start path is the build command, so a Go `go build` NEAT rewrites to build with OpenTelemetry's compile-time instrumentation is a start-path edit.
@@ -8272,3 +8318,28 @@ App: gothinkster/node-express-realworld-example-app at 30b68e1, Node 20.20.2, Po
 - Tooling processes no longer report as the app, so the #2271 class of false incidents goes away at the source.
 - The repo diff grows from dependencies and `.env.neat` to include the start path. That is the trade #2270 asked for, and it arrives as a reviewed change.
 - The rules for each stack (which scripts, runners and image forms NEAT rewrites) live in `sdk-install.md`, one subsection per language, each filled by the PR that builds it.
+
+## ADR-323: Blast radius picks recorded UI flows the way it picks HTTP flows, and a new route with no flow is a draft, never a verdict
+
+### Status
+
+Accepted. This is piece 3 of neat#2269, which the orchestrator set on 2026-12-22 relaying Deniz: blast radius picks the tests to run or repair, and graph diffs draft tests for new screens.
+
+### Contracts
+
+`recon-ui-flows.md` §4b, `recon-selection.md` §2 (by reference).
+
+### Context
+
+`selectFlows` already picks HTTP flows by the change radius, walked inbound to a fixed point. It runs the full suite for any change it can't map, and always runs a flow with no footprint. A recorded UI flow names its start route, but nothing about the routes its page then calls. A second selector for UI flows would be a second definition of "affected".
+
+### Decision
+
+1. **UI flows are more flows for `selectFlows`.** Each recording becomes `ui:<name>`, with its start route and an optional `reach` (route templates) as its steps. There's no second selector, and the soundness rules hold unchanged: full on what can't be mapped, and always run with no footprint.
+2. **`reach` lives in the recording,** written when the flow is recorded or repaired, so the footprint is reviewed like the flow.
+3. **A flow not picked is named as not selected, never counted as passing.**
+4. **Drafts from the graph diff:** a `GET` route head adds that no recording reaches is listed for the customer's side to record. It never changes a verdict, and NEAT writes no recording.
+
+### Consequences
+
+A PR replays only the UI flows its change can reach, and the run says which it skipped and why. A new page without a flow shows up as a draft in the run, not as a silent gap. Selection reaches UI flows when it reaches the gate (D4).

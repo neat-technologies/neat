@@ -4,6 +4,8 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
+  - "packages/otel-node/src/tooling.ts"
+  - "packages/otel-node/src/tooling-processes.json"
 adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
@@ -37,6 +39,17 @@ What each language rewrites lands with the PR that builds it:
 ### Node
 
 Not yet built (#2270 step 1).
+
+#### Tooling skip list (the fallback)
+
+When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.env.neat` fallback for a start NEAT can't rewrite), package managers and task runners inherit it too. The preload doesn't start the SDK in those (ADR-322 decision 2, #2271):
+
+- **The list is data.** `packages/otel-node/src/tooling-processes.json` names each tooling process by the path its entry script ends with (`process.argv[1]`, symlinks resolved, `/` separators), with the tool's name and a source link to the published file that proves the path. A `*` matches within one path segment (`.yarn/releases/yarn-*.cjs`). Code reads the list; no tool name is written in code.
+- **Entry scripts, never shims that host the app.** An entry is listed only when the process it names never runs the app's own code in-process. A runner that loads the app in the same process (`ts-node`, `tsx`, Nx's `node-with-require-overrides.js`, Nx's `run-executor.js`) is never listed, so the app under it still starts the SDK.
+- **The variable stays.** A skipped process leaves `NODE_OPTIONS` as it is, so the app it launches as a child still loads the preload and starts.
+- **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
+
+On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
 
 ### Python
 
@@ -173,7 +186,9 @@ The Node installer's apply phase may write only to:
 - `<package-dir>/.env.neat`: by attachment, `OTEL_SERVICE_NAME`, `NEAT_PROJECT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `NEAT_OTEL_INSTRUMENTATIONS` when the service needs instrumentations outside the auto bundle (`<package>#<export>`, comma-separated, loaded by the preload), and `NODE_OPTIONS`, with no endpoint (the preload resolves the project's daemon itself); under `--source-edit`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as an advisory default the generated `otel-init` overrides from `neat-out/daemon.json`, and `OTEL_EXPORTER_OTLP_PROTOCOL` (`renderEnvNeat`, `installers/templates.ts`).
   On main, the attachment `.env.neat` also carries, as comments only, what a deployed service needs for a hosted project: `NODE_OPTIONS` and a distinct `OTEL_SERVICE_NAME` on every deployed service or process, plus `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<ingestEndpoint>/v1/traces` and `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<otelToken>` from the project's cli-credential, the lines the console prints (#1964). No endpoint or token is ever written as a value.
 
-Any other write from an installer module is a contract violation. The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
+Any other write from an installer module is a contract violation. A Prisma schema is one of those other files: the installer never edits `schema.prisma`, even when runtime spans depend on it.
+On main, when a service depends on `@prisma/client` at a version from 4.2.0 up to but not including 6.1.0, Prisma emits spans only if the schema's `generator` block lists `tracing` in `previewFeatures` (tracing was a preview feature from 4.2.0 and went GA in 6.1.0). The Node plan checks the schema it resolves the way static extraction does (static-extraction.md, `resolvePrismaSchema`) and, when the flag is missing, carries a warning that `neat init` and `neat <path>` print before writing anything: the schema file, the Prisma version, and the one-line fix (add `previewFeatures = ["tracing"]` to the generator, then run `prisma generate`). Below 4.2.0 the warning says Prisma has no tracing at all. When the schema is unresolved because `prisma.config.ts` computes it, the warning says the flag could not be checked and why, rather than reading another schema.
+On main, `@prisma/instrumentation` is pinned to match the client, because Prisma publishes the two in lockstep (every `@prisma/client` release from 4.1.0 on has an `@prisma/instrumentation` release of the same version) and the interface the client calls on the instrumentation changed between releases, not only between majors (4.8.0's instrumentation hands the client a `middleware` flag; 4.16.2's hands it a tracing `helper`; 6.x adds a `V<major>_PRISMA_INSTRUMENTATION` key). Neither package declares a supported range for the other. `@prisma/instrumentation` exists on npm from 4.1.0 on (there is no 3.x and no 4.0.0). When the installed or locked client version is known, is 4.2.0 or later, and is not a prerelease, the instrumentation is pinned to that exact version; a prerelease client gets its major's caret range. Otherwise the client's major (`^4.0.0`, `^5.0.0`, `^6.0.0`, `^7.0.0`), and `^5.0.0` when the range names no major. A client below 4.2.0 (installed, locked, or a declared range that allows nothing newer) has no tracing, so no Prisma instrumentation is added at all, and the init warning says so (#2271). The version is the installed one (`node_modules/@prisma/client/package.json`, walking up for a hoisted install), then `package-lock.json`, then the declared range, which warns only when no version it allows is 6.1.0 or later. The plan never regenerates the client. The version and schema reads live beside the schema resolver (`installedPrismaClientVersion`, packages/core/src/extract/databases/prisma-schema.ts), so the installers name no lockfile; the warning itself is `prismaTracingWarning` (packages/core/src/installers/prisma-tracing.ts) (#2271). The lockfile list from `installers/index.ts` (`FORBIDDEN_LOCKFILES`) remains the regression scan.
 
 ## Idempotency
 
