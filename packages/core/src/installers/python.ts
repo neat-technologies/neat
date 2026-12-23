@@ -74,7 +74,7 @@ const SDK_PACKAGES = [
 // call-site processor + its opentelemetry_post_instrument entry point), loaded
 // with no source edit by running the app under `opentelemetry-instrument`. The
 // source-edit path (--source-edit) instead inlines the processor as neat_otel.py.
-const NEAT_OTEL_PACKAGE = { name: 'neat-otel', version: '>=0.1.0' } as const
+const NEAT_OTEL_PACKAGE = { name: 'neat-otel', version: '>=0.1.1' } as const
 
 const OTEL_ENV: EnvEdit = {
   file: null,
