@@ -9,7 +9,7 @@ node e2e/n8n/run.mjs live         # n8n, the connector and MCP: about a minute
 node e2e/n8n/run.mjs gate         # the three gate runs: about two minutes each
 ```
 
-Needs Docker and port 15678 free (`N8N_PORT` moves it). The gate builds images, so it needs Docker Hub and Debian's apt mirror. `KEEP=1` keeps the temp folder. The n8n image is the one the gate uses, read from `packages/core/src/sandbox/n8n-plan.ts`.
+Needs Docker and port 15678 free (`N8N_PORT` moves it). Use a current Docker Engine: Debian 12's own `docker.io` package (20.10) can't pull `n8nio/n8n:3.4.4` and fails with `failed to register layer: ... archive/tar: invalid tar header`, while Docker CE 29.10 from Docker's own apt repository runs both halves (#2307's staging run). The gate builds images, so it needs Docker Hub and Debian's apt mirror. `KEEP=1` keeps the temp folder. The n8n image is the one the gate uses, read from `packages/core/src/sandbox/n8n-plan.ts`.
 
 ## The system
 

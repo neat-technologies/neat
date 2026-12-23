@@ -36,6 +36,22 @@ function baseEvent(over: Partial<ErrorEvent> = {}): ErrorEvent {
   }
 }
 
+describe('buildIncidentCard: what the failing system said', () => {
+  const graph = graphWithNode(NODE, { type: 'SymbolNode', qualname: 'validateSession', service: 'api' })
+
+  it('carries errorDetail as detail, and is unchanged without one', () => {
+    const ev = baseEvent({ errorDetail: 'HTTP 500: no quantity in order' })
+    const { detail, ...rest } = buildIncidentCard(graph, ev, [ev], [])
+    expect(detail).toBe('HTTP 500: no quantity in order')
+    expect(rest).toEqual(buildIncidentCard(graph, baseEvent(), [baseEvent()], []))
+  })
+
+  it("counts one failure as one, however the API's words differ", () => {
+    const evs = ['order 1', 'order 2', 'order 3'].map((d, i) => baseEvent({ id: `t${i}:s1`, traceId: `t${i}`, errorDetail: d }))
+    expect(buildIncidentCard(graph, evs[2]!, evs, []).rootCause?.reason).toContain('3 recorded incidents')
+  })
+})
+
 describe('buildIncidentCard — locus', () => {
   const graph = graphWithNode(NODE, { type: 'SymbolNode', qualname: 'validateSession', service: 'api' })
 
