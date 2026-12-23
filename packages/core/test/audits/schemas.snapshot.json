@@ -7638,6 +7638,11 @@
       "traceId": {
         "_optional": "_string"
       },
+      "unverifiedRoutes": {
+        "_optional": {
+          "_array": "_string"
+        }
+      },
       "window": {
         "_optional": {
           "_object": {
