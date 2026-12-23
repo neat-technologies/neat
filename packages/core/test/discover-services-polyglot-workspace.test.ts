@@ -7,6 +7,7 @@ import { fileId, serviceId, symbolId } from '@neat.is/types'
 import { discoverServices } from '../src/extract/services.js'
 import { extractFromDirectory } from '../src/extract.js'
 import { getGraph, resetGraph } from '../src/graph.js'
+import { drainExtractionErrors } from '../src/extract/errors.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES = path.resolve(__dirname, 'fixtures')
@@ -180,9 +181,12 @@ describe('discoverServices on a JS workspace root with non-JS services', () => {
     await write(tmp, 'backend/app/main.py', 'from fastapi import FastAPI\n\napp = FastAPI()\n')
     await write(tmp, 'backend/libs/util/pyproject.toml', '[project]\nname = "util"\nversion = "0.1.0"\ndependencies = ["pydantic>=2"]\n')
     await write(tmp, 'backend/libs/util/util/money.py', 'def to_cents(amount):\n    return int(amount * 100)\n')
+    drainExtractionErrors()
     const services = await discoverServices(tmp)
     expect(services.map((s) => s.node.name).sort()).toEqual(['app', 'web'])
     expect(services.find((s) => s.node.name === 'app')!.excludeDirs).toEqual([])
+    // Owned by `app`, so nothing to report.
+    expect(drainExtractionErrors()).toEqual([])
 
     resetGraph()
     const graph = getGraph()
@@ -190,6 +194,22 @@ describe('discoverServices on a JS workspace root with non-JS services', () => {
     expect(graph.hasNode(serviceId('util'))).toBe(false)
     expect(graph.hasNode(fileId('app', 'libs/util/util/money.py'))).toBe(true)
     expect(graph.hasNode(symbolId('app', 'libs/util/util/money.py', 'to_cents'))).toBe(true)
+  })
+
+  it('records a skipped Python library no service contains in extraction health', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-polyglot-ws-lib-top-'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await write(tmp, 'package.json', JSON.stringify({ name: 'root', private: true, workspaces: ['web'] }))
+    await write(tmp, 'web/package.json', JSON.stringify({ name: 'web', scripts: { dev: 'vite' } }))
+    await write(tmp, 'libs/util/pyproject.toml', '[project]\nname = "util"\nversion = "0.1.0"\n')
+    await write(tmp, 'libs/util/util/money.py', 'def to_cents(amount):\n    return int(amount * 100)\n')
+    drainExtractionErrors()
+    const services = await discoverServices(tmp)
+    expect(services.map((s) => s.node.name)).toEqual(['web'])
+    const errors = drainExtractionErrors()
+    expect(errors.map((e) => [e.producer, e.file, e.error])).toEqual([
+      ['services', 'libs/util', 'not extracted: no owning service'],
+    ])
   })
 
   it('leaves a JS-only workspace repo exactly as before', async () => {

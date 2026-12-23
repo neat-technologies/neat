@@ -351,6 +351,9 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
   // Services the workspace walk found beside the JS members. They place after every
   // member, so a member keeps a name they share.
   const walkedDirs = new Set<string>()
+  // Python dirs the walk skipped for want of an app signal. Their files stay in an
+  // enclosing service's walk; one with no enclosing service is reported below.
+  const skippedPython: string[] = []
   if (wsGlobs) {
     // The root joins as a service only when it is itself an app; nearest-service
     // ownership (ADR-200, below) keeps its file walk out of the members.
@@ -375,6 +378,7 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
         // first in the discovery chain, so one without a signal is skipped whole.
         if (await hasPythonManifest(dir)) {
           if (await pythonDirIsApp(dir)) walked.push(dir)
+          else skippedPython.push(dir)
           return
         }
         if ((await hasNonJsManifest(dir)) || (await hasDockerfileDeclaredService(dir))) {
@@ -604,6 +608,19 @@ export async function discoverServices(scanPath: string): Promise<DiscoveredServ
     // Appended, not replaced: a Go binary split (ADR-255) has already excluded the
     // files it doesn't own.
     out[i]!.excludeDirs = [...(out[i]!.excludeDirs ?? []), ...nested]
+  }
+
+  // A skipped Python library no discovered service contains has no owner to key its
+  // FileNodes by, so its code is not extracted. Say so in extraction health rather
+  // than drop it silently (ADR-065, #2270).
+  for (const dir of skippedPython) {
+    const self = path.resolve(dir)
+    if (resolvedDirs.some((owner) => self.startsWith(owner + path.sep))) continue
+    recordExtractionError(
+      'services',
+      path.relative(scanPath, dir).split(path.sep).join('/'),
+      new Error('not extracted: no owning service'),
+    )
   }
 
   return out
