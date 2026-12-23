@@ -14,7 +14,7 @@ from importlib.metadata import entry_points
 import pytest
 
 from neat_otel import _discover
-from neat_otel._discover import apply_neat_env, endpoint_from_daemon_record
+from neat_otel._discover import apply_neat_env, endpoint_from_daemon_record, service_name_from_map
 
 
 def _record(root, port=4319, project="shop"):
@@ -154,6 +154,44 @@ def test_headers_the_user_set_win(tmp_path, key):
     assert len([k for k in env if k.endswith("HEADERS")]) == 1
 
 
+def _names(root, mapping):
+    (root / ".neat").mkdir(parents=True, exist_ok=True)
+    (root / ".neat" / "services.json").write_text(json.dumps(mapping))
+
+
+def test_service_name_comes_from_the_deepest_key_containing_cwd(tmp_path):
+    _names(tmp_path, {".": "monorepo", "services/api": "api", "services/api/worker": "api-worker"})
+    (tmp_path / "services" / "api" / "worker" / "jobs").mkdir(parents=True)
+    (tmp_path / "services" / "web").mkdir(parents=True)
+    assert service_name_from_map(str(tmp_path / "services" / "api")) == "api"
+    assert service_name_from_map(str(tmp_path / "services" / "api" / "worker" / "jobs")) == "api-worker"
+    assert service_name_from_map(str(tmp_path / "services" / "web")) == "monorepo"
+    assert service_name_from_map(str(tmp_path)) == "monorepo"
+
+
+def test_service_name_needs_a_containing_key(tmp_path):
+    _names(tmp_path, {"services/api": "api"})
+    (tmp_path / "services" / "apiv2").mkdir(parents=True)
+    assert service_name_from_map(str(tmp_path / "services" / "apiv2")) is None
+    assert service_name_from_map(str(tmp_path / "elsewhere")) is None
+
+
+def test_service_name_is_set_only_when_nothing_names_the_service(tmp_path):
+    _names(tmp_path, {".": "shop"})
+    env = {}
+    apply_neat_env(env, str(tmp_path), [])
+    assert env["OTEL_SERVICE_NAME"] == "shop"
+    for given, argv in (
+        ({"OTEL_SERVICE_NAME": "mine"}, []),
+        ({"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment=prod, service.name=mine"}, []),
+        ({}, ["--service_name", "mine", "python", "app.py"]),
+    ):
+        env = dict(given)
+        apply_neat_env(env, str(tmp_path), argv)
+        assert env.get("OTEL_SERVICE_NAME") in (None, "mine")
+        assert env.get("OTEL_SERVICE_NAME") != "shop"
+
+
 def test_macos_skips_the_proxy_lookup_for_localhost(tmp_path, monkeypatch):
     # gunicorn workers forked mid-lookup are killed by macOS's fork-safety check.
     _record(tmp_path)
@@ -198,6 +236,7 @@ def test_opentelemetry_instrument_sends_to_the_discovered_daemon(tmp_path):
     thread.start()
     try:
         _record(tmp_path, port=server.server_address[1], project="shop")
+        _names(tmp_path, {".": "root-svc", "services/api": "api-svc"})
         app_dir = tmp_path / "services" / "api"
         app_dir.mkdir(parents=True)
         (app_dir / "app.py").write_text(
@@ -209,7 +248,6 @@ def test_opentelemetry_instrument_sends_to_the_discovered_daemon(tmp_path):
         )
         env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
         env["NEAT_OTEL_TOKEN"] = "secret"
-        env["OTEL_SERVICE_NAME"] = "api"
         launcher = shutil.which("opentelemetry-instrument") or os.path.join(
             os.path.dirname(sys.executable), "opentelemetry-instrument"
         )
@@ -228,6 +266,8 @@ def test_opentelemetry_instrument_sends_to_the_discovered_daemon(tmp_path):
         assert ctype == "application/x-protobuf"
         assert auth == "Bearer secret"
         assert b"outbound" in body
+        # The name extraction gave the service, from .neat/services.json.
+        assert b"api-svc" in body
         # code.* stamped by the post_instrument hook still rides along.
         assert b"code.file.path" in body
         # No logs or metrics exporter posted anywhere.

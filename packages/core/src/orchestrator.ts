@@ -263,7 +263,11 @@ export async function applyInstallersOver(
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit })
+    const plan: InstallPlan = await installer.plan(svc.dir, {
+      project,
+      sourceEdit: options.sourceEdit,
+      service: { name: svc.node.name, repoPath: svc.node.repoPath ?? '' },
+    })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {

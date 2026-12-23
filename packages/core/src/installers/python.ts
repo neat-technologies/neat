@@ -285,6 +285,9 @@ async function planProcfileEdits(serviceDir: string): Promise<EntrypointEdit[]> 
 
 const ATTACHMENT_PACKAGES = [NEAT_OTEL_PACKAGE, ...SDK_PACKAGES] as const
 
+// ADR-322: `<project root>/.neat/services.json`, `{ "<service dir>": "<name>" }`.
+const SERVICE_NAMES_FILE = 'services.json'
+
 const NO_MANIFEST_REASON =
   'no requirements.txt or pyproject.toml dependency list NEAT can add opentelemetry-distro to, so `opentelemetry-instrument` would not be installed'
 
@@ -342,7 +345,10 @@ async function dockerfilesIn(serviceDir: string): Promise<string[]> {
 
 // ADR-322: every start command the service declares, in a fixed order
 // (Procfile, Dockerfiles by name, Makefile), so the same repo gives the same patch.
-async function planStartPaths(serviceDir: string): Promise<{ edits: EntrypointEdit[]; unplaced: UnplacedStart[] }> {
+async function planStartPaths(
+  serviceDir: string,
+  serviceName?: string,
+): Promise<{ edits: EntrypointEdit[]; unplaced: UnplacedStart[] }> {
   const edits: EntrypointEdit[] = []
   const unplaced: UnplacedStart[] = []
   const take = (r: { edits: EntrypointEdit[]; unplaced: UnplacedStart[] }) => {
@@ -350,13 +356,48 @@ async function planStartPaths(serviceDir: string): Promise<{ edits: EntrypointEd
     unplaced.push(...r.unplaced)
   }
   const procfile = path.join(serviceDir, 'Procfile')
-  if (await exists(procfile)) take(planProcfileStartPath(procfile, await fs.readFile(procfile, 'utf8')))
+  if (await exists(procfile)) take(planProcfileStartPath(procfile, await fs.readFile(procfile, 'utf8'), serviceName))
   for (const file of await dockerfilesIn(serviceDir)) {
-    take(planDockerfileStartPath(file, await fs.readFile(file, 'utf8')))
+    take(planDockerfileStartPath(file, await fs.readFile(file, 'utf8'), serviceName))
   }
   const makefile = path.join(serviceDir, 'Makefile')
-  if (await exists(makefile)) take(planMakefileStartPath(makefile, await fs.readFile(makefile, 'utf8')))
+  if (await exists(makefile)) take(planMakefileStartPath(makefile, await fs.readFile(makefile, 'utf8'), serviceName))
   return { edits, unplaced }
+}
+
+// ADR-322: the `.neat/services.json` entry for this service, when the file
+// lacks it. The project root is the service directory with its repo-relative
+// path taken off. An existing key is never changed.
+async function planServiceNameEntry(
+  serviceDir: string,
+  service: { name: string; repoPath: string },
+): Promise<{ entry?: { file: string; key: string; name: string }; unplaced?: UnplacedStart }> {
+  const rel = service.repoPath.split(path.sep).filter((p) => p !== '' && p !== '.')
+  const root = rel.length > 0 ? path.resolve(serviceDir, ...rel.map(() => '..')) : serviceDir
+  const file = path.join(root, '.neat', SERVICE_NAMES_FILE)
+  const key = rel.length > 0 ? rel.join('/') : '.'
+  let current: unknown = {}
+  try {
+    current = JSON.parse(await fs.readFile(file, 'utf8'))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return { unplaced: { file, start: key, reason: `${SERVICE_NAMES_FILE} is not valid JSON, and NEAT will not rewrite it` } }
+    }
+  }
+  if (typeof current !== 'object' || current === null || Array.isArray(current)) {
+    return { unplaced: { file, start: key, reason: `${SERVICE_NAMES_FILE} is not a JSON object, and NEAT will not rewrite it` } }
+  }
+  if (Object.prototype.hasOwnProperty.call(current, key)) return {}
+  return { entry: { file, key, name: service.name } }
+}
+
+// Adds the entry to the file (creating it), keys sorted, an existing key kept.
+function withServiceName(raw: string | undefined, key: string, name: string): string {
+  const current = raw === undefined ? {} : (JSON.parse(raw) as Record<string, string>)
+  if (Object.prototype.hasOwnProperty.call(current, key)) return raw!
+  const next: Record<string, string> = {}
+  for (const k of [...Object.keys(current), key].sort()) next[k] = k === key ? name : current[k]!
+  return `${JSON.stringify(next, null, 2)}\n`
 }
 
 // The command that resolves the staged manifest edit; NEAT does not run it (ADR-186).
@@ -385,7 +426,9 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
   // carries the rest).
   if (!opts?.sourceEdit) {
     const deps = await planAttachmentDependencies(serviceDir)
-    const starts = await planStartPaths(serviceDir)
+    const serviceName = opts?.service?.name
+    const starts = await planStartPaths(serviceDir, serviceName)
+    const nameEntry = opts?.service ? await planServiceNameEntry(serviceDir, opts.service) : {}
     const unplaced: UnplacedStart[] = [...deps.unplaced, ...starts.unplaced]
     // ADR-322: a start path is rewritten only when the manifest will carry
     // opentelemetry-distro (which installs `opentelemetry-instrument`); a
@@ -397,7 +440,11 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
       }
       entrypointEdits = []
     }
-    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0) return empty
+    if (nameEntry.unplaced) unplaced.push(nameEntry.unplaced)
+    const serviceNameEntry = deps.ready ? nameEntry.entry : undefined
+    if (deps.edits.length === 0 && entrypointEdits.length === 0 && unplaced.length === 0 && !serviceNameEntry) {
+      return empty
+    }
     return {
       language: 'python',
       serviceDir,
@@ -405,6 +452,7 @@ async function plan(serviceDir: string, opts?: PlanOptions): Promise<InstallPlan
       entrypointEdits,
       envEdits: [OTEL_ENV],
       ...(unplaced.length > 0 ? { unplaced } : {}),
+      ...(serviceNameEntry ? { serviceNameEntry } : {}),
     }
   }
 
@@ -472,7 +520,8 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
   for (const e of installPlan.dependencyEdits) touched.add(e.file)
   for (const e of installPlan.entrypointEdits) touched.add(e.file)
   if (entryFile) touched.add(entryFile)
-  if (touched.size === 0 && generatedFiles.length === 0) {
+  const nameEntry = installPlan.serviceNameEntry
+  if (touched.size === 0 && generatedFiles.length === 0 && !nameEntry) {
     return { serviceDir, outcome: 'already-instrumented', writtenFiles: [] }
   }
 
@@ -540,6 +589,23 @@ async function apply(installPlan: InstallPlan): Promise<ApplyResult> {
         }
       }
       // pyproject.toml / setup.py: MVP no-op as planned above.
+    }
+    // Last, so a failure above never leaves it behind: the service-name map.
+    if (nameEntry) {
+      let raw: string | undefined
+      try {
+        raw = await fs.readFile(nameEntry.file, 'utf8')
+        originals.set(nameEntry.file, raw)
+      } catch {
+        raw = undefined
+      }
+      const next = withServiceName(raw, nameEntry.key, nameEntry.name)
+      if (next !== raw) {
+        await fs.mkdir(path.dirname(nameEntry.file), { recursive: true })
+        await writeFileAtomic(nameEntry.file, next)
+        writtenFiles.push(nameEntry.file)
+        if (raw === undefined) createdFiles.push(nameEntry.file)
+      }
     }
   } catch (err) {
     await rollback(installPlan, originals, createdFiles)

@@ -27,6 +27,12 @@ starts runs the SDK too (a reloader or worker, and also a Python tool the app
 shells out to, such as alembic or ``python -m pip``), and exports to the
 endpoint set here.
 
+When nothing names the service (``OTEL_SERVICE_NAME``, a ``service.name`` in
+``OTEL_RESOURCE_ATTRIBUTES``, the launcher's ``--service_name``), the name
+comes from the nearest ``.neat/services.json``, which ``neat init`` writes with
+the name static extraction gave each service directory, so the spans land on
+that service's node.
+
 Nothing here raises: a fault leaves the SDK on its own defaults.
 
 No module-level name here may start with ``OTEL_``: the launcher turns every
@@ -55,6 +61,8 @@ _K_TRACES_PROTOCOL = "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"
 _K_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS"
 _K_TRACES_HEADERS = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 _K_LOGS_EXPORTER = "OTEL_LOGS_EXPORTER"
+_K_SERVICE_NAME = "OTEL_SERVICE_NAME"
+_K_RESOURCE_ATTRIBUTES = "OTEL_RESOURCE_ATTRIBUTES"
 _K_METRICS_EXPORTER = "OTEL_METRICS_EXPORTER"
 
 
@@ -82,6 +90,52 @@ def endpoint_from_daemon_record(cwd: str, fallback_project: Optional[str] = None
             break
         directory = parent
     return None
+
+
+def service_name_from_map(cwd: str) -> Optional[str]:
+    """The service name ``neat init`` recorded for the directory the app runs
+    in: the nearest ``.neat/services.json`` at or above ``cwd`` (at most 8
+    levels) maps each service's directory, relative to the project root
+    (``.`` for the root), to the name static extraction gave it. The deepest
+    key that contains ``cwd`` wins, so spans land on that service's node."""
+    start = os.path.abspath(cwd)
+    directory = start
+    for _ in range(_MAX_LEVELS):
+        try:
+            with open(os.path.join(directory, ".neat", "services.json"), encoding="utf-8") as fh:
+                mapping = json.load(fh)
+        except Exception:
+            mapping = None
+        if isinstance(mapping, dict):
+            rel = os.path.relpath(start, directory).replace(os.sep, "/")
+            best = None  # (depth, name)
+            for key, name in mapping.items():
+                if not (isinstance(key, str) and isinstance(name, str) and name):
+                    continue
+                k = key.strip("/")
+                if k in ("", "."):
+                    depth = 0
+                elif rel == k or rel.startswith(k + "/"):
+                    depth = len(k.split("/"))
+                else:
+                    continue
+                if best is None or depth > best[0]:
+                    best = (depth, name)
+            return best[1] if best else None
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return None
+
+
+def _names_service(given: MutableMapping[str, str]) -> bool:
+    if given.get(_K_SERVICE_NAME):
+        return True
+    for part in (given.get(_K_RESOURCE_ATTRIBUTES) or "").split(","):
+        if part.split("=", 1)[0].strip() == "service.name":
+            return True
+    return False
 
 
 def _cli_settings(argv: Iterable[str]) -> dict:
@@ -133,6 +187,12 @@ def apply_neat_env(
             env[_K_LOGS_EXPORTER] = "none"
         if not given.get(_K_METRICS_EXPORTER):
             env[_K_METRICS_EXPORTER] = "none"
+        # The name extraction gave this service, when nothing names it: the
+        # start path usually does, and an explicit setting always wins.
+        if not _names_service(given):
+            name = service_name_from_map(cwd)
+            if name:
+                env[_K_SERVICE_NAME] = name
 
         if given.get(_K_TRACES_ENDPOINT) or given.get(_K_ENDPOINT):
             return

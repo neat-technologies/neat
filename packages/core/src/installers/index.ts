@@ -175,6 +175,12 @@ export function renderPatch(sections: PatchSection[]): string {
       }
       lines.push('')
     }
+    if (plan.serviceNameEntry) {
+      lines.push('### service name')
+      lines.push(`--- ${plan.serviceNameEntry.file}`)
+      lines.push(`+ ${JSON.stringify(plan.serviceNameEntry.key)}: ${JSON.stringify(plan.serviceNameEntry.name)}`)
+      lines.push('')
+    }
     if (plan.unplaced && plan.unplaced.length > 0) {
       lines.push('### start path: unplaced')
       for (const u of plan.unplaced) {

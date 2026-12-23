@@ -164,9 +164,58 @@ export function placeWrapper(words: readonly string[]): Placement {
   return { kind: 'unplaced', reason: `\`${word}\` is not a Python launcher NEAT recognises` }
 }
 
+// ── Service name ─────────────────────────────────────────────────────────
+
+// A name safe to write unquoted into a shell word and a Dockerfile ENV.
+export function plainServiceName(name: string | undefined): name is string {
+  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)
+}
+
+// True when the command's leading `VAR=value` words set OTEL_SERVICE_NAME.
+function assignsServiceName(words: readonly string[]): boolean {
+  for (const w of words) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) return false
+    if (w.startsWith('OTEL_SERVICE_NAME=')) return true
+  }
+  return false
+}
+
+// `OTEL_SERVICE_NAME=${OTEL_SERVICE_NAME:-name} `: a value already in the
+// environment wins. `dollar` is `$$` inside a Makefile recipe.
+function serviceNamePrefix(name: string, dollar = '$'): string {
+  return `OTEL_SERVICE_NAME=${dollar}{OTEL_SERVICE_NAME:-${name}} `
+}
+
+// Wrap (and name) one shell command line. `cmdStart` is where the command
+// starts on the line; `null` when there is nothing to change.
+function shellLineAfter(
+  line: string,
+  cmdStart: number,
+  tokens: Token[],
+  placed: Placement,
+  serviceName: string | undefined,
+  dollar = '$',
+): string | null {
+  const words = tokens.map((t) => t.text)
+  const name = plainServiceName(serviceName) && !assignsServiceName(words) ? serviceName : undefined
+  let after = line
+  if (placed.kind === 'wrap') {
+    const at = cmdStart + tokens[placed.index]!.start
+    after = `${after.slice(0, at)}${placed.wrapper} ${after.slice(at)}`
+  } else if (placed.kind !== 'already') {
+    return null
+  }
+  if (name) after = `${after.slice(0, cmdStart)}${serviceNamePrefix(name, dollar)}${after.slice(cmdStart)}`
+  return after === line ? null : after
+}
+
 // ── Procfile ─────────────────────────────────────────────────────────────
 
-export function planProcfileStartPath(file: string, raw: string): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+export function planProcfileStartPath(
+  file: string,
+  raw: string,
+  serviceName?: string,
+): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
   const edits: EntrypointEdit[] = []
   const unplaced: UnplacedStart[] = []
   const lines = raw.split('\n')
@@ -184,19 +233,12 @@ export function planProcfileStartPath(file: string, raw: string): { edits: Entry
       return
     }
     const placed = placeWrapper(tokens.map((t) => t.text))
-    if (placed.kind === 'already') return
     if (placed.kind === 'unplaced') {
       unplaced.push({ file, line: idx + 1, start: line, reason: placed.reason })
       return
     }
-    const at = cmdStart + tokens[placed.index]!.start
-    edits.push({
-      file,
-      line: idx + 1,
-      before: line,
-      after: `${line.slice(0, at)}${placed.wrapper} ${line.slice(at)}`,
-      startPath: true,
-    })
+    const after = shellLineAfter(line, cmdStart, tokens, placed, serviceName)
+    if (after !== null) edits.push({ file, line: idx + 1, before: line, after, startPath: true })
   })
   return { edits, unplaced }
 }
@@ -266,6 +308,7 @@ export function dockerInstructions(raw: string): Instruction[] {
 interface Stage {
   name?: string
   base: string
+  from: Instruction
   instructions: Instruction[]
 }
 
@@ -275,7 +318,12 @@ function dockerStages(raw: string): Stage[] {
     if (ins.keyword === 'FROM') {
       const words = ins.args.trim().split(/\s+/).filter((w) => !w.startsWith('--'))
       const asAt = words.findIndex((w) => w.toLowerCase() === 'as')
-      stages.push({ base: words[0] ?? '', ...(asAt > 0 && words[asAt + 1] ? { name: words[asAt + 1]!.toLowerCase() } : {}), instructions: [] })
+      stages.push({
+        base: words[0] ?? '',
+        ...(asAt > 0 && words[asAt + 1] ? { name: words[asAt + 1]!.toLowerCase() } : {}),
+        from: ins,
+        instructions: [],
+      })
     } else if (stages.length > 0) {
       stages[stages.length - 1]!.instructions.push(ins)
     }
@@ -336,14 +384,14 @@ function insertAt(raw: string, ins: Instruction, offset: number, text: string, f
   return { file, line: lineNo + 1, before, after: `${before.slice(0, col)}${text}${before.slice(col)}`, startPath: true }
 }
 
-type DockerResult = { edit?: EntrypointEdit; unplaced?: UnplacedStart }
+type DockerResult = { edit?: EntrypointEdit; unplaced?: UnplacedStart; already?: boolean }
 
 function placeInInstruction(raw: string, file: string, ins: Instruction): DockerResult {
   const shown = `${ins.keyword} ${ins.args.trim()}`
   const exec = execElements(ins.args)
   if (exec) {
     const placed = placeWrapper(exec.map((e) => e.value))
-    if (placed.kind === 'already') return {}
+    if (placed.kind === 'already') return { already: true }
     if (placed.kind === 'unplaced') return { unplaced: { file, line: ins.line + 1, start: shown, reason: placed.reason } }
     const target = exec[placed.index]!
     const next = exec[placed.index + 1]
@@ -355,7 +403,7 @@ function placeInInstruction(raw: string, file: string, ins: Instruction): Docker
     return { unplaced: { file, line: ins.line + 1, start: shown, reason: 'a chained shell command; NEAT does not pick which part is the app' } }
   }
   const placed = placeWrapper(tokens.map((t) => t.text))
-  if (placed.kind === 'already') return {}
+  if (placed.kind === 'already') return { already: true }
   if (placed.kind === 'unplaced') return { unplaced: { file, line: ins.line + 1, start: shown, reason: placed.reason } }
   return { edit: insertAt(raw, ins, tokens[placed.index]!.start, `${placed.wrapper} `, file) }
 }
@@ -370,7 +418,11 @@ function instructionWords(ins: Instruction): string[] | null {
 // back through earlier stages. An ENTRYPOINT resets a CMD inherited from the
 // stage it builds on (Dockerfile reference, "Understand how CMD and ENTRYPOINT
 // interact"), so a CMD further back than the ENTRYPOINT's stage doesn't count.
-export function planDockerfileStartPath(file: string, raw: string): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+export function planDockerfileStartPath(
+  file: string,
+  raw: string,
+  serviceName?: string,
+): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
   const stages = dockerStages(raw)
   if (stages.length === 0) return { edits: [], unplaced: [] }
   const chain = stageChain(stages)
@@ -397,6 +449,25 @@ export function planDockerfileStartPath(file: string, raw: string): { edits: Ent
   const take = (r: DockerResult) => {
     if (r.edit) result.edits.push(r.edit)
     if (r.unplaced) result.unplaced.push(r.unplaced)
+    // A wrapped start also carries the service name, as an ENV in the final
+    // stage, unless the final stage or a stage it builds on sets one.
+    if ((r.edit || r.already) && plainServiceName(serviceName)) {
+      const named = chain.some((st) =>
+        st.instructions.some((x) => x.keyword === 'ENV' && /(^|\s)OTEL_SERVICE_NAME[=\s]/.test(x.args)),
+      )
+      if (!named) {
+        const from = chain[0]!.from
+        const lineNo = from.pos[from.pos.length - 1]![0]
+        const physical = raw.split('\n')[lineNo]!.replace(/\r$/, '')
+        result.edits.unshift({
+          file,
+          line: lineNo + 1,
+          before: physical,
+          after: `${physical}\nENV OTEL_SERVICE_NAME=${serviceName}`,
+          startPath: true,
+        })
+      }
+    }
   }
   if (entry) {
     const words = instructionWords(entry)
@@ -427,7 +498,11 @@ export function planDockerfileStartPath(file: string, raw: string): { edits: Ent
 
 // A `run:` target is placed only when it is trivial: one recipe line, a single
 // command with no make variables. Anything else is listed as unplaced.
-export function planMakefileStartPath(file: string, raw: string): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
+export function planMakefileStartPath(
+  file: string,
+  raw: string,
+  serviceName?: string,
+): { edits: EntrypointEdit[]; unplaced: UnplacedStart[] } {
   const lines = raw.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l))
   const target = lines.findIndex((l) => /^run\s*:(?!=)/.test(l))
   if (target < 0) return { edits: [], unplaced: [] }
@@ -445,17 +520,17 @@ export function planMakefileStartPath(file: string, raw: string): { edits: Entry
   if (line.trimEnd().endsWith('\\')) return unplacedHere('the `run` target is not a single command')
   const pre = line.match(/^\t[@+-]*\s*/)![0]
   const body = line.slice(pre.length)
-  if (/\$[({$]|\$[A-Za-z@<^*?]/.test(body)) return unplacedHere('the `run` recipe uses make variables')
+  // An already wrapped line may carry NEAT's own `$${OTEL_SERVICE_NAME:-...}`
+  // prefix, so the make-variable rule applies only to a line not yet wrapped.
+  if (!body.includes(WRAPPER) && /\$[({$]|\$[A-Za-z@<^*?]/.test(body)) {
+    return unplacedHere('the `run` recipe uses make variables')
+  }
   const tokens = shellTokens(body)
   if (!tokens) return unplacedHere('a chained shell command; NEAT does not pick which part is the app')
   const placed = placeWrapper(tokens.map((t) => t.text))
-  if (placed.kind === 'already') return { edits: [], unplaced: [] }
   if (placed.kind === 'unplaced') return unplacedHere(placed.reason)
-  const at = pre.length + tokens[placed.index]!.start
-  return {
-    edits: [{ file, line: idx + 1, before: line, after: `${line.slice(0, at)}${placed.wrapper} ${line.slice(at)}`, startPath: true }],
-    unplaced: [],
-  }
+  const after = shellLineAfter(line, pre.length, tokens, placed, serviceName, '$$')
+  return { edits: after === null ? [] : [{ file, line: idx + 1, before: line, after, startPath: true }], unplaced: [] }
 }
 
 // Rewrite the lines a set of edits names. Each edit's line must still read
@@ -472,7 +547,7 @@ export function applyLineEdits(raw: string, edits: readonly EntrypointEdit[]): s
     if ((cr ? cur.slice(0, -1) : cur) !== e.before) {
       throw new Error(`start path: ${e.file}:${e.line} changed since the plan; expected ${JSON.stringify(e.before)}`)
     }
-    lines[idx] = cr ? `${e.after}\r` : e.after
+    lines[idx] = cr ? `${e.after.replace(/\n/g, '\r\n')}\r` : e.after
   }
   return lines.join('\n')
 }

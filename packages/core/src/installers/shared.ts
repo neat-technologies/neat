@@ -109,6 +109,10 @@ export interface InstallPlan {
   warnings?: string[]
   // ADR-322: start commands the installer found and left alone, each with why.
   unplaced?: UnplacedStart[]
+  // ADR-322: a `.neat/services.json` entry to add (service directory relative
+  // to the project root, `.` for the root, mapped to the extracted service
+  // name). Read by the preload when the start path carries no name.
+  serviceNameEntry?: { file: string; key: string; name: string }
   // ADR-073 §1 — Next.js' `next.config.{js,ts,mjs}` may need the
   // `experimental.instrumentationHook: true` flag set when the major
   // version is < 15. The apply phase mutates the file in place when this
@@ -174,6 +178,10 @@ export interface PlanOptions {
   // never automatically and never from the front-door run. Per-installer
   // branches on this flag land the behaviour; the flag is threaded here first.
   sourceEdit?: boolean
+  // ADR-322: the ServiceNode static extraction minted for this directory: its
+  // name, and its directory relative to the project root. The start path
+  // carries the name so OBSERVED spans land on that node.
+  service?: { name: string; repoPath: string }
 }
 
 export interface Installer {
@@ -208,6 +216,10 @@ export function startPathReport(plan: InstallPlan): string[] {
     out.push(`  - ${e.before.trim()}`)
     out.push(`  + ${e.after.trim()}`)
   }
+  if (plan.serviceNameEntry) {
+    const { file, key, name } = plan.serviceNameEntry
+    out.push(`service name: ${file}: ${JSON.stringify(key)} -> ${JSON.stringify(name)}`)
+  }
   for (const u of plan.unplaced ?? []) {
     out.push(`start path unplaced: ${u.file}${u.line ? `:${u.line}` : ''}: ${u.start} (${u.reason})`)
   }
@@ -221,6 +233,7 @@ export function isEmptyPlan(plan: InstallPlan): boolean {
     plan.envEdits.length === 0 &&
     (plan.generatedFiles?.length ?? 0) === 0 &&
     (plan.unplaced?.length ?? 0) === 0 &&
+    plan.serviceNameEntry === undefined &&
     plan.nextConfigEdit === undefined
   )
 }
