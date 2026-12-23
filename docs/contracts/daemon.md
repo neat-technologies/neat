@@ -30,7 +30,7 @@ On main, the multi-project daemon reads, watches and writes `~/.neat/projects.js
 | Command | Effect |
 |---------|--------|
 | `neatd start [--foreground]` | start the daemon (default backgrounds via nohup/launchd/systemd; user runs it manually in MVP) |
-| `neatd stop` | graceful shutdown. Flush per [persistence.md](./persistence.md), release lock, exit |
+| `neatd stop` | graceful shutdown, bounded. Apply the spans the OTLP receiver already accepted, waiting at most `NEAT_STOP_FLUSH_TIMEOUT_MS` (default 2000 ms, inside Cloud Run's 10 s SIGTERM grace); past that, drop what's left with one log line naming the count. Then flush per [persistence.md](./persistence.md), release lock, exit |
 | `neatd reload` | re-read the machine registry. Pick up new projects, drop removed ones |
 | `neatd status` | print PID, registered projects, last-seen timestamps |
 
