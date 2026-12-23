@@ -6124,6 +6124,22 @@
             "observedReadyReplicas": {
               "_optional": "_number"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "owner": {
               "_optional": "_string"
             },
@@ -6179,6 +6195,22 @@
             },
             "id": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "port": {
               "_optional": "_number"
             },
@@ -6438,6 +6470,22 @@
             "language": {
               "_optional": "_string"
             },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "originalPath": {
               "_optional": "_string"
             },
@@ -6491,6 +6539,22 @@
             },
             "method": "_string",
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6541,6 +6605,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "operationName": "_string",
             "operationType": "_string",
             "path": {
@@ -6582,6 +6662,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6626,6 +6722,22 @@
               }
             },
             "name": "_string",
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
             "path": {
               "_optional": "_string"
             },
@@ -6709,6 +6821,22 @@
                   "operation": "_string",
                   "provider": "_string",
                   "writeId": "_string"
+                }
+              }
+            },
+            "observedVia": {
+              "_optional": {
+                "_array": {
+                  "_union": [
+                    {
+                      "_literal": "otel"
+                    },
+                    {
+                      "_string": [
+                        "regex"
+                      ]
+                    }
+                  ]
                 }
               }
             },
