@@ -5,6 +5,7 @@ governs:
   - "packages/core/src/ingest.ts"
   - "packages/core/src/otel.ts"
   - "packages/core/src/otel-grpc.ts"
+  - "packages/core/src/otel-redact.ts"
   - "packages/core/src/otel-logs.ts"
   - "packages/core/src/incident-retry.ts"
   - "packages/core/src/stacktrace.ts"
@@ -342,7 +343,7 @@ Beyond the message chain, `exception.stacktrace` is itself parsed for the code l
 
 A database server that rejects a bound value echoes it in its error text, and every SDK that records the error exports that text: Node (#2370), Python and Go (#2393), and any OTLP sender NEAT doesn't control. An app on an older `@neat.is/otel-node`, an app in a language with no NEAT code in its process (Go under `otelc`), or a user's own collector all keep sending it. Separately, some instrumentations inline bound values into the statement itself (`@opentelemetry/instrumentation-mysql2` formats `db.statement` with its values, #2386). So the daemon applies the redaction itself, at the OTLP parse, as the second enforcement of the rule NEAT's Node preload applies at export (§NEAT's Node preload redacts database error text before export, added by #2383). The two are one rule: the code is one implementation, `@neat.is/types/redact`, and its class list is one data file. On main, the ingest side imports it; otel-node switches from its own copy to the same subpath, bundled into its dist so the preload still imports nothing from `@neat.is/types` at runtime, once #2383 and #2386 have merged.
 
-**Where it runs.** In `parseOtlpRequest` (`packages/core/src/otel.ts`), on each decoded span, before the span is flattened into a `ParsedSpan`. Every door reaches that function and nothing reads a span body before it: the HTTP receiver's bare `/v1/traces` and project-scoped `/projects/:project/v1/traces` routes, in both JSON and protobuf encodings (gzip or deflate undone first), the same two routes on the REST listener (which relay into the receiver), the OTLP/gRPC receiver (`otel-grpc.ts`, which reshapes the request and calls the same function), and Recon's scratch graph (`sandbox/recon-scratch.ts`). The before-reply error-span write and the async mutation queue both receive the already-redacted `ParsedSpan`.
+**Where it runs.** In `parseOtlpRequest` (`packages/core/src/otel.ts`, the adapter in `otel-redact.ts`), on each decoded span, before the span is flattened into a `ParsedSpan`. It reads a redacted copy of each span that changed and never writes to the request body it was handed. Every door reaches that function and nothing reads a span body before it: the HTTP receiver's bare `/v1/traces` and project-scoped `/projects/:project/v1/traces` routes, in both JSON and protobuf encodings (gzip or deflate undone first), the same two routes on the REST listener (which relay into the receiver), the OTLP/gRPC receiver (`otel-grpc.ts`, which reshapes the request and calls the same function), and Recon's scratch graph (`sandbox/recon-scratch.ts`). The before-reply error-span write and the async mutation queue both receive the already-redacted `ParsedSpan`.
 
 **Error text: which spans.**
 - A database client span: kind CLIENT with `db.system` or `db.system.name` set. Every `exception` event's text and the span's `status.message` are redacted, whatever the type, except a Node network error's (below).
