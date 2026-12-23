@@ -82,6 +82,32 @@ When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.en
 
 On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
 
+#### No endpoint, no SDK
+
+A process that carries the preload but has nowhere to send traces starts nothing (#2371). A deployed app with the preload on its start command and no endpoint in its environment is the normal state before the user configures one, so it must boot and run exactly as it would without the preload: no SDK, no exporter, no loader hook, no module patching, no start-time cost, and no output.
+
+- **What counts as somewhere to send.** The preload starts the SDK when any of these holds, checked in this order:
+  1. `OTEL_TRACES_EXPORTER` is set to any non-empty value (`otlp`, `console`, `none`, or another the SDK takes). An explicit exporter choice is the app's own configuration and keeps the behaviour it had before this rule: `otlp` with no endpoint still exports to the SDK's default `localhost:4318` (a collector beside the app), and `none` still starts the provider for a second consumer such as Sentry under `skipOpenTelemetrySetup` (#1965).
+  2. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+  3. A `neat-out/daemon.json` with a numeric `ports.otlp` is found walking up from the working directory (the same walk the endpoint resolution uses).
+  4. `NEAT_PROJECT` is set.
+- **Otherwise nothing starts, silently.** No `[neat]` line on stdout or stderr: a log line on every boot of a correctly deployed app that simply hasn't been pointed at NEAT yet is noise the user can't act on. `NEAT_OTEL_DEBUG=1` prints one line saying no endpoint resolved.
+- **Decided before any OpenTelemetry module loads.** The check runs in both entries (`register.cjs`, `register.mjs`) right after the tooling check and before `@opentelemetry/sdk-node`, the auto-instrumentations bundle or the import-in-the-middle loader hook is loaded, because loading those is the start-time cost. `NEAT_OTEL_DISABLED` / `OTEL_SDK_DISABLED` are checked at the same point, so a switched-off preload loads nothing either; it still prints its one line saying tracing is off.
+- **Best-effort.** If the check itself fails to load, the preload starts as before.
+
+On main, the check is `skipPreload` in packages/otel-node/src/gate.ts, built as its own entry so it loads no OpenTelemetry module.
+
+#### NEAT's processors attach, or nothing exports
+
+The SDK starts its exporter before the preload can attach NEAT's own span processors (the privacy strip, the app's `NEAT_OTEL_REDACT_MODULE`, the session id and the call-site processor), because they attach to the provider the started SDK registers. A span that reaches the exporter without passing the strip carries exactly what the strip exists to remove, so the preload fails closed (#2376):
+
+- **Attached means confirmed.** The preload resolves the started provider and adds each processor. When no provider can be resolved, adding one throws, or the provider's processor list is readable and the strip or the call-site processor is not in it, NEAT's processors are not attached.
+- **Then the SDK is shut down before the app runs**, so its exporter sends nothing. Wiring is synchronous inside the preload, so no app span exists yet and the shutdown has nothing to flush. The first-export-failure warning and the exit flush are installed only after the processors are confirmed.
+- **One warning line**, from the entry's usual "OpenTelemetry failed to start" path, naming what failed. The app runs on without OBSERVED tracing, as with any other preload fault.
+- A provider whose list can't be read but that took each processor without throwing counts as attached; the existing warning that the strip may miss late attributes still applies.
+
+On main, this is `wire` in packages/otel-node/src/wire.ts.
+
 ### Python
 
 By attachment, the Python installer writes `opentelemetry-instrument` onto the command that starts the app process. `opentelemetry-instrument` configures the SDK in the process it execs, so package managers and task runners that only start the app don't load it. It also puts its `sitecustomize` directory on `PYTHONPATH`, so every Python process the app starts carries the SDK too: a server's reloader or spawned workers, and also a Python tool the app shells out to (alembic, a management command, `python -m pip`).
