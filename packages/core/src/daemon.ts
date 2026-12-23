@@ -42,7 +42,7 @@ import { loadGraphFromDisk, saveGraphToDisk, startPersistLoop } from './persist.
 import { Projects, pathsForProject, type ProjectPaths } from './projects.js'
 import { buildApi } from './api.js'
 import { resolveDaemonBindingLine } from './daemon-binding.js'
-import { buildOtelReceiver, listenSteppingOtlp } from './otel.js'
+import { buildOtelReceiver, listenSteppingOtlp, type OtelReceiverApp } from './otel.js'
 import { scrubLedgerAtRest, scrubLedgerThroughSidecar } from './ledger-scrub.js'
 import { attachGraphToEventBus } from './events.js'
 import { handleSpan, makeErrorSpanWriter, startStalenessLoop } from './ingest.js'
@@ -116,6 +116,49 @@ export interface DaemonRecord {
 }
 
 // `<project>/neat-out/daemon.json` — the authoritative per-project record.
+// How long stop() waits for spans the receiver accepted but hasn't applied.
+// Cloud Run gives an instance about 10 seconds after SIGTERM, and stop() can
+// then spend up to SHUTDOWN_PUSH_TIMEOUT_MS (3 s) on each of two control-plane
+// pushes before the final graph save. 2 s here keeps the worst case near 8 s,
+// inside that grace. NEAT_STOP_FLUSH_TIMEOUT_MS overrides it.
+export const DEFAULT_STOP_FLUSH_TIMEOUT_MS = 2_000
+
+export function stopFlushTimeoutMs(): number {
+  const raw = process.env.NEAT_STOP_FLUSH_TIMEOUT_MS
+  if (!raw) return DEFAULT_STOP_FLUSH_TIMEOUT_MS
+  const n = Number.parseInt(raw, 10)
+  if (Number.isFinite(n) && n >= 0) return n
+  console.warn(
+    `[neatd] NEAT_STOP_FLUSH_TIMEOUT_MS could not be parsed (${raw}); using default ${DEFAULT_STOP_FLUSH_TIMEOUT_MS}ms`,
+  )
+  return DEFAULT_STOP_FLUSH_TIMEOUT_MS
+}
+
+/**
+ * Wait up to `timeoutMs` for the receiver to apply what it accepted. Past that,
+ * drop what's still queued, log one line with the count, and return it, so a
+ * handler that never settles can't hold shutdown. Returns 0 when it all applied.
+ */
+export async function flushReceiverBounded(
+  receiver: Pick<OtelReceiverApp, 'flushPending' | 'dropPending'>,
+  timeoutMs: number,
+): Promise<number> {
+  let timer: NodeJS.Timeout | undefined
+  const timedOut = await Promise.race([
+    receiver.flushPending().then(() => false, () => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs)
+    }),
+  ])
+  clearTimeout(timer)
+  if (!timedOut) return 0
+  const dropped = receiver.dropPending()
+  console.warn(
+    `[neatd] stop: ${dropped} span(s) still pending after ${timeoutMs}ms were dropped; shutting down without them`,
+  )
+  return dropped
+}
+
 export function daemonJsonPath(scanPath: string): string {
   return path.join(scanPath, 'neat-out', 'daemon.json')
 }
@@ -1256,9 +1299,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
   // surfacing error rather than letting the supervisor sit half-up.
   const bind = opts.bindListeners !== false
   let restApp: FastifyInstance | null = null
-  let otlpApp:
-    | (FastifyInstance & { flushPending: () => Promise<void> })
-    | null = null
+  let otlpApp: OtelReceiverApp | null = null
   let restAddress = ''
   let otlpAddress = ''
   // ADR-096 — the self-description this daemon owns, filled once it binds in
@@ -1793,8 +1834,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       // The receiver answers before it applies a batch, so spans it accepted can
       // still be routing (a broken slot's recovery writes the registry) after
       // the listener closes. Apply them now, so they reach the final save below
-      // and nothing writes under NEAT_HOME once stop() resolves.
-      await otlpApp.flushPending().catch(() => {})
+      // and nothing writes under NEAT_HOME once stop() resolves. Bounded, so a
+      // handler that never settles can't hold shutdown past the supervisor's grace.
+      await flushReceiverBounded(otlpApp, stopFlushTimeoutMs())
     }
     if (restApp) await restApp.close().catch(() => {})
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
