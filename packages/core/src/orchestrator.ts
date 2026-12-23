@@ -60,8 +60,10 @@ import { startPathEditLine, startPathNextSteps, type ServiceStartPath } from './
 import { goStartPathReport } from './installers/go-start-path.js'
 import {
   detectPackageManager,
+  installFollowUpLines,
   runPackageManagerInstall,
   type PackageManager,
+  type PackageManagerCommand,
   type PackageManagerInvocation,
 } from './installers/package-manager.js'
 
@@ -216,6 +218,8 @@ export interface ApplyInstallersTally {
   electron: number
   // ADR-290: Go services ready for `neat attach go`.
   goAttach: number
+  // #2373: Node packages left untouched because no start carries the preload.
+  startUnplaced: number
   // Issue #381 — package-manager invocations the orchestrator ran after
   // apply() mutated package.json. One entry per distinct lockfile-owning
   // directory (monorepos share a single install run regardless of how
@@ -240,7 +244,7 @@ export interface ApplyInstallersTally {
 // can be asserted without spawning npm against an unreliable registry.
 export interface ApplyInstallersOptions {
   runInstall?: (cmd: { pm: PackageManager; cwd: string; args: string[] }) => Promise<PackageManagerInvocation>
-  resolveManager?: (serviceDir: string) => Promise<{ pm: PackageManager; cwd: string; args: string[] }>
+  resolveManager?: (serviceDir: string) => Promise<PackageManagerCommand>
   // ADR-232 — pass through to each installer's plan; `true` selects source-edit
   // injection, default is attachment.
   sourceEdit?: boolean
@@ -266,12 +270,13 @@ export async function applyInstallersOver(
   let cloudflareWorkers = 0
   let electron = 0
   let goAttach = 0
+  let startUnplaced = 0
   const goAttachPrinted = new Set<string>()
   // Distinct install commands keyed by `<pm>:<cwd>` so a monorepo with
   // multiple instrumented sub-packages still runs install exactly once at
   // its workspace root. The first plan that landed a dep edit for a given
   // root wins; later sub-packages skip the re-run.
-  const installPlans = new Map<string, { pm: PackageManager; cwd: string; args: string[] }>()
+  const installPlans = new Map<string, PackageManagerCommand>()
   // ADR-186 — native install commands to surface for non-JS services, keyed by
   // service dir so a re-detected service doesn't print twice.
   const dependencyInstructions = new Map<string, string>()
@@ -290,7 +295,13 @@ export async function applyInstallersOver(
     })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
-    if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })
+    if (plan.startPath) {
+      startPaths.push({
+        serviceDir: svc.dir,
+        ...plan.startPath,
+        ...(plan.startUnplaced ? { notAttached: plan.startUnplaced.packages } : {}),
+      })
+    }
     if (isEmptyPlan(plan) && !plan.libOnly && plan.runtimeKind === undefined && plan.attach === undefined) {
       already++
       continue
@@ -330,6 +341,7 @@ export async function applyInstallersOver(
         }
       }
     } else if (outcome.outcome === 'already-instrumented') already++
+    else if (outcome.outcome === 'start-unplaced') startUnplaced++
     else if (outcome.outcome === 'lib-only') {
       libOnly++
       // Issue #545 / #570 — a lib-only package that carries a web-framework or
@@ -461,6 +473,9 @@ export async function applyInstallersOver(
           console.error(`  ${line}`)
         }
       }
+      for (const line of installFollowUpLines(cmd, { ok: false })) console.error(line)
+    } else {
+      for (const line of installFollowUpLines(cmd, { ok: true })) console.log(line)
     }
   }
 
@@ -485,6 +500,7 @@ export async function applyInstallersOver(
     cloudflareWorkers,
     electron,
     goAttach,
+    startUnplaced,
     packageManagerInstalls,
     dependencyInstructions: [...dependencyInstructions].map(([dir, command]) => ({ dir, command })),
     startPaths,
@@ -1318,7 +1334,8 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
       ...(!opts.sourceEdit && tally.instrumented > 0 ? { attached: true } : {}),
     }
     console.log(
-      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}`,
+      `instrumented ${tally.instrumented}, already ${tally.alreadyInstrumented}, lib-only ${tally.libOnly}` +
+        (tally.startUnplaced > 0 ? `, start-unplaced ${tally.startUnplaced}` : ''),
     )
     const failedInstalls = tally.packageManagerInstalls.filter((i) => i.exitCode !== 0)
     if (failedInstalls.length > 0) {

@@ -24,19 +24,20 @@ function moduleLoaders() {
   return { require: req, ImportHook }
 }
 
-// A package manager or task runner that inherited NODE_OPTIONS starts nothing
-// here, not even the loader hook; the app it launches still does
-// (sdk-install.md, Node tooling skip list).
-async function isToolingProcess() {
+// Start nothing, not even the loader hook, in a package manager or task runner
+// that inherited NODE_OPTIONS (the app it launches still starts), when tracing
+// is switched off, or when no traces endpoint resolves (sdk-install.md, Tooling
+// skip list and No endpoint, no SDK).
+async function skipPreload() {
   try {
-    return (await import('./dist/tooling.js')).skipToolingProcess()
+    return (await import('./dist/gate.js')).skipPreload() !== undefined
   } catch (_e) {
     // The check is best-effort: without it, the process starts as before.
     return false
   }
 }
 
-if (!(await isToolingProcess())) {
+if (!(await skipPreload())) {
   try {
     register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)
   } catch (_e) {

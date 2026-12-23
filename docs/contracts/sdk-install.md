@@ -49,11 +49,18 @@ For each Node service the installer finds the command that launches the app proc
 | `Procfile` `web:` (and other process) lines: the same commands | the same edit on the Procfile line; `npm start` and the like are carried by the script edit | |
 | `nx serve [proj]`, `nx run proj:serve` | `--require`/`--import` appended to the target's `options.runtimeArgs` in `project.json` (or `package.json` `nx.targets`), keeping existing entries and the file's layout | executors `@nx/js:node`, `@nrwl/js:node`, `@nx/node:node`, `@nrwl/node:node`, `@nrwl/node:execute`, whose schemas declare `runtimeArgs` |
 | `nest start` | `--exec "node --require @neat.is/otel-node/register"` | @nestjs/cli 10 and 12 spawn the app with the `--exec` binary through a shell |
-| `Dockerfile` final stage `CMD` / `ENTRYPOINT` running `node` (exec or shell form) | flag after `node` | |
+| `Dockerfile` final stage `CMD` / `ENTRYPOINT` running `node` (exec or shell form) | flag after `node`, naming a preload that resolves from the command's working directory (see **Dockerfile preload resolution**) | pnpm 10 isolated workspace, npm workspaces, single package: the planned `CMD` starts the app in a built image |
 | `Dockerfile` `CMD ["npm","start"]` and the like | carried by the script edit | |
 
 - **Unplaced, with the reason:** a chained, piped or backgrounded script (`&&`, `||`, `;`, `|`, `&`); a launcher not in the table; a nested script indirection; `ts-node` on an ESM service (it takes no `--import`); `nodemon` with its own `exec`; an Nx target whose executor takes no `runtimeArgs`, that a plugin infers, or that sets `runtimeArgs` per configuration; `next`, `nuxt`/`nuxi`, `remix`, `react-router`, `astro` and `vite`, which own their server process; `nest start --no-shell` or with its own `--exec`; a Dockerfile whose final stage copies in no `package.json` or `node_modules` (the image might not carry `@neat.is/otel-node`, and a missing preload stops the app), or whose start is a multi-line instruction or something other than `node` or a package script.
+- **Dockerfile preload resolution.** Node resolves a preload specifier from the process's working directory, not from the entry file, so `--import @neat.is/otel-node/register` works only where `@neat.is/otel-node` sits in a `node_modules` of that directory or one of its parents. The plan works out, from the files alone:
+  - **The working directory:** the final stage chain's `WORKDIR` (a relative `WORKDIR` joins the one before it). With none, an official `node` base image runs in `/`; any other base image may set its own, so the start is unplaced. A `WORKDIR` built from a variable is unplaced.
+  - **Where the service sits in the image:** when the command's entry path, resolved against the working directory, contains the service's directory relative to the install root (the directory holding the lockfile), the service sits there (a monorepo image built from the root, running `apps/api/main.mjs`). Otherwise the service is the working directory itself (a single package, an image built from the service directory, or a `pnpm deploy` output).
+  - **Where the install puts the package**, from the repo's own settings: in the service's own `node_modules` for pnpm's default isolated layout (also with `shamefully-hoist`, which keeps direct dependencies there), Yarn Berry's `pnpm` linker and npm's `install-strategy=linked` or `nested`; in the install root's `node_modules` for npm and Yarn classic workspaces, Yarn Berry's `node-modules` linker and pnpm's `node-linker=hoisted` (`.npmrc` or `nodeLinker` in `pnpm-workspace.yaml`). A single package, where the service is the install root, has it in its own `node_modules` either way.
+  - **The specifier:** the bare `@neat.is/otel-node/register` when that `node_modules` is the working directory's or a parent's; otherwise the file itself as a path relative to the working directory, `./apps/api/node_modules/@neat.is/otel-node/register.mjs` (`register.cjs` for `--require`), which Node resolves from the working directory and whose own imports resolve from the package's real location.
+  - **Unplaced, with the reason,** when any of these can't be established: a Yarn Plug'n'Play install (no `node_modules`; the preload goes through `.pnp.cjs`, which NEAT has not verified), a Bun workspace member whose linker isn't set in `bunfig.toml`, an entry outside the working directory that names no service path, or an unknown working directory. A start NEAT can't show resolves is never written: a preload that doesn't resolve stops the app at boot.
 - **Already carried:** a command or `runtimeArgs` that already names `@neat.is/otel-node/register` gets no edit.
+- **Dependencies only where a start carries the preload (#2373).** By attachment, a package's `package.json` gets `@neat.is/otel-node`, and the non-bundled instrumentation packages (Prisma, Nest 11), only when at least one of its starts carries the preload after the plan: a start-path edit or a start already carried. A package whose every start is unplaced (a library with no `start` or `dev` script, a Next.js app whose start the framework owns) gets no dependency edit and no `.env.neat`, because the `.env.neat` fallback's `NODE_OPTIONS` names a package the app can't resolve, and a preload that can't be found stops the app. Apply counts it as `start-unplaced`, and the plan and the next steps name what the fallback needs: add `@neat.is/otel-node` (and the instrumentation packages) to that package, install, then re-run `neat init --apply`, which writes the `.env.neat` with `NODE_OPTIONS` once the package is declared. A package that already declares `@neat.is/otel-node` gets the fallback `.env.neat` as before. Under `--source-edit` the dependencies follow the source edit, which needs them.
 - **Service name without `.env.neat`.** A start NEAT placed runs with nothing sourced, so the service name has to reach the app another way, and it must equal the name static extraction gives the service (its ServiceNode name), or the graph splits (#1707). The orchestrator and `neat init` pass that extracted name to the plan, which uses it for `.env.neat` too: the name the service's id is built from (`pkg.name`), so a service qualified by its directory carries `web@web`, not its display name "web (web/)". Per form, the most deterministic carrier:
   - **Dockerfile:** an `ENV OTEL_SERVICE_NAME="<extracted name>"` line just before the start instruction, in the stage that holds it, unless the stage chain already sets `OTEL_SERVICE_NAME` or a `service.name` resource attribute. The image may not contain the repo's `.neat/`, and `ENV` is part of the same reviewed edit.
   - **Package script, Procfile line, Nx target:** the repository's one service map, `<repo root>/.neat/services.json`, shared with the Python installer: `{ "<repo-relative service dir, '.' for the root>": { "name": "<extracted name>", "instrumentations"?: ["<package>#<export>", ...], "nxProject"?: "<Nx project name>" } }`. Keys are sorted; a plan merges only the fields it computed into its own entries and keeps every other entry; a file that isn't a JSON object is reported as unplaced, not rewritten. The repo root is the directory `neat init` and the bare run register (the one `.neat/project.json` lives in), passed to the plan; without it, the nearest directory above the service holding `.neat/project.json`, else the service's own. A service gets its entry whenever one of its starts is placed or already carries the preload. A script can't carry `OTEL_SERVICE_NAME=x cmd` portably, because npm runs scripts through `cmd.exe` on Windows.
@@ -75,6 +82,32 @@ When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.en
 - **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
 
 On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
+
+#### No endpoint, no SDK
+
+A process that carries the preload but has nowhere to send traces starts nothing (#2371). A deployed app with the preload on its start command and no endpoint in its environment is the normal state before the user configures one, so it must boot and run exactly as it would without the preload: no SDK, no exporter, no loader hook, no module patching, no start-time cost, and no output.
+
+- **What counts as somewhere to send.** The preload starts the SDK when any of these holds, checked in this order:
+  1. `OTEL_TRACES_EXPORTER` is set to any non-empty value (`otlp`, `console`, `none`, or another the SDK takes). An explicit exporter choice is the app's own configuration and keeps the behaviour it had before this rule: `otlp` with no endpoint still exports to the SDK's default `localhost:4318` (a collector beside the app), and `none` still starts the provider for a second consumer such as Sentry under `skipOpenTelemetrySetup` (#1965).
+  2. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+  3. A `neat-out/daemon.json` with a numeric `ports.otlp` is found walking up from the working directory (the same walk the endpoint resolution uses).
+  4. `NEAT_PROJECT` is set.
+- **Otherwise nothing starts, silently.** No `[neat]` line on stdout or stderr: a log line on every boot of a correctly deployed app that simply hasn't been pointed at NEAT yet is noise the user can't act on. `NEAT_OTEL_DEBUG=1` prints one line saying no endpoint resolved.
+- **Decided before any OpenTelemetry module loads.** The check runs in both entries (`register.cjs`, `register.mjs`) right after the tooling check and before `@opentelemetry/sdk-node`, the auto-instrumentations bundle or the import-in-the-middle loader hook is loaded, because loading those is the start-time cost. `NEAT_OTEL_DISABLED` / `OTEL_SDK_DISABLED` are checked at the same point, so a switched-off preload loads nothing either; it still prints its one line saying tracing is off.
+- **Best-effort.** If the check itself fails to load, the preload starts as before.
+
+On main, the check is `skipPreload` in packages/otel-node/src/gate.ts, built as its own entry so it loads no OpenTelemetry module.
+
+#### NEAT's processors attach, or nothing exports
+
+The SDK starts its exporter before the preload can attach NEAT's own span processors (the privacy strip, the app's `NEAT_OTEL_REDACT_MODULE`, the session id and the call-site processor), because they attach to the provider the started SDK registers. A span that reaches the exporter without passing the strip carries exactly what the strip exists to remove, so the preload fails closed (#2376):
+
+- **Attached means confirmed.** The preload resolves the started provider and adds each processor. When no provider can be resolved, adding one throws, or the provider's processor list is readable and the strip or the call-site processor is not in it, NEAT's processors are not attached.
+- **Then the SDK is shut down before the app runs**, so its exporter sends nothing. Wiring is synchronous inside the preload, so no app span exists yet and the shutdown has nothing to flush. The first-export-failure warning and the exit flush are installed only after the processors are confirmed.
+- **One warning line**, from the entry's usual "OpenTelemetry failed to start" path, naming what failed. The app runs on without OBSERVED tracing, as with any other preload fault.
+- A provider whose list can't be read but that took each processor without throwing counts as attached; the existing warning that the strip may miss late attributes still applies.
+
+On main, this is `wire` in packages/otel-node/src/wire.ts.
 
 ### Python
 
@@ -216,6 +249,10 @@ Two cases spawn a process: the JavaScript install above, and the Python lock ste
 
 On main, the Go follow-up command is `go mod tidy` (packages/core/src/installers/go.ts:330).
 
+**Naming the install and the stale lockfile (#2373).** Every Node dependency edit is reported with the repository's own package manager and install command, never a generic `npm install`. The manager is the one detection above picks: the first lockfile walking up from the service directory to the workspace root; with no lockfile anywhere, the `packageManager` field (`pnpm@10.0.0`) of the nearest `package.json` that has one; otherwise npm. Between the manifest edit and the install the lockfile no longer matches `package.json`, so the summary says so whenever a lockfile governs an edited manifest, naming the lockfile and the frozen install that fails until the updated lockfile is committed (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` or `--immutable`, `bun install --frozen-lockfile`):
+- `neat init --apply` runs no install. It prints, per install root, the command to run there (`pnpm install`), and that the lockfile is stale until it runs and is committed.
+- `neat <path>` runs the install itself, with the manager's own flags (pnpm takes no `--no-summary`, which is bun's). On success it says the lockfile changed and is to be committed with `package.json`; on failure it says the lockfile still doesn't match and frozen installs fail until the install succeeds.
+
 ADR-046's "lockfiles never touched" rule remains the binding contract: it forbids NEAT editing lockfile contents. The user's own package manager updating the lockfile as a side effect of installing the manifest edits is consistent with that rule.
 
 ## Allowed write paths (ADR-069 §7)
@@ -262,7 +299,7 @@ The apply phase returns a per-package summary the CLI logs at the end of `neat i
 instrumented N, already-instrumented M, lib-only K
 ```
 
-On main, the line reads `apply: instrumented N, already-instrumented M, lib-only K`, with `browser-bundle`, `react-native` and `go-attach` counts appended when non-zero (packages/core/src/cli.ts:808).
+On main, the line reads `apply: instrumented N, already-instrumented M, lib-only K`, with `browser-bundle`, `react-native`, `go-attach` and `start-unplaced` counts appended when non-zero (packages/core/src/cli.ts). `start-unplaced` counts the Node packages left untouched because none of their starts carries the preload (see Start path, Node). The install command and the stale-lockfile line follow it (see Lockfiles never touched).
 
 The structured shape lives in `installers/shared.ts` so successor language installers return the same.
 
