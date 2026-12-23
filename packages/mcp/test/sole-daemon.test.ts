@@ -96,8 +96,10 @@ describe('MCP server with no env, from a directory that is no project (ADR-259)'
     const hint = localDaemonHint('http://localhost:8080')
     expect(hint).toContain('hotel → http://localhost:18098')
     expect(hint).toContain('social → http://localhost:18099')
-    expect(hint).toContain('npx neat.is claude install')
-    expect(hint).toContain('NEAT_CORE_URL=http://localhost:18098')
+    // The fix aims by project, never by pinning an address (ADR-321).
+    expect(hint).toContain("start the agent session from the project's directory")
+    expect(hint).toContain('NEAT_PROJECT=<name>')
+    expect(hint).not.toContain('NEAT_CORE_URL=')
   })
 
   it('the unreachable error a tool returns carries that fix', async () => {

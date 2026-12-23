@@ -4,7 +4,12 @@ description: Per-language installer modules. Plan/apply decoupled. Manifests tou
 governs:
   - "packages/core/src/installers/**"
   - "packages/core/src/cli.ts"
+<<<<<<< HEAD
   - "packages/otel-node/src/env.ts"
+=======
+  - "packages/otel-node/src/tooling.ts"
+  - "packages/otel-node/src/tooling-processes.json"
+>>>>>>> origin/main
 adr: [ADR-047, ADR-046, ADR-027, ADR-069, ADR-070, ADR-186, ADR-232, ADR-245, ADR-290, ADR-322]
 enforcement: [lint, review]
 ---
@@ -59,6 +64,17 @@ For each Node service the installer finds the command that launches the app proc
   - Launchers checked: `nx serve` runs the app from the workspace root with the main module inside `node_modules/@nx/js`, beside Nx's generated `dist/<app>/package.json` (whose name is not the service's), so the walk reaches the root's `.neat/service.json`; `npm start -w <pkg>` runs it in the package's directory; a Dockerfile runs it in `WORKDIR` with the `ENV` set.
 - **`.env.neat`:** when the package script start is placed or already carried and no other start the service has (a Procfile line or the Dockerfile's) is unplaced, `.env.neat` carries no `NODE_OPTIONS` and its header says the start commands carry the preload. Otherwise it keeps `NODE_OPTIONS` as the fallback for the unplaced starts. An existing `.env.neat` that still sets `NODE_OPTIONS` once the start path carries the preload is left as it is and named in a warning.
 - **Patch and apply:** the plan lists each edit as file, location, before and after, and each unplaced start with its reason; `--dry-run` writes them to `neat.patch` only. Apply checks each edit against the file it finds, writes only `package.json`, `project.json`, `Procfile`, `Dockerfile` and `.neat/service.json` inside the service directory, prints each edit, and restores every file it touched if any write fails (`neat-rollback.patch`). A start-path edit is a one-line, listed change, so reverting a successful apply is restoring the listed files from version control.
+
+#### Tooling skip list (the fallback)
+
+When the preload reaches a process through an inherited `NODE_OPTIONS` (the `.env.neat` fallback for a start NEAT can't rewrite), package managers and task runners inherit it too. The preload doesn't start the SDK in those (ADR-322 decision 2, #2271):
+
+- **The list is data.** `packages/otel-node/src/tooling-processes.json` names each tooling process by the path its entry script ends with (`process.argv[1]`, symlinks resolved, `/` separators), with the tool's name and a source link to the published file that proves the path. A `*` matches within one path segment (`.yarn/releases/yarn-*.cjs`). Code reads the list; no tool name is written in code.
+- **Entry scripts, never shims that host the app.** An entry is listed only when the process it names never runs the app's own code in-process. A runner that loads the app in the same process (`ts-node`, `tsx`, Nx's `node-with-require-overrides.js`, Nx's `run-executor.js`) is never listed, so the app under it still starts the SDK.
+- **The variable stays.** A skipped process leaves `NODE_OPTIONS` as it is, so the app it launches as a child still loads the preload and starts.
+- **Overrides.** `NEAT_OTEL_FORCE=1` starts the SDK in a listed process anyway. `NEAT_OTEL_DEBUG=1` prints one line naming the entry that was skipped. `NEAT_OTEL_DISABLED` still wins over both.
+
+On main, the check runs first in both entries (`register.cjs`, `register.mjs`), before any OpenTelemetry module or ESM loader hook is loaded (packages/otel-node/src/tooling.ts).
 
 ### Python
 
