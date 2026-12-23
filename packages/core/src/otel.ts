@@ -601,7 +601,14 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
           env: pickEnv(attrs, resourceAttrs),
           attributes: attrs,
           dbSystem: dbSystemName,
-          dbName: typeof attrs['db.name'] === 'string' ? (attrs['db.name'] as string) : undefined,
+          // `db.name` (semconv < 1.26) or `db.namespace` (the stable name the
+          // current pg/mysql instrumentations emit), read both (#2379).
+          dbName:
+            typeof attrs['db.name'] === 'string'
+              ? (attrs['db.name'] as string)
+              : typeof attrs['db.namespace'] === 'string'
+                ? (attrs['db.namespace'] as string)
+                : undefined,
           dbCollection:
             typeof attrs['db.collection.name'] === 'string'
               ? (attrs['db.collection.name'] as string)
