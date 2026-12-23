@@ -151,5 +151,7 @@ That's the part worth dwelling on. The agent's answer distinguishes **"your code
 
 ## Next
 
+- **[What an agent can do with NEAT](../agent-facing/capabilities.md)**: an inventory from October 2026, each capability with the source behind it.
+- **[Wire incidents into your agent](../recipes/incident-dispatch.md)**: hand each new incident card to an agent as its task with `neat monitor --json`.
 - **[Querying the graph](./querying.md)**: the same questions from the command line, so you can sanity-check what the agent reports.
 - **[Troubleshooting](./troubleshooting.md)**: if the agent's answers are all `EXTRACTED` and never `OBSERVED`, your spans aren't landing; start here.
