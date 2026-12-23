@@ -1,7 +1,7 @@
 {
   "name": "@neat.is/types",
   "version": "0.13.8",
-  "description": "Shared Zod schemas, types, and runtime constants for NEAT",
+  "description": "Shared Zod schemas, types, and runtime constants for NEAT. types also holds pure functions that several packages must compute identically: identity ids, confidence, and redaction rules. Each imports nothing at runtime (type-only imports are erased) and does no I/O. A function belongs here only when two packages would otherwise carry their own copy.",
   "license": "Apache-2.0",
   "homepage": "https://neat.is",
   "repository": {

@@ -18,7 +18,7 @@ NEAT's core is six layers. A file may import from its own layer or any layer bel
 
 | # | Layer | What lives there |
 |---|-------|------------------|
-| 1 | types | `packages/types`: schemas and shapes shared by every package |
+| 1 | types | `packages/types`: schemas and shapes shared by every package, and the pure functions several packages must compute identically (below) |
 | 2 | substrate | The graph, persistence, identity and registries, and the small shared primitives they rest on (credential scrub, ledger writes, OTLP wire shapes, spec diff, keychain, profiles) |
 | 3 | producers | What writes facts into the graph: `extract`, `ingest`, `connectors`, `advisories`, `flag-stores`, the OTLP receivers, and the loops that derive graph facts (dependency code, healthy baseline, hang sensor) |
 | 4 | queries | What reads the graph and answers: `traverse`, divergences, policy, security, search, ask, the incident card and its renderers, the PR verdict |
@@ -27,6 +27,8 @@ NEAT's core is six layers. A file may import from its own layer or any layer bel
 | 6 | entry points | `cli.ts`, `daemon.ts` and its two planes, `neatd.ts`, `watch.ts`, `orchestrator.ts`, `server.ts`, and `index.ts` (the package's public barrel) |
 
 On main, the tooling layer in `layers.json` also holds `sandbox/` (docs/contracts/layers.json, `tooling`).
+
+types also holds pure functions that several packages must compute identically: identity ids, confidence, and redaction rules. Each imports nothing at runtime (type-only imports are erased) and does no I/O. A function belongs here only when two packages would otherwise carry their own copy. The redaction rules are the `@neat.is/types/redact` subpath (otel-ingest.md, §Ingest redacts database error text and statement literals).
 
 Type-only imports count. A type that a lower layer needs belongs in that layer or in `packages/types`; moving it down is cheap, and an exemption would be a hole.
 
