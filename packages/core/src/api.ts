@@ -84,7 +84,7 @@ import { readErrorEventById, readErrorEvents, readStaleEvents } from './ingest.j
 import { buildFeed, parseFeedQuery } from './feed.js'
 import { GATE_RUN_MAX_BYTES, GateRunTooLargeError, appendGateRun, readLatestGateRun } from './gate-runs.js'
 import { currentPolicyViolations, mergedPolicySources, policyStatus, readAuthoredPolicies, readPolicySources, type PolicySources } from './policy-status.js'
-import { evaluatePolicySet, type MergedPolicySet } from './policy-union.js'
+import { evaluatePolicySet, policySetSpecCoverage, policyVariants, type MergedPolicySet } from './policy-union.js'
 import {
   expandNode,
   getBlastRadius,
@@ -585,6 +585,9 @@ function withRef<T extends object>(
   }
 }
 
+// The policies a node is matched against, or why they can't be read (#2291).
+type ApplicablePolicySource = { ok: true; policies: Policy[] } | { ok: false; error: string; details: string }
+
 interface RouteContext {
   registry: Projects
   // The retained static layers, and how a new one is built (ADR-278).
@@ -616,6 +619,13 @@ interface RouteContext {
   // The project's policy sources, as the policy routes read them: a hosted
   // project's merged set (#2230), else its policy.json.
   policySourcesFor: (ctx: ProjectContext) => Promise<PolicySources>
+  // The policies the applicable-policy reads (GET /policies/applicable, the incident
+  // card) match a node against: every variant of a hosted project's merged set, else its
+  // policy.json. No spec is read (#2291).
+  applicablePoliciesFor: (ctx: ProjectContext) => Promise<ApplicablePolicySource>
+  // The OpenAPI coverage GET /graph/divergences takes: a hosted project's merged set, each
+  // repo's rules against its own specs, else its policy.json. Degrades to none (#2291).
+  specCoverageFor: (ctx: ProjectContext) => Promise<SpecCoverage[]>
   // Issue #340 — flips per-project routes from 404 to 503 while a slot is
   // still extracting.
   bootstrap?: BuildApiOptions['bootstrap']
@@ -1055,18 +1065,9 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     const epath = errorsPathFor(proj)
     const incidents = epath ? await readErrorEvents(epath) : []
     // The OpenAPI specs `openapi` rules name (ADR-297, §5k), read here like the
-    // incidents. A policy.json or spec that fails to load leaves its specs out;
-    // the policy routes report the error.
-    let specs: SpecCoverage[] = []
-    const policyPath = ctx.policyFilePathFor(proj)
-    if (policyPath) {
-      try {
-        const sources = await loadPolicySources(policyPath)
-        specs = specCoverage(sources.policies, sources.specs)
-      } catch {
-        specs = []
-      }
-    }
+    // incidents; a hosted project's are its bound repos' (#2291). A policy.json or
+    // spec that fails to load leaves its specs out; the policy routes report the error.
+    const specs = await ctx.specCoverageFor(proj)
     return withRef(read, computeDivergences(read.graph, {
       ...(typeFilter ? { type: typeFilter } : {}),
       ...(minConfidence !== undefined ? { minConfidence } : {}),
@@ -1497,17 +1498,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))[0]
       // No recorded incident: the same card, composed from the graph (ADR-244).
     }
-    // Applicable policies ride into the card as context (soft guardrail, ADR-108).
-    // A malformed policy file degrades to no policies rather than failing the card.
-    const policyPath = ctx.policyFilePathFor(proj)
-    let policies: Policy[] = []
-    if (policyPath) {
-      try {
-        policies = await loadPolicyFile(policyPath)
-      } catch {
-        policies = []
-      }
-    }
+    // Applicable policies ride into the card as context (soft guardrail, ADR-108); a
+    // hosted project's are its bound repos' (#2291). Policies that can't be read degrade
+    // to none rather than failing the card (policy-evaluation.md).
+    const applicableRead = await ctx.applicablePoliciesFor(proj)
+    const policies = applicableRead.ok ? applicableRead.policies : []
     // What changed since healthy (ADR-270): against the latest baseline written
     // before this node's failure began, ranked by distance to it. Absent with no
     // ledger, no onset, or no baseline before the onset.
@@ -2324,19 +2319,11 @@ function registerRoutes(scope: FastifyInstance, ctx: RouteContext): void {
     if (!nodeId) {
       return reply.code(400).send({ error: 'missing required query param "node"' })
     }
-    const policyPath = ctx.policyFilePathFor(proj)
-    let policies: Policy[] = []
-    if (policyPath) {
-      try {
-        policies = await loadPolicyFile(policyPath)
-      } catch (err) {
-        return reply.code(400).send({
-          error: 'policy.json failed to parse',
-          details: (err as Error).message,
-        })
-      }
-    }
-    const applicable = selectApplicablePolicies(proj.graph, policies, nodeId)
+    // A hosted project's policies are its bound repos' (#2291); a set in error is a 400
+    // naming the repo, as on the other policy routes.
+    const read = await ctx.applicablePoliciesFor(proj)
+    if (!read.ok) return reply.code(400).send({ error: read.error, details: read.details })
+    const applicable = selectApplicablePolicies(proj.graph, read.policies, nodeId)
     return { node: nodeId, applicable }
   })
 
@@ -2805,6 +2792,35 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     const hosted = opts.hostedPolicies?.(proj.name)
     return hosted ? mergedPolicySources(hosted()) : readPolicySources(policyFilePathFor(proj))
   }
+  const applicablePoliciesFor = async (proj: ProjectContext): Promise<ApplicablePolicySource> => {
+    const hosted = opts.hostedPolicies?.(proj.name)
+    if (hosted) {
+      const set = hosted()
+      return set.ok ? { ok: true, policies: policyVariants(set) } : { ok: false, error: set.error, details: set.details }
+    }
+    const policyPath = policyFilePathFor(proj)
+    if (!policyPath) return { ok: true, policies: [] }
+    try {
+      return { ok: true, policies: await loadPolicyFile(policyPath) }
+    } catch (err) {
+      return { ok: false, error: 'policy.json failed to parse', details: (err as Error).message }
+    }
+  }
+  const specCoverageFor = async (proj: ProjectContext): Promise<SpecCoverage[]> => {
+    const hosted = opts.hostedPolicies?.(proj.name)
+    if (hosted) {
+      const set = hosted()
+      return set.ok ? policySetSpecCoverage(set) : []
+    }
+    const policyPath = policyFilePathFor(proj)
+    if (!policyPath) return []
+    try {
+      const sources = await loadPolicySources(policyPath)
+      return specCoverage(sources.policies, sources.specs)
+    } catch {
+      return []
+    }
+  }
 
   // The API's own layer registry goes when the listener does. One a caller
   // passed in is the caller's to clear.
@@ -2829,6 +2845,8 @@ export async function buildApi(opts: BuildApiOptions): Promise<FastifyInstance> 
     staleEventsPathFor,
     policyFilePathFor,
     policySourcesFor,
+    applicablePoliciesFor,
+    specCoverageFor,
     hostedPolicies: opts.hostedPolicies,
     bootstrap: opts.bootstrap,
     singleProject: opts.singleProject?.name,
