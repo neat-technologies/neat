@@ -1788,7 +1788,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     // End the daemon's own held request first: the listener below waits for
     // every open response before it closes.
     if (bind) configureCpuHold(null)
-    if (otlpApp) await otlpApp.close().catch(() => {})
+    if (otlpApp) {
+      await otlpApp.close().catch(() => {})
+      // The receiver answers before it applies a batch, so spans it accepted can
+      // still be routing (a broken slot's recovery writes the registry) after
+      // the listener closes. Apply them now, so they reach the final save below
+      // and nothing writes under NEAT_HOME once stop() resolves.
+      await otlpApp.flushPending().catch(() => {})
+    }
     if (restApp) await restApp.close().catch(() => {})
     // Incidents still held for retry can't outlive the process: log them as lost (#1678).
     incidentRetry.shutdown()

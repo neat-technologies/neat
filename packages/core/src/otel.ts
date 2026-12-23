@@ -681,7 +681,7 @@ export function parseOtlpRequest(body: OtlpTracesRequest): ParsedSpan[] {
 export interface OtelReceiver {
   app: FastifyInstance
   // Resolves once every span enqueued so far has been handed to opts.onSpan.
-  // Test seam — production code never awaits this.
+  // The daemon's stop() awaits it after closing the listener; tests use it too.
   flushPending: () => Promise<void>
 }
 
