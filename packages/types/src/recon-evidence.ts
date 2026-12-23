@@ -79,6 +79,8 @@ export const CaseEvidenceSchema = z
     detail: z.string(),
     // Absent on a run stored before targets were kept.
     target: CaseTargetSchema.optional(),
+    // What the same case did on base, only when it failed on head (sandbox-qa.md section 9).
+    base: z.object({ status: z.enum(['pass', 'fail', 'unknown']), reason: GateUnknownReasonSchema.optional() }).strict().optional(),
   })
   .strict()
 export type CaseEvidence = z.infer<typeof CaseEvidenceSchema>

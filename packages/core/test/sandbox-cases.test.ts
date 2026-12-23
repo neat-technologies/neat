@@ -6,7 +6,7 @@ import type { QaCase } from '@neat.is/types'
 import { makeGraph } from '../src/graph.js'
 import type { GateContext } from '../src/gate-providers.js'
 import { gradeCase } from '../src/sandbox/cases-grade.js'
-import { quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS, LOG_EFFECTS_FLOOR_MS } from '../src/sandbox/cases-provider.js'
+import { casesForBase, holdAgainstBase, quietLog, readCases, runCase, sandboxCasesProvider, stubCasePayload, LOG_CAP_MS, LOG_EFFECTS_FLOOR_MS } from '../src/sandbox/cases-provider.js'
 import { spawnExec, type Exec } from '../src/sandbox/docker.js'
 import type { StubLogRow } from '../src/sandbox/stub-server.js'
 
@@ -195,5 +195,38 @@ describe('the 2 s floor for side effects (sandbox-qa.md section 9)', () => {
     expect(r.status).toBe('pass')
     expect(t).toBe(0)
     expect(reads).toBe(1)
+  })
+})
+
+describe('a case that fails on head is held against base (sandbox-qa.md section 9, neat-infra#485)', () => {
+  const judged = (name: string, status: 'pass' | 'fail' | 'unknown', over: Partial<QaCase> = {}) => ({ kase: base({ name, ...over }), result: { name, status, detail: `${name} ${status}` } })
+
+  it('stays a fail only when base passes it', () => {
+    const [j] = holdAgainstBase([judged('a', 'fail')], () => ({ name: 'a', status: 'pass', detail: 'held' }))
+    expect(j!.result).toEqual({ name: 'a', status: 'fail', detail: 'a fail; it passes on base', base: { status: 'pass' } })
+  })
+
+  it('is unknown, failing-on-base, when base fails it too: never a pass, never a fail', () => {
+    const [j] = holdAgainstBase([judged('a', 'fail')], () => ({ name: 'a', status: 'fail', detail: 'x' }))
+    expect(j!.result).toMatchObject({ status: 'unknown', reason: 'failing-on-base', base: { status: 'fail' } })
+  })
+
+  it("takes base's reason when base couldn't decide it", () => {
+    const [j] = holdAgainstBase([judged('a', 'fail')], () => ({ name: 'a', status: 'unknown', reason: 'build-failed', detail: 'no image' }))
+    expect(j!.result).toMatchObject({ status: 'unknown', reason: 'build-failed', base: { status: 'unknown', reason: 'build-failed' } })
+    const [n] = holdAgainstBase([judged('a', 'fail')], () => ({ name: 'a', status: 'unknown', detail: 'no result' }))
+    expect(n!.result.reason).toBe('sandbox-unavailable')
+  })
+
+  it("never asks base about a case head passed or couldn't decide", () => {
+    const head = [judged('a', 'pass'), judged('b', 'unknown')]
+    expect(holdAgainstBase(head, () => { throw new Error('base asked') })).toEqual(head)
+    expect(casesForBase(head)).toEqual([])
+  })
+
+  it('runs every app case on base when one failed, since they share state, and only the failing n8n ones', () => {
+    const head = [judged('w1', 'pass', { service: 'n8n' }), judged('w2', 'fail', { service: 'n8n' }), judged('a', 'pass'), judged('b', 'fail')]
+    expect(casesForBase(head).map((c) => c.name)).toEqual(['w2', 'a', 'b'])
+    expect(casesForBase(head.slice(0, 3)).map((c) => c.name)).toEqual(['w2'])
   })
 })

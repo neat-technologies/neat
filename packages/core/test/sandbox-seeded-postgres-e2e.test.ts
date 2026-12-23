@@ -108,17 +108,17 @@ describe.skipIf(!run)('a seeded Postgres in a Recon run, base against head (real
     const ctx: GateContext = { baseDir: base, headDir: head, baseGraph, headGraph, changedPaths: ['workflows/write-row.json'] }
     const r = await sandboxCasesProvider().run(ctx)
     expect(r.status, r.detail).toBe('fail')
-    expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ name: 'write an order row', status: 'fail', detail: 'the workflow errored at Write row' })])
+    expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ name: 'write an order row', status: 'fail', detail: 'the workflow errored at Write row; it passes on base', base: { status: 'pass' } })])
     expect(leftovers()).toEqual(['', ''])
   }, 900_000)
 
-  it("fails base's own workflow on an empty seeded database, so base passes because of the seed", async () => {
+  it("can't hold a workflow that fails on base against the change: on an empty database both sides fail, so base passes because of the seed", async () => {
     const graph = makeGraph()
     await extractFromDirectory(graph, unseeded)
     const ctx: GateContext = { baseDir: unseeded, headDir: unseeded, baseGraph: graph, headGraph: graph, changedPaths: [] }
     const r = await sandboxCasesProvider().run(ctx)
-    expect(r.status, r.detail).toBe('fail')
-    expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ status: 'fail', detail: 'the workflow errored at Write row' })])
+    expect(r, r.detail).toMatchObject({ status: 'unknown', reason: 'failing-on-base' })
+    expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ status: 'unknown', reason: 'failing-on-base', detail: expect.stringContaining('the workflow errored at Write row'), base: { status: 'fail' } })])
     expect(leftovers()).toEqual(['', ''])
   }, 900_000)
 })
