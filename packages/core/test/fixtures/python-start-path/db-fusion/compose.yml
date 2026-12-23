@@ -1,0 +1,20 @@
+# Trimmed from fastapi/full-stack-fastapi-template@7578e890 compose.yml: the
+# database and the backend that reaches it.
+services:
+
+  db:
+    image: postgres:18
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Variable not set}
+      - POSTGRES_DB=app
+
+  backend:
+    image: backend:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Variable not set}@db:5432/app
+    build:
+      context: .
+      dockerfile: backend/Dockerfile

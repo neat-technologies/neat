@@ -65,6 +65,9 @@ import {
   isEmptyPlan,
   pickInstaller,
   planWarnings,
+  startPathReport,
+  planService,
+  applyReport,
   renderPatch,
   type InstallPlan,
   type PatchSection,
@@ -685,11 +688,11 @@ function printDiscoveryReport(opts: InitOptions, services: DiscoveredService[]):
   }
   console.log(`languages: ${languages.length > 0 ? languages.join(', ') : '(none)'}`)
   if (opts.noInstall) {
-    console.log('install:   skipped (--no-install)')
+    console.log('install:   skipped (--no-install): no manifest, start-path or service-name edit is planned or applied')
   } else if (opts.dryRun) {
     console.log('install:   patch will be written to neat.patch; nothing else.')
   } else if (opts.apply) {
-    console.log('install:   patch will be applied in place. Run `npm install` afterwards.')
+    console.log('install:   patch will be applied in place; the summary names any install command left to run.')
   } else {
     console.log('install:   patch will be written to neat.patch for review.')
   }
@@ -713,7 +716,16 @@ async function buildPatchSections(
     // package `.env.neat` carries `OTEL_SERVICE_NAME=<project>`. The daemon
     // routes spans by registered project name; matching keys end-to-end
     // is what keeps OBSERVED edges landing.
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit, serviceName: runtimeServiceName(svc), serviceNames, repoRoot })
+    // Node names the service by its id name (runtimeServiceName); Python takes
+    // the same name and its repo-relative directory (planService).
+    const plan: InstallPlan = await installer.plan(svc.dir, {
+      project,
+      sourceEdit,
+      serviceName: runtimeServiceName(svc),
+      serviceNames,
+      repoRoot,
+      service: planService(svc),
+    })
     // Lib-only + runtime-kind-skipped packages keep a section so the dry-run
     // patch documents the skip and the apply summary counts them (ADR-069 §2,
     // v0.4.4 / #370). Empty plans without either flag are already-instrumented
@@ -861,11 +873,25 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       let reactNative = 0
       let goAttach = 0
       const goAttachPrinted = new Set<string>()
+      // Install commands left for the operator, per service (ADR-186, ADR-322).
+      const followUps: Array<{ dir: string; command: string }> = []
+      let failed = 0
       for (const section of sections) {
         const installer = INSTALLERS.find((i) => i.name === section.installer)
         if (!installer) continue
         const outcome = await installer.apply(section.plan)
-        for (const line of goStartPathReport(section.plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+        // ADR-322: each start-path edit, and each start left alone with why.
+        for (const line of startPathReport(section.plan)) console.log(line)
+        for (const line of applyReport(outcome)) console.log(line)
+        // Go's start path (otelc) reports its own edits; only for a Go plan.
+        if (section.plan.language === 'go') {
+          for (const line of goStartPathReport(section.plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+        }
+        if (outcome.followUpInstall) followUps.push({ dir: section.plan.serviceDir, command: outcome.followUpInstall })
+        if (outcome.outcome === 'failed') {
+          failed++
+          console.error(`neat init: ${section.plan.serviceDir}: ${outcome.reason ?? 'apply failed'}`)
+        }
         if (outcome.outcome === 'instrumented') {
           instrumented++
           for (const f of outcome.writtenFiles) written.push(f)
@@ -900,8 +926,12 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         if (browserBundle > 0) parts.push(`browser-bundle ${browserBundle}`)
         if (reactNative > 0) parts.push(`react-native ${reactNative}`)
         if (goAttach > 0) parts.push(`go-attach ${goAttach}`)
+        if (failed > 0) parts.push(`failed ${failed}`)
         console.log(`apply: ${parts.join(', ')}`)
-        console.log('Run `npm install` (or your language equivalent) to refresh lockfiles.')
+        for (const f of followUps) console.log(`neat: dependencies staged in ${f.dir}; run \`${f.command}\` to install them.`)
+        if (sections.some((s) => s.plan.language === 'javascript' && s.plan.dependencyEdits.length > 0)) {
+          console.log('Run `npm install` (or your package manager) to install the new packages.')
+        }
         // ADR-322: which starts now carry the preload, and which are unplaced.
         const startPaths = sections.flatMap((sec) =>
           sec.plan.startPath ? [{ serviceDir: sec.plan.serviceDir, ...sec.plan.startPath }] : [],

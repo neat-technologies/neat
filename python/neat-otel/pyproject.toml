@@ -54,6 +54,8 @@ test = [
   "opentelemetry-instrumentation-django",
   "celery",
   "opentelemetry-instrumentation-celery",
+  "sqlalchemy",
+  "opentelemetry-instrumentation-sqlalchemy",
 ]
 
 # The zero-source-edit delivery: `opentelemetry-instrument` loads this after it
@@ -61,6 +63,13 @@ test = [
 # call-site processor attaches itself with no change to the user's app.
 [project.entry-points.opentelemetry_post_instrument]
 neat = "neat_otel:neat_post_instrument"
+
+# Endpoint discovery. `opentelemetry-instrument` loads this group in its own
+# process before it execs the app, and the app's exporter is configured before
+# any post_instrument hook runs, so the daemon's endpoint is found here
+# (neat_otel/_discover.py).
+[project.entry-points.opentelemetry_environment_variables]
+neat = "neat_otel._discover"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/neat_otel"]

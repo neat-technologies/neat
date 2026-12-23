@@ -46,6 +46,9 @@ import * as style from './style.js'
 import { NEAT_PORTS } from './ports.js'
 import {
   isEmptyPlan,
+  startPathReport,
+  planService,
+  applyReport,
   planWarnings,
   pickInstaller,
   type InstallPlan,
@@ -277,7 +280,14 @@ export async function applyInstallersOver(
   for (const svc of services) {
     const installer = await pickInstaller(svc.dir)
     if (!installer) continue
-    const plan: InstallPlan = await installer.plan(svc.dir, { project, sourceEdit: options.sourceEdit, serviceName: runtimeServiceName(svc), serviceNames, repoRoot: options.repoRoot })
+    const plan: InstallPlan = await installer.plan(svc.dir, {
+      project,
+      sourceEdit: options.sourceEdit,
+      serviceName: runtimeServiceName(svc),
+      serviceNames,
+      repoRoot: options.repoRoot,
+      service: planService(svc),
+    })
     // An older .env.neat the plan won't overwrite (#1964): say so loudly.
     for (const w of planWarnings([plan])) console.warn(style.warn(w))
     if (plan.startPath) startPaths.push({ serviceDir: svc.dir, ...plan.startPath })
@@ -286,7 +296,14 @@ export async function applyInstallersOver(
       continue
     }
     const outcome = await installer.apply(plan)
-    for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+    // ADR-322: each start-path edit, and each start left alone with why.
+    for (const line of startPathReport(plan)) console.log(line)
+    for (const line of applyReport(outcome)) console.log(line)
+    // Go's start path (otelc) reports its own edits; only for a Go plan.
+    if (plan.language === 'go') {
+      for (const line of goStartPathReport(plan.entrypointEdits, outcome.writtenFiles)) console.log(line)
+    }
+    if (outcome.outcome === 'failed') console.error(`neat: ${svc.dir}: ${outcome.reason ?? 'apply failed'}`)
     if (outcome.outcome === 'instrumented') {
       instrumented++
       for (const e of plan.startPath?.edits ?? []) console.log(startPathEditLine(e))
