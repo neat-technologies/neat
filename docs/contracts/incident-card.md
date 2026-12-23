@@ -133,6 +133,7 @@ IncidentCard = {
     containerArgs?: string[]
     processLog?: string          // the last-terminated (or current) stdout tail, redacted
   }
+  externalChecks?: { failing: IncidentExternalCheck[]; more?: number }  // §5, External checks: an outside runner's claims, never graph evidence
   headline: string              // the rendered sentence
 }
 
@@ -196,6 +197,8 @@ Every factor names the card fields it read. A factor the card can't support is `
 **Staged proposals (ADR-310).** The card carries an optional `staged` list: the Sniper and Recon proposals (FRONTIER edges with a `proposal`, [`provenance.md`](./provenance.md)) that touch the card's subject or a node on its chain. Each item gives the edge id, type, source, target, `proposer`, `runId`, `candidateId` and `pr`. It is read from the same graph the card is composed on, so it keeps §1's purity rule: it computes nothing, and it sits apart from the settled chain, never in it. Absent when nothing is staged.
 
 **Unverified routes (#2286).** The card carries an optional `unverifiedRoutes` list: the route nodes among its subject and its root-cause chain whose service CONTAINS edge is marked `routeUnverified` ([`otel-ingest.md`](./otel-ingest.md)), meaning their traffic was joined by the request path because the span's own route template could not produce that path. The MCP card names each one in a plain line, so an agent knows the route is the one the path matched, not one the instrumentation named, before it fixes that route's handler. Like `staged`, it is read from the same graph and computes nothing. Absent when no such route is on the card.
+
+**External checks (#2336).** The card carries an optional `externalChecks`: `{ failing: [...], more? }`, the checks a QA runner outside NEAT posted that are failing now and placed on the card's subject, on its root-cause chain, or on a node the subject service owns ([`recon-external-runs.md`](./recon-external-runs.md) section 5). At most five, newest first, with `more` for the rest. Each names its `source`, `runId`, `check`, the `build` it tested, `ranAt`, the `node`, and its `note`, `log` and `screenshot` when it has them. It is a claim made outside NEAT, so it carries the runner's name where a graph claim carries a provenance, and nothing else on the card is derived from it: not the locus, the cause, the candidates, the headline or the grade. The ledger is read at the REST call site and handed in, like the incidents (§1). The MCP card quotes the note as the runner's words. Absent when nothing is failing.
 
 ## 6. Ranked candidates lead when the verdict is weak (ADR-268)
 
