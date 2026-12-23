@@ -28,7 +28,7 @@ INSERT INTO items (name) VALUES ('seeded-item');
 `
 
 /** One workflow: a manual start, an insert that needs the seed's rows, and a check that the row is there. */
-function workflow(insert: string): Record<string, unknown> {
+function workflow(insert: string, check: string): Record<string, unknown> {
   const pg = (name: string, query: string, x: number) => ({
     id: `node-${x}`,
     name,
@@ -47,7 +47,7 @@ function workflow(insert: string): Record<string, unknown> {
       { id: 'node-0', name: 'Start', type: 'n8n-nodes-base.manualTrigger', typeVersion: 1, position: [0, 0], parameters: {} },
       pg('Write row', insert, 200),
       // Divides by zero, so errors, when no order row was written.
-      pg('Check row', 'SELECT 1 / (SELECT count(*) FROM orders)::int AS written', 400),
+      pg('Check row', check, 400),
     ],
     connections: {
       Start: { main: [[{ node: 'Write row', type: 'main', index: 0 }]] },
@@ -60,16 +60,18 @@ const BASE_INSERT = "INSERT INTO orders (item_id, note) SELECT id, 'from n8n' FR
 // Head renames a column the seed's table doesn't have.
 const HEAD_INSERT = "INSERT INTO orders (item_id, memo) SELECT id, 'from n8n' FROM items WHERE name = 'seeded-item' RETURNING id"
 
-async function side(insert: string, seed = true): Promise<string> {
+const CHECK = 'SELECT 1 / (SELECT count(*) FROM orders)::int AS written'
+
+async function side(insert: string, seed = true, check = CHECK): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'neat-seeded-e2e-'))
   const put = async (rel: string, body: string) => {
     await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true })
     await fs.writeFile(path.join(dir, rel), body)
   }
-  await put('workflows/write-row.json', JSON.stringify(workflow(insert), null, 2))
+  await put('workflows/write-row.json', JSON.stringify(workflow(insert, check), null, 2))
   await put('db/seed.sql', SEED)
   await put('.neat/recon.yml', `testData:\n  database: seeded\n${seed ? '  seed: db/seed.sql\n' : ''}`)
-  await put('.neat/qa.json', JSON.stringify({ cases: [{ name: 'write an order row', workflow: 'wfWriteRow01' }] }))
+  await put('.neat/qa.json', JSON.stringify({ cases: [{ name: 'write an order row', workflow: 'wfWriteRow01', rows: [{ table: 'orders', exactly: 1 }, { table: 'items', exactly: 0 }] }] }))
   return dir
 }
 
@@ -110,6 +112,19 @@ describe.skipIf(!run)('a seeded Postgres in a Recon run, base against head (real
     expect(r.status, r.detail).toBe('fail')
     expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ name: 'write an order row', status: 'fail', detail: 'the workflow errored at Write row; it passes on base', base: { status: 'pass' } })])
     expect(leftovers()).toEqual(['', ''])
+  }, 900_000)
+
+  it('fails a head that completes without writing the row: 0 rows, and base writes 1 (neat-infra#488)', async () => {
+    const skips = await side('SELECT 1 AS id', true, 'SELECT 1 AS written')
+    try {
+      const graph = makeGraph()
+      await extractFromDirectory(graph, skips)
+      const r = await sandboxCasesProvider().run({ baseDir: base, headDir: skips, baseGraph, headGraph: graph, changedPaths: ['workflows/write-row.json'] })
+      expect(r.status, r.detail).toBe('fail')
+      expect((r.evidence as SandboxCasesEvidence).cases).toEqual([expect.objectContaining({ status: 'fail', detail: '0 rows were written to orders, expected exactly 1; it passes on base', base: { status: 'pass' } })])
+    } finally {
+      await fs.rm(skips, { recursive: true, force: true })
+    }
   }, 900_000)
 
   it("can't hold a workflow that fails on base against the change: on an empty database both sides fail, so base passes because of the seed", async () => {
